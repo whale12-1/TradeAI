@@ -226,7 +226,7 @@ def test_risk_engine_lot_sizing_floor_and_metrics() -> None:
     assert ev.risk_pct == Decimal("0.99")
     assert ev.potential_profit_rub == Decimal("19760.00")
     assert ev.risk_reward_ratio == Decimal("2.00")
-    assert ev.stop_distance_pct == Decimal("4.56")
+    assert ev.stop_distance_pct == Decimal("-4.56")
     assert ev.take_distance_pct == Decimal("9.12")
     assert ev.after.cash_rub == Decimal("783291.70")
     assert ev.after.ticker_weight_pct == Decimal("21.66")

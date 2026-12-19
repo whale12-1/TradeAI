@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, Literal, Protocol, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import OrderRequest, OrderResult
 from src.brokers.paper import FALLBACK_PRICES
+from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskSetting, utc_now
 from src.domain.models import HUNDRED, ZERO, BrokerMode, OrderSide, PortfolioSummary, q2
 from src.domain.risk_engine import (
@@ -30,10 +32,26 @@ from src.domain.risk_engine import (
     RiskCheckSeverity,
     RiskLimits,
     TradeRecordView,
+    _compute_verdict,
     evaluate_order_diff,
 )
 from src.domain.universe import DEFAULT_TICKER_META
 from src.services.market_hub import MarketHub
+
+logger = logging.getLogger(__name__)
+
+
+class StopNoiseAnalyzerProtocol(Protocol):
+    """Subset of MlDiagnosticsService consumed by OrderDiffService."""
+
+    def analyze_stop_noise(
+        self,
+        ticker: str,
+        stop_loss: Decimal,
+        *,
+        entry_price: Decimal | None = None,
+        side: Literal["buy", "sell"] = "buy",
+    ) -> Any: ...
 
 
 class OrderDiffNotFoundError(Exception):
@@ -68,21 +86,28 @@ def _parse_opt_dec(raw: Any) -> Decimal | None:
     return Decimal(str(raw))
 
 
-def _serialize_before_after(evaluation: OrderDiffEvaluation) -> str:
+def _serialize_before_after(
+    evaluation: OrderDiffEvaluation,
+    *,
+    stop_noise_metrics: Mapping[str, str | None] | None = None,
+) -> str:
+    metrics: dict[str, Any] = {
+        "ticker_name": evaluation.ticker_name,
+        "sector": evaluation.sector,
+        "stop_distance_pct": _opt_dec_str(evaluation.stop_distance_pct),
+        "take_distance_pct": _opt_dec_str(evaluation.take_distance_pct),
+        "notional_rub": format(evaluation.notional_rub, "f"),
+        "commission_rub": format(evaluation.commission_rub, "f"),
+        "total_cash_impact_rub": format(evaluation.total_cash_impact_rub, "f"),
+        "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
+        "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
+    }
+    if stop_noise_metrics:
+        metrics.update(stop_noise_metrics)
     payload: dict[str, Any] = {
         "before": evaluation.before.model_dump(mode="json"),
         "after": evaluation.after.model_dump(mode="json"),
-        "metrics": {
-            "ticker_name": evaluation.ticker_name,
-            "sector": evaluation.sector,
-            "stop_distance_pct": _opt_dec_str(evaluation.stop_distance_pct),
-            "take_distance_pct": _opt_dec_str(evaluation.take_distance_pct),
-            "notional_rub": format(evaluation.notional_rub, "f"),
-            "commission_rub": format(evaluation.commission_rub, "f"),
-            "total_cash_impact_rub": format(evaluation.total_cash_impact_rub, "f"),
-            "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
-            "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
-        },
+        "metrics": metrics,
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -130,6 +155,23 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
     ticker_name = str(metrics.get("ticker_name") or (meta.name if meta else row.ticker))
     sector = str(metrics.get("sector") or (meta.sector if meta else "MOEX"))
 
+    entry_price = q2(row.entry_price)
+    stop_loss = q2(row.stop_loss) if row.stop_loss is not None else None
+    take_profit = q2(row.take_profit) if row.take_profit is not None else None
+    side = OrderSide(row.side)
+
+    stop_distance_pct = _parse_opt_dec(metrics.get("stop_distance_pct"))
+    # Normalize legacy rows where a long stop below entry was stored with a positive sign.
+    if (
+        side == OrderSide.BUY
+        and stop_loss is not None
+        and entry_price > ZERO
+        and stop_loss < entry_price
+        and stop_distance_pct is not None
+        and stop_distance_pct > ZERO
+    ):
+        stop_distance_pct = -stop_distance_pct
+
     return OrderDiffView(
         id=row.id,
         broker_mode=BrokerMode(row.broker_mode),
@@ -139,15 +181,19 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         ticker=row.ticker,
         ticker_name=ticker_name,
         sector=sector,
-        side=OrderSide(row.side),
+        side=side,
         lots=row.lots,
         quantity=row.quantity,
         lot_size=row.lot_size,
-        entry_price=q2(row.entry_price),
-        stop_loss=q2(row.stop_loss) if row.stop_loss is not None else None,
-        take_profit=q2(row.take_profit) if row.take_profit is not None else None,
-        stop_distance_pct=_parse_opt_dec(metrics.get("stop_distance_pct")),
+        entry_price=entry_price,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        stop_distance_pct=stop_distance_pct,
         take_distance_pct=_parse_opt_dec(metrics.get("take_distance_pct")),
+        stop_noise_prob_pct=_parse_opt_dec(metrics.get("stop_noise_prob_pct")),
+        safe_stop_price=_parse_opt_dec(metrics.get("safe_stop_price")),
+        noise_band_low=_parse_opt_dec(metrics.get("noise_band_low")),
+        noise_band_high=_parse_opt_dec(metrics.get("noise_band_high")),
         notional_rub=notional_rub,
         commission_rub=commission_rub,
         total_cash_impact_rub=total_cash_impact,
@@ -179,9 +225,66 @@ class OrderDiffService:
         self,
         hub: MarketHub,
         session_factory: sessionmaker[Session],
+        *,
+        ml_service: StopNoiseAnalyzerProtocol | None = None,
     ) -> None:
         self._hub = hub
         self._session_factory = session_factory
+        self._ml_service = ml_service
+
+    def _apply_stop_noise(
+        self,
+        evaluation: OrderDiffEvaluation,
+    ) -> tuple[list[RiskCheckItem], RiskCheckSeverity, dict[str, str | None]]:
+        checks = list(evaluation.checks)
+        noise_metrics: dict[str, str | None] = {}
+        if (
+            self._ml_service is None
+            or evaluation.stop_loss is None
+            or evaluation.entry_price <= ZERO
+        ):
+            return checks, evaluation.verdict, noise_metrics
+
+        side_lit: Literal["buy", "sell"] = "buy" if evaluation.side == OrderSide.BUY else "sell"
+        try:
+            noise = self._ml_service.analyze_stop_noise(
+                evaluation.ticker,
+                evaluation.stop_loss,
+                entry_price=evaluation.entry_price,
+                side=side_lit,
+            )
+            prob_pct = float(noise.noise_hit_prob_pct)
+            safe_stop = noise.safe_stop_price
+            band_low = noise.noise_band_low
+            band_high = noise.noise_band_high
+
+            noise_metrics = {
+                "stop_noise_prob_pct": _opt_dec_str(q2(Decimal(str(prob_pct)))),
+                "safe_stop_price": _opt_dec_str(safe_stop),
+                "noise_band_low": _opt_dec_str(band_low),
+                "noise_band_high": _opt_dec_str(band_high),
+            }
+            if prob_pct > 55.0:
+                checks.append(
+                    RiskCheckItem(
+                        code="STOP_IN_NOISE",
+                        severity="WARN",
+                        message=(
+                            "Стоп внутри нормального рыночного шума "
+                            f"(вероятность выбивания за 3 дн.: {prob_pct:.1f}%) — "
+                            f"ориентир за шумом: {format(safe_stop, 'f')} ₽."
+                        ),
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Stop noise check skipped for %s: %s",
+                evaluation.ticker,
+                redact_secrets(str(exc)),
+            )
+            return checks, evaluation.verdict, {}
+
+        return checks, _compute_verdict(checks), noise_metrics
 
     def _get_or_create_risk_row(self, session: Session) -> RiskSetting:
         row = session.execute(select(RiskSetting).order_by(RiskSetting.id.asc())).scalars().first()
@@ -295,6 +398,7 @@ class OrderDiffService:
             limits,
             resolved_entry_price=resolved_price,
         )
+        checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
         now = utc_now()
         diff_id = f"diff-{uuid.uuid4().hex[:12]}"
@@ -313,9 +417,12 @@ class OrderDiffService:
             risk_pct=evaluation.risk_pct,
             risk_rub=evaluation.risk_rub,
             status="DRAFT",
-            verdict=evaluation.verdict,
-            before_after_json=_serialize_before_after(evaluation),
-            checks_json=_serialize_checks(evaluation.checks),
+            verdict=verdict,
+            before_after_json=_serialize_before_after(
+                evaluation,
+                stop_noise_metrics=noise_metrics,
+            ),
+            checks_json=_serialize_checks(checks),
             execution_json=None,
             reason=parsed.reason,
             created_at=now,
@@ -394,6 +501,7 @@ class OrderDiffService:
             limits,
             resolved_entry_price=resolved_price,
         )
+        checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
         now = utc_now()
         with self._session_factory() as session:
@@ -405,19 +513,22 @@ class OrderDiffService:
                     f"Черновик {diff_id} уже обработан (статус: {row.status})."
                 )
             row.broker_mode = active_mode.value
-            row.verdict = evaluation.verdict
+            row.verdict = verdict
             row.risk_rub = evaluation.risk_rub
             row.risk_pct = evaluation.risk_pct
-            row.before_after_json = _serialize_before_after(evaluation)
-            row.checks_json = _serialize_checks(evaluation.checks)
+            row.before_after_json = _serialize_before_after(
+                evaluation,
+                stop_noise_metrics=noise_metrics,
+            )
+            row.checks_json = _serialize_checks(checks)
             row.updated_at = now
             session.commit()
             session.refresh(row)
             updated_view = _record_to_view(row)
 
-        if evaluation.verdict == "BLOCK":
+        if verdict == "BLOCK":
             first_block = next(
-                (c.message for c in evaluation.checks if c.severity == "BLOCK"),
+                (c.message for c in checks if c.severity == "BLOCK"),
                 "Заявка заблокирована риск-контролем.",
             )
             raise OrderDiffBlockedError(first_block, updated_view)

@@ -19,7 +19,9 @@ from pydantic import BaseModel, Field
 from src.ai.copilot import CopilotService
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
+from src.api.routers.backtest import create_backtest_router
 from src.api.routers.copilot import create_copilot_router
+from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.risk_orders import create_risk_orders_router
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
@@ -32,7 +34,8 @@ from src.db.market_store import MarketStore
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
 from src.market_data.moex import MoexIssClient
-from src.ml.diagnostics import get_ml_status
+from src.ml.diagnostics import MlDiagnosticsService
+from src.services.backtest import BacktestService
 from src.services.market_hub import MarketHub
 from src.services.orders import OrderDiffService
 
@@ -92,7 +95,15 @@ def create_app(
         tinvest_transport=tinvest_transport,
         allow_live_moex=allow_live_moex,
     )
-    order_service = OrderDiffService(hub, session_factory)
+    ml_service = MlDiagnosticsService(
+        market_store=resolved_store,
+        models_dir=cfg.resolved_models_dir / "ml",
+    )
+    backtest_service = BacktestService(
+        market_store=resolved_store,
+        ml_service=ml_service,
+    )
+    order_service = OrderDiffService(hub, session_factory, ml_service=ml_service)
     model_hub = ModelHub(
         settings=cfg,
         session_factory=session_factory,
@@ -103,6 +114,8 @@ def create_app(
         market_hub=hub,
         order_service=order_service,
         model_hub=model_hub,
+        ml_service=ml_service,
+        backtest_service=backtest_service,
     )
 
     @asynccontextmanager
@@ -124,6 +137,8 @@ def create_app(
     )
     application.state.settings = cfg
     application.state.hub = hub
+    application.state.ml_service = ml_service
+    application.state.backtest_service = backtest_service
     application.state.order_service = order_service
     application.state.model_hub = model_hub
     application.state.copilot_service = copilot_service
@@ -131,6 +146,8 @@ def create_app(
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
+    application.include_router(create_ml_router(ml_service, hub))
+    application.include_router(create_backtest_router(backtest_service))
 
     application.add_middleware(
         SessionAuthMiddleware,
@@ -159,7 +176,7 @@ def create_app(
     @application.get("/api/v1/system/hardware")
     async def system_hardware() -> dict[str, Any]:
         telemetry = collect_hardware_telemetry()
-        ml_status = get_ml_status()
+        ml_status = ml_service.get_status()
         payload = telemetry.model_dump(mode="json")
         payload["ml_status"] = asdict(ml_status)
         return payload

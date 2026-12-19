@@ -12,13 +12,15 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Protocol, cast
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.ai.tools import (
     OPENAI_TOOL_SCHEMAS,
+    BacktestServiceProtocol,
     MarketHubProtocol,
+    MlDiagnosticsProtocol,
     OrderDiffServiceProtocol,
     ToolExecutor,
     ToolTraceEntry,
@@ -63,6 +65,17 @@ _SYSTEM_ALIAS_MAP: dict[str, str] = {
     "journal": "journal",
     "журнал": "journal",
     "сделки": "journal",
+    "ml": "ml",
+    "аналоги": "ml",
+    "regimes": "regimes",
+    "regime": "regimes",
+    "режим": "regimes",
+    "режимы": "regimes",
+    "selection": "selection",
+    "выделение": "selection",
+    "участок": "selection",
+    "backtest": "backtest",
+    "бэктест": "backtest",
 }
 
 _NUMBER_RE = r"\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?"
@@ -82,6 +95,60 @@ class ParsedMentions:
     wants_risk: bool = False
     wants_orderbook: bool = False
     wants_journal: bool = False
+    wants_ml: bool = False
+    wants_regimes: bool = False
+    wants_selection: bool = False
+    wants_backtest: bool = False
+
+
+class ChartVisibleRange(BaseModel):
+    """Visible date range currently shown on the candlestick chart."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_date: str = Field(alias="from")
+    to: str
+
+
+class ChartSelection(BaseModel):
+    """User-highlighted bar range on the candlestick chart (@selection)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_date: str = Field(alias="from")
+    to: str
+    bars_count: int = 0
+    high: str | None = None
+    low: str | None = None
+    change_pct: str | None = None
+
+
+class UserChartLevel(BaseModel):
+    """Horizontal price level drawn by the user on the candlestick chart."""
+
+    id: str
+    price: str
+    label: str = ""
+    kind: Literal["support", "resistance", "custom"] = "custom"
+
+
+class ChartContext(BaseModel):
+    """Live bidirectional chart state attached to a Copilot request."""
+
+    ticker: str
+    timeframe: Literal["1d", "1h"] = "1d"
+    visible_range: ChartVisibleRange | None = None
+    selection: ChartSelection | None = None
+    user_levels: list[UserChartLevel] = Field(default_factory=list)
+
+
+class ChartAnnotation(BaseModel):
+    """Structured horizontal overlay proposed by AI Copilot / ML for the chart."""
+
+    price: str
+    label: str
+    kind: Literal["level", "noise_bound", "target", "stop_suggestion"]
+    color: str
 
 
 class AttachmentMeta(BaseModel):
@@ -102,6 +169,7 @@ class CopilotChatRequest(BaseModel):
     mentions: list[str] = Field(default_factory=list)
     screenshot_base64: str | None = None
     attachment_meta: AttachmentMeta | None = None
+    chart_context: ChartContext | None = None
 
 
 class CopilotMessageView(BaseModel):
@@ -112,6 +180,9 @@ class CopilotMessageView(BaseModel):
     tool_trace: list[ToolTraceEntry] = Field(default_factory=list)
     order_diff: dict[str, Any] | None = None
     attachment_meta: AttachmentMeta | None = None
+    chart_annotations: list[ChartAnnotation] = Field(default_factory=list)
+    ml_summary: dict[str, Any] | None = None
+    backtest_summary: dict[str, Any] | None = None
     provider: str | None = None
     created_at: str
 
@@ -151,6 +222,14 @@ def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> Par
                 parsed.wants_orderbook = True
             elif canon == "journal":
                 parsed.wants_journal = True
+            elif canon == "ml":
+                parsed.wants_ml = True
+            elif canon == "regimes":
+                parsed.wants_regimes = True
+            elif canon == "selection":
+                parsed.wants_selection = True
+            elif canon == "backtest":
+                parsed.wants_backtest = True
             continue
 
         if up in _UNIVERSE_SET:
@@ -408,6 +487,173 @@ def _format_snapshot_summary(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_analogues_summary(payload: dict[str, Any]) -> str:
+    ticker = payload.get("ticker", "—")
+    mode = payload.get("mode", "feature_fallback")
+    mode_label = "PyTorch 1D-CNN" if mode == "cnn_embedding" else "признаковый fallback"
+    horizons = payload.get("horizons") or []
+    matches = payload.get("matches") or []
+    lines = [
+        f"**ML-аналоги {ticker}** ({mode_label}, совпадений: {len(matches)})",
+    ]
+    for h in horizons:
+        if not isinstance(h, dict):
+            continue
+        days = h.get("horizon_days", "—")
+        pos = format_pct_ru(h.get("positive_pct"))
+        p10 = format_pct_ru(h.get("p10_pct"), signed=True)
+        p50 = format_pct_ru(h.get("p50_pct"), signed=True)
+        p90 = format_pct_ru(h.get("p90_pct"), signed=True)
+        mae = format_pct_ru(h.get("median_mae_pct"), signed=True)
+        lines.append(
+            f"- {days} дн.: {pos} в плюсе · P10 {p10} / медиана {p50} / P90 {p90} · MAE {mae}"
+        )
+    if matches:
+        top = matches[0]
+        lines.append(
+            f"- Ближайший аналог: **{top.get('ticker')}** ({top.get('date')}), "
+            f"сходство {format_pct_ru(top.get('similarity_pct'))}."
+        )
+    lines.append("_Статистика исторических окон носит вероятностный характер и не является ИИР._")
+    return "\n".join(lines)
+
+
+def _format_regime_summary(payload: dict[str, Any]) -> str:
+    if "regimes" in payload and isinstance(payload["regimes"], list):
+        items = payload["regimes"]
+        lines = [f"**Режимы рынка MOEX ({len(items)} инструментов)**"]
+        for item in items[:10]:
+            label = item.get("label_ru") or item.get("regime") or "—"
+            conf = format_pct_ru(item.get("confidence_pct"))
+            lines.append(f"- **{item.get('ticker')}**: {label} ({conf})")
+        if len(items) > 10:
+            lines.append(f"- …и ещё {len(items) - 10} инструментов.")
+        return "\n".join(lines)
+    label = payload.get("label_ru") or payload.get("regime") or "—"
+    conf = format_pct_ru(payload.get("confidence_pct"))
+    hint = payload.get("strategy_hint_ru") or ""
+    lines = [
+        f"**Режим рынка {payload.get('ticker', '—')}**: {label} (уверенность {conf})",
+        f"- ATR: {format_pct_ru(payload.get('atr_pct'))} · сдвиг тренда: "
+        f"{format_pct_ru(payload.get('trend_slope_pct'), signed=True)} · "
+        f"смена режима: {payload.get('changed_at') or '—'}",
+    ]
+    if hint:
+        lines.append(f"- Примечание: {hint}")
+    return "\n".join(lines)
+
+
+def _format_correlations_summary(payload: dict[str, Any]) -> str:
+    tickers = payload.get("tickers") or []
+    avg_corr = payload.get("avg_correlation")
+    warn = bool(payload.get("diversification_warning", False))
+    lines = [
+        f"**Корреляции портфеля** (окно {payload.get('window_days', 60)} дн., "
+        f"тикеров: {len(tickers)})",
+        f"- Средняя попарная корреляция: **{format_decimal_ru(avg_corr, decimals=2)}**",
+    ]
+    if warn and payload.get("warning_text_ru"):
+        lines.append(f"- ⚠️ {payload['warning_text_ru']}")
+    sectors = payload.get("sector_concentration") or []
+    if sectors:
+        sector_parts = [
+            f"{s.get('sector')} ({format_pct_ru(s.get('weight_pct'))})" for s in sectors[:5]
+        ]
+        lines.append(f"- Сектора: {', '.join(sector_parts)}")
+    return "\n".join(lines)
+
+
+def _format_selection_summary(payload: dict[str, Any]) -> str:
+    ticker = payload.get("ticker", "—")
+    start_d = payload.get("start_date") or "—"
+    end_d = payload.get("end_date") or "—"
+    lines = [
+        f"**Разбор выделения @selection · {ticker}** ({start_d} … {end_d})",
+        f"- Баров: **{payload.get('bars_count', 0)}**, изменение: "
+        f"**{format_pct_ru(payload.get('change_pct'), signed=True)}**",
+        f"- Диапазон: {format_rub_ru(payload.get('low'))} — {format_rub_ru(payload.get('high'))}",
+        f"- Средний объём бара: {format_decimal_ru(payload.get('avg_volume'), decimals=0)}",
+    ]
+    levels = payload.get("nearest_user_levels") or []
+    if levels:
+        lvl_str = ", ".join(
+            f"{lvl.get('label') or lvl.get('kind')} {format_rub_ru(lvl.get('price'))}"
+            for lvl in levels[:4]
+        )
+        lines.append(f"- Ближайшие уровни пользователя: {lvl_str}")
+    analogues = payload.get("analogues")
+    if isinstance(analogues, dict):
+        lines.append("")
+        lines.append(_format_analogues_summary(analogues))
+    return "\n".join(lines)
+
+
+def _format_backtest_summary(payload: dict[str, Any]) -> str:
+    ticker = payload.get("ticker", "—")
+    strategy = payload.get("strategy_name") or payload.get("strategy") or "—"
+    lines = [
+        f"**Бэктест {strategy} · {ticker}** "
+        f"({payload.get('start_date', '—')} … {payload.get('end_date', '—')})",
+        f"- Доходность: **{format_pct_ru(payload.get('total_return_pct'), signed=True)}** "
+        f"(vs Buy & Hold: {format_pct_ru(payload.get('alpha_vs_bh_pct'), signed=True)})",
+        f"- Макс. просадка: {format_pct_ru(payload.get('max_drawdown_pct'))} · "
+        f"Sharpe: {format_decimal_ru(payload.get('sharpe_ratio'), decimals=2)} · "
+        f"Win Rate: {format_pct_ru(payload.get('win_rate_pct'))}",
+        f"- Сделок: {payload.get('trades_count', 0)}"
+        + (
+            f" · ML-фильтр пропустил стресс-баров: {payload.get('stress_bars_skipped', 0)}"
+            if payload.get("skip_high_vol_stress")
+            else ""
+        ),
+    ]
+    lines.append("_Историческая симуляция не гарантирует будущих результатов и не является ИИР._")
+    return "\n".join(lines)
+
+
+def _parse_strategy_from_text(low: str) -> str:
+    if "rsi" in low or "рси" in low or "откат" in low:
+        return "rsi_pullback"
+    if "bollinger" in low or "боллиндж" in low or "bb" in low or "возврат" in low:
+        return "bollinger_mean_reversion"
+    if "volume" in low or "объем" in low or "объём" in low or "пробой" in low:
+        return "volume_breakout"
+    return "ema_cross"
+
+
+def _pick_user_support_level(
+    chart_context: ChartContext | None,
+    ref_price: Decimal | None,
+) -> Decimal | None:
+    if chart_context is None or not chart_context.user_levels:
+        return None
+    supports: list[Decimal] = []
+    for lvl in chart_context.user_levels:
+        if lvl.kind != "support":
+            continue
+        dec = _parse_ru_decimal(lvl.price)
+        if dec is not None and dec > Decimal("0"):
+            supports.append(dec)
+    if not supports:
+        return None
+    if ref_price is not None and ref_price > Decimal("0"):
+        below = [p for p in supports if p < ref_price]
+        if below:
+            return max(below)
+    return min(supports)
+
+
+def _extract_annotations(raw: list[dict[str, Any]] | None) -> list[ChartAnnotation]:
+    if not raw:
+        return []
+    result: list[ChartAnnotation] = []
+    for item in raw:
+        try:
+            result.append(ChartAnnotation.model_validate(item))
+        except Exception:  # noqa: BLE001
+            continue
+    return result
+
+
 def _row_to_view(
     row: CopilotMessage,
     order_service: OrderDiffServiceProtocol,
@@ -415,11 +661,24 @@ def _row_to_view(
     mentions: list[str] = json.loads(row.mentions_json) if row.mentions_json else []
     raw_trace: list[dict[str, Any]] = json.loads(row.tool_trace_json) if row.tool_trace_json else []
     tool_trace = [ToolTraceEntry.model_validate(item) for item in raw_trace]
-    attachment_meta = (
-        AttachmentMeta.model_validate_json(row.attachment_meta_json)
-        if row.attachment_meta_json
-        else None
-    )
+    attachment_meta: AttachmentMeta | None = None
+    chart_annotations: list[ChartAnnotation] = []
+    ml_summary: dict[str, Any] | None = None
+    backtest_summary: dict[str, Any] | None = None
+    if row.attachment_meta_json:
+        if row.role == "assistant":
+            try:
+                envelope = json.loads(row.attachment_meta_json)
+                if isinstance(envelope, dict):
+                    chart_annotations = _extract_annotations(envelope.get("chart_annotations"))
+                    if isinstance(envelope.get("ml_summary"), dict):
+                        ml_summary = envelope["ml_summary"]
+                    if isinstance(envelope.get("backtest_summary"), dict):
+                        backtest_summary = envelope["backtest_summary"]
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            attachment_meta = AttachmentMeta.model_validate_json(row.attachment_meta_json)
     order_diff_dict: dict[str, Any] | None = None
     if row.order_diff_id:
         live_diff = order_service.get_diff(row.order_diff_id)
@@ -437,6 +696,9 @@ def _row_to_view(
         tool_trace=tool_trace,
         order_diff=order_diff_dict,
         attachment_meta=attachment_meta,
+        chart_annotations=chart_annotations,
+        ml_summary=ml_summary,
+        backtest_summary=backtest_summary,
         provider=row.provider,
         created_at=(
             row.created_at.replace(tzinfo=UTC)
@@ -456,6 +718,8 @@ class CopilotService:
         market_hub: MarketHubProtocol,
         order_service: OrderDiffServiceProtocol,
         model_hub: ModelHubProtocol | None = None,
+        ml_service: MlDiagnosticsProtocol | None = None,
+        backtest_service: BacktestServiceProtocol | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -463,9 +727,16 @@ class CopilotService:
         self._market_hub = market_hub
         self._order_service = order_service
         self._model_hub = model_hub
+        self._ml_service = ml_service
+        self._backtest_service = backtest_service
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
-        self._tools = ToolExecutor(market_hub=market_hub, order_service=order_service)
+        self._tools = ToolExecutor(
+            market_hub=market_hub,
+            order_service=order_service,
+            ml_service=ml_service,
+            backtest_service=backtest_service,
+        )
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
         active_ticker = req.active_ticker.upper().strip() or "SBER"
@@ -496,6 +767,9 @@ class CopilotService:
         tool_trace: list[ToolTraceEntry]
         order_diff_dict: dict[str, Any] | None
         order_diff_id: str | None
+        chart_annotations: list[ChartAnnotation]
+        ml_summary: dict[str, Any] | None
+        backtest_summary: dict[str, Any] | None
         provider: str
 
         if target is not None:
@@ -505,6 +779,9 @@ class CopilotService:
                     tool_trace,
                     order_diff_dict,
                     order_diff_id,
+                    chart_annotations,
+                    ml_summary,
+                    backtest_summary,
                     provider,
                 ) = await self._run_llm_loop(req, parsed, active_ticker, meta, target)
             except Exception as exc:  # noqa: BLE001
@@ -515,6 +792,9 @@ class CopilotService:
                     tool_trace,
                     order_diff_dict,
                     order_diff_id,
+                    chart_annotations,
+                    ml_summary,
+                    backtest_summary,
                 ) = await self._run_fallback(req, parsed, active_ticker, meta)
                 assistant_content = (
                     f"_LLM временно недоступна ({err_text}) — выполнен расчёт локальным "
@@ -527,8 +807,19 @@ class CopilotService:
                 tool_trace,
                 order_diff_dict,
                 order_diff_id,
+                chart_annotations,
+                ml_summary,
+                backtest_summary,
             ) = await self._run_fallback(req, parsed, active_ticker, meta)
             provider = "fallback_deterministic"
+
+        assistant_meta_payload: dict[str, Any] | None = None
+        if chart_annotations or ml_summary is not None or backtest_summary is not None:
+            assistant_meta_payload = {
+                "chart_annotations": [ann.model_dump(mode="json") for ann in chart_annotations],
+                "ml_summary": ml_summary,
+                "backtest_summary": backtest_summary,
+            }
 
         assistant_id = f"msg-{uuid.uuid4().hex[:12]}"
         assistant_row = CopilotMessage(
@@ -541,7 +832,11 @@ class CopilotService:
                 ensure_ascii=False,
             ),
             order_diff_id=order_diff_id,
-            attachment_meta_json=None,
+            attachment_meta_json=(
+                json.dumps(assistant_meta_payload, ensure_ascii=False)
+                if assistant_meta_payload is not None
+                else None
+            ),
             provider=provider,
             created_at=datetime.now(tz=UTC),
         )
@@ -570,6 +865,9 @@ class CopilotService:
             tool_trace=tool_trace,
             order_diff=order_diff_dict,
             attachment_meta=None,
+            chart_annotations=chart_annotations,
+            ml_summary=ml_summary,
+            backtest_summary=backtest_summary,
             provider=provider,
             created_at=assistant_row.created_at.isoformat(),
         )
@@ -582,7 +880,16 @@ class CopilotService:
         active_ticker: str,
         meta: AttachmentMeta | None,
         target: Any,
-    ) -> tuple[str, list[ToolTraceEntry], dict[str, Any] | None, str | None, str]:
+    ) -> tuple[
+        str,
+        list[ToolTraceEntry],
+        dict[str, Any] | None,
+        str | None,
+        list[ChartAnnotation],
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+        str,
+    ]:
         base_url = str(target.base_url).rstrip("/")
         model_name = str(target.model)
         provider_name = str(target.provider)
@@ -625,6 +932,9 @@ class CopilotService:
         trace: list[ToolTraceEntry] = []
         last_diff: dict[str, Any] | None = None
         last_diff_id: str | None = None
+        collected_annotations: list[ChartAnnotation] = []
+        ml_summary: dict[str, Any] | None = None
+        backtest_summary: dict[str, Any] | None = None
         final_text = ""
 
         async with httpx.AsyncClient(
@@ -664,11 +974,21 @@ class CopilotService:
                         )
                     except (ValueError, TypeError):
                         parsed_args = {}
-                    result = await self._tools.execute(tool_name, parsed_args)
+                    result = await self._tools.execute(
+                        tool_name,
+                        parsed_args,
+                        chart_context=req.chart_context,
+                    )
                     trace.append(result.trace)
                     if result.order_diff is not None:
                         last_diff = result.order_diff
                         last_diff_id = result.order_diff_id
+                    if result.ml_summary is not None:
+                        ml_summary = result.ml_summary
+                    if result.backtest_summary is not None:
+                        backtest_summary = result.backtest_summary
+                    if result.chart_annotations:
+                        collected_annotations.extend(_extract_annotations(result.chart_annotations))
                     messages.append(
                         {
                             "role": "tool",
@@ -687,7 +1007,16 @@ class CopilotService:
             final_text = _format_order_diff_summary(last_diff)
         if not final_text:
             final_text = "Готово — данные инструментов обновлены."
-        return final_text, trace, last_diff, last_diff_id, provider_name
+        return (
+            final_text,
+            trace,
+            last_diff,
+            last_diff_id,
+            collected_annotations,
+            ml_summary,
+            backtest_summary,
+            provider_name,
+        )
 
     async def _run_fallback(
         self,
@@ -695,46 +1024,256 @@ class CopilotService:
         parsed: ParsedMentions,
         active_ticker: str,
         meta: AttachmentMeta | None,
-    ) -> tuple[str, list[ToolTraceEntry], dict[str, Any] | None, str | None]:
+    ) -> tuple[
+        str,
+        list[ToolTraceEntry],
+        dict[str, Any] | None,
+        str | None,
+        list[ChartAnnotation],
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+    ]:
         trace: list[ToolTraceEntry] = []
         sections: list[str] = []
         order_diff_dict: dict[str, Any] | None = None
         order_diff_id: str | None = None
+        annotations: list[ChartAnnotation] = []
+        ml_summary: dict[str, Any] | None = None
+        backtest_summary: dict[str, Any] | None = None
         low = req.message.lower()
+        primary_ticker = (
+            parsed.tickers[0]
+            if parsed.tickers
+            else active_ticker
+            if active_ticker in _UNIVERSE_SET
+            else "SBER"
+        )
 
+        # 1. Order draft intent (including binding SL to user's chart support level)
         order_args = _extract_order_intent(req.message, parsed, active_ticker)
+        wants_support_stop = bool(re.search(r"уровн\w*\s+поддержк|мо\w+\s+поддержк|support", low))
         if order_args is not None:
             snap_res = await self._tools.execute(
                 "get_ticker_snapshot",
                 {"ticker": order_args["ticker"], "timeframe": req.timeframe},
+                chart_context=req.chart_context,
             )
             trace.append(snap_res.trace)
-            diff_res = await self._tools.execute("propose_order_diff", order_args)
+            if "stop_loss" not in order_args and wants_support_stop:
+                quote_px_raw = (snap_res.payload.get("quote") or {}).get("last_price")
+                ref_px = _parse_ru_decimal(str(quote_px_raw)) if quote_px_raw is not None else None
+                support_px = _pick_user_support_level(req.chart_context, ref_px)
+                if support_px is not None:
+                    order_args["stop_loss"] = format(support_px, "f")
+
+            diff_res = await self._tools.execute(
+                "propose_order_diff",
+                order_args,
+                chart_context=req.chart_context,
+            )
             trace.append(diff_res.trace)
             if diff_res.order_diff is not None:
                 order_diff_dict = diff_res.order_diff
                 order_diff_id = diff_res.order_diff_id
                 sections.append(_format_order_diff_summary(diff_res.order_diff))
+                entry_str = order_diff_dict.get("entry_price")
+                sl_str = order_diff_dict.get("stop_loss")
+                tp_str = order_diff_dict.get("take_profit")
+                if entry_str:
+                    annotations.append(
+                        ChartAnnotation(
+                            price=str(entry_str),
+                            label=f"Вход ({format_rub_ru(entry_str)})",
+                            kind="level",
+                            color="#38bdf8",
+                        )
+                    )
+                if sl_str:
+                    annotations.append(
+                        ChartAnnotation(
+                            price=str(sl_str),
+                            label=f"Стоп ({format_rub_ru(sl_str)})",
+                            kind="stop_suggestion",
+                            color="#f43f5e",
+                        )
+                    )
+                    noise_res = await self._tools.execute(
+                        "analyze_stop_noise",
+                        {
+                            "ticker": order_args["ticker"],
+                            "stop_loss": str(sl_str),
+                            "entry_price": str(entry_str) if entry_str else None,
+                            "side": str(order_args.get("side", "buy")),
+                        },
+                        chart_context=req.chart_context,
+                    )
+                    if noise_res.trace.status == "ok":
+                        trace.append(noise_res.trace)
+                        ml_summary = noise_res.ml_summary
+                        annotations.extend(_extract_annotations(noise_res.chart_annotations))
+                        sections.append(noise_res.trace.summary)
+                if tp_str:
+                    annotations.append(
+                        ChartAnnotation(
+                            price=str(tp_str),
+                            label=f"Цель ({format_rub_ru(tp_str)})",
+                            kind="target",
+                            color="#10b981",
+                        )
+                    )
             else:
                 sections.append(f"Не удалось сформировать черновик: {diff_res.trace.summary}")
-            return "\n\n".join(sections), trace, order_diff_dict, order_diff_id
+            return (
+                "\n\n".join(sections),
+                trace,
+                order_diff_dict,
+                order_diff_id,
+                annotations,
+                ml_summary,
+                backtest_summary,
+            )
 
+        # 2. @selection inspection
+        wants_selection = parsed.wants_selection or (
+            req.chart_context is not None
+            and req.chart_context.selection is not None
+            and any(kw in low for kw in ("выделен", "отрезок", "участок", "разбер"))
+        )
+        if wants_selection:
+            sel_res = await self._tools.execute(
+                "inspect_chart_selection",
+                {"ticker": primary_ticker, "timeframe": req.timeframe},
+                chart_context=req.chart_context,
+            )
+            trace.append(sel_res.trace)
+            if sel_res.trace.status == "ok":
+                sections.append(_format_selection_summary(sel_res.payload))
+                annotations.extend(_extract_annotations(sel_res.chart_annotations))
+                if sel_res.ml_summary is not None:
+                    ml_summary = sel_res.ml_summary
+            else:
+                sections.append(sel_res.trace.summary)
+            return (
+                "\n\n".join(sections),
+                trace,
+                order_diff_dict,
+                order_diff_id,
+                annotations,
+                ml_summary,
+                backtest_summary,
+            )
+
+        # 3. Backtest request
+        wants_backtest = parsed.wants_backtest or "бэктест" in low or "backtest" in low
+        if wants_backtest:
+            strategy = _parse_strategy_from_text(low)
+            skip_stress = any(kw in low for kw in ("стресс", "фильтр", "ml"))
+            bt_res = await self._tools.execute(
+                "run_strategy_backtest",
+                {
+                    "ticker": primary_ticker,
+                    "strategy": strategy,
+                    "period_years": 3,
+                    "skip_high_vol_stress": skip_stress,
+                },
+                chart_context=req.chart_context,
+            )
+            trace.append(bt_res.trace)
+            if bt_res.trace.status == "ok":
+                sections.append(_format_backtest_summary(bt_res.payload))
+                backtest_summary = bt_res.backtest_summary
+            else:
+                sections.append(bt_res.trace.summary)
+            return (
+                "\n\n".join(sections),
+                trace,
+                order_diff_dict,
+                order_diff_id,
+                annotations,
+                ml_summary,
+                backtest_summary,
+            )
+
+        wants_corr = "корреляц" in low or "диверсификац" in low
+        wants_ml = parsed.wants_ml or "похож" in low or "аналог" in low
+        wants_regimes = parsed.wants_regimes or "режим" in low
         wants_portfolio = parsed.wants_portfolio or "портфел" in low or "баланс" in low
         wants_risk = parsed.wants_risk or "лимит" in low or "риск" in low or "kill switch" in low
         wants_journal = parsed.wants_journal or "журнал" in low or "сделк" in low
 
+        if wants_corr:
+            corr_res = await self._tools.execute(
+                "analyze_portfolio_correlations",
+                {"window_days": 60},
+                chart_context=req.chart_context,
+            )
+            trace.append(corr_res.trace)
+            if corr_res.trace.status == "ok":
+                sections.append(_format_correlations_summary(corr_res.payload))
+                ml_summary = corr_res.ml_summary
+            else:
+                sections.append(corr_res.trace.summary)
+
+        if wants_ml:
+            ml_res = await self._tools.execute(
+                "analyze_position_analogues",
+                {"ticker": primary_ticker, "top_k": 15},
+                chart_context=req.chart_context,
+            )
+            trace.append(ml_res.trace)
+            if ml_res.trace.status == "ok":
+                sections.append(_format_analogues_summary(ml_res.payload))
+                ml_summary = ml_res.ml_summary
+            else:
+                sections.append(ml_res.trace.summary)
+            reg_res = await self._tools.execute(
+                "get_market_regime",
+                {"ticker": primary_ticker},
+                chart_context=req.chart_context,
+            )
+            trace.append(reg_res.trace)
+            if reg_res.trace.status == "ok":
+                sections.append(_format_regime_summary(reg_res.payload))
+
+        elif wants_regimes:
+            reg_args = {"ticker": parsed.tickers[0]} if parsed.tickers else {}
+            reg_res = await self._tools.execute(
+                "get_market_regime",
+                reg_args,
+                chart_context=req.chart_context,
+            )
+            trace.append(reg_res.trace)
+            if reg_res.trace.status == "ok":
+                sections.append(_format_regime_summary(reg_res.payload))
+                if ml_summary is None:
+                    ml_summary = reg_res.ml_summary
+            else:
+                sections.append(reg_res.trace.summary)
+
         if wants_portfolio:
-            res = await self._tools.execute("get_portfolio_summary", {})
+            res = await self._tools.execute(
+                "get_portfolio_summary",
+                {},
+                chart_context=req.chart_context,
+            )
             trace.append(res.trace)
             sections.append(_format_portfolio_summary(res.payload))
 
         if wants_risk:
-            res = await self._tools.execute("get_risk_settings", {})
+            res = await self._tools.execute(
+                "get_risk_settings",
+                {},
+                chart_context=req.chart_context,
+            )
             trace.append(res.trace)
             sections.append(_format_risk_summary(res.payload))
 
         if wants_journal:
-            res = await self._tools.execute("get_trades_journal", {"limit": 15})
+            res = await self._tools.execute(
+                "get_trades_journal",
+                {"limit": 15},
+                chart_context=req.chart_context,
+            )
             trace.append(res.trace)
             sections.append(_format_trades_summary(res.payload))
 
@@ -743,21 +1282,30 @@ class CopilotService:
         if not target_tickers and (
             parsed.wants_orderbook
             or has_img
-            or not (wants_portfolio or wants_risk or wants_journal)
+            or not (
+                wants_portfolio
+                or wants_risk
+                or wants_journal
+                or wants_ml
+                or wants_regimes
+                or wants_corr
+            )
             or any(kw in low for kw in ("стакан", "уровн", "разбер", "ema", "график"))
         ):
             target_tickers = [active_ticker if active_ticker in _UNIVERSE_SET else "SBER"]
 
-        for sym in target_tickers[:2]:
-            res = await self._tools.execute(
-                "get_ticker_snapshot",
-                {"ticker": sym, "timeframe": req.timeframe},
-            )
-            trace.append(res.trace)
-            if res.trace.status == "ok":
-                sections.append(_format_snapshot_summary(res.payload))
-            else:
-                sections.append(res.trace.summary)
+        if not (wants_ml or wants_regimes or wants_corr):
+            for sym in target_tickers[:2]:
+                res = await self._tools.execute(
+                    "get_ticker_snapshot",
+                    {"ticker": sym, "timeframe": req.timeframe},
+                    chart_context=req.chart_context,
+                )
+                trace.append(res.trace)
+                if res.trace.status == "ok":
+                    sections.append(_format_snapshot_summary(res.payload))
+                else:
+                    sections.append(res.trace.summary)
 
         if has_img and meta is not None:
             src_label = "снимок экрана" if meta.source == "screen_snip" else "снимок графика"
@@ -771,10 +1319,18 @@ class CopilotService:
 
         if not sections:
             sections.append(
-                "Укажите контекст (`@portfolio`, `@risk`, `@journal`, `@SBER`) или опишите "
-                "черновик заявки (например: *«купи @SBER с риском 1% и стопом 275»*)."
+                "Укажите контекст (`@portfolio`, `@risk`, `@ml`, `@regimes`, `@selection`, "
+                "`@backtest`, `@SBER`) или опишите черновик заявки."
             )
-        return "\n\n".join(sections), trace, order_diff_dict, order_diff_id
+        return (
+            "\n\n".join(sections),
+            trace,
+            order_diff_dict,
+            order_diff_id,
+            annotations,
+            ml_summary,
+            backtest_summary,
+        )
 
     def get_history(self, *, limit: int = 100) -> list[CopilotMessageView]:
         clamped = min(max(limit, 1), 500)

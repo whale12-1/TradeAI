@@ -9,7 +9,7 @@ Hard safety invariant (AI-to-Money Wall):
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Protocol
@@ -40,6 +40,12 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "get_risk_settings",
         "propose_order_diff",
         "get_trades_journal",
+        "analyze_position_analogues",
+        "get_market_regime",
+        "analyze_stop_noise",
+        "analyze_portfolio_correlations",
+        "run_strategy_backtest",
+        "inspect_chart_selection",
     }
 )
 
@@ -75,7 +81,56 @@ _TOOL_LABELS: dict[str, str] = {
     "get_risk_settings": "Риск-лимиты и Kill Switch",
     "propose_order_diff": "Черновик Order Diff",
     "get_trades_journal": "Журнал сделок",
+    "analyze_position_analogues": "ML-аналоги паттерна",
+    "get_market_regime": "Режим рынка (ML)",
+    "analyze_stop_noise": "Шум стоп-лосса (ML)",
+    "analyze_portfolio_correlations": "Корреляции портфеля (ML)",
+    "run_strategy_backtest": "Бэктест стратегии",
+    "inspect_chart_selection": "Разбор выделения графика",
 }
+
+
+class MlDiagnosticsProtocol(Protocol):
+    """Subset of MlDiagnosticsService consumed by Copilot tools."""
+
+    def get_regimes(self) -> list[Any]: ...
+
+    def get_ticker_regime(self, ticker: str) -> Any | None: ...
+
+    def analyze_stop_noise(
+        self,
+        ticker: str,
+        stop_loss: Decimal,
+        *,
+        entry_price: Decimal | None = None,
+        side: Literal["buy", "sell"] = "buy",
+    ) -> Any: ...
+
+    def analyze_analogues(
+        self,
+        ticker: str,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        top_k: int = 15,
+        preview_count: int = 5,
+    ) -> Any: ...
+
+    def analyze_portfolio_correlations(
+        self,
+        tickers: list[str],
+        *,
+        weights_by_ticker: dict[str, float] | None = None,
+        window_days: int = 60,
+    ) -> Any: ...
+
+
+class BacktestServiceProtocol(Protocol):
+    """Subset of BacktestService consumed by Copilot tools."""
+
+    def list_strategies(self) -> list[Any]: ...
+
+    def run(self, request: Any) -> Any: ...
 
 
 class MarketHubProtocol(Protocol):
@@ -120,6 +175,9 @@ class ToolExecutionResult:
     payload: dict[str, Any]
     order_diff: dict[str, Any] | None = None
     order_diff_id: str | None = None
+    ml_summary: dict[str, Any] | None = None
+    backtest_summary: dict[str, Any] | None = None
+    chart_annotations: list[dict[str, Any]] = field(default_factory=list)
 
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -255,6 +313,186 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "minimum": 1,
                         "maximum": 100,
                         "description": "Максимальное количество записей (по умолчанию 20).",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_position_analogues",
+            "description": (
+                "Найти исторические аналоги текущей позиции или выбранного диапазона (@ml) "
+                "и вероятностное распределение доходности за 5 и 20 торговых дней."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "Тикер бумаги MOEX (например SBER, YDEX, LKOH).",
+                    },
+                    "start_date": {
+                        "type": ["string", "null"],
+                        "description": "Начало выделенного диапазона YYYY-MM-DD (опционально).",
+                    },
+                    "end_date": {
+                        "type": ["string", "null"],
+                        "description": "Конец выделенного диапазона YYYY-MM-DD (опционально).",
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 3,
+                        "maximum": 50,
+                        "description": "Количество ближайших аналогов (по умолчанию 15).",
+                    },
+                },
+                "required": ["ticker"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market_regime",
+            "description": (
+                "Определить текущий режим рынка (@regimes): тренд, волатильность, боковик "
+                "по одному тикеру или по всему рынку MOEX."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": ["string", "null"],
+                        "description": "Тикер MOEX или null для обзора всех тикеров.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_stop_noise",
+            "description": (
+                "Оценить вероятность выбивания стоп-лосса нормальным рыночным шумом "
+                "за 3 торговых дня и предложить ориентир безопасного стопа за шумом."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "Тикер бумаги MOEX.",
+                    },
+                    "stop_loss": {
+                        "type": "string",
+                        "description": "Уровень стоп-лосса в рублях (десятичная строка).",
+                    },
+                    "entry_price": {
+                        "type": ["string", "null"],
+                        "description": "Плановая цена входа в рублях (опционально).",
+                    },
+                    "side": {
+                        "type": "string",
+                        "enum": ["buy", "sell"],
+                        "description": "Направление позиции: buy или sell.",
+                    },
+                },
+                "required": ["ticker", "stop_loss"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_portfolio_correlations",
+            "description": (
+                "Проанализировать корреляции открытых позиций портфеля, концентрацию рисков "
+                "и коэффициент диверсификации."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_days": {
+                        "type": "integer",
+                        "minimum": 10,
+                        "maximum": 500,
+                        "description": "Окно расчёта корреляций в торговых днях (по умолчанию 60).",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_strategy_backtest",
+            "description": (
+                "Запустить детерминированный бэктест стратегии (@backtest) на исторических "
+                "свечах MOEX с учётом комиссий и вернуть метрики (доходность, просадка, Sharpe)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "Тикер бумаги MOEX.",
+                    },
+                    "strategy_id": {
+                        "type": "string",
+                        "enum": [
+                            "ema_cross",
+                            "rsi_pullback",
+                            "volume_breakout",
+                            "bollinger_mean_reversion",
+                        ],
+                        "description": "Идентификатор стратегии для бэктеста.",
+                    },
+                    "timeframe": {
+                        "type": "string",
+                        "enum": ["1d", "1h"],
+                        "description": "Таймфрейм тестирования (по умолчанию 1d).",
+                    },
+                },
+                "required": ["ticker", "strategy_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_chart_selection",
+            "description": (
+                "Разобрать выделенный диапазон на графике (@selection): точная статистика "
+                "баров, объём, ближайшие пользовательские уровни и исторические ML-аналоги."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": ["string", "null"],
+                        "description": "Тикер (по умолчанию из chart_context).",
+                    },
+                    "timeframe": {
+                        "type": ["string", "null"],
+                        "enum": ["1d", "1h", None],
+                        "description": "Таймфрейм (по умолчанию из chart_context).",
+                    },
+                    "start_date": {
+                        "type": ["string", "null"],
+                        "description": "Начало диапазона YYYY-MM-DD (по умолчанию из выделения).",
+                    },
+                    "end_date": {
+                        "type": ["string", "null"],
+                        "description": "Конец диапазона YYYY-MM-DD (по умолчанию из выделения).",
                     },
                 },
                 "additionalProperties": False,
@@ -442,21 +680,27 @@ def _build_order_diff_request(
 
 
 class ToolExecutor:
-    """Executes the 5 strictly sandboxed Copilot tools with audit tracing."""
+    """Executes strictly sandboxed read/draft Copilot tools with audit tracing."""
 
     def __init__(
         self,
         *,
         market_hub: MarketHubProtocol,
         order_service: OrderDiffServiceProtocol,
+        ml_service: MlDiagnosticsProtocol | None = None,
+        backtest_service: BacktestServiceProtocol | None = None,
     ) -> None:
         self._market_hub = market_hub
         self._order_service = order_service
+        self._ml_service = ml_service
+        self._backtest_service = backtest_service
 
     async def execute(
         self,
         tool_name: str,
         args: dict[str, Any] | None = None,
+        *,
+        chart_context: Any | None = None,
     ) -> ToolExecutionResult:
         """Dispatch a tool call, enforcing the AI-to-Money Wall on every request."""
         clean_name = tool_name.strip()
@@ -505,6 +749,18 @@ class ToolExecutor:
                 return await self._propose_order_diff(label, safe_args)
             if clean_name == "get_trades_journal":
                 return self._get_trades_journal(label, safe_args)
+            if clean_name == "analyze_position_analogues":
+                return self._analyze_position_analogues(label, safe_args)
+            if clean_name == "get_market_regime":
+                return self._get_market_regime(label, safe_args)
+            if clean_name == "analyze_stop_noise":
+                return self._analyze_stop_noise(label, safe_args)
+            if clean_name == "analyze_portfolio_correlations":
+                return await self._analyze_portfolio_correlations(label, safe_args)
+            if clean_name == "run_strategy_backtest":
+                return self._run_strategy_backtest(label, safe_args)
+            if clean_name == "inspect_chart_selection":
+                return self._inspect_chart_selection(label, safe_args, chart_context)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -771,4 +1027,514 @@ class ToolExecutor:
                 summary=summary,
             ),
             payload={"count": len(items), "trades": items},
+        )
+
+    def _analyze_position_analogues(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        if self._ml_service is None:
+            msg = "ML-диагностика недоступна в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="analyze_position_analogues",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_ticker = str(args.get("ticker", "")).strip().upper().lstrip("@")
+        if not raw_ticker:
+            raise ValueError("Не указан тикер для поиска ML-аналогов.")
+        start_date = str(args["start_date"]).strip() if args.get("start_date") else None
+        end_date = str(args["end_date"]).strip() if args.get("end_date") else None
+        raw_k = _parse_optional_int(args.get("top_k"), "top_k")
+        top_k = 15 if raw_k is None else min(max(raw_k, 3), 50)
+
+        report = self._ml_service.analyze_analogues(
+            raw_ticker,
+            start_date=start_date,
+            end_date=end_date,
+            top_k=top_k,
+            preview_count=5,
+        )
+        payload = _to_json_dict(report)
+        matches_count = len(payload.get("matches") or payload.get("analogues") or [])
+        summary = f"{raw_ticker}: найдено аналогов — {matches_count} (top_k={top_k})."
+        ml_summary = {"kind": "analogues", "ticker": raw_ticker, "analogues": payload}
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="analyze_position_analogues",
+                label=f"{label} · {raw_ticker}",
+                status="ok",
+                args={
+                    k: v
+                    for k, v in {
+                        "ticker": raw_ticker,
+                        "start_date": start_date,
+                        "end_date": end_date,
+                        "top_k": top_k,
+                    }.items()
+                    if v is not None
+                },
+                summary=summary,
+            ),
+            payload=payload,
+            ml_summary=ml_summary,
+        )
+
+    def _get_market_regime(self, label: str, args: dict[str, Any]) -> ToolExecutionResult:
+        if self._ml_service is None:
+            msg = "ML-диагностика режимов рынка недоступна."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_market_regime",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_ticker = str(args.get("ticker") or "").strip().upper().lstrip("@")
+        if raw_ticker:
+            regime = self._ml_service.get_ticker_regime(raw_ticker)
+            if regime is None:
+                msg = f"Режим рынка для {raw_ticker} пока не рассчитан."
+                return ToolExecutionResult(
+                    trace=ToolTraceEntry(
+                        tool="get_market_regime",
+                        label=f"{label} · {raw_ticker}",
+                        status="error",
+                        args={"ticker": raw_ticker},
+                        summary=msg,
+                    ),
+                    payload={"error": msg},
+                )
+            payload = _to_json_dict(regime)
+            regime_label = str(
+                payload.get("label_ru")
+                or payload.get("regime_label_ru")
+                or payload.get("regime")
+                or "неизвестен"
+            )
+            summary = f"{raw_ticker}: режим «{regime_label}»."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_market_regime",
+                    label=f"{label} · {raw_ticker}",
+                    status="ok",
+                    args={"ticker": raw_ticker},
+                    summary=summary,
+                ),
+                payload=payload,
+                ml_summary={"kind": "regime", "ticker": raw_ticker, "regime": payload},
+            )
+
+        regimes = self._ml_service.get_regimes()
+        items = [_to_json_dict(item) for item in regimes]
+        summary = f"Загружены режимы рынка для {len(items)} инструментов."
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_market_regime",
+                label=label,
+                status="ok",
+                args={},
+                summary=summary,
+            ),
+            payload={"count": len(items), "regimes": items},
+            ml_summary={"kind": "regimes", "regimes": items},
+        )
+
+    def _analyze_stop_noise(self, label: str, args: dict[str, Any]) -> ToolExecutionResult:
+        if self._ml_service is None:
+            msg = "ML-оценка шума стоп-лосса недоступна."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="analyze_stop_noise",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_ticker = str(args.get("ticker", "")).strip().upper().lstrip("@")
+        if not raw_ticker:
+            raise ValueError("Не указан тикер для оценки шума стоп-лосса.")
+        stop_loss = _parse_optional_decimal(args.get("stop_loss"), "stop_loss")
+        if stop_loss is None or stop_loss <= _ZERO:
+            raise ValueError("Укажите положительный stop_loss для оценки шума.")
+        entry_price = _parse_optional_decimal(args.get("entry_price"), "entry_price")
+        raw_side = str(args.get("side") or "buy").strip().lower()
+        side_lit: Literal["buy", "sell"] = "sell" if raw_side == "sell" else "buy"
+
+        noise = self._ml_service.analyze_stop_noise(
+            raw_ticker,
+            stop_loss,
+            entry_price=entry_price,
+            side=side_lit,
+        )
+        payload = _to_json_dict(noise)
+        prob_pct = float(noise.noise_hit_prob_pct)
+        safe_stop_str = format(noise.safe_stop_price, "f")
+        band_low_str = format(noise.noise_band_low, "f")
+        band_high_str = format(noise.noise_band_high, "f")
+        noise_bound_str = band_low_str if side_lit == "buy" else band_high_str
+        annotations = [
+            {
+                "price": noise_bound_str,
+                "label": f"Граница шума ({format_rub_ru(noise_bound_str)})",
+                "kind": "noise_bound",
+                "color": "#f59e0b",
+            },
+            {
+                "price": safe_stop_str,
+                "label": f"Стоп за шумом ({format_rub_ru(safe_stop_str)})",
+                "kind": "stop_suggestion",
+                "color": "#22c55e",
+            },
+        ]
+        summary = (
+            f"{raw_ticker}: вероятность выбивания стопа {format_rub_ru(stop_loss)} за 3 дн. — "
+            f"{prob_pct:.1f}%; ориентир за шумом: {format_rub_ru(safe_stop_str)}."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="analyze_stop_noise",
+                label=f"{label} · {raw_ticker}",
+                status="ok",
+                args={
+                    k: v
+                    for k, v in {
+                        "ticker": raw_ticker,
+                        "stop_loss": format(stop_loss, "f"),
+                        "entry_price": format(entry_price, "f")
+                        if entry_price is not None
+                        else None,
+                        "side": side_lit,
+                    }.items()
+                    if v is not None
+                },
+                summary=summary,
+            ),
+            payload=payload,
+            ml_summary={"kind": "stop_noise", "ticker": raw_ticker, "stop_noise": payload},
+            chart_annotations=annotations,
+        )
+
+    async def _analyze_portfolio_correlations(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        if self._ml_service is None:
+            msg = "ML-диагностика корреляций портфеля недоступна."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="analyze_portfolio_correlations",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_window = _parse_optional_int(args.get("window_days"), "window_days")
+        window_days = 60 if raw_window is None else min(max(raw_window, 10), 500)
+
+        portfolio = await self._market_hub.get_portfolio()
+        equity = portfolio.total_equity_rub
+        tickers: list[str] = []
+        weights: dict[str, float] = {}
+        for pos in portfolio.positions:
+            symbol = pos.ticker.upper().strip()
+            if not symbol:
+                continue
+            if symbol not in tickers:
+                tickers.append(symbol)
+            mv = pos.market_value
+            if mv is None:
+                px = (
+                    pos.last_price
+                    if pos.last_price is not None and pos.last_price > _ZERO
+                    else pos.avg_price
+                )
+                mv = Decimal(pos.quantity) * px
+            if equity > _ZERO and mv > _ZERO:
+                weights[symbol] = float(mv / equity)
+
+        report = self._ml_service.analyze_portfolio_correlations(
+            tickers,
+            weights_by_ticker=weights or None,
+            window_days=window_days,
+        )
+        payload = _to_json_dict(report)
+        summary = (
+            f"Проанализированы корреляции по {len(tickers)} позициям (окно {window_days} дн.)."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="analyze_portfolio_correlations",
+                label=label,
+                status="ok",
+                args={"window_days": window_days, "tickers_count": len(tickers)},
+                summary=summary,
+            ),
+            payload=payload,
+            ml_summary={"kind": "portfolio_correlations", "portfolio": payload},
+        )
+
+    def _run_strategy_backtest(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        if self._backtest_service is None:
+            msg = "Модуль Backtest Lab недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="run_strategy_backtest",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_ticker = str(args.get("ticker", "")).strip().upper().lstrip("@")
+        if not raw_ticker:
+            raise ValueError("Не указан тикер для запуска бэктеста.")
+        strategy_id = (
+            str(args.get("strategy_id") or args.get("strategy") or "ema_cross").strip().lower()
+        )
+        raw_years = _parse_optional_int(args.get("period_years"), "period_years")
+        period_years = 3 if raw_years is None else min(max(raw_years, 1), 3)
+        skip_stress = bool(args.get("skip_high_vol_stress", False))
+
+        from src.domain.backtest import BacktestRequest
+
+        req = BacktestRequest(
+            ticker=raw_ticker,
+            strategy=strategy_id,  # type: ignore[arg-type]
+            period_years=period_years,
+            skip_high_vol_stress=skip_stress,
+        )
+        result = self._backtest_service.run(req)
+        payload = _to_json_dict(result)
+        total_ret = payload.get("total_return_pct")
+        trades_cnt = payload.get("trades_count", len(payload.get("trades") or []))
+        summary = (
+            f"{raw_ticker} · {strategy_id} ({period_years} г.): "
+            f"доходность {format_pct_ru(total_ret, signed=True)}, сделок: {trades_cnt}."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="run_strategy_backtest",
+                label=f"{label} · {raw_ticker}",
+                status="ok",
+                args={
+                    "ticker": raw_ticker,
+                    "strategy": strategy_id,
+                    "period_years": period_years,
+                    "skip_high_vol_stress": skip_stress,
+                },
+                summary=summary,
+            ),
+            payload=payload,
+            backtest_summary=payload,
+        )
+
+    def _inspect_chart_selection(
+        self,
+        label: str,
+        args: dict[str, Any],
+        chart_context: Any | None,
+    ) -> ToolExecutionResult:
+        ctx_ticker = getattr(chart_context, "ticker", None) if chart_context is not None else None
+        ctx_tf = getattr(chart_context, "timeframe", None) if chart_context is not None else None
+        ctx_sel = getattr(chart_context, "selection", None) if chart_context is not None else None
+        ctx_levels = (
+            list(getattr(chart_context, "user_levels", None) or [])
+            if chart_context is not None
+            else []
+        )
+
+        raw_ticker = str(args.get("ticker") or ctx_ticker or "SBER").strip().upper().lstrip("@")
+        raw_tf = str(args.get("timeframe") or ctx_tf or "1d").strip().lower()
+        tf = Timeframe.H1 if raw_tf == "1h" else Timeframe.D1
+
+        start_date = (
+            str(args["start_date"]).strip()
+            if args.get("start_date")
+            else (getattr(ctx_sel, "from_date", None) if ctx_sel is not None else None)
+        )
+        end_date = (
+            str(args["end_date"]).strip()
+            if args.get("end_date")
+            else (getattr(ctx_sel, "to", None) if ctx_sel is not None else None)
+        )
+
+        candles = self._market_hub.get_candles(raw_ticker, tf, limit=500)
+        selected_bars: list[Candle] = []
+        if start_date and end_date:
+            lo_date, hi_date = sorted((start_date[:10], end_date[:10]))
+            selected_bars = [c for c in candles if lo_date <= c.ts.date().isoformat() <= hi_date]
+        elif candles:
+            selected_bars = candles[-20:]
+
+        sel_high: Decimal | None = None
+        sel_low: Decimal | None = None
+        sel_open: Decimal | None = None
+        sel_close: Decimal | None = None
+        sel_change_pct: Decimal | None = None
+        total_volume = _ZERO
+        avg_volume: Decimal | None = None
+        bars_count = len(selected_bars)
+
+        if selected_bars:
+            sel_high = max(c.high for c in selected_bars)
+            sel_low = min(c.low for c in selected_bars)
+            sel_open = selected_bars[0].open
+            sel_close = selected_bars[-1].close
+            if sel_open > _ZERO:
+                sel_change_pct = ((sel_close - sel_open) / sel_open * Decimal("100")).quantize(
+                    Decimal("0.01")
+                )
+            total_volume = sum((c.volume for c in selected_bars), _ZERO)
+            avg_volume = (total_volume / Decimal(bars_count)).quantize(Decimal("0.01"))
+        elif ctx_sel is not None:
+            bars_count = int(getattr(ctx_sel, "bars_count", 0) or 0)
+            sel_high = _parse_optional_decimal(getattr(ctx_sel, "high", None), "high")
+            sel_low = _parse_optional_decimal(getattr(ctx_sel, "low", None), "low")
+            sel_change_pct = _parse_optional_decimal(
+                getattr(ctx_sel, "change_pct", None),
+                "change_pct",
+            )
+
+        ref_price = sel_close
+        if ref_price is None and sel_high is not None and sel_low is not None:
+            ref_price = (sel_high + sel_low) / Decimal("2")
+
+        level_items: list[dict[str, Any]] = []
+        for lvl in ctx_levels:
+            lvl_price = _parse_optional_decimal(getattr(lvl, "price", None), "price")
+            if lvl_price is None:
+                continue
+            dist = abs(lvl_price - ref_price) if ref_price is not None else _ZERO
+            level_items.append(
+                {
+                    "id": str(getattr(lvl, "id", "")),
+                    "price": format(lvl_price, "f"),
+                    "label": str(getattr(lvl, "label", "") or ""),
+                    "kind": str(getattr(lvl, "kind", "custom")),
+                    "_dist": dist,
+                }
+            )
+        level_items.sort(key=lambda item: item["_dist"])
+        nearest_levels = [
+            {k: v for k, v in item.items() if k != "_dist"} for item in level_items[:4]
+        ]
+
+        analogues_payload: dict[str, Any] | None = None
+        if self._ml_service is not None:
+            try:
+                report = self._ml_service.analyze_analogues(
+                    raw_ticker,
+                    start_date=start_date,
+                    end_date=end_date,
+                    top_k=15,
+                    preview_count=5,
+                )
+                analogues_payload = _to_json_dict(report)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Selection analogues skipped for %s: %s", raw_ticker, exc)
+
+        annotations: list[dict[str, Any]] = []
+        if sel_high is not None:
+            annotations.append(
+                {
+                    "price": format(sel_high, "f"),
+                    "label": f"Максимум выделения ({format_rub_ru(sel_high)})",
+                    "kind": "level",
+                    "color": "#38bdf8",
+                }
+            )
+        if sel_low is not None:
+            annotations.append(
+                {
+                    "price": format(sel_low, "f"),
+                    "label": f"Минимум выделения ({format_rub_ru(sel_low)})",
+                    "kind": "level",
+                    "color": "#38bdf8",
+                }
+            )
+        for lvl in nearest_levels[:2]:
+            lvl_kind = lvl["kind"]
+            lbl = lvl["label"] or (
+                "Поддержка"
+                if lvl_kind == "support"
+                else "Сопротивление"
+                if lvl_kind == "resistance"
+                else "Уровень"
+            )
+            annotations.append(
+                {
+                    "price": lvl["price"],
+                    "label": f"{lbl} ({format_rub_ru(lvl['price'])})",
+                    "kind": "level",
+                    "color": "#a78bfa",
+                }
+            )
+
+        payload: dict[str, Any] = {
+            "ticker": raw_ticker,
+            "timeframe": tf.value,
+            "start_date": start_date,
+            "end_date": end_date,
+            "bars_count": bars_count,
+            "high": format(sel_high, "f") if sel_high is not None else None,
+            "low": format(sel_low, "f") if sel_low is not None else None,
+            "open": format(sel_open, "f") if sel_open is not None else None,
+            "close": format(sel_close, "f") if sel_close is not None else None,
+            "change_pct": format(sel_change_pct, "f") if sel_change_pct is not None else None,
+            "total_volume": format(total_volume, "f") if selected_bars else None,
+            "avg_volume": format(avg_volume, "f") if avg_volume is not None else None,
+            "nearest_user_levels": nearest_levels,
+            "analogues": analogues_payload,
+        }
+        range_text = f"{start_date}…{end_date}" if start_date and end_date else "последние бары"
+        summary = (
+            f"{raw_ticker} ({range_text}): {bars_count} баров, "
+            f"изм. {format_pct_ru(sel_change_pct, signed=True)}, "
+            f"диапазон {format_rub_ru(sel_low)}–{format_rub_ru(sel_high)}."
+        )
+        ml_summary = (
+            {"kind": "selection_analogues", "ticker": raw_ticker, "analogues": analogues_payload}
+            if analogues_payload is not None
+            else None
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="inspect_chart_selection",
+                label=f"{label} · {raw_ticker}",
+                status="ok",
+                args={
+                    k: v
+                    for k, v in {
+                        "ticker": raw_ticker,
+                        "timeframe": tf.value,
+                        "start_date": start_date,
+                        "end_date": end_date,
+                    }.items()
+                    if v is not None
+                },
+                summary=summary,
+            ),
+            payload=payload,
+            ml_summary=ml_summary,
+            chart_annotations=annotations,
         )

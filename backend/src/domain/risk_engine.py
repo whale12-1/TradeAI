@@ -191,6 +191,10 @@ class OrderDiffView(DecimalModel):
     take_profit: Decimal | None = None
     stop_distance_pct: Decimal | None = None
     take_distance_pct: Decimal | None = None
+    stop_noise_prob_pct: Decimal | None = None
+    safe_stop_price: Decimal | None = None
+    noise_band_low: Decimal | None = None
+    noise_band_high: Decimal | None = None
     notional_rub: Decimal
     commission_rub: Decimal
     total_cash_impact_rub: Decimal
@@ -450,7 +454,8 @@ def evaluate_order_diff(
     risk_pct: Decimal | None = None
     if stop_loss is not None and stop_valid and entry_price > ZERO:
         per_share_risk = abs(entry_price - stop_loss)
-        stop_distance_pct = q2(per_share_risk / entry_price * HUNDRED)
+        # Signed relative to entry: long SL below entry is negative (e.g. -11.20%).
+        stop_distance_pct = q2((stop_loss - entry_price) / entry_price * HUNDRED)
         if quantity > 0:
             risk_rub = q2(per_share_risk * Decimal(quantity))
             risk_pct = q2(risk_rub / equity * HUNDRED) if equity > ZERO else None
@@ -460,7 +465,8 @@ def evaluate_order_diff(
     risk_reward_ratio: Decimal | None = None
     if take_profit is not None and take_valid and entry_price > ZERO:
         per_share_reward = abs(take_profit - entry_price)
-        take_distance_pct = q2(per_share_reward / entry_price * HUNDRED)
+        # Signed relative to entry: long TP above entry is positive (e.g. +9.12%).
+        take_distance_pct = q2((take_profit - entry_price) / entry_price * HUNDRED)
         if quantity > 0:
             potential_profit_rub = q2(per_share_reward * Decimal(quantity))
             if risk_rub is not None and risk_rub > ZERO:

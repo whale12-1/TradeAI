@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, field_serializer
 
 TWO_DP = Decimal("0.01")
 FOUR_DP = Decimal("0.0001")
@@ -30,14 +31,39 @@ class OrderSide(StrEnum):
     SELL = "sell"
 
 
+def _serialize_decimals_plain(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, list):
+        return [_serialize_decimals_plain(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_serialize_decimals_plain(item) for item in value)
+    if isinstance(value, dict):
+        return {k: _serialize_decimals_plain(v) for k, v in value.items()}
+    return value
+
+
 class DecimalModel(BaseModel):
     """Base Pydantic model that serializes Decimals as plain decimal strings."""
 
     model_config = ConfigDict(
         frozen=False,
         populate_by_name=True,
-        json_encoders={Decimal: lambda v: format(v, "f")},
     )
+
+    @field_serializer("*", mode="wrap", when_used="json")
+    def _serialize_decimal_fields(
+        self,
+        value: Any,
+        nxt: SerializerFunctionWrapHandler,
+    ) -> Any:
+        if isinstance(value, Decimal):
+            return format(value, "f")
+        if isinstance(value, list | tuple) and any(isinstance(v, Decimal) for v in value):
+            return [_serialize_decimals_plain(v) for v in value]
+        if isinstance(value, dict) and any(isinstance(v, Decimal) for v in value.values()):
+            return {k: _serialize_decimals_plain(v) for k, v in value.items()}
+        return nxt(value)
 
 
 class TickerMeta(DecimalModel):
