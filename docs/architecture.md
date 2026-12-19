@@ -94,7 +94,7 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 
 | Stage | Scope | Status |
 |---|---|---|
-| **Stage 1** | Vertical skeleton: Windows toolchain, docs, DuckDB/Parquet + MOEX ISS (top-20 + `IMOEX`), SQLite paper state, DPAPI vault, `PaperBrokerAdapter` + `TInvestAdapter` (read-only guard), FastAPI + `X-Session-Token` + `/ws/market`, Tauri v2 shell + 3-pane Cursor/TradingView UI | **Current** |
-| **Stage 2** | `Model Hub` (`llama-server` single-slot lifecycle), `@`-context & Snip-to-Copilot (using Rust screen capture command), `Order Diff` proposal cards with explicit user confirmation, live `tinvest_sandbox` order execution | Planned |
+| **Stage 1** | Vertical skeleton: Windows toolchain, docs, DuckDB/Parquet + MOEX ISS (top-20 + `IMOEX`), SQLite paper state, DPAPI vault, `PaperBrokerAdapter` + `TInvestAdapter` (read-only guard), FastAPI + `X-Session-Token` + `/ws/market`, Tauri v2 shell + 3-pane Cursor/TradingView UI | **Done** |
+| **Stage 2** | Windows TLS (`truststore`), `RiskEngine` + `OrderDiff` (`DRAFT` → live re-validated `Approve`), `Model Hub` (single-slot Vulkan Auto-Swap, catalog, local `.gguf`/LoRA, SHA-256 downloads, Ollama auto-detect, Cloud BYOK in DPAPI), AI Copilot (`@`-context, tool-calling with AI-to-Money Wall, deterministic Russian fallback, Vision attachments), native Tauri screen capture & `.gguf` picker, graceful backend shutdown, interactive chart lines & Journal/Limits tab | **Done** |
 | **Stage 3** | CPU-first PyTorch ML diagnostics tab (regime/volatility/anomaly features), vectorized backtester over DuckDB candles, trade journal with AI post-mortems | Planned |
 | **Stage 4** | Portfolio risk engine (max drawdown, position limits, auto-alerts), installer packaging (NSIS/MSI with bundled backend), hardened audit logs & replay | Planned |
