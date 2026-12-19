@@ -22,6 +22,7 @@ from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.copilot import create_copilot_router
+from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
@@ -119,6 +120,7 @@ def create_app(
         model_hub=model_hub,
         ml_service=ml_service,
         backtest_service=backtest_service,
+        market_store=resolved_store,
     )
     journal_service = JournalService(
         session_factory=session_factory,
@@ -166,6 +168,7 @@ def create_app(
         )
     )
     application.include_router(create_backtest_router(backtest_service))
+    application.include_router(create_intraday_router(hub, resolved_store, order_service))
     application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
 
     application.add_middleware(

@@ -82,6 +82,9 @@ def test_list_strategies_returns_all_four_declarative_strategies() -> None:
         "rsi_pullback",
         "volume_breakout",
         "bollinger_mean_reversion",
+        "vwap_reversion",
+        "orb_breakout",
+        "rvol_momentum",
     ]
     for s in strategies:
         assert s.name
@@ -423,7 +426,7 @@ def test_backtest_service_warmup_lot_size_and_ml_service(tmp_path: Path) -> None
             return {candles[400].ts.date().isoformat()}
 
     service = BacktestService(market_store=store, ml_service=_FakeMlService())
-    assert len(service.list_strategies()) == 4
+    assert len(service.list_strategies()) == 7
 
     req = BacktestRequest(
         ticker="sber",

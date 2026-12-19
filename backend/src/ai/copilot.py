@@ -34,7 +34,8 @@ from src.domain.universe import ALL_UNIVERSE_TICKERS
 
 logger = logging.getLogger(__name__)
 
-_UNIVERSE_SET = frozenset(ALL_UNIVERSE_TICKERS)
+_FORTS_PERPETUAL_FALLBACK: frozenset[str] = frozenset({"IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"})
+_UNIVERSE_SET = frozenset(ALL_UNIVERSE_TICKERS) | _FORTS_PERPETUAL_FALLBACK
 _MAX_TOOL_ITERATIONS = 4
 
 SYSTEM_PROMPT_RU = (
@@ -76,6 +77,14 @@ _SYSTEM_ALIAS_MAP: dict[str, str] = {
     "участок": "selection",
     "backtest": "backtest",
     "бэктест": "backtest",
+    "intraday": "intraday",
+    "радар": "intraday",
+    "micro": "micro",
+    "плотности": "micro",
+    "плотность": "micro",
+    "лента": "micro",
+    "session": "session",
+    "сессия": "session",
 }
 
 _NUMBER_RE = r"\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?"
@@ -99,6 +108,9 @@ class ParsedMentions:
     wants_regimes: bool = False
     wants_selection: bool = False
     wants_backtest: bool = False
+    wants_intraday: bool = False
+    wants_micro: bool = False
+    wants_session: bool = False
 
 
 class ChartVisibleRange(BaseModel):
@@ -136,7 +148,7 @@ class ChartContext(BaseModel):
     """Live bidirectional chart state attached to a Copilot request."""
 
     ticker: str
-    timeframe: Literal["1d", "1h"] = "1d"
+    timeframe: Literal["1m", "5m", "15m", "1h", "1d"] = "1d"
     visible_range: ChartVisibleRange | None = None
     selection: ChartSelection | None = None
     user_levels: list[UserChartLevel] = Field(default_factory=list)
@@ -165,7 +177,7 @@ class AttachmentMeta(BaseModel):
 class CopilotChatRequest(BaseModel):
     message: str = Field(min_length=1)
     active_ticker: str = "SBER"
-    timeframe: Literal["1d", "1h"] = "1d"
+    timeframe: Literal["1m", "5m", "15m", "1h", "1d"] = "1d"
     mentions: list[str] = Field(default_factory=list)
     screenshot_base64: str | None = None
     attachment_meta: AttachmentMeta | None = None
@@ -230,6 +242,12 @@ def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> Par
                 parsed.wants_selection = True
             elif canon == "backtest":
                 parsed.wants_backtest = True
+            elif canon == "intraday":
+                parsed.wants_intraday = True
+            elif canon == "micro":
+                parsed.wants_micro = True
+            elif canon == "session":
+                parsed.wants_session = True
             continue
 
         if up in _UNIVERSE_SET:
@@ -607,8 +625,11 @@ def _format_selection_summary(payload: dict[str, Any]) -> str:
 def _format_backtest_summary(payload: dict[str, Any]) -> str:
     ticker = payload.get("ticker", "—")
     strategy = payload.get("strategy_name") or payload.get("strategy") or "—"
+    tf = str(payload.get("timeframe") or "1d")
+    eod_flat = bool(payload.get("eod_flat", False))
+    tf_suffix = f" · {tf}" + (" · EOD flat" if eod_flat and tf != "1d" else "")
     lines = [
-        f"**Бэктест {strategy} · {ticker}** "
+        f"**Бэктест {strategy} · {ticker}**{tf_suffix} "
         f"({payload.get('start_date', '—')} … {payload.get('end_date', '—')})",
         f"- Доходность: **{format_pct_ru(payload.get('total_return_pct'), signed=True)}** "
         f"(vs Buy & Hold: {format_pct_ru(payload.get('alpha_vs_bh_pct'), signed=True)})",
@@ -616,6 +637,16 @@ def _format_backtest_summary(payload: dict[str, Any]) -> str:
         f"Sharpe: {format_decimal_ru(payload.get('sharpe_ratio'), decimals=2)} · "
         f"Win Rate: {format_pct_ru(payload.get('win_rate_pct'))}",
         f"- Сделок: {payload.get('trades_count', 0)}"
+        + (
+            f" · Выходов EOD: {payload.get('eod_flat_exits', 0)}"
+            if payload.get("eod_flat_exits") is not None and tf != "1d"
+            else ""
+        )
+        + (
+            f" · Комиссии: {format_rub_ru(payload.get('total_commission_rub'))}"
+            if payload.get("total_commission_rub") is not None
+            else ""
+        )
         + (
             f" · ML-фильтр пропустил стресс-баров: {payload.get('stress_bars_skipped', 0)}"
             if payload.get("skip_high_vol_stress")
@@ -626,7 +657,132 @@ def _format_backtest_summary(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_intraday_scanner_summary(payload: dict[str, Any]) -> str:
+    rows = payload.get("rows") or []
+    asset_class = str(payload.get("asset_class") or "all")
+    scope_ru = (
+        "фьючерсы FORTS"
+        if asset_class == "futures"
+        else "акции MOEX"
+        if asset_class == "stock"
+        else "акции + FORTS"
+    )
+    if not rows:
+        return (
+            f"**Интрадей-радар «В игре»** ({scope_ru})\n"
+            "- Данных 1m пока нет. Запустите загрузку минутных свечей (`seed_intraday`).\n"
+            "_Аналитика носит информационный характер и не является ИИР._"
+        )
+    lines = [f"**Интрадей-радар «В игре»** ({scope_ru}, топ-{len(rows)})"]
+    orb_map = {
+        "BREAKOUT_UP": "пробой вверх",
+        "BREAKOUT_DOWN": "пробой вниз",
+        "INSIDE": "внутри диапазона",
+        "UNKNOWN": "—",
+    }
+    for idx, row in enumerate(rows[:8], start=1):
+        if not isinstance(row, dict):
+            continue
+        tkr = row.get("ticker", "—")
+        score = format_decimal_ru(row.get("in_play_score"), decimals=0)
+        chg = format_pct_ru(row.get("change_pct"), signed=True)
+        rvol = format_decimal_ru(row.get("rvol"), decimals=2)
+        vwap_dev = format_pct_ru(row.get("vwap_deviation_pct"), signed=True)
+        orb_sig = orb_map.get(str(row.get("orb_signal") or "UNKNOWN"), "—")
+        board = str(row.get("board") or "")
+        board_tag = f" [{board}]" if board else ""
+        lines.append(
+            f"{idx}. **{tkr}**{board_tag} · балл **{score}** · {chg} · "
+            f"RVOL {rvol}× · ΔVWAP {vwap_dev} · ORB: {orb_sig}"
+        )
+    lines.append("_Рейтинг активности носит вероятностный характер и не является ИИР._")
+    return "\n".join(lines)
+
+
+def _format_microstructure_summary(payload: dict[str, Any]) -> str:
+    ticker = payload.get("ticker", "—")
+    tf = payload.get("timeframe", "5m")
+    spread_bps = format_decimal_ru(payload.get("spread_bps"), decimals=1)
+    imb = format_decimal_ru(payload.get("imbalance_ratio"), decimals=2)
+    bid_vol = payload.get("bid_volume", 0)
+    ask_vol = payload.get("ask_volume", 0)
+    buy_press = format_pct_ru(payload.get("tape_buy_pressure_pct"), decimals=1)
+    prints_pm = format_decimal_ru(payload.get("tape_prints_per_min"), decimals=1)
+    walls = payload.get("walls") or []
+    overlays = payload.get("overlays") or {}
+
+    lines = [
+        f"**Микроструктура и VWAP · {ticker}** ({tf})",
+        f"- Спред: **{spread_bps} bps** · Дисбаланс стакана: **{imb}** "
+        f"(bid {bid_vol} / ask {ask_vol} лот.)",
+        f"- Лента сделок: давление покупок **{buy_press}**, темп {prints_pm} принтов/мин.",
+    ]
+    if isinstance(overlays, dict) and overlays:
+        vwap = format_rub_ru(overlays.get("vwap"))
+        orh = format_rub_ru(overlays.get("orh"))
+        orl = format_rub_ru(overlays.get("orl"))
+        rvol = format_decimal_ru(overlays.get("rvol"), decimals=2)
+        atr = format_rub_ru(overlays.get("atr_intraday"))
+        lines.append(
+            f"- Оверлеи: VWAP **{vwap}** · ORH {orh} / ORL {orl} · RVOL {rvol}× · ATR {atr}"
+        )
+    if isinstance(walls, list) and walls:
+        lines.append(f"- Крупные плотности (стены): {len(walls)}")
+        for wall in walls[:4]:
+            if not isinstance(wall, dict):
+                continue
+            w_side = "BID" if str(wall.get("side") or "").upper() == "BID" else "ASK"
+            w_px = format_rub_ru(wall.get("price"))
+            w_lots = wall.get("lots", 0)
+            w_mult = format_decimal_ru(wall.get("multiple_of_median"), decimals=1)
+            w_dist = format_decimal_ru(wall.get("distance_bps"), decimals=1)
+            lines.append(
+                f"  - {w_side} **{w_px}**: {w_lots} лот. ({w_mult}× медианы, {w_dist} bps)"
+            )
+    else:
+        lines.append("- Аномальных плотностей (стен) в стакане сейчас не обнаружено.")
+    lines.append("_Данные стакана и VWAP носят информационный характер и не являются ИИР._")
+    return "\n".join(lines)
+
+
+def _format_session_status_summary(payload: dict[str, Any]) -> str:
+    label_ru = str(payload.get("label_ru") or payload.get("session") or "—")
+    is_thin = bool(payload.get("is_thin", False))
+    mins_close = payload.get("minutes_to_close")
+    trades_today = payload.get("trades_today", 0)
+    max_trades = payload.get("max_trades_per_day", 8)
+    cd_active = bool(payload.get("cooldown_active", False))
+    cd_rem = payload.get("cooldown_remaining_seconds", 0)
+    losses = payload.get("consecutive_losses", 0)
+    overnight_hint = payload.get("overnight_cash_hint")
+
+    lines = [
+        "**Статус сессии MOEX и анти-тильта**",
+        f"- Сессия (MSK): **{label_ru}**"
+        + (" ⚠️ _тонкий рынок / расширенные спреды_" if is_thin else "")
+        + (f" · до закрытия: {mins_close} мин." if mins_close is not None else ""),
+        f"- Сделок сегодня: **{trades_today} / {max_trades}**",
+        f"- Серия убытков подряд: **{losses}**",
+        "- Анти-тильт пауза: "
+        + (
+            f"**АКТИВНА** (осталось {cd_rem} сек., до {payload.get('cooldown_until_utc') or '—'})"
+            if cd_active
+            else "**не активна**"
+        ),
+    ]
+    if overnight_hint:
+        lines.append(f"- Фонды ликвидности (TMON/LQDT): {overnight_hint}")
+    lines.append("_Контроль сессии носит защитный характер и не является ИИР._")
+    return "\n".join(lines)
+
+
 def _parse_strategy_from_text(low: str) -> str:
+    if "orb" in low or "орб" in low or "диапазон открыт" in low:
+        return "orb_breakout"
+    if "vwap" in low or "ввап" in low:
+        return "vwap_reversion"
+    if "rvol" in low or "рвол" in low or "импульс" in low:
+        return "rvol_momentum"
     if "rsi" in low or "рси" in low or "откат" in low:
         return "rsi_pullback"
     if "bollinger" in low or "боллиндж" in low or "bb" in low or "возврат" in low:
@@ -634,6 +790,24 @@ def _parse_strategy_from_text(low: str) -> str:
     if "volume" in low or "объем" in low or "объём" in low or "пробой" in low:
         return "volume_breakout"
     return "ema_cross"
+
+
+def _parse_backtest_timeframe(low: str, req_tf: str, strategy: str) -> str:
+    if re.search(r"\b1\s*(?:m|мин)\b", low):
+        return "1m"
+    if re.search(r"\b15\s*(?:m|мин)\b", low):
+        return "15m"
+    if re.search(r"\b5\s*(?:m|мин)\b", low):
+        return "5m"
+    if re.search(r"\b1\s*(?:h|ч|час)\b", low):
+        return "1h"
+    if req_tf in {"1m", "5m", "15m", "1h"}:
+        return req_tf
+    if strategy in {"orb_breakout", "vwap_reversion", "rvol_momentum"} or any(
+        kw in low for kw in ("интрадей", "intraday", "внутриднев")
+    ):
+        return "5m"
+    return "1d"
 
 
 def _pick_user_support_level(
@@ -736,6 +910,7 @@ class CopilotService:
         model_hub: ModelHubProtocol | None = None,
         ml_service: MlDiagnosticsProtocol | None = None,
         backtest_service: BacktestServiceProtocol | None = None,
+        market_store: Any | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -745,6 +920,7 @@ class CopilotService:
         self._model_hub = model_hub
         self._ml_service = ml_service
         self._backtest_service = backtest_service
+        self._market_store = market_store
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
         self._tools = ToolExecutor(
@@ -752,6 +928,7 @@ class CopilotService:
             order_service=order_service,
             ml_service=ml_service,
             backtest_service=backtest_service,
+            market_store=market_store,
         )
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
@@ -1179,19 +1356,29 @@ class CopilotService:
                 backtest_summary,
             )
 
-        # 3. Backtest request
+        # 3. Backtest request (including Stage 5 intraday ORB / VWAP / RVOL with EOD flat)
         wants_backtest = parsed.wants_backtest or "бэктест" in low or "backtest" in low
         if wants_backtest:
             strategy = _parse_strategy_from_text(low)
             skip_stress = any(kw in low for kw in ("стресс", "фильтр", "ml"))
+            bt_tf = _parse_backtest_timeframe(low, req.timeframe, strategy)
+            is_intraday_bt = bt_tf in {"1m", "5m", "15m"} or strategy in {
+                "orb_breakout",
+                "vwap_reversion",
+                "rvol_momentum",
+            }
+            bt_args: dict[str, Any] = {
+                "ticker": primary_ticker,
+                "strategy": strategy,
+                "period_years": 3,
+                "skip_high_vol_stress": skip_stress,
+            }
+            if is_intraday_bt:
+                bt_args["timeframe"] = bt_tf
+                bt_args["eod_flat"] = True
             bt_res = await self._tools.execute(
                 "run_strategy_backtest",
-                {
-                    "ticker": primary_ticker,
-                    "strategy": strategy,
-                    "period_years": 3,
-                    "skip_high_vol_stress": skip_stress,
-                },
+                bt_args,
                 chart_context=req.chart_context,
             )
             trace.append(bt_res.trace)
@@ -1210,12 +1397,65 @@ class CopilotService:
                 backtest_summary,
             )
 
+        wants_intraday = parsed.wants_intraday or any(
+            kw in low for kw in ("в игре", "интрадей радар", "радар")
+        )
+        wants_micro = parsed.wants_micro or any(
+            kw in low for kw in ("плотност", "vwap", "ввап", "микроструктур", "лента")
+        )
+        wants_session = parsed.wants_session or any(
+            kw in low
+            for kw in ("сесси", "анти-тильт", "антитильт", "кулдаун", "cooldown", "лимит сдел")
+        )
         wants_corr = "корреляц" in low or "диверсификац" in low
         wants_ml = parsed.wants_ml or "похож" in low or "аналог" in low
         wants_regimes = parsed.wants_regimes or "режим" in low
         wants_portfolio = parsed.wants_portfolio or "портфел" in low or "баланс" in low
         wants_risk = parsed.wants_risk or "лимит" in low or "риск" in low or "kill switch" in low
         wants_journal = parsed.wants_journal or "журнал" in low or "сделк" in low
+
+        if wants_intraday:
+            asset_class = "all"
+            if any(kw in low for kw in ("фьючерс", "forts", "вечн")):
+                asset_class = "futures"
+            elif "акци" in low:
+                asset_class = "stock"
+            scan_res = await self._tools.execute(
+                "get_intraday_scanner",
+                {"asset_class": asset_class, "limit": 10},
+                chart_context=req.chart_context,
+            )
+            trace.append(scan_res.trace)
+            if scan_res.trace.status == "ok":
+                sections.append(_format_intraday_scanner_summary(scan_res.payload))
+            else:
+                sections.append(scan_res.trace.summary)
+
+        if wants_micro:
+            micro_tf = req.timeframe if req.timeframe in {"1m", "5m", "15m", "1h"} else "5m"
+            micro_res = await self._tools.execute(
+                "get_microstructure_snapshot",
+                {"ticker": primary_ticker, "timeframe": micro_tf},
+                chart_context=req.chart_context,
+            )
+            trace.append(micro_res.trace)
+            if micro_res.trace.status == "ok":
+                sections.append(_format_microstructure_summary(micro_res.payload))
+                annotations.extend(_extract_annotations(micro_res.chart_annotations))
+            else:
+                sections.append(micro_res.trace.summary)
+
+        if wants_session:
+            sess_res = await self._tools.execute(
+                "get_session_guard_status",
+                {},
+                chart_context=req.chart_context,
+            )
+            trace.append(sess_res.trace)
+            if sess_res.trace.status == "ok":
+                sections.append(_format_session_status_summary(sess_res.payload))
+            else:
+                sections.append(sess_res.trace.summary)
 
         if wants_corr:
             corr_res = await self._tools.execute(
@@ -1305,12 +1545,22 @@ class CopilotService:
                 or wants_ml
                 or wants_regimes
                 or wants_corr
+                or wants_intraday
+                or wants_micro
+                or wants_session
             )
             or any(kw in low for kw in ("стакан", "уровн", "разбер", "ema", "график"))
         ):
             target_tickers = [active_ticker if active_ticker in _UNIVERSE_SET else "SBER"]
 
-        if not (wants_ml or wants_regimes or wants_corr):
+        if not (
+            wants_ml
+            or wants_regimes
+            or wants_corr
+            or wants_intraday
+            or wants_micro
+            or wants_session
+        ):
             for sym in target_tickers[:2]:
                 res = await self._tools.execute(
                     "get_ticker_snapshot",
@@ -1335,8 +1585,9 @@ class CopilotService:
 
         if not sections:
             sections.append(
-                "Укажите контекст (`@portfolio`, `@risk`, `@ml`, `@regimes`, `@selection`, "
-                "`@backtest`, `@SBER`) или опишите черновик заявки."
+                "Укажите контекст (`@portfolio`, `@risk`, `@intraday`, `@micro`, `@session`, "
+                "`@ml`, `@regimes`, `@selection`, `@backtest`, `@SBER`, `@IMOEXF`) "
+                "или опишите черновик заявки."
             )
         return (
             "\n\n".join(sections),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Any, Literal
 
@@ -13,6 +13,7 @@ from src.domain.models import (
     ZERO,
     Candle,
     DecimalModel,
+    Timeframe,
     compute_commission,
     q2,
     q4,
@@ -24,14 +25,30 @@ StrategyId = Literal[
     "rsi_pullback",
     "volume_breakout",
     "bollinger_mean_reversion",
+    "vwap_reversion",
+    "orb_breakout",
+    "rvol_momentum",
 ]
-ExitReason = Literal["signal", "stop_loss", "take_profit", "end_of_period"]
+ExitReason = Literal["signal", "stop_loss", "take_profit", "eod_flat", "end_of_period"]
 
+_MSK_TZ = timezone(timedelta(hours=3))
+_INTRADAY_TIMEFRAMES = {Timeframe.M1, Timeframe.M5, Timeframe.M15, Timeframe.H1}
 _ONE = Decimal("1")
 _TWO = Decimal("2")
+_THREE = Decimal("3")
 _TRADING_DAYS_PER_YEAR = Decimal("252")
 _CALENDAR_DAYS_PER_YEAR = Decimal("365.25")
 _MATH_PRECISION = 34
+
+
+def _ensure_utc(ts: datetime) -> datetime:
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=UTC)
+    return ts.astimezone(UTC)
+
+
+def _msk_day_str(ts: datetime) -> str:
+    return _ensure_utc(ts).astimezone(_MSK_TZ).date().isoformat()
 
 
 def _format_price(value: Decimal) -> Decimal:
@@ -131,6 +148,59 @@ class BollingerMeanReversionParams(DecimalModel):
         return value
 
 
+class VwapReversionParams(DecimalModel):
+    std_mult: Decimal = Decimal("1.5")
+    min_bars_in_session: int = Field(default=3, ge=1, le=50)
+
+    @field_validator("std_mult", mode="before")
+    @classmethod
+    def _parse_decimal(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+    @field_validator("std_mult")
+    @classmethod
+    def _validate_std_mult(cls, value: Decimal) -> Decimal:
+        if value <= ZERO:
+            raise ValueError("std_mult должен быть больше нуля.")
+        return value
+
+
+class OrbBreakoutParams(DecimalModel):
+    opening_bars: int = Field(default=3, ge=1, le=30)
+    rvol_min: Decimal = Decimal("1.2")
+    rvol_lookback: int = Field(default=10, ge=2, le=100)
+
+    @field_validator("rvol_min", mode="before")
+    @classmethod
+    def _parse_decimal(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+    @field_validator("rvol_min")
+    @classmethod
+    def _validate_rvol_min(cls, value: Decimal) -> Decimal:
+        if value <= ZERO:
+            raise ValueError("rvol_min должен быть больше нуля.")
+        return value
+
+
+class RvolMomentumParams(DecimalModel):
+    rvol_min: Decimal = Decimal("1.8")
+    rvol_lookback: int = Field(default=10, ge=2, le=100)
+    min_bars_in_session: int = Field(default=3, ge=1, le=50)
+
+    @field_validator("rvol_min", mode="before")
+    @classmethod
+    def _parse_decimal(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+    @field_validator("rvol_min")
+    @classmethod
+    def _validate_rvol_min(cls, value: Decimal) -> Decimal:
+        if value <= ZERO:
+            raise ValueError("rvol_min должен быть больше нуля.")
+        return value
+
+
 _STRATEGY_CATALOG: tuple[StrategyMeta, ...] = (
     StrategyMeta(
         id="ema_cross",
@@ -168,6 +238,33 @@ _STRATEGY_CATALOG: tuple[StrategyMeta, ...] = (
         ),
         default_params={"period": 20, "std_mult": "2.0"},
     ),
+    StrategyMeta(
+        id="vwap_reversion",
+        name="VWAP Reversion",
+        description_ru=(
+            "Внутридневной возврат к сессионному VWAP: вход при закрытии <= VWAP − 1.5σ, "
+            "выход при возврате к VWAP, по стопу или при закрытии дня (EOD-flat)."
+        ),
+        default_params={"std_mult": "1.5", "min_bars_in_session": 3},
+    ),
+    StrategyMeta(
+        id="orb_breakout",
+        name="ORB Breakout",
+        description_ru=(
+            "Пробой диапазона открытия (ORH) с подтверждением RVOL >= 1.2; "
+            "выход при пробое ORL, по стопу или при закрытии дня (EOD-flat)."
+        ),
+        default_params={"opening_bars": 3, "rvol_min": "1.2", "rvol_lookback": 10},
+    ),
+    StrategyMeta(
+        id="rvol_momentum",
+        name="RVOL Momentum",
+        description_ru=(
+            "Внутридневной импульс выше VWAP при всплеске относительного объёма RVOL >= 1.8; "
+            "выход при закрытии ниже VWAP или при закрытии дня (EOD-flat)."
+        ),
+        default_params={"rvol_min": "1.8", "rvol_lookback": 10, "min_bars_in_session": 3},
+    ),
 )
 
 _STRATEGY_META_BY_ID: dict[StrategyId, StrategyMeta] = {meta.id: meta for meta in _STRATEGY_CATALOG}
@@ -178,6 +275,8 @@ class BacktestRequest(DecimalModel):
 
     ticker: str
     strategy: StrategyId
+    timeframe: Timeframe = Timeframe.D1
+    eod_flat: bool = True
     period_years: int = Field(default=3, ge=1, le=3)
     initial_capital_rub: Decimal = Decimal("1000000.00")
     stop_loss_pct: Decimal | None = Decimal("5.00")
@@ -295,6 +394,10 @@ class BacktestResult(DecimalModel):
     win_rate_pct: Decimal | None
     profit_factor: Decimal | None
     trades_count: int
+    total_commission_rub: Decimal = ZERO
+    eod_flat_exits: int = 0
+    timeframe: str = "1d"
+    eod_flat: bool = True
     equity_curve: list[EquityPoint] = Field(default_factory=list)
     trades: list[BacktestTrade] = Field(default_factory=list)
     ml_filter_note_ru: str | None = None
@@ -305,10 +408,21 @@ def list_strategies() -> list[StrategyMeta]:
     return [meta.model_copy(deep=True) for meta in _STRATEGY_CATALOG]
 
 
+AnyStrategyParams = (
+    EmaCrossParams
+    | RsiPullbackParams
+    | VolumeBreakoutParams
+    | BollingerMeanReversionParams
+    | VwapReversionParams
+    | OrbBreakoutParams
+    | RvolMomentumParams
+)
+
+
 def _validate_strategy_params(
     strategy: StrategyId,
     raw_params: dict[str, Any] | None,
-) -> EmaCrossParams | RsiPullbackParams | VolumeBreakoutParams | BollingerMeanReversionParams:
+) -> AnyStrategyParams:
     payload = dict(raw_params or {})
     try:
         if strategy == "ema_cross":
@@ -319,6 +433,12 @@ def _validate_strategy_params(
             return VolumeBreakoutParams.model_validate(payload)
         if strategy == "bollinger_mean_reversion":
             return BollingerMeanReversionParams.model_validate(payload)
+        if strategy == "vwap_reversion":
+            return VwapReversionParams.model_validate(payload)
+        if strategy == "orb_breakout":
+            return OrbBreakoutParams.model_validate(payload)
+        if strategy == "rvol_momentum":
+            return RvolMomentumParams.model_validate(payload)
     except ValidationError as exc:
         raise ValueError(f"Некорректные параметры стратегии {strategy}: {exc}") from exc
     raise ValueError(f"Неизвестная стратегия: {strategy}")
@@ -336,7 +456,13 @@ def get_strategy_warmup_bars(
         return max(parsed.rsi_period * 4, 60)
     if isinstance(parsed, VolumeBreakoutParams):
         return max(parsed.lookback, parsed.exit_lookback) + 5
-    return parsed.period + 5
+    if isinstance(parsed, BollingerMeanReversionParams):
+        return parsed.period + 5
+    if isinstance(parsed, VwapReversionParams):
+        return max(parsed.min_bars_in_session, 10)
+    if isinstance(parsed, OrbBreakoutParams):
+        return max(parsed.opening_bars, parsed.rvol_lookback) + 5
+    return max(parsed.rvol_lookback, parsed.min_bars_in_session) + 5
 
 
 def _ema_series(values: list[Decimal], period: int) -> list[Decimal | None]:
@@ -439,12 +565,68 @@ def _rolling_std_series(
     return result
 
 
+def _compute_session_vwap_series(
+    candles: list[Candle],
+) -> tuple[list[Decimal | None], list[Decimal | None], list[int]]:
+    """Compute causal MSK-session VWAP, volume-weighted std dev, and 0-based bar-in-session."""
+    n = len(candles)
+    vwap_list: list[Decimal | None] = [None] * n
+    std_list: list[Decimal | None] = [None] * n
+    bar_in_session: list[int] = [0] * n
+
+    current_day: str | None = None
+    cum_pv = ZERO
+    cum_p2v = ZERO
+    cum_v = ZERO
+    session_idx = 0
+
+    with localcontext() as ctx:
+        ctx.prec = _MATH_PRECISION
+        for idx, bar in enumerate(candles):
+            day = _msk_day_str(bar.ts)
+            if day != current_day:
+                current_day = day
+                cum_pv = ZERO
+                cum_p2v = ZERO
+                cum_v = ZERO
+                session_idx = 0
+            bar_in_session[idx] = session_idx
+            session_idx += 1
+
+            typical = (bar.high + bar.low + bar.close) / _THREE
+            vol = bar.volume if bar.volume > ZERO else ZERO
+            if vol > ZERO:
+                cum_pv += typical * vol
+                cum_p2v += typical * typical * vol
+                cum_v += vol
+            if cum_v > ZERO:
+                vwap = cum_pv / cum_v
+                var = max(ZERO, (cum_p2v / cum_v) - (vwap * vwap))
+                vwap_list[idx] = vwap
+                std_list[idx] = var.sqrt() if var > ZERO else ZERO
+    return vwap_list, std_list, bar_in_session
+
+
+def _compute_rolling_rvol_series(candles: list[Candle], lookback: int) -> list[Decimal | None]:
+    """Causal relative volume: volume[i] / mean(volume[i-lookback:i])."""
+    n = len(candles)
+    result: list[Decimal | None] = [None] * n
+    if lookback <= 0 or n <= lookback:
+        return result
+    with localcontext() as ctx:
+        ctx.prec = _MATH_PRECISION
+        lb_dec = Decimal(lookback)
+        for idx in range(lookback, n):
+            prev_avg = sum((candles[j].volume for j in range(idx - lookback, idx)), ZERO) / lb_dec
+            if prev_avg > ZERO:
+                result[idx] = candles[idx].volume / prev_avg
+    return result
+
+
 def _compute_signals(
     candles: list[Candle],
     strategy: StrategyId,
-    parsed_params: (
-        EmaCrossParams | RsiPullbackParams | VolumeBreakoutParams | BollingerMeanReversionParams
-    ),
+    parsed_params: AnyStrategyParams,
 ) -> tuple[list[bool], list[bool]]:
     """Compute strictly causal (<= bar i) entry and exit signals."""
     n = len(candles)
@@ -505,21 +687,88 @@ def _compute_signals(
                         exits[idx] = True
         return entries, exits
 
-    # bollinger_mean_reversion
-    sma = _sma_series(closes, parsed_params.period)
-    std = _rolling_std_series(closes, parsed_params.period, sma)
-    with localcontext() as ctx:
-        ctx.prec = _MATH_PRECISION
-        for idx in range(n):
-            mid = sma[idx]
-            sigma = std[idx]
-            if mid is None or sigma is None:
-                continue
-            lower = mid - parsed_params.std_mult * sigma
-            if closes[idx] < lower:
-                entries[idx] = True
-            elif closes[idx] >= mid:
-                exits[idx] = True
+    if isinstance(parsed_params, BollingerMeanReversionParams):
+        sma = _sma_series(closes, parsed_params.period)
+        std = _rolling_std_series(closes, parsed_params.period, sma)
+        with localcontext() as ctx:
+            ctx.prec = _MATH_PRECISION
+            for idx in range(n):
+                mid = sma[idx]
+                sigma = std[idx]
+                if mid is None or sigma is None:
+                    continue
+                lower = mid - parsed_params.std_mult * sigma
+                if closes[idx] < lower:
+                    entries[idx] = True
+                elif closes[idx] >= mid:
+                    exits[idx] = True
+        return entries, exits
+
+    if isinstance(parsed_params, VwapReversionParams):
+        vwap_list, std_list, bar_in_session = _compute_session_vwap_series(candles)
+        with localcontext() as ctx:
+            ctx.prec = _MATH_PRECISION
+            for idx in range(n):
+                vwap = vwap_list[idx]
+                sigma = std_list[idx]
+                if vwap is None or sigma is None:
+                    continue
+                if bar_in_session[idx] >= parsed_params.min_bars_in_session and sigma > ZERO:
+                    lower = vwap - parsed_params.std_mult * sigma
+                    if closes[idx] <= lower:
+                        entries[idx] = True
+                if closes[idx] >= vwap:
+                    exits[idx] = True
+        return entries, exits
+
+    if isinstance(parsed_params, OrbBreakoutParams):
+        rvol_list = _compute_rolling_rvol_series(candles, parsed_params.rvol_lookback)
+        current_day: str | None = None
+        session_idx = 0
+        orh: Decimal | None = None
+        orl: Decimal | None = None
+        for idx, bar in enumerate(candles):
+            day = _msk_day_str(bar.ts)
+            if day != current_day:
+                current_day = day
+                session_idx = 0
+                orh = None
+                orl = None
+            if session_idx < parsed_params.opening_bars:
+                orh = bar.high if orh is None else max(orh, bar.high)
+                orl = bar.low if orl is None else min(orl, bar.low)
+            else:
+                rvol = rvol_list[idx]
+                if (
+                    orh is not None
+                    and rvol is not None
+                    and bar.close > orh
+                    and rvol >= parsed_params.rvol_min
+                ):
+                    entries[idx] = True
+                if orl is not None and bar.close < orl:
+                    exits[idx] = True
+            session_idx += 1
+        return entries, exits
+
+    # rvol_momentum
+    vwap_list, _std_list, bar_in_session = _compute_session_vwap_series(candles)
+    rvol_list = _compute_rolling_rvol_series(candles, parsed_params.rvol_lookback)
+    for idx, bar in enumerate(candles):
+        vwap = vwap_list[idx]
+        rvol = rvol_list[idx]
+        if vwap is None:
+            continue
+        if (
+            bar_in_session[idx] >= parsed_params.min_bars_in_session
+            and rvol is not None
+            and rvol >= parsed_params.rvol_min
+            and bar.close > vwap
+            and bar.close > bar.open
+        ):
+            entries[idx] = True
+        elif bar.close < vwap:
+            exits[idx] = True
     return entries, exits
 
 
@@ -664,6 +913,10 @@ def _empty_result(
         win_rate_pct=None,
         profit_factor=None,
         trades_count=0,
+        total_commission_rub=ZERO,
+        eod_flat_exits=0,
+        timeframe=request.timeframe.value,
+        eod_flat=request.eod_flat,
         equity_curve=[],
         trades=[],
         ml_filter_note_ru=_build_ml_filter_note(request.skip_high_vol_stress, stress_dates, 0),
@@ -697,17 +950,27 @@ def run_backtest(
     if not candles:
         return _empty_result(request, strategy_meta, stress_dates)
 
-    # Sort chronologically and deduplicate by ISO date, keeping the latest candle for a date.
-    by_date: dict[str, Candle] = {}
-    for candle in sorted(candles, key=lambda c: c.ts):
-        by_date[candle.ts.date().isoformat()] = candle
-    ordered_dates = list(by_date.keys())
-    ordered_candles = list(by_date.values())
+    is_intraday = request.timeframe in _INTRADAY_TIMEFRAMES
+    # Sort chronologically and deduplicate (by full ISO timestamp for intraday, date for 1d).
+    by_key: dict[str, Candle] = {}
+    for candle in sorted(candles, key=lambda c: _ensure_utc(c.ts)):
+        key = (
+            _ensure_utc(candle.ts).astimezone(_MSK_TZ).isoformat()
+            if is_intraday
+            else candle.ts.date().isoformat()
+        )
+        by_key[key] = candle
+    ordered_dates = list(by_key.keys())
+    ordered_candles = list(by_key.values())
+    bar_days = [
+        _msk_day_str(c.ts) if is_intraday else d[:10]
+        for c, d in zip(ordered_candles, ordered_dates, strict=True)
+    ]
 
     eval_start_idx = 0
     if eval_start_date is not None:
         eval_start_idx = next(
-            (i for i, d in enumerate(ordered_dates) if d >= eval_start_date),
+            (i for i, d in enumerate(ordered_dates) if d[:10] >= eval_start_date[:10]),
             len(ordered_dates),
         )
     if eval_start_idx >= len(ordered_candles):
@@ -737,10 +1000,12 @@ def run_backtest(
     pending_entry = False
     pending_exit = False
     stress_bars_skipped = 0
+    eod_flat_exits = 0
 
     trades: list[BacktestTrade] = []
     equity_curve: list[EquityPoint] = []
     equity_values: list[Decimal] = []
+    daily_equity_by_day: dict[str, Decimal] = {}
 
     bh_base_price = ordered_candles[eval_start_idx].close
     last_idx = len(ordered_candles) - 1
@@ -826,8 +1091,13 @@ def run_backtest(
                 elif tp_hit and pos_take_price is not None:
                     _close_position(bar_date, pos_take_price * (_ONE - slip_rate), "take_profit")
 
-            # 3. Force-close open position at the final bar close.
-            if idx == last_idx and pos_qty > 0:
+            # 3. Intraday EOD-flat: close any open position on the last bar of each MSK day.
+            is_last_bar_of_day = (idx == last_idx) or (bar_days[idx + 1] != bar_days[idx])
+            if is_intraday and request.eod_flat and is_last_bar_of_day and pos_qty > 0:
+                _close_position(bar_date, bar.close * (_ONE - slip_rate), "eod_flat")
+                eod_flat_exits += 1
+            # 3b. Force-close open position at the final bar close.
+            elif idx == last_idx and pos_qty > 0:
                 _close_position(bar_date, bar.close * (_ONE - slip_rate), "end_of_period")
 
             # 4. Mark-to-market equity curve & buy-and-hold baseline.
@@ -849,6 +1119,7 @@ def run_backtest(
                 else initial_capital
             )
             equity_values.append(equity_rub)
+            daily_equity_by_day[bar_days[idx]] = equity_rub
             equity_curve.append(
                 EquityPoint(
                     date=bar_date,
@@ -860,18 +1131,24 @@ def run_backtest(
 
             # 5. Evaluate close-of-bar signal for execution on next bar's Open.
             if idx < last_idx:
-                if pos_qty > 0:
+                if is_intraday and request.eod_flat and is_last_bar_of_day:
+                    # Never queue an overnight entry when EOD-flat is enforced.
+                    pending_entry = False
+                    pending_exit = False
+                elif pos_qty > 0:
                     if exit_signals[idx]:
                         pending_exit = True
                 elif entry_signals[idx]:
-                    if request.skip_high_vol_stress and bar_date in active_stress:
+                    if request.skip_high_vol_stress and bar_date[:10] in active_stress:
                         stress_bars_skipped += 1
                     else:
                         pending_entry = True
 
     start_date_str = ordered_dates[eval_start_idx]
     end_date_str = ordered_dates[last_idx]
-    days_elapsed = (date.fromisoformat(end_date_str) - date.fromisoformat(start_date_str)).days
+    days_elapsed = (
+        date.fromisoformat(end_date_str[:10]) - date.fromisoformat(start_date_str[:10])
+    ).days
 
     final_equity_rub = equity_curve[-1].equity_rub
     total_return_pct = q2((final_equity_rub - initial_capital) / initial_capital * HUNDRED)
@@ -886,9 +1163,11 @@ def run_backtest(
     alpha_vs_bh_pct = q2(total_return_pct - buy_and_hold_pct)
     risk_free_benchmark_pct = _compute_rf_benchmark_pct(request.risk_free_rate_pct, days_elapsed)
     max_drawdown_pct = q2(abs(min_drawdown_pct))
-    sharpe_ratio = _compute_sharpe_ratio(equity_values, request.risk_free_rate_pct)
+    sharpe_equities = list(daily_equity_by_day.values()) if is_intraday else equity_values
+    sharpe_ratio = _compute_sharpe_ratio(sharpe_equities, request.risk_free_rate_pct)
 
     trades_count = len(trades)
+    total_commission_rub = q2(sum((t.commission_rub for t in trades), ZERO))
     if trades_count == 0:
         win_rate_pct: Decimal | None = None
         profit_factor: Decimal | None = None
@@ -921,6 +1200,10 @@ def run_backtest(
         win_rate_pct=win_rate_pct,
         profit_factor=profit_factor,
         trades_count=trades_count,
+        total_commission_rub=total_commission_rub,
+        eod_flat_exits=eod_flat_exits,
+        timeframe=request.timeframe.value,
+        eod_flat=request.eod_flat,
         equity_curve=equity_curve,
         trades=trades,
         ml_filter_note_ru=_build_ml_filter_note(

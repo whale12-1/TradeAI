@@ -22,8 +22,16 @@ class BrokerMode(StrEnum):
 
 
 class Timeframe(StrEnum):
-    D1 = "1d"
+    M1 = "1m"
+    M5 = "5m"
+    M15 = "15m"
     H1 = "1h"
+    D1 = "1d"
+
+
+AssetClass = Literal["stock", "futures", "index"]
+MoexEngine = Literal["stock", "futures"]
+MoexMarket = Literal["shares", "forts", "index"]
 
 
 class OrderSide(StrEnum):
@@ -77,6 +85,11 @@ class TickerMeta(DecimalModel):
     lot_size: int = 1
     currency: str = "RUB"
     board: str = "TQBR"
+    engine: MoexEngine = "stock"
+    market: MoexMarket = "shares"
+    asset_class: AssetClass = "stock"
+    short_allowed: bool = False
+    default_commission_pct: Decimal = Decimal("0.05")
     is_index: bool = False
 
 
@@ -105,6 +118,10 @@ class Quote(DecimalModel):
     volume: Decimal | None = None
     updated_at: datetime
     is_index: bool = False
+    asset_class: AssetClass = "stock"
+    board: str = "TQBR"
+    short_allowed: bool = False
+    default_commission_pct: Decimal = Decimal("0.05")
 
 
 class OrderbookLevel(DecimalModel):

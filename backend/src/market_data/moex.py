@@ -13,8 +13,22 @@ import httpx
 
 from src.core.logging import redact_secrets
 from src.core.tls import create_ssl_context
-from src.domain.models import Candle, Quote, TickerMeta, Timeframe, compute_change, q2, q4
-from src.domain.universe import ALL_UNIVERSE_TICKERS, DEFAULT_TICKER_META, IMOEX_TICKER
+from src.domain.models import (
+    AssetClass,
+    Candle,
+    Quote,
+    TickerMeta,
+    Timeframe,
+    compute_change,
+    q2,
+    q4,
+)
+from src.domain.universe import (
+    ALL_UNIVERSE_TICKERS,
+    DEFAULT_TICKER_META,
+    FORTS_PERPETUAL_TICKERS,
+    IMOEX_TICKER,
+)
 
 if TYPE_CHECKING:
     from src.db.market_store import MarketStore
@@ -25,8 +39,9 @@ logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
 
 MOEX_INTERVALS: dict[Timeframe, int] = {
-    Timeframe.D1: 24,
+    Timeframe.M1: 1,
     Timeframe.H1: 60,
+    Timeframe.D1: 24,
 }
 
 _MOEX_DEFAULT_PAGE_SIZE = 500
@@ -193,6 +208,18 @@ def parse_iss_quotes(
                 if last_raw is not None and last_change is not None:
                     prev_raw = last_raw - last_change
             vol_raw = _first_decimal(md, ("VALTODAY", "VOLTODAY"))
+        elif meta is not None and meta.asset_class == "futures":
+            last_raw = _first_decimal(
+                md,
+                ("LAST", "SETTLEPRICE", "CURRENTPRICE", "LCURRENTPRICE", "MARKETPRICE"),
+            )
+            if last_raw is None:
+                last_raw = _first_decimal(sec, ("PREVSETTLEPRICE", "PREVPRICE"))
+            prev_raw = _first_decimal(
+                sec,
+                ("PREVSETTLEPRICE", "PREVLEGALCLOSEPRICE", "PREVPRICE"),
+            )
+            vol_raw = _first_decimal(md, ("VOLTODAY", "VALTODAY"))
         else:
             last_raw = _first_decimal(md, ("LAST", "LCURRENTPRICE", "MARKETPRICE", "MARKETPRICE2"))
             if last_raw is None:
@@ -216,10 +243,18 @@ def parse_iss_quotes(
             name = meta.name
             sector = meta.sector
             lot_size = parsed_lot if parsed_lot is not None else meta.lot_size
+            asset_class: AssetClass = meta.asset_class
+            board = meta.board
+            short_allowed = meta.short_allowed
+            default_commission_pct = meta.default_commission_pct
         else:
             name = str(sec.get("SHORTNAME") or sec.get("NAME") or secid)
             sector = "Индекс" if is_index else "MOEX"
             lot_size = parsed_lot if parsed_lot is not None else 1
+            asset_class = "index" if is_index else "stock"
+            board = "SNDX" if is_index else "TQBR"
+            short_allowed = False
+            default_commission_pct = Decimal("0") if is_index else Decimal("0.05")
 
         quotes[secid] = Quote(
             ticker=secid,
@@ -233,6 +268,10 @@ def parse_iss_quotes(
             volume=volume,
             updated_at=updated_at,
             is_index=is_index,
+            asset_class=asset_class,
+            board=board,
+            short_allowed=short_allowed,
+            default_commission_pct=default_commission_pct,
         )
 
     return quotes
@@ -279,10 +318,53 @@ def _is_index_ticker(ticker: str) -> bool:
     return meta.is_index if meta is not None else norm == IMOEX_TICKER
 
 
+def _is_futures_ticker(ticker: str) -> bool:
+    norm = ticker.upper()
+    meta = DEFAULT_TICKER_META.get(norm)
+    if meta is not None:
+        return meta.asset_class == "futures"
+    return norm in FORTS_PERPETUAL_TICKERS
+
+
+def _ticker_meta_or_default(ticker: str) -> TickerMeta:
+    norm = ticker.upper()
+    meta = DEFAULT_TICKER_META.get(norm)
+    if meta is not None:
+        return meta
+    if norm == IMOEX_TICKER:
+        return TickerMeta(
+            ticker=norm,
+            name=norm,
+            sector="Индекс",
+            lot_size=1,
+            board="SNDX",
+            engine="stock",
+            market="index",
+            asset_class="index",
+            short_allowed=False,
+            default_commission_pct=Decimal("0"),
+            is_index=True,
+        )
+    if norm in FORTS_PERPETUAL_TICKERS:
+        return TickerMeta(
+            ticker=norm,
+            name=norm,
+            sector="Фьючерсы FORTS",
+            lot_size=1,
+            board="RFUD",
+            engine="futures",
+            market="forts",
+            asset_class="futures",
+            short_allowed=True,
+            default_commission_pct=Decimal("0.01"),
+            is_index=False,
+        )
+    return TickerMeta(ticker=norm, name=norm, sector="MOEX", lot_size=1)
+
+
 def _board_path(ticker: str) -> str:
-    if _is_index_ticker(ticker):
-        return "engines/stock/markets/index/boards/SNDX"
-    return "engines/stock/markets/shares/boards/TQBR"
+    meta = _ticker_meta_or_default(ticker)
+    return f"engines/{meta.engine}/markets/{meta.market}/boards/{meta.board}"
 
 
 class MoexIssClient:
@@ -371,7 +453,13 @@ class MoexIssClient:
         if start_date > end_date:
             return []
         norm_ticker = ticker.upper()
+        if timeframe not in MOEX_INTERVALS:
+            raise ValueError(
+                f"Timeframe {timeframe.value!r} is not directly fetched from MOEX ISS; "
+                "use 1m/1h/1d and resample 5m/15m in MarketStore."
+            )
         interval = MOEX_INTERVALS[timeframe]
+        is_futures = _is_futures_ticker(norm_ticker)
         endpoint = f"{_board_path(norm_ticker)}/securities/{norm_ticker}/candles.json"
 
         all_by_ts: dict[datetime, Candle] = {}
@@ -385,9 +473,29 @@ class MoexIssClient:
                 "start": start_offset,
                 "iss.meta": "off",
             }
-            payload = await self._get_json(endpoint, params)
+            try:
+                payload = await self._get_json(endpoint, params)
+            except (httpx.HTTPError, ValueError) as exc:
+                if is_futures:
+                    logger.warning(
+                        "MOEX FORTS candles fetch failed for %s (%s, start=%d): %s",
+                        norm_ticker,
+                        timeframe.value,
+                        start_offset,
+                        redact_secrets(str(exc)),
+                    )
+                    break
+                raise
             raw_rows = _parse_block_rows(payload, "candles")
             if not raw_rows:
+                if is_futures and start_offset == 0:
+                    logger.info(
+                        "MOEX FORTS returned empty candles for %s (%s, %s..%s)",
+                        norm_ticker,
+                        timeframe.value,
+                        start_date.isoformat(),
+                        end_date.isoformat(),
+                    )
                 break
 
             parsed_page = parse_iss_candles(payload, norm_ticker, timeframe)
@@ -405,90 +513,70 @@ class MoexIssClient:
 
         return [all_by_ts[ts] for ts in sorted(all_by_ts)]
 
+    async def fetch_candles_1m(
+        self,
+        ticker: str,
+        days: int = 7,
+        *,
+        end_date: date | None = None,
+    ) -> list[Candle]:
+        """Fetch paginated 1-minute MOEX ISS candles for the last ``days`` calendar days."""
+        eff_end = end_date if end_date is not None else datetime.now(UTC).date()
+        start_date = eff_end - timedelta(days=max(1, days))
+        return await self.fetch_candles(ticker, Timeframe.M1, start_date, eff_end)
+
     async def fetch_live_quotes(self, tickers: list[str]) -> dict[str, Quote]:
-        """Fetch latest quotes snapshot for TQBR shares and SNDX indices."""
+        """Fetch latest quotes snapshot across TQBR shares, RFUD FORTS, and SNDX indices."""
         if not tickers:
             return {}
         norm_tickers = list(dict.fromkeys(t.upper() for t in tickers if t.strip()))
-        share_tickers = [t for t in norm_tickers if not _is_index_ticker(t)]
-        index_tickers = [t for t in norm_tickers if _is_index_ticker(t)]
+        groups: dict[str, list[str]] = {}
+        for ticker in norm_tickers:
+            groups.setdefault(_board_path(ticker), []).append(ticker)
 
         quotes: dict[str, Quote] = {}
 
-        if share_tickers:
-            meta_map = {
-                t: DEFAULT_TICKER_META.get(
-                    t, TickerMeta(ticker=t, name=t, sector="MOEX", lot_size=1)
+        for board_path, group in groups.items():
+            meta_map = {t: _ticker_meta_or_default(t) for t in group}
+            is_forts = "/forts/boards/RFUD" in board_path
+            try:
+                payload = await self._get_json(
+                    f"{board_path}/securities.json",
+                    {
+                        "securities": ",".join(group),
+                        "iss.meta": "off",
+                        "iss.only": "securities,marketdata",
+                    },
                 )
-                for t in share_tickers
-            }
-            payload = await self._get_json(
-                "engines/stock/markets/shares/boards/TQBR/securities.json",
-                {
-                    "securities": ",".join(share_tickers),
-                    "iss.meta": "off",
-                    "iss.only": "securities,marketdata",
-                },
-            )
-            quotes.update(parse_iss_quotes(payload, meta_map))
-
-        if index_tickers:
-            meta_map = {
-                t: DEFAULT_TICKER_META.get(
-                    t,
-                    TickerMeta(
-                        ticker=t,
-                        name=t,
-                        sector="Индекс",
-                        lot_size=1,
-                        board="SNDX",
-                        is_index=True,
-                    ),
-                )
-                for t in index_tickers
-            }
-            payload = await self._get_json(
-                "engines/stock/markets/index/boards/SNDX/securities.json",
-                {
-                    "securities": ",".join(index_tickers),
-                    "iss.meta": "off",
-                    "iss.only": "securities,marketdata",
-                },
-            )
-            quotes.update(parse_iss_quotes(payload, meta_map))
+                parsed = parse_iss_quotes(payload, meta_map)
+                if is_forts and not parsed:
+                    logger.info("MOEX FORTS returned empty quotes for %s", ",".join(group))
+                quotes.update(parsed)
+            except (httpx.HTTPError, ValueError) as exc:
+                if is_forts:
+                    logger.warning(
+                        "MOEX FORTS quotes fetch failed for %s: %s",
+                        ",".join(group),
+                        redact_secrets(str(exc)),
+                    )
+                    continue
+                raise
 
         return quotes
 
     async def fetch_security_metadata(self, tickers: list[str]) -> dict[str, TickerMeta]:
         """Fetch LOTSIZE/SHORTNAME metadata from MOEX ISS with fallback to DEFAULT_TICKER_META."""
         norm_tickers = list(dict.fromkeys(t.upper() for t in tickers if t.strip()))
-        result: dict[str, TickerMeta] = {
-            t: DEFAULT_TICKER_META.get(
-                t,
-                TickerMeta(
-                    ticker=t,
-                    name=t,
-                    sector="Индекс" if _is_index_ticker(t) else "MOEX",
-                    lot_size=1,
-                    board="SNDX" if _is_index_ticker(t) else "TQBR",
-                    is_index=_is_index_ticker(t),
-                ),
-            )
-            for t in norm_tickers
-        }
+        result: dict[str, TickerMeta] = {t: _ticker_meta_or_default(t) for t in norm_tickers}
 
-        share_tickers = [t for t in norm_tickers if not _is_index_ticker(t)]
-        index_tickers = [t for t in norm_tickers if _is_index_ticker(t)]
+        groups: dict[str, list[str]] = {}
+        for ticker in norm_tickers:
+            groups.setdefault(_board_path(ticker), []).append(ticker)
 
-        for board_path, group in (
-            ("engines/stock/markets/shares/boards/TQBR/securities.json", share_tickers),
-            ("engines/stock/markets/index/boards/SNDX/securities.json", index_tickers),
-        ):
-            if not group:
-                continue
+        for board_path, group in groups.items():
             try:
                 payload = await self._get_json(
-                    board_path,
+                    f"{board_path}/securities.json",
                     {
                         "securities": ",".join(group),
                         "iss.meta": "off",
@@ -500,7 +588,11 @@ class MoexIssClient:
                     if t in merged:
                         result[t] = merged[t]
             except (httpx.HTTPError, ValueError) as exc:
-                logger.warning("MOEX metadata fetch failed for %s: %s", ",".join(group), exc)
+                logger.warning(
+                    "MOEX metadata fetch failed for %s: %s",
+                    ",".join(group),
+                    redact_secrets(str(exc)),
+                )
 
         return result
 
@@ -514,6 +606,7 @@ class IncrementalRefreshResult:
     new_bars_1h: int
     last_bar_ts: str | None
     errors: dict[str, str] = field(default_factory=dict)
+    new_bars_1m: int = 0
 
 
 def _compute_incremental_start(
@@ -540,9 +633,12 @@ async def refresh_market_candles(
     fallback_days_1h: int = 60,
     overlap_days_1d: int = 0,
     overlap_days_1h: int = 0,
+    include_1m: bool = False,
+    fallback_days_1m: int = 7,
+    overlap_days_1m: int = 0,
     end_date: date | None = None,
 ) -> IncrementalRefreshResult:
-    """Fetch only new 1d/1h candles since each ticker's last stored timestamp and upsert them."""
+    """Fetch only new 1d/1h (and optionally 1m) candles since last stored ts and upsert them."""
     source_tickers = tickers if tickers is not None else list(ALL_UNIVERSE_TICKERS)
     norm_tickers = list(dict.fromkeys(t.upper().strip() for t in source_tickers if t.strip()))
     if not norm_tickers:
@@ -552,18 +648,20 @@ async def refresh_market_candles(
             new_bars_1h=0,
             last_bar_ts=None,
             errors={},
+            new_bars_1m=0,
         )
 
     eff_end = end_date if end_date is not None else datetime.now(UTC).date()
     last_ts_1d = market_store.get_last_timestamps(Timeframe.D1, norm_tickers)
     last_ts_1h = market_store.get_last_timestamps(Timeframe.H1, norm_tickers)
+    last_ts_1m = market_store.get_last_timestamps(Timeframe.M1, norm_tickers) if include_1m else {}
 
     sem = asyncio.Semaphore(max(1, concurrency))
 
     async def _fetch_one(
         client: MoexIssClient,
         ticker: str,
-    ) -> tuple[str, list[Candle], list[Candle], str | None]:
+    ) -> tuple[str, list[Candle], list[Candle], list[Candle], str | None]:
         start_1d = _compute_incremental_start(
             last_ts_1d.get(ticker), eff_end, fallback_days_1d, overlap_days_1d
         )
@@ -572,15 +670,25 @@ async def refresh_market_candles(
         )
         async with sem:
             try:
+                if include_1m and not _is_index_ticker(ticker):
+                    start_1m = _compute_incremental_start(
+                        last_ts_1m.get(ticker), eff_end, fallback_days_1m, overlap_days_1m
+                    )
+                    candles_1d, candles_1h, candles_1m = await asyncio.gather(
+                        client.fetch_candles(ticker, Timeframe.D1, start_1d, eff_end),
+                        client.fetch_candles(ticker, Timeframe.H1, start_1h, eff_end),
+                        client.fetch_candles(ticker, Timeframe.M1, start_1m, eff_end),
+                    )
+                    return ticker, candles_1d, candles_1h, candles_1m, None
                 candles_1d, candles_1h = await asyncio.gather(
                     client.fetch_candles(ticker, Timeframe.D1, start_1d, eff_end),
                     client.fetch_candles(ticker, Timeframe.H1, start_1h, eff_end),
                 )
-                return ticker, candles_1d, candles_1h, None
+                return ticker, candles_1d, candles_1h, [], None
             except Exception as exc:  # noqa: BLE001
                 safe_msg = redact_secrets(str(exc))
                 logger.warning("Incremental MOEX refresh failed for %s: %s", ticker, safe_msg)
-                return ticker, [], [], safe_msg
+                return ticker, [], [], [], safe_msg
 
     if moex_client is not None:
         fetched = await asyncio.gather(*(_fetch_one(moex_client, t) for t in norm_tickers))
@@ -590,24 +698,32 @@ async def refresh_market_candles(
 
     all_1d: list[Candle] = []
     all_1h: list[Candle] = []
+    all_1m: list[Candle] = []
     updated_tickers: list[str] = []
     errors: dict[str, str] = {}
 
-    for ticker, c_1d, c_1h, err in fetched:
+    for ticker, c_1d, c_1h, c_1m, err in fetched:
         if err is not None:
             errors[ticker] = err
             continue
-        if c_1d or c_1h:
+        if c_1d or c_1h or c_1m:
             updated_tickers.append(ticker)
         all_1d.extend(c_1d)
         all_1h.extend(c_1h)
+        all_1m.extend(c_1m)
 
     _upserted_1d, new_bars_1d = market_store.upsert_candles_incremental(Timeframe.D1, all_1d)
     _upserted_1h, new_bars_1h = market_store.upsert_candles_incremental(Timeframe.H1, all_1h)
+    new_bars_1m = 0
+    if include_1m and all_1m:
+        _upserted_1m, new_bars_1m = market_store.upsert_candles_1m(all_1m)
 
     after_1d = market_store.get_last_timestamps(Timeframe.D1, norm_tickers)
     after_1h = market_store.get_last_timestamps(Timeframe.H1, norm_tickers)
     all_after = [*after_1d.values(), *after_1h.values()]
+    if include_1m:
+        after_1m = market_store.get_last_timestamps(Timeframe.M1, norm_tickers)
+        all_after.extend(after_1m.values())
     last_bar_ts = max(all_after).astimezone(UTC).isoformat() if all_after else None
 
     return IncrementalRefreshResult(
@@ -616,4 +732,5 @@ async def refresh_market_candles(
         new_bars_1h=new_bars_1h,
         last_bar_ts=last_bar_ts,
         errors=errors,
+        new_bars_1m=new_bars_1m,
     )

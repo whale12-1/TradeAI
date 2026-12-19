@@ -35,6 +35,7 @@ from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
 from src.db.market_store import MarketStore
 from src.db.sqlite import BrokerProfile, RiskSetting, utc_now
+from src.domain.microstructure import MicrostructureSnapshot, analyze_microstructure
 from src.domain.models import (
     ZERO,
     ActiveOrder,
@@ -538,6 +539,20 @@ class MarketHub:
             )
             return bool(risk.trading_halted) if risk is not None else False
 
+    @staticmethod
+    def _enrich_quote_meta(quote: Quote) -> Quote:
+        meta = DEFAULT_TICKER_META.get(quote.ticker.upper())
+        if meta is None:
+            return quote
+        return quote.model_copy(
+            update={
+                "asset_class": meta.asset_class,
+                "board": meta.board,
+                "short_allowed": meta.short_allowed,
+                "default_commission_pct": meta.default_commission_pct,
+            }
+        )
+
     def _build_fallback_quotes(self) -> dict[str, Quote]:
         now = datetime.now(tz=UTC)
         quotes: dict[str, Quote] = {}
@@ -557,6 +572,10 @@ class MarketHub:
                 volume=ZERO,
                 updated_at=now,
                 is_index=meta.is_index,
+                asset_class=meta.asset_class,
+                board=meta.board,
+                short_allowed=meta.short_allowed,
+                default_commission_pct=meta.default_commission_pct,
             )
         return quotes
 
@@ -569,7 +588,7 @@ class MarketHub:
             )
             if store_quotes:
                 merged = self._build_fallback_quotes()
-                merged.update(store_quotes)
+                merged.update({sym: self._enrich_quote_meta(q) for sym, q in store_quotes.items()})
                 self._quote_cache = merged
                 self._quote_source = "moex_replay"
             else:
@@ -588,7 +607,7 @@ class MarketHub:
                     merged = dict(self._quote_cache)
                     for sym, quote in live.items():
                         if quote.last_price is not None:
-                            merged[sym] = quote
+                            merged[sym] = self._enrich_quote_meta(quote)
                     self._quote_cache = merged
                     self._quote_source = "moex_live"
             except Exception as exc:  # noqa: BLE001
@@ -649,6 +668,18 @@ class MarketHub:
             step_seed=self._tick_seq,
             source=source,
         )
+
+    async def get_microstructure(
+        self,
+        ticker: str,
+        *,
+        wall_multiple: Decimal = Decimal("2.8"),
+    ) -> MicrostructureSnapshot:
+        """Compute live orderbook & tape microstructure metrics for ``ticker``."""
+        symbol = ticker.upper().strip() or "SBER"
+        orderbook = await self.get_orderbook(symbol, depth=10)
+        tape = await self.get_tape(symbol, limit=_TAPE_MAX_LEN)
+        return analyze_microstructure(orderbook, tape, wall_multiple=wall_multiple)
 
     async def get_portfolio(self) -> PortfolioSummary:
         halted = self.is_trading_halted()
@@ -995,6 +1026,8 @@ class MarketHub:
                     trading_halted_override=halted,
                 )
 
+        microstructure = analyze_microstructure(orderbook, tape[:_TAPE_MAX_LEN])
+
         return {
             "type": msg_type,
             "ticker": symbol,
@@ -1003,6 +1036,7 @@ class MarketHub:
             "quotes": [q.model_dump(mode="json") for q in quotes],
             "orderbook": orderbook.model_dump(mode="json"),
             "tape": [p.model_dump(mode="json") for p in tape[:_TAPE_MAX_LEN]],
+            "microstructure": microstructure.model_dump(mode="json"),
             "order_update": serialized_events[-1] if serialized_events else None,
             "order_updates": serialized_events,
             "portfolio_summary": portfolio.model_dump(mode="json"),

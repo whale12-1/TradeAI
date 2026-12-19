@@ -34,12 +34,20 @@ class RiskSettingsUpdateRequest(DecimalModel):
     max_position_weight_pct: Decimal | None = None
     daily_loss_limit_pct: Decimal | None = None
     max_daily_loss_rub: Decimal | None = None
+    max_trades_per_day: int | None = None
+    cooldown_losses_trigger: int | None = None
+    cooldown_minutes: int | None = None
+    stock_commission_pct: Decimal | None = None
+    futures_commission_pct: Decimal | None = None
+    block_overnight_warn: bool | None = None
 
     @field_validator(
         "max_risk_per_trade_pct",
         "max_position_weight_pct",
         "daily_loss_limit_pct",
         "max_daily_loss_rub",
+        "stock_commission_pct",
+        "futures_commission_pct",
         mode="before",
     )
     @classmethod
@@ -69,6 +77,12 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
                 max_position_weight_pct=body.max_position_weight_pct,
                 daily_loss_limit_pct=body.daily_loss_limit_pct,
                 max_daily_loss_rub=body.max_daily_loss_rub,
+                max_trades_per_day=body.max_trades_per_day,
+                cooldown_losses_trigger=body.cooldown_losses_trigger,
+                cooldown_minutes=body.cooldown_minutes,
+                stock_commission_pct=body.stock_commission_pct,
+                futures_commission_pct=body.futures_commission_pct,
+                block_overnight_warn=body.block_overnight_warn,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None

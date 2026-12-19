@@ -1,6 +1,8 @@
-"""MOEX top-20 liquid equities plus IMOEX index universe metadata."""
+"""MOEX top-20 liquid equities, FORTS perpetual futures, and IMOEX index metadata."""
 
 from __future__ import annotations
+
+from decimal import Decimal
 
 from src.domain.models import TickerMeta
 
@@ -27,36 +29,93 @@ MOEX_TOP20_TICKERS: tuple[str, ...] = (
     "SNGS",
 )
 
+FORTS_PERPETUAL_TICKERS: tuple[str, ...] = (
+    "IMOEXF",
+    "CNYRUBF",
+    "USDRUBF",
+    "GLDRUBF",
+)
+
 IMOEX_TICKER = "IMOEX"
-ALL_UNIVERSE_TICKERS: tuple[str, ...] = (*MOEX_TOP20_TICKERS, IMOEX_TICKER)
+ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
+    *MOEX_TOP20_TICKERS,
+    *FORTS_PERPETUAL_TICKERS,
+    IMOEX_TICKER,
+)
+
+STOCK_COMMISSION_PCT = Decimal("0.05")
+FORTS_COMMISSION_PCT = Decimal("0.01")
+INDEX_COMMISSION_PCT = Decimal("0")
+
+
+def _stock(ticker: str, name: str, sector: str, lot_size: int) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector=sector,
+        lot_size=lot_size,
+        board="TQBR",
+        engine="stock",
+        market="shares",
+        asset_class="stock",
+        short_allowed=False,
+        default_commission_pct=STOCK_COMMISSION_PCT,
+        is_index=False,
+    )
+
+
+def _forts_perp(ticker: str, name: str) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector="Фьючерсы FORTS",
+        lot_size=1,
+        board="RFUD",
+        engine="futures",
+        market="forts",
+        asset_class="futures",
+        short_allowed=True,
+        default_commission_pct=FORTS_COMMISSION_PCT,
+        is_index=False,
+    )
+
 
 DEFAULT_TICKER_META: dict[str, TickerMeta] = {
-    "SBER": TickerMeta(ticker="SBER", name="Сбербанк", sector="Финансы", lot_size=10),
-    "T": TickerMeta(ticker="T", name="Т-Технологии", sector="Финансы", lot_size=1),
-    "LKOH": TickerMeta(ticker="LKOH", name="ЛУКОЙЛ", sector="Нефть и газ", lot_size=1),
-    "GAZP": TickerMeta(ticker="GAZP", name="Газпром", sector="Нефть и газ", lot_size=10),
-    "ROSN": TickerMeta(ticker="ROSN", name="Роснефть", sector="Нефть и газ", lot_size=1),
-    "NVTK": TickerMeta(ticker="NVTK", name="НОВАТЭК", sector="Нефть и газ", lot_size=1),
-    "YDEX": TickerMeta(ticker="YDEX", name="Яндекс", sector="IT и интернет", lot_size=1),
-    "GMKN": TickerMeta(ticker="GMKN", name="Норникель", sector="Металлургия", lot_size=10),
-    "PLZL": TickerMeta(ticker="PLZL", name="Полюс", sector="Золотодобыча", lot_size=1),
-    "MOEX": TickerMeta(ticker="MOEX", name="Мосбиржа", sector="Финансы", lot_size=10),
-    "VTBR": TickerMeta(ticker="VTBR", name="Банк ВТБ", sector="Финансы", lot_size=1),
-    "TATN": TickerMeta(ticker="TATN", name="Татнефть", sector="Нефть и газ", lot_size=1),
-    "CHMF": TickerMeta(ticker="CHMF", name="Северсталь", sector="Металлургия", lot_size=1),
-    "NLMK": TickerMeta(ticker="NLMK", name="НЛМК", sector="Металлургия", lot_size=10),
-    "MTSS": TickerMeta(ticker="MTSS", name="МТС", sector="Телеком", lot_size=10),
-    "ALRS": TickerMeta(ticker="ALRS", name="АЛРОСА", sector="Добыча", lot_size=10),
-    "AFLT": TickerMeta(ticker="AFLT", name="Аэрофлот", sector="Транспорт", lot_size=10),
-    "PHOR": TickerMeta(ticker="PHOR", name="ФосАгро", sector="Химия", lot_size=1),
-    "IRAO": TickerMeta(ticker="IRAO", name="Интер РАО", sector="Энергетика", lot_size=100),
-    "SNGS": TickerMeta(ticker="SNGS", name="Сургутнефтегаз", sector="Нефть и газ", lot_size=100),
+    "SBER": _stock("SBER", "Сбербанк", "Финансы", 10),
+    "T": _stock("T", "Т-Технологии", "Финансы", 1),
+    "LKOH": _stock("LKOH", "ЛУКОЙЛ", "Нефть и газ", 1),
+    "GAZP": _stock("GAZP", "Газпром", "Нефть и газ", 10),
+    "ROSN": _stock("ROSN", "Роснефть", "Нефть и газ", 1),
+    "NVTK": _stock("NVTK", "НОВАТЭК", "Нефть и газ", 1),
+    "YDEX": _stock("YDEX", "Яндекс", "IT и интернет", 1),
+    "GMKN": _stock("GMKN", "Норникель", "Металлургия", 10),
+    "PLZL": _stock("PLZL", "Полюс", "Золотодобыча", 1),
+    "MOEX": _stock("MOEX", "Мосбиржа", "Финансы", 10),
+    "VTBR": _stock("VTBR", "Банк ВТБ", "Финансы", 1),
+    "TATN": _stock("TATN", "Татнефть", "Нефть и газ", 1),
+    "CHMF": _stock("CHMF", "Северсталь", "Металлургия", 1),
+    "NLMK": _stock("NLMK", "НЛМК", "Металлургия", 10),
+    "MTSS": _stock("MTSS", "МТС", "Телеком", 10),
+    "ALRS": _stock("ALRS", "АЛРОСА", "Добыча", 10),
+    "AFLT": _stock("AFLT", "Аэрофлот", "Транспорт", 10),
+    "PHOR": _stock("PHOR", "ФосАгро", "Химия", 1),
+    "IRAO": _stock("IRAO", "Интер РАО", "Энергетика", 100),
+    "SNGS": _stock("SNGS", "Сургутнефтегаз", "Нефть и газ", 100),
+    "IMOEXF": _forts_perp("IMOEXF", "Индекс МосБиржи (вечн.)"),
+    "CNYRUBF": _forts_perp("CNYRUBF", "Юань/Рубль (вечн.)"),
+    "USDRUBF": _forts_perp("USDRUBF", "Доллар/Рубль (вечн.)"),
+    "GLDRUBF": _forts_perp("GLDRUBF", "Золото/Рубль (вечн.)"),
     "IMOEX": TickerMeta(
         ticker="IMOEX",
         name="Индекс МосБиржи",
         sector="Индекс",
         lot_size=1,
         board="SNDX",
+        engine="stock",
+        market="index",
+        asset_class="index",
+        short_allowed=False,
+        default_commission_pct=INDEX_COMMISSION_PCT,
         is_index=True,
     ),
 }

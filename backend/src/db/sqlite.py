@@ -162,6 +162,7 @@ class PaperTrade(Base):
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
     commission_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    realized_pnl_rub: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     executed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -247,6 +248,24 @@ class RiskSetting(Base):
         nullable=False,
         default=Decimal("50000.00"),
     )
+    max_trades_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=8)
+    cooldown_losses_trigger: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    cooldown_until_utc: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    stock_commission_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("0.05"),
+    )
+    futures_commission_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("0.01"),
+    )
+    block_overnight_warn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -254,6 +273,22 @@ class RiskSetting(Base):
         onupdate=utc_now,
     )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RiskAuditEvent(Base):
+    """Audit trail for risk control events such as anti-tilt cooldown trigger/reset."""
+
+    __tablename__ = "risk_audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
 
 
 class OrderDiffRecord(Base):
@@ -439,6 +474,13 @@ def _migrate_existing_tables(engine: Engine) -> None:
             ("max_position_weight_pct", "VARCHAR(40) NOT NULL DEFAULT '25.00'"),
             ("max_risk_per_trade_pct", "VARCHAR(40) NOT NULL DEFAULT '1.50'"),
             ("daily_loss_limit_pct", "VARCHAR(40) NOT NULL DEFAULT '3.00'"),
+            ("max_trades_per_day", "INTEGER NOT NULL DEFAULT 8"),
+            ("cooldown_losses_trigger", "INTEGER NOT NULL DEFAULT 2"),
+            ("cooldown_minutes", "INTEGER NOT NULL DEFAULT 15"),
+            ("cooldown_until_utc", "TEXT"),
+            ("stock_commission_pct", "TEXT NOT NULL DEFAULT '0.05'"),
+            ("futures_commission_pct", "TEXT NOT NULL DEFAULT '0.01'"),
+            ("block_overnight_warn", "INTEGER NOT NULL DEFAULT 1"),
         )
         for col_name, col_def in migrations:
             if col_name not in cols:
@@ -447,6 +489,12 @@ def _migrate_existing_tables(engine: Engine) -> None:
             conn.execute(
                 text("UPDATE risk_settings SET max_position_weight_pct = max_position_pct")
             )
+
+        trade_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(paper_trades)")).fetchall()
+        }
+        if "realized_pnl_rub" not in trade_cols:
+            conn.execute(text("ALTER TABLE paper_trades ADD COLUMN realized_pnl_rub TEXT"))
 
         diff_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(order_diffs)")).fetchall()

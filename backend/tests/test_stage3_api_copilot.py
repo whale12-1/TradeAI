@@ -116,6 +116,9 @@ def test_ml_and_backtest_endpoints(tmp_path: Path) -> None:
             "rsi_pullback",
             "volume_breakout",
             "bollinger_mean_reversion",
+            "vwap_reversion",
+            "orb_breakout",
+            "rvol_momentum",
         } == strat_ids
 
         bt_resp = client.post(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
-from datetime import UTC, datetime
+from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -86,13 +87,22 @@ def _sql_literal(path: Path) -> str:
     return f"'{escaped}'"
 
 
+_RESAMPLE_MINUTES: dict[Timeframe, int] = {
+    Timeframe.M5: 5,
+    Timeframe.M15: 15,
+}
+_RESAMPLE_CACHE_MAX_SIZE = 128
+
+
 class MarketStore:
-    """Thread-safe DuckDB + Parquet store for 1d and 1h OHLCV candles."""
+    """Thread-safe DuckDB + Parquet store for 1d, 1h, and 1m (with 5m/15m resampling) candles."""
 
     def __init__(self, market_dir: Path, memory_limit: str = "512MB") -> None:
         self.market_dir = market_dir
         self.memory_limit = memory_limit
         self._write_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._resample_cache: OrderedDict[tuple[str, str, int, int], list[Candle]] = OrderedDict()
 
     def parquet_path(self, timeframe: Timeframe) -> Path:
         return self.market_dir / f"candles_{timeframe.value}.parquet"
@@ -108,10 +118,29 @@ class MarketStore:
         upserted, _new_bars = self.upsert_candles_incremental(timeframe, candles)
         return upserted
 
+    def _invalidate_resample_cache(self) -> None:
+        with self._cache_lock:
+            self._resample_cache.clear()
+
+    def upsert_candles_1m(
+        self,
+        candles: list[Candle],
+        *,
+        max_days: int | None = None,
+    ) -> tuple[int, int]:
+        """Dedupe 1m candles on (ticker, ts), merge into candles_1m.parquet, and prune window."""
+        return self.upsert_candles_incremental(
+            Timeframe.M1,
+            candles,
+            max_days=max_days,
+        )
+
     def upsert_candles_incremental(
         self,
         timeframe: Timeframe,
         candles: list[Candle],
+        *,
+        max_days: int | None = None,
     ) -> tuple[int, int]:
         """Dedupe by (ticker, ts), merge with existing Parquet, and return (upserted, new_bars)."""
         if not candles:
@@ -150,6 +179,12 @@ class MarketStore:
             schema=_CANDLE_ARROW_SCHEMA,
         )
 
+        window_filter_sql = ""
+        cutoff_naive: datetime | None = None
+        if max_days is not None and max_days > 0:
+            max_ts = max(c.ts for c in deduped)
+            cutoff_naive = _to_naive_utc(max_ts - timedelta(days=max_days))
+
         with self._write_lock:
             self.market_dir.mkdir(parents=True, exist_ok=True)
             target = self.parquet_path(timeframe)
@@ -169,6 +204,16 @@ class MarketStore:
                     rows_before = (
                         int(before_row[0]) if before_row and before_row[0] is not None else 0
                     )
+                    if max_days is not None and cutoff_naive is not None:
+                        existing_max_row = con.execute(
+                            f"SELECT MAX(ts) FROM read_parquet({existing_lit})"
+                        ).fetchone()
+                        if existing_max_row and existing_max_row[0] is not None:
+                            existing_max = _ensure_utc(existing_max_row[0])
+                            overall_max = max(existing_max, max(c.ts for c in deduped))
+                            cutoff_naive = _to_naive_utc(overall_max - timedelta(days=max_days))
+                        ts_str = cutoff_naive.isoformat(sep=" ")
+                        window_filter_sql = f"AND ts >= TIMESTAMP '{ts_str}'"
                     con.execute(
                         f"""
                         COPY (
@@ -191,7 +236,7 @@ class MarketStore:
                             )
                             SELECT ticker, timeframe, ts, open, high, low, close, volume
                             FROM ranked
-                            WHERE rn = 1
+                            WHERE rn = 1 {window_filter_sql}
                             ORDER BY ticker ASC, ts ASC
                         ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
                         """
@@ -203,15 +248,27 @@ class MarketStore:
                         int(after_row[0]) if after_row and after_row[0] is not None else rows_before
                     )
                 else:
+                    if cutoff_naive is not None:
+                        window_filter_sql = (
+                            f"WHERE ts >= TIMESTAMP '{cutoff_naive.isoformat(sep=' ')}'"
+                        )
                     con.execute(
                         f"""
                         COPY (
                             SELECT ticker, timeframe, ts, open, high, low, close, volume
                             FROM incoming_candles
+                            {window_filter_sql}
                             ORDER BY ticker ASC, ts ASC
                         ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
                         """
                     )
+                    if cutoff_naive is not None:
+                        after_row = con.execute(
+                            f"SELECT COUNT(*) FROM read_parquet({_sql_literal(tmp_path)})"
+                        ).fetchone()
+                        rows_after = (
+                            int(after_row[0]) if after_row and after_row[0] is not None else 0
+                        )
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
@@ -223,6 +280,9 @@ class MarketStore:
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
+
+        if timeframe == Timeframe.M1:
+            self._invalidate_resample_cache()
 
         new_bars = max(0, rows_after - rows_before)
         return len(deduped), new_bars
@@ -312,6 +372,94 @@ class MarketStore:
             by_ticker[ticker_str] = candles
         return by_ticker
 
+    def _get_resampled_candles(
+        self,
+        norm_ticker: str,
+        timeframe: Timeframe,
+        limit: int,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> list[Candle]:
+        target = self.parquet_path(Timeframe.M1)
+        if not target.exists():
+            return []
+
+        use_cache = start is None and end is None
+        mtime_ns = target.stat().st_mtime_ns
+        cache_key = (norm_ticker, timeframe.value, limit, mtime_ns)
+        if use_cache:
+            with self._cache_lock:
+                cached = self._resample_cache.get(cache_key)
+                if cached is not None:
+                    self._resample_cache.move_to_end(cache_key)
+                    return list(cached)
+
+        bucket_minutes = _RESAMPLE_MINUTES[timeframe]
+        params: list[Any] = [timeframe.value, norm_ticker]
+        where_clauses = ["ticker = ?"]
+        if end is not None:
+            where_clauses.append("ts <= ?")
+            params.append(_to_naive_utc(end))
+
+        query = f"""
+            SELECT
+                ticker,
+                ? AS timeframe,
+                time_bucket(INTERVAL '{bucket_minutes} minutes', ts) AS bucket_ts,
+                FIRST(open ORDER BY ts ASC) AS open,
+                MAX(high) AS high,
+                MIN(low) AS low,
+                LAST(close ORDER BY ts ASC) AS close,
+                SUM(volume) AS volume
+            FROM read_parquet({_sql_literal(target)})
+            WHERE {" AND ".join(where_clauses)}
+            GROUP BY ticker, bucket_ts
+            ORDER BY bucket_ts ASC
+        """
+
+        with self._connect() as con:
+            rows = con.execute(query, params).fetchall()
+
+        if not rows:
+            return []
+
+        closes = [_format_price_decimal(row[6]) for row in rows]
+        ema20_series = compute_ema_series(closes, 20)
+        ema50_series = compute_ema_series(closes, 50)
+
+        candles: list[Candle] = []
+        start_utc = _ensure_utc(start) if start is not None else None
+        for idx, row in enumerate(rows):
+            ts = _ensure_utc(row[2])
+            if start_utc is not None and ts < start_utc:
+                continue
+            candles.append(
+                Candle(
+                    ticker=str(row[0]),
+                    timeframe=timeframe,
+                    ts=ts,
+                    open=_format_price_decimal(row[3]),
+                    high=_format_price_decimal(row[4]),
+                    low=_format_price_decimal(row[5]),
+                    close=closes[idx],
+                    volume=_format_volume_decimal(row[7]),
+                    ema20=ema20_series[idx],
+                    ema50=ema50_series[idx],
+                )
+            )
+
+        if len(candles) > limit:
+            candles = candles[-limit:]
+
+        if use_cache:
+            with self._cache_lock:
+                self._resample_cache[cache_key] = list(candles)
+                self._resample_cache.move_to_end(cache_key)
+                while len(self._resample_cache) > _RESAMPLE_CACHE_MAX_SIZE:
+                    self._resample_cache.popitem(last=False)
+
+        return candles
+
     def get_candles(
         self,
         ticker: str,
@@ -323,11 +471,14 @@ class MarketStore:
         """Fetch chronological candles with Decimal EMA20/EMA50 warmed over full history."""
         if limit <= 0:
             return []
+        norm_ticker = ticker.upper()
+        if timeframe in _RESAMPLE_MINUTES:
+            return self._get_resampled_candles(norm_ticker, timeframe, limit, start, end)
+
         target = self.parquet_path(timeframe)
         if not target.exists():
             return []
 
-        norm_ticker = ticker.upper()
         params: list[Any] = [norm_ticker]
         where_clauses = ["ticker = ?"]
         if end is not None:
@@ -440,8 +591,61 @@ class MarketStore:
                 volume=last_volume,
                 updated_at=latest_ts,
                 is_index=meta.is_index,
+                asset_class=meta.asset_class,
+                board=meta.board,
+                short_allowed=meta.short_allowed,
+                default_commission_pct=meta.default_commission_pct,
             )
         return quotes
+
+    def get_candles_1m_stats(self) -> dict[str, object]:
+        """Return 1-minute candle row counts per ticker, total rows, file size, and latest ts."""
+        path = self.parquet_path(Timeframe.M1)
+        if not path.exists():
+            return {
+                "rows_by_ticker": {},
+                "total_rows": 0,
+                "unique_tickers": 0,
+                "size_bytes": 0,
+                "latest_ts": None,
+                "latest_by_ticker": {},
+            }
+
+        size_bytes = path.stat().st_size
+        lit_path = _sql_literal(path)
+        with self._connect() as con:
+            rows = con.execute(
+                f"""
+                SELECT ticker, COUNT(*), MAX(ts)
+                FROM read_parquet({lit_path})
+                GROUP BY ticker
+                ORDER BY ticker ASC
+                """
+            ).fetchall()
+
+        rows_by_ticker: dict[str, int] = {}
+        latest_by_ticker: dict[str, str] = {}
+        total_rows = 0
+        latest_overall: datetime | None = None
+        for ticker_raw, count_raw, max_ts_raw in rows:
+            ticker_str = str(ticker_raw).upper()
+            count = int(count_raw) if count_raw is not None else 0
+            rows_by_ticker[ticker_str] = count
+            total_rows += count
+            if max_ts_raw is not None:
+                ts_utc = _ensure_utc(max_ts_raw)
+                latest_by_ticker[ticker_str] = ts_utc.isoformat()
+                if latest_overall is None or ts_utc > latest_overall:
+                    latest_overall = ts_utc
+
+        return {
+            "rows_by_ticker": rows_by_ticker,
+            "total_rows": total_rows,
+            "unique_tickers": len(rows_by_ticker),
+            "size_bytes": size_bytes,
+            "latest_ts": latest_overall.isoformat() if latest_overall is not None else None,
+            "latest_by_ticker": latest_by_ticker,
+        }
 
     def get_stats(self) -> dict[str, object]:
         """Return row counts, unique ticker count, file sizes, and latest timestamps."""
@@ -454,7 +658,7 @@ class MarketStore:
         latest_by_tf: dict[str, str | None] = {}
 
         with self._connect() as con:
-            for tf in (Timeframe.D1, Timeframe.H1):
+            for tf in (Timeframe.D1, Timeframe.H1, Timeframe.M1):
                 path = self.parquet_path(tf)
                 if not path.exists():
                     rows_by_tf[tf.value] = 0
@@ -488,12 +692,15 @@ class MarketStore:
             "market_dir": str(self.market_dir),
             "rows_1d": rows_by_tf[Timeframe.D1.value],
             "rows_1h": rows_by_tf[Timeframe.H1.value],
+            "rows_1m": rows_by_tf[Timeframe.M1.value],
             "total_rows": total_rows,
             "unique_tickers": len(all_tickers),
             "size_bytes_1d": size_by_tf[Timeframe.D1.value],
             "size_bytes_1h": size_by_tf[Timeframe.H1.value],
+            "size_bytes_1m": size_by_tf[Timeframe.M1.value],
             "total_size_bytes": total_size_bytes,
             "latest_ts_1d": latest_by_tf[Timeframe.D1.value],
             "latest_ts_1h": latest_by_tf[Timeframe.H1.value],
+            "latest_ts_1m": latest_by_tf[Timeframe.M1.value],
             "latest_ts": latest_overall.isoformat() if latest_overall is not None else None,
         }

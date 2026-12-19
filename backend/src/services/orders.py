@@ -6,7 +6,7 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
 
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.brokers.base import OrderRequest, OrderResult
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
-from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskSetting, utc_now
+from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -30,10 +30,16 @@ from src.domain.models import (
     q2,
 )
 from src.domain.risk_engine import (
+    DEFAULT_COOLDOWN_LOSSES_TRIGGER,
+    DEFAULT_COOLDOWN_MINUTES,
     DEFAULT_DAILY_LOSS_LIMIT_PCT,
+    DEFAULT_FUTURES_COMMISSION_PCT,
     DEFAULT_MAX_DAILY_LOSS_RUB,
     DEFAULT_MAX_POSITION_WEIGHT_PCT,
     DEFAULT_MAX_RISK_PER_TRADE_PCT,
+    DEFAULT_MAX_TRADES_PER_DAY,
+    DEFAULT_STOCK_COMMISSION_PCT,
+    MSK_TZ,
     OrderDiffEvaluation,
     OrderDiffRequest,
     OrderDiffSideSnapshot,
@@ -44,6 +50,7 @@ from src.domain.risk_engine import (
     RiskLimits,
     TradeRecordView,
     _compute_verdict,
+    classify_moex_session,
     evaluate_order_diff,
 )
 from src.domain.universe import DEFAULT_TICKER_META
@@ -110,6 +117,12 @@ def _serialize_before_after(
         "notional_rub": format(evaluation.notional_rub, "f"),
         "commission_rub": format(evaluation.commission_rub, "f"),
         "total_cash_impact_rub": format(evaluation.total_cash_impact_rub, "f"),
+        "round_trip_commission_rub": format(evaluation.round_trip_commission_rub, "f"),
+        "estimated_spread_cost_rub": format(evaluation.estimated_spread_cost_rub, "f"),
+        "total_friction_rub": format(evaluation.total_friction_rub, "f"),
+        "friction_pct_of_target": _opt_dec_str(evaluation.friction_pct_of_target),
+        "commission_rate_pct": format(evaluation.commission_rate_pct, "f"),
+        "is_short_entry": evaluation.is_short_entry,
         "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
         "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
     }
@@ -128,6 +141,9 @@ def _serialize_checks(checks: list[RiskCheckItem]) -> str:
 
 
 def _record_to_limits(row: RiskSetting) -> RiskLimits:
+    cooldown_until = (
+        _ensure_utc(row.cooldown_until_utc) if row.cooldown_until_utc is not None else None
+    )
     return RiskLimits(
         trading_halted=bool(row.trading_halted),
         reason=row.reason,
@@ -136,6 +152,13 @@ def _record_to_limits(row: RiskSetting) -> RiskLimits:
         max_position_pct=q2(row.max_position_pct),
         daily_loss_limit_pct=q2(row.daily_loss_limit_pct),
         max_daily_loss_rub=q2(row.max_daily_loss_rub),
+        max_trades_per_day=int(row.max_trades_per_day),
+        cooldown_losses_trigger=int(row.cooldown_losses_trigger),
+        cooldown_minutes=int(row.cooldown_minutes),
+        cooldown_until_utc=cooldown_until,
+        stock_commission_pct=q2(row.stock_commission_pct),
+        futures_commission_pct=q2(row.futures_commission_pct),
+        block_overnight_warn=bool(row.block_overnight_warn),
         updated_at=_ensure_utc(row.updated_at),
     )
 
@@ -212,6 +235,13 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         notional_rub=notional_rub,
         commission_rub=commission_rub,
         total_cash_impact_rub=total_cash_impact,
+        round_trip_commission_rub=_parse_opt_dec(metrics.get("round_trip_commission_rub")) or ZERO,
+        estimated_spread_cost_rub=_parse_opt_dec(metrics.get("estimated_spread_cost_rub")) or ZERO,
+        total_friction_rub=_parse_opt_dec(metrics.get("total_friction_rub")) or ZERO,
+        friction_pct_of_target=_parse_opt_dec(metrics.get("friction_pct_of_target")),
+        commission_rate_pct=_parse_opt_dec(metrics.get("commission_rate_pct"))
+        or DEFAULT_STOCK_COMMISSION_PCT,
+        is_short_entry=bool(metrics.get("is_short_entry", False)),
         risk_rub=q2(row.risk_rub) if row.risk_rub is not None else None,
         risk_pct=q2(row.risk_pct) if row.risk_pct is not None else None,
         potential_profit_rub=_parse_opt_dec(metrics.get("potential_profit_rub")),
@@ -311,12 +341,131 @@ class OrderDiffService:
                 max_risk_per_trade_pct=DEFAULT_MAX_RISK_PER_TRADE_PCT,
                 daily_loss_limit_pct=DEFAULT_DAILY_LOSS_LIMIT_PCT,
                 max_daily_loss_rub=DEFAULT_MAX_DAILY_LOSS_RUB,
+                max_trades_per_day=DEFAULT_MAX_TRADES_PER_DAY,
+                cooldown_losses_trigger=DEFAULT_COOLDOWN_LOSSES_TRIGGER,
+                cooldown_minutes=DEFAULT_COOLDOWN_MINUTES,
+                cooldown_until_utc=None,
+                stock_commission_pct=DEFAULT_STOCK_COMMISSION_PCT,
+                futures_commission_pct=DEFAULT_FUTURES_COMMISSION_PCT,
+                block_overnight_warn=True,
                 updated_at=utc_now(),
                 reason=None,
             )
             session.add(row)
             session.flush()
         return row
+
+    def _count_trades_today_msk(self, session: Session, now_utc: datetime) -> int:
+        today_msk = _ensure_utc(now_utc).astimezone(MSK_TZ).date()
+        rows = session.execute(select(PaperTrade.executed_at)).scalars().all()
+        return sum(1 for ts in rows if _ensure_utc(ts).astimezone(MSK_TZ).date() == today_msk)
+
+    def _count_consecutive_losses(self, session: Session) -> int:
+        rows = (
+            session.execute(
+                select(PaperTrade.realized_pnl_rub)
+                .where(PaperTrade.realized_pnl_rub.is_not(None))
+                .order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc())
+                .limit(50)
+            )
+            .scalars()
+            .all()
+        )
+        streak = 0
+        for pnl in rows:
+            if pnl is not None and pnl < ZERO:
+                streak += 1
+            else:
+                break
+        return streak
+
+    def _maybe_trigger_cooldown(self, session: Session, now_utc: datetime) -> bool:
+        row = self._get_or_create_risk_row(session)
+        effective_now = _ensure_utc(now_utc)
+        if row.cooldown_until_utc is not None and effective_now < _ensure_utc(
+            row.cooldown_until_utc
+        ):
+            return False
+        losses = self._count_consecutive_losses(session)
+        if losses >= int(row.cooldown_losses_trigger):
+            until = effective_now + timedelta(minutes=int(row.cooldown_minutes))
+            row.cooldown_until_utc = until
+            row.updated_at = effective_now
+            session.add(
+                RiskAuditEvent(
+                    event_type="cooldown_triggered",
+                    reason=(
+                        f"Анти-тильт: {losses} убыточных закрытий подряд "
+                        f"(пауза {int(row.cooldown_minutes)} мин)."
+                    ),
+                    previous_value=None,
+                    created_at=effective_now,
+                )
+            )
+            return True
+        return False
+
+    def get_session_status(self, now_utc: datetime | None = None) -> dict[str, Any]:
+        """Return MOEX MSK session classification with anti-tilt and trade-count state."""
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        status = classify_moex_session(effective_now)
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_row(session)
+            session.commit()
+            session.refresh(row)
+            limits = _record_to_limits(row)
+            trades_today = self._count_trades_today_msk(session, effective_now)
+            consecutive_losses = self._count_consecutive_losses(session)
+
+        cooldown_until = (
+            _ensure_utc(limits.cooldown_until_utc)
+            if limits.cooldown_until_utc is not None
+            else None
+        )
+        cooldown_active = cooldown_until is not None and effective_now < cooldown_until
+        cooldown_remaining_seconds = (
+            max(0, int((cooldown_until - effective_now).total_seconds()))
+            if cooldown_active and cooldown_until is not None
+            else 0
+        )
+        return {
+            **status.model_dump(mode="json"),
+            "trades_today": trades_today,
+            "max_trades_per_day": limits.max_trades_per_day,
+            "cooldown_active": cooldown_active,
+            "cooldown_until_utc": cooldown_until.isoformat() if cooldown_until else None,
+            "cooldown_remaining_seconds": cooldown_remaining_seconds,
+            "consecutive_losses": consecutive_losses,
+            "cooldown_losses_trigger": limits.cooldown_losses_trigger,
+            "cooldown_minutes": limits.cooldown_minutes,
+        }
+
+    def reset_cooldown(self, reason: str, *, now_utc: datetime | None = None) -> RiskLimits:
+        """Explicitly clear active anti-tilt cooldown with mandatory audit reason."""
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("Необходимо указать причину сброса анти-тильт паузы (cooldown).")
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_row(session)
+            prev_val = (
+                _ensure_utc(row.cooldown_until_utc).isoformat()
+                if row.cooldown_until_utc is not None
+                else None
+            )
+            row.cooldown_until_utc = None
+            row.updated_at = effective_now
+            session.add(
+                RiskAuditEvent(
+                    event_type="cooldown_reset",
+                    reason=clean_reason,
+                    previous_value=prev_val,
+                    created_at=effective_now,
+                )
+            )
+            session.commit()
+            session.refresh(row)
+            return _record_to_limits(row)
 
     def get_risk_settings(self) -> RiskLimits:
         """Return active risk limits and Kill Switch state from SQLite."""
@@ -333,6 +482,13 @@ class OrderDiffService:
         max_position_weight_pct: Decimal | None = None,
         daily_loss_limit_pct: Decimal | None = None,
         max_daily_loss_rub: Decimal | None = None,
+        max_trades_per_day: int | None = None,
+        cooldown_losses_trigger: int | None = None,
+        cooldown_minutes: int | None = None,
+        cooldown_until_utc: datetime | None = None,
+        stock_commission_pct: Decimal | None = None,
+        futures_commission_pct: Decimal | None = None,
+        block_overnight_warn: bool | None = None,
     ) -> RiskLimits:
         """Validate and persist updated risk limits, keeping ``max_position_pct`` synced."""
         validated_risk = (
@@ -356,6 +512,25 @@ class OrderDiffService:
                 raise ValueError("max_daily_loss_rub должен быть больше нуля.")
             validated_daily_rub = q2(max_daily_loss_rub)
 
+        if max_trades_per_day is not None and not (1 <= max_trades_per_day <= 500):
+            raise ValueError("max_trades_per_day должен быть в диапазоне [1; 500].")
+        if cooldown_losses_trigger is not None and not (1 <= cooldown_losses_trigger <= 50):
+            raise ValueError("cooldown_losses_trigger должен быть в диапазоне [1; 50].")
+        if cooldown_minutes is not None and not (1 <= cooldown_minutes <= 1440):
+            raise ValueError("cooldown_minutes должен быть в диапазоне [1; 1440].")
+
+        validated_stock_comm: Decimal | None = None
+        if stock_commission_pct is not None:
+            if stock_commission_pct < ZERO or stock_commission_pct >= HUNDRED:
+                raise ValueError("stock_commission_pct должен быть в диапазоне [0; 100).")
+            validated_stock_comm = q2(stock_commission_pct)
+
+        validated_fut_comm: Decimal | None = None
+        if futures_commission_pct is not None:
+            if futures_commission_pct < ZERO or futures_commission_pct >= HUNDRED:
+                raise ValueError("futures_commission_pct должен быть в диапазоне [0; 100).")
+            validated_fut_comm = q2(futures_commission_pct)
+
         with self._session_factory() as session:
             row = self._get_or_create_risk_row(session)
             if validated_risk is not None:
@@ -367,10 +542,33 @@ class OrderDiffService:
                 row.daily_loss_limit_pct = validated_daily_pct
             if validated_daily_rub is not None:
                 row.max_daily_loss_rub = validated_daily_rub
+            if max_trades_per_day is not None:
+                row.max_trades_per_day = int(max_trades_per_day)
+            if cooldown_losses_trigger is not None:
+                row.cooldown_losses_trigger = int(cooldown_losses_trigger)
+            if cooldown_minutes is not None:
+                row.cooldown_minutes = int(cooldown_minutes)
+            if cooldown_until_utc is not None:
+                row.cooldown_until_utc = _ensure_utc(cooldown_until_utc)
+            if validated_stock_comm is not None:
+                row.stock_commission_pct = validated_stock_comm
+            if validated_fut_comm is not None:
+                row.futures_commission_pct = validated_fut_comm
+            if block_overnight_warn is not None:
+                row.block_overnight_warn = bool(block_overnight_warn)
             row.updated_at = utc_now()
             session.commit()
             session.refresh(row)
             return _record_to_limits(row)
+
+    async def _resolve_spread_abs(self, ticker: str) -> Decimal | None:
+        try:
+            ob = await self._hub.get_orderbook(ticker, depth=5)
+            if ob.spread_abs is not None and ob.spread_abs > ZERO:
+                return q2(ob.spread_abs)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Orderbook spread lookup skipped for %s: %s", ticker, exc)
+        return None
 
     async def _resolve_entry_price(
         self,
@@ -396,7 +594,12 @@ class OrderDiffService:
         fallback = FALLBACK_PRICES.get(symbol)
         return q2(fallback) if fallback is not None and fallback > ZERO else None
 
-    async def create_diff(self, req: OrderDiffRequest | Mapping[str, Any]) -> OrderDiffView:
+    async def create_diff(
+        self,
+        req: OrderDiffRequest | Mapping[str, Any],
+        *,
+        now_utc: datetime | None = None,
+    ) -> OrderDiffView:
         """Evaluate and persist a DRAFT Order Diff without executing any order."""
         parsed = req if isinstance(req, OrderDiffRequest) else OrderDiffRequest.model_validate(req)
         portfolio = await self._hub.get_portfolio()
@@ -407,11 +610,21 @@ class OrderDiffService:
         if parsed.entry_price is None and parsed.limit_price is None:
             resolved_price = await self._resolve_entry_price(parsed.ticker, portfolio)
 
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        spread_abs = await self._resolve_spread_abs(parsed.ticker)
+        meta = DEFAULT_TICKER_META.get(parsed.ticker.upper())
+        with self._session_factory() as session:
+            trades_today = self._count_trades_today_msk(session, effective_now)
+
         evaluation = evaluate_order_diff(
             parsed,
             portfolio,
             limits,
             resolved_entry_price=resolved_price,
+            now_utc=effective_now,
+            trades_today_count=trades_today,
+            spread_abs=spread_abs,
+            short_allowed=meta.short_allowed if meta is not None else False,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
@@ -481,7 +694,12 @@ class OrderDiffService:
                 return None
             return _record_to_view(row)
 
-    async def approve_diff(self, diff_id: str) -> OrderDiffView:
+    async def approve_diff(
+        self,
+        diff_id: str,
+        *,
+        now_utc: datetime | None = None,
+    ) -> OrderDiffView:
         """Re-validate a DRAFT Order Diff against live state and execute if not blocked."""
         with self._session_factory() as session:
             row = session.get(OrderDiffRecord, diff_id)
@@ -514,11 +732,21 @@ class OrderDiffService:
         if recheck_req.entry_price is None:
             resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
 
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
+        meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
+        with self._session_factory() as session:
+            trades_today = self._count_trades_today_msk(session, effective_now)
+
         evaluation = evaluate_order_diff(
             recheck_req,
             portfolio,
             limits,
             resolved_entry_price=resolved_price,
+            now_utc=effective_now,
+            trades_today_count=trades_today,
+            spread_abs=spread_abs,
+            short_allowed=meta.short_allowed if meta is not None else False,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
@@ -588,7 +816,7 @@ class OrderDiffService:
                 )
             )
 
-        exec_now = utc_now()
+        exec_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
         with self._session_factory() as session:
             row = session.get(OrderDiffRecord, diff_id)
             if row is None:
@@ -597,6 +825,8 @@ class OrderDiffService:
             row.execution_json = order_result.model_dump_json()
             row.executed_at = _ensure_utc(order_result.executed_at)
             row.updated_at = exec_now
+            if order_result.status == "FILLED":
+                self._maybe_trigger_cooldown(session, exec_now)
             session.commit()
             session.refresh(row)
             return _record_to_view(row)

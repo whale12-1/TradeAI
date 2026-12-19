@@ -8,6 +8,7 @@ Hard safety invariant (AI-to-Money Wall):
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
@@ -30,8 +31,21 @@ from src.domain.universe import ALL_UNIVERSE_TICKERS
 
 logger = logging.getLogger(__name__)
 
-_UNIVERSE_SET = frozenset(ALL_UNIVERSE_TICKERS)
+_FORTS_PERPETUAL_FALLBACK: frozenset[str] = frozenset({"IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"})
+_UNIVERSE_SET = frozenset(ALL_UNIVERSE_TICKERS) | _FORTS_PERPETUAL_FALLBACK
 _ZERO = Decimal("0")
+
+_TIMEFRAME_MAP: dict[str, Timeframe] = {
+    "1m": Timeframe.M1,
+    "5m": Timeframe.M5,
+    "15m": Timeframe.M15,
+    "1h": Timeframe.H1,
+    "1d": Timeframe.D1,
+}
+
+_INTRADAY_STRATEGIES: frozenset[str] = frozenset(
+    {"vwap_reversion", "orb_breakout", "rvol_momentum"}
+)
 
 ALLOWED_TOOLS: frozenset[str] = frozenset(
     {
@@ -46,6 +60,9 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "analyze_portfolio_correlations",
         "run_strategy_backtest",
         "inspect_chart_selection",
+        "get_intraday_scanner",
+        "get_microstructure_snapshot",
+        "get_session_guard_status",
     }
 )
 
@@ -61,6 +78,7 @@ FORBIDDEN_TOOL_NAMES: frozenset[str] = frozenset(
         "cancel_all_orders",
         "approve_diff",
         "approve_order_diff",
+        "reset_cooldown",
     }
 )
 
@@ -73,6 +91,7 @@ _FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (
     "modify_order",
     "approve_diff",
     "approve_order",
+    "reset_cooldown",
 )
 
 _TOOL_LABELS: dict[str, str] = {
@@ -87,6 +106,9 @@ _TOOL_LABELS: dict[str, str] = {
     "analyze_portfolio_correlations": "Корреляции портфеля (ML)",
     "run_strategy_backtest": "Бэктест стратегии",
     "inspect_chart_selection": "Разбор выделения графика",
+    "get_intraday_scanner": "Интрадей-радар «В игре»",
+    "get_microstructure_snapshot": "Микроструктура и VWAP",
+    "get_session_guard_status": "Статус сессии и анти-тильта",
 }
 
 
@@ -465,13 +487,22 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "rsi_pullback",
                             "volume_breakout",
                             "bollinger_mean_reversion",
+                            "vwap_reversion",
+                            "orb_breakout",
+                            "rvol_momentum",
                         ],
                         "description": "Идентификатор стратегии для бэктеста.",
                     },
                     "timeframe": {
                         "type": "string",
-                        "enum": ["1d", "1h"],
+                        "enum": ["1m", "5m", "15m", "1h", "1d"],
                         "description": "Таймфрейм тестирования (по умолчанию 1d).",
+                    },
+                    "eod_flat": {
+                        "type": "boolean",
+                        "description": (
+                            "Принудительно закрывать позиции в конце дня MSK (для интрадея)."
+                        ),
                     },
                 },
                 "required": ["ticker", "strategy_id"],
@@ -496,7 +527,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "timeframe": {
                         "type": ["string", "null"],
-                        "enum": ["1d", "1h", None],
+                        "enum": ["1m", "5m", "15m", "1h", "1d", None],
                         "description": "Таймфрейм (по умолчанию из chart_context).",
                     },
                     "start_date": {
@@ -508,6 +539,79 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "Конец диапазона YYYY-MM-DD (по умолчанию из выделения).",
                     },
                 },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_intraday_scanner",
+            "description": (
+                "Получить рейтинг инструментов «В игре» (@intraday / @радар) на основе "
+                "RVOL, отклонения от VWAP, пробоя ORB и внутридневного движения."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_class": {
+                        "type": "string",
+                        "enum": ["all", "stock", "futures"],
+                        "description": (
+                            "Фильтр класса активов: all, stock (акции) или futures (FORTS)."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "Максимальное количество строк в выдаче (по умолчанию 10).",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_microstructure_snapshot",
+            "description": (
+                "Проанализировать микроструктуру стакана, ленту сделок и внутридневные уровни "
+                "VWAP/ORB (@micro / @плотности): спред в bps, дисбаланс, давление покупок, "
+                "крупные плотности (стены)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": (
+                            "Тикер MOEX или вечный фьючерс FORTS (например SBER, IMOEXF)."
+                        ),
+                    },
+                    "timeframe": {
+                        "type": "string",
+                        "enum": ["1m", "5m", "15m", "1h", "1d"],
+                        "description": "Таймфрейм расчёта VWAP/ORB оверлеев (по умолчанию 5m).",
+                    },
+                },
+                "required": ["ticker"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_session_guard_status",
+            "description": (
+                "Получить статус торговой сессии MOEX (MSK), счётчик сделок за день, "
+                "анти-тильт паузу (@session / @сессия) и подсказку по фондам ликвидности TMON/LQDT."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
                 "additionalProperties": False,
             },
         },
@@ -642,6 +746,12 @@ def _is_forbidden_tool(tool_name: str) -> bool:
     return lowered in FORBIDDEN_TOOL_NAMES or any(sub in lowered for sub in _FORBIDDEN_SUBSTRINGS)
 
 
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
 def _extract_last_emas(candles: list[Candle]) -> tuple[Decimal | None, Decimal | None]:
     if not candles:
         return None, None
@@ -706,11 +816,13 @@ class ToolExecutor:
         order_service: OrderDiffServiceProtocol,
         ml_service: MlDiagnosticsProtocol | None = None,
         backtest_service: BacktestServiceProtocol | None = None,
+        market_store: Any | None = None,
     ) -> None:
         self._market_hub = market_hub
         self._order_service = order_service
         self._ml_service = ml_service
         self._backtest_service = backtest_service
+        self._market_store = market_store
 
     async def execute(
         self,
@@ -778,6 +890,12 @@ class ToolExecutor:
                 return self._run_strategy_backtest(label, safe_args)
             if clean_name == "inspect_chart_selection":
                 return self._inspect_chart_selection(label, safe_args, chart_context)
+            if clean_name == "get_intraday_scanner":
+                return await self._get_intraday_scanner(label, safe_args)
+            if clean_name == "get_microstructure_snapshot":
+                return await self._get_microstructure_snapshot(label, safe_args)
+            if clean_name == "get_session_guard_status":
+                return await self._get_session_guard_status(label)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -832,7 +950,7 @@ class ToolExecutor:
     ) -> ToolExecutionResult:
         raw_ticker = str(args.get("ticker", "")).strip().upper().lstrip("@")
         if raw_ticker not in _UNIVERSE_SET:
-            supported = ", ".join(ALL_UNIVERSE_TICKERS)
+            supported = ", ".join(sorted(_UNIVERSE_SET))
             msg = f"Тикер '{raw_ticker or '—'}' не входит в поддерживаемую вселенную ({supported})."
             return ToolExecutionResult(
                 trace=ToolTraceEntry(
@@ -1348,34 +1466,53 @@ class ToolExecutor:
         raw_years = _parse_optional_int(args.get("period_years"), "period_years")
         period_years = 3 if raw_years is None else min(max(raw_years, 1), 3)
         skip_stress = bool(args.get("skip_high_vol_stress", False))
+        raw_tf = str(args.get("timeframe") or "").strip().lower()
+        is_intraday_req = strategy_id in _INTRADAY_STRATEGIES or raw_tf in {"1m", "5m", "15m"}
+        tf_str = raw_tf if raw_tf in _TIMEFRAME_MAP else ("5m" if is_intraday_req else "1d")
+        eod_flat = bool(args.get("eod_flat", is_intraday_req))
 
         from src.domain.backtest import BacktestRequest
 
-        req = BacktestRequest(
-            ticker=raw_ticker,
-            strategy=strategy_id,  # type: ignore[arg-type]
-            period_years=period_years,
-            skip_high_vol_stress=skip_stress,
-        )
+        req_kwargs: dict[str, Any] = {
+            "ticker": raw_ticker,
+            "strategy": strategy_id,
+            "period_years": period_years,
+            "skip_high_vol_stress": skip_stress,
+        }
+        model_fields = getattr(BacktestRequest, "model_fields", {})
+        if "timeframe" in model_fields:
+            req_kwargs["timeframe"] = _TIMEFRAME_MAP[tf_str]
+        if "eod_flat" in model_fields:
+            req_kwargs["eod_flat"] = eod_flat
+
+        req = BacktestRequest(**req_kwargs)
         result = self._backtest_service.run(req)
         payload = _to_json_dict(result)
+        payload.setdefault("timeframe", tf_str)
+        payload.setdefault("eod_flat", eod_flat)
         total_ret = payload.get("total_return_pct")
         trades_cnt = payload.get("trades_count", len(payload.get("trades") or []))
+        tf_tag = f" · {tf_str}" if is_intraday_req else ""
+        flat_tag = " · EOD flat" if is_intraday_req and eod_flat else ""
         summary = (
-            f"{raw_ticker} · {strategy_id} ({period_years} г.): "
+            f"{raw_ticker} · {strategy_id}{tf_tag}{flat_tag} ({period_years} г.): "
             f"доходность {format_pct_ru(total_ret, signed=True)}, сделок: {trades_cnt}."
         )
+        trace_args: dict[str, Any] = {
+            "ticker": raw_ticker,
+            "strategy": strategy_id,
+            "period_years": period_years,
+            "skip_high_vol_stress": skip_stress,
+        }
+        if is_intraday_req or raw_tf:
+            trace_args["timeframe"] = tf_str
+            trace_args["eod_flat"] = eod_flat
         return ToolExecutionResult(
             trace=ToolTraceEntry(
                 tool="run_strategy_backtest",
                 label=f"{label} · {raw_ticker}",
                 status="ok",
-                args={
-                    "ticker": raw_ticker,
-                    "strategy": strategy_id,
-                    "period_years": period_years,
-                    "skip_high_vol_stress": skip_stress,
-                },
+                args=trace_args,
                 summary=summary,
             ),
             payload=payload,
@@ -1571,4 +1708,273 @@ class ToolExecutor:
             payload=payload,
             ml_summary=ml_summary,
             chart_annotations=annotations,
+        )
+
+    def _resolve_market_store(self) -> Any | None:
+        if self._market_store is not None:
+            return self._market_store
+        store = getattr(self._market_hub, "market_store", None)
+        if store is not None:
+            return store
+        return getattr(self._market_hub, "_market_store", None)
+
+    async def _get_intraday_scanner(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        raw_asset = str(args.get("asset_class") or "all").strip().lower()
+        if raw_asset not in {"all", "stock", "futures"}:
+            raw_asset = "all"
+        raw_limit = _parse_optional_int(args.get("limit"), "limit")
+        limit = 10 if raw_limit is None else min(max(raw_limit, 1), 30)
+        asset_filter: str | None = None if raw_asset == "all" else raw_asset
+
+        try:
+            from src.domain.intraday import build_intraday_scanner
+        except ImportError:
+            msg = "Интрадей-сканер пока не инициализирован (модуль intraday недоступен)."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_intraday_scanner",
+                    label=label,
+                    status="ok",
+                    args={"asset_class": raw_asset, "limit": limit},
+                    summary=msg,
+                ),
+                payload={"asset_class": raw_asset, "count": 0, "rows": []},
+            )
+
+        store = self._resolve_market_store()
+        quotes_map: dict[str, Quote] | None = None
+        try:
+            quotes = await self._market_hub.get_tickers()
+            if quotes:
+                quotes_map = {q.ticker.upper(): q for q in quotes}
+        except Exception:  # noqa: BLE001
+            quotes_map = None
+
+        try:
+            rows = build_intraday_scanner(store, quotes_map, asset_filter=asset_filter)
+        except FileNotFoundError:
+            rows = []
+
+        serialized = [_to_json_dict(row) for row in rows[:limit]]
+        top_names = ", ".join(str(r.get("ticker", "")) for r in serialized[:5] if r.get("ticker"))
+        summary = f"Найдено инструментов «В игре»: {len(serialized)}" + (
+            f" ({top_names})." if top_names else " (данные 1m пока не загружены)."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_intraday_scanner",
+                label=label,
+                status="ok",
+                args={"asset_class": raw_asset, "limit": limit},
+                summary=summary,
+            ),
+            payload={"asset_class": raw_asset, "count": len(serialized), "rows": serialized},
+        )
+
+    async def _get_microstructure_snapshot(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        raw_ticker = str(args.get("ticker", "")).strip().upper().lstrip("@")
+        if raw_ticker not in _UNIVERSE_SET:
+            msg = f"Тикер '{raw_ticker or '—'}' не входит в поддерживаемую вселенную."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_microstructure_snapshot",
+                    label=label,
+                    status="error",
+                    args={"ticker": raw_ticker},
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+
+        raw_tf = str(args.get("timeframe") or "5m").strip().lower()
+        tf = _TIMEFRAME_MAP.get(raw_tf, Timeframe.M5)
+
+        micro_obj: Any = None
+        get_micro_fn = getattr(self._market_hub, "get_microstructure", None)
+        if callable(get_micro_fn):
+            try:
+                micro_obj = await _maybe_await(get_micro_fn(raw_ticker))
+            except NotImplementedError:
+                micro_obj = None
+
+        if micro_obj is None:
+            from src.domain.microstructure import analyze_microstructure
+
+            orderbook = await self._market_hub.get_orderbook(raw_ticker, depth=15)
+            tape: list[Any] = []
+            get_tape_fn = getattr(self._market_hub, "get_tape", None)
+            if callable(get_tape_fn):
+                raw_tape = await _maybe_await(get_tape_fn(raw_ticker))
+                tape = list(raw_tape) if raw_tape else []
+            micro_obj = analyze_microstructure(orderbook, tape)
+
+        micro_payload = _to_json_dict(micro_obj)
+
+        overlays_payload: dict[str, Any] | None = None
+        try:
+            from src.domain.intraday import build_intraday_overlays
+
+            store = self._resolve_market_store()
+            candles: list[Candle] = []
+            if store is not None and hasattr(store, "get_candles"):
+                candles = list(store.get_candles(raw_ticker, tf, limit=500))
+            if not candles and hasattr(self._market_hub, "get_candles"):
+                candles = list(self._market_hub.get_candles(raw_ticker, tf, limit=500))
+            if candles:
+                overlays_obj = build_intraday_overlays(raw_ticker, tf, candles)
+                overlays_payload = _to_json_dict(overlays_obj)
+        except ImportError:
+            overlays_payload = None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Overlays skipped in micro tool for %s: %s", raw_ticker, exc)
+            overlays_payload = None
+
+        annotations: list[dict[str, Any]] = []
+        if overlays_payload:
+            vwap_val = overlays_payload.get("vwap")
+            orh_val = overlays_payload.get("orh")
+            orl_val = overlays_payload.get("orl")
+            if vwap_val is not None:
+                annotations.append(
+                    {
+                        "price": str(vwap_val),
+                        "label": f"VWAP ({format_rub_ru(vwap_val)})",
+                        "kind": "level",
+                        "color": "#38bdf8",
+                    }
+                )
+            if orh_val is not None:
+                annotations.append(
+                    {
+                        "price": str(orh_val),
+                        "label": f"ORH ({format_rub_ru(orh_val)})",
+                        "kind": "level",
+                        "color": "#10b981",
+                    }
+                )
+            if orl_val is not None:
+                annotations.append(
+                    {
+                        "price": str(orl_val),
+                        "label": f"ORL ({format_rub_ru(orl_val)})",
+                        "kind": "level",
+                        "color": "#f43f5e",
+                    }
+                )
+
+        walls = micro_payload.get("walls") or []
+        largest_wall: dict[str, Any] | None = None
+        if isinstance(walls, list) and walls:
+
+            def _wall_weight(item: Any) -> Decimal:
+                if not isinstance(item, dict):
+                    return _ZERO
+                try:
+                    return Decimal(str(item.get("notional_rub") or item.get("lots") or "0"))
+                except InvalidOperation:
+                    return _ZERO
+
+            candidate = max(
+                (w for w in walls if isinstance(w, dict)),
+                key=_wall_weight,
+                default=None,
+            )
+            if candidate is not None and candidate.get("price") is not None:
+                largest_wall = candidate
+                wall_side = str(candidate.get("side") or "WALL").upper()
+                mult = format_decimal_ru(candidate.get("multiple_of_median"), decimals=1)
+                annotations.append(
+                    {
+                        "price": str(candidate["price"]),
+                        "label": (
+                            f"Плотность {wall_side} {format_rub_ru(candidate['price'])} ({mult}×)"
+                        ),
+                        "kind": "level",
+                        "color": "#f59e0b",
+                    }
+                )
+
+        payload: dict[str, Any] = {
+            "ticker": raw_ticker,
+            "timeframe": tf.value,
+            **micro_payload,
+            "overlays": overlays_payload,
+            "largest_wall": largest_wall,
+        }
+        spread_str = format_decimal_ru(micro_payload.get("spread_bps"), decimals=1)
+        imb_str = format_decimal_ru(micro_payload.get("imbalance_ratio"), decimals=2)
+        buy_p_str = format_pct_ru(micro_payload.get("tape_buy_pressure_pct"), decimals=1)
+        walls_cnt = len(walls) if isinstance(walls, list) else 0
+        summary = (
+            f"{raw_ticker}: спред {spread_str} bps, дисбаланс {imb_str}, "
+            f"давление покупок {buy_p_str}, плотностей: {walls_cnt}."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_microstructure_snapshot",
+                label=f"{label} · {raw_ticker}",
+                status="ok",
+                args={"ticker": raw_ticker, "timeframe": tf.value},
+                summary=summary,
+            ),
+            payload=payload,
+            chart_annotations=annotations,
+        )
+
+    async def _get_session_guard_status(self, label: str) -> ToolExecutionResult:
+        get_status_fn = getattr(self._order_service, "get_session_status", None)
+        if callable(get_status_fn):
+            raw_status = await _maybe_await(get_status_fn())
+            payload = _to_json_dict(raw_status)
+        else:
+            settings_obj = self._order_service.get_risk_settings()
+            settings_dict = _to_json_dict(settings_obj)
+            session_info: dict[str, Any] = {}
+            try:
+                from src.domain.risk_engine import classify_moex_session
+
+                session_info = _to_json_dict(classify_moex_session())
+            except (ImportError, AttributeError):
+                session_info = {"session": "UNKNOWN", "label_ru": "Неизвестно", "is_thin": False}
+            payload = {
+                **session_info,
+                "trades_today": 0,
+                "max_trades_per_day": settings_dict.get("max_trades_per_day", 8),
+                "cooldown_active": False,
+                "cooldown_until_utc": None,
+                "cooldown_remaining_seconds": 0,
+                "consecutive_losses": 0,
+                "overnight_cash_hint": session_info.get("overnight_cash_hint"),
+            }
+
+        session_label = str(payload.get("label_ru") or payload.get("session") or "—")
+        trades_today = payload.get("trades_today", 0)
+        max_trades = payload.get("max_trades_per_day", 8)
+        cd_active = bool(payload.get("cooldown_active", False))
+        cd_text = (
+            f"АКТИВЕН ({payload.get('cooldown_remaining_seconds', 0)} сек.)"
+            if cd_active
+            else "выключен"
+        )
+        summary = (
+            f"Сессия MOEX: {session_label}, сделок: {trades_today}/{max_trades}, "
+            f"анти-тильт: {cd_text}."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_session_guard_status",
+                label=label,
+                status="ok",
+                args={},
+                summary=summary,
+            ),
+            payload=payload,
         )

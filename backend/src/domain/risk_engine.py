@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -25,12 +25,116 @@ from src.domain.universe import DEFAULT_TICKER_META
 
 RiskCheckSeverity = Literal["OK", "WARN", "BLOCK"]
 OrderDiffStatus = Literal["DRAFT", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
+MoexSessionCode = Literal["MORNING", "MAIN", "CLOSING_AUCTION", "EVENING", "WEEKEND", "CLOSED"]
+
+MSK_TZ = timezone(timedelta(hours=3))
 
 DEFAULT_MAX_RISK_PER_TRADE_PCT = Decimal("1.50")
 DEFAULT_MAX_POSITION_WEIGHT_PCT = Decimal("25.00")
 DEFAULT_DAILY_LOSS_LIMIT_PCT = Decimal("3.00")
 DEFAULT_MAX_DAILY_LOSS_RUB = Decimal("50000.00")
 DEFAULT_COMMISSION_RATE_PCT = Decimal("0.05")
+DEFAULT_STOCK_COMMISSION_PCT = Decimal("0.05")
+DEFAULT_FUTURES_COMMISSION_PCT = Decimal("0.01")
+DEFAULT_MAX_TRADES_PER_DAY = 8
+DEFAULT_COOLDOWN_LOSSES_TRIGGER = 2
+DEFAULT_COOLDOWN_MINUTES = 15
+DEFAULT_SPREAD_ESTIMATE_RATE = Decimal("0.0004")
+HIGH_FRICTION_WARN_PCT = Decimal("25")
+_TWO = Decimal("2")
+_OVERNIGHT_CASH_HINT_RU = (
+    "До закрытия сессии ≤ 60 мин: свободный кэш овернайт часто размещают "
+    "в фондах денежного рынка (например, TMON/LQDT). Справочно, не инвестсовет."
+)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+class MoexSessionStatus(DecimalModel):
+    """Current MOEX trading session classification in Moscow time (UTC+3)."""
+
+    session: MoexSessionCode
+    label_ru: str
+    is_thin: bool
+    is_open: bool
+    minutes_to_close: int | None = None
+    msk_time_iso: str
+    overnight_cash_hint: str | None = None
+
+
+def classify_moex_session(now_utc: datetime | None = None) -> MoexSessionStatus:
+    """Classify the MOEX equity/derivatives session by Moscow time (UTC+3)."""
+    utc_dt = _ensure_utc(now_utc) if now_utc is not None else datetime.now(tz=UTC)
+    msk_dt = utc_dt.astimezone(MSK_TZ)
+    mins = msk_dt.hour * 60 + msk_dt.minute
+    weekday = msk_dt.weekday()  # 0=Mon .. 6=Sun
+
+    session: MoexSessionCode
+    label_ru: str
+    is_thin: bool
+    is_open: bool
+    minutes_to_close: int | None
+
+    if weekday < 5:
+        if 6 * 60 + 50 <= mins < 9 * 60:
+            session = "MORNING"
+            label_ru = "Утренняя сессия (тонкий рынок)"
+            is_thin = True
+            is_open = True
+            minutes_to_close = 9 * 60 - mins
+        elif 9 * 60 <= mins < 18 * 60 + 50:
+            session = "MAIN"
+            label_ru = "Основная сессия MOEX"
+            is_thin = False
+            is_open = True
+            minutes_to_close = (18 * 60 + 50) - mins
+        elif 18 * 60 + 50 <= mins < 19 * 60:
+            session = "CLOSING_AUCTION"
+            label_ru = "Аукцион закрытия (тонкий рынок)"
+            is_thin = True
+            is_open = True
+            minutes_to_close = 19 * 60 - mins
+        elif 19 * 60 <= mins < 23 * 60 + 50:
+            session = "EVENING"
+            label_ru = "Вечерняя сессия (тонкий рынок)"
+            is_thin = True
+            is_open = True
+            minutes_to_close = (23 * 60 + 50) - mins
+        else:
+            session = "CLOSED"
+            label_ru = "Биржа закрыта"
+            is_thin = False
+            is_open = False
+            minutes_to_close = None
+    elif 9 * 60 + 50 <= mins < 19 * 60:
+        session = "WEEKEND"
+        label_ru = "Сессия выходного дня (тонкий рынок)"
+        is_thin = True
+        is_open = True
+        minutes_to_close = 19 * 60 - mins
+    else:
+        session = "CLOSED"
+        label_ru = "Биржа закрыта (выходной)"
+        is_thin = False
+        is_open = False
+        minutes_to_close = None
+
+    hint = (
+        _OVERNIGHT_CASH_HINT_RU if minutes_to_close is not None and minutes_to_close <= 60 else None
+    )
+    return MoexSessionStatus(
+        session=session,
+        label_ru=label_ru,
+        is_thin=is_thin,
+        is_open=is_open,
+        minutes_to_close=minutes_to_close,
+        msk_time_iso=msk_dt.isoformat(),
+        overnight_cash_hint=hint,
+    )
 
 
 def parse_strict_decimal(value: Any, *, field_name: str = "value") -> Decimal | None:
@@ -62,7 +166,7 @@ def parse_strict_decimal(value: Any, *, field_name: str = "value") -> Decimal | 
 
 
 class RiskLimits(DecimalModel):
-    """Active risk limits and Kill Switch state."""
+    """Active risk limits, anti-tilt guardrails, and Kill Switch state."""
 
     trading_halted: bool = False
     reason: str | None = None
@@ -71,6 +175,13 @@ class RiskLimits(DecimalModel):
     max_position_pct: Decimal = DEFAULT_MAX_POSITION_WEIGHT_PCT
     daily_loss_limit_pct: Decimal = DEFAULT_DAILY_LOSS_LIMIT_PCT
     max_daily_loss_rub: Decimal = DEFAULT_MAX_DAILY_LOSS_RUB
+    max_trades_per_day: int = Field(default=DEFAULT_MAX_TRADES_PER_DAY, ge=1, le=500)
+    cooldown_losses_trigger: int = Field(default=DEFAULT_COOLDOWN_LOSSES_TRIGGER, ge=1, le=50)
+    cooldown_minutes: int = Field(default=DEFAULT_COOLDOWN_MINUTES, ge=1, le=1440)
+    cooldown_until_utc: datetime | None = None
+    stock_commission_pct: Decimal = DEFAULT_STOCK_COMMISSION_PCT
+    futures_commission_pct: Decimal = DEFAULT_FUTURES_COMMISSION_PCT
+    block_overnight_warn: bool = True
     updated_at: datetime | None = None
 
     @field_validator(
@@ -79,6 +190,8 @@ class RiskLimits(DecimalModel):
         "max_position_pct",
         "daily_loss_limit_pct",
         "max_daily_loss_rub",
+        "stock_commission_pct",
+        "futures_commission_pct",
         mode="before",
     )
     @classmethod
@@ -179,6 +292,12 @@ class OrderDiffEvaluation(DecimalModel):
     notional_rub: Decimal
     commission_rub: Decimal
     total_cash_impact_rub: Decimal
+    round_trip_commission_rub: Decimal = ZERO
+    estimated_spread_cost_rub: Decimal = ZERO
+    total_friction_rub: Decimal = ZERO
+    friction_pct_of_target: Decimal | None = None
+    commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT
+    is_short_entry: bool = False
     risk_rub: Decimal | None = None
     risk_pct: Decimal | None = None
     potential_profit_rub: Decimal | None = None
@@ -218,6 +337,12 @@ class OrderDiffView(DecimalModel):
     notional_rub: Decimal
     commission_rub: Decimal
     total_cash_impact_rub: Decimal
+    round_trip_commission_rub: Decimal = ZERO
+    estimated_spread_cost_rub: Decimal = ZERO
+    total_friction_rub: Decimal = ZERO
+    friction_pct_of_target: Decimal | None = None
+    commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT
+    is_short_entry: bool = False
     risk_rub: Decimal | None = None
     risk_pct: Decimal | None = None
     potential_profit_rub: Decimal | None = None
@@ -281,8 +406,12 @@ def evaluate_order_diff(
     *,
     resolved_entry_price: Decimal | None = None,
     commission_rate_pct: Decimal | None = None,
+    now_utc: datetime | None = None,
+    trades_today_count: int = 0,
+    spread_abs: Decimal | None = None,
+    short_allowed: bool | None = None,
 ) -> OrderDiffEvaluation:
-    """Evaluate exact lot sizing, before/after portfolio exposure, and risk rules."""
+    """Evaluate exact lot sizing, before/after portfolio exposure, friction, and risk rules."""
     checks: list[RiskCheckItem] = []
     symbol = request.ticker.upper().strip()
     meta = DEFAULT_TICKER_META.get(symbol)
@@ -290,6 +419,10 @@ def evaluate_order_diff(
     sector = meta.sector if meta is not None else "MOEX"
     lot_size = meta.lot_size if meta is not None else 1
     is_tradeable = meta is not None and not meta.is_index
+    asset_class = meta.asset_class if meta is not None else "stock"
+    effective_short_allowed = (
+        short_allowed if short_allowed is not None else (meta.short_allowed if meta else False)
+    )
 
     existing_pos = next(
         (p for p in portfolio.positions if p.ticker.upper() == symbol),
@@ -303,9 +436,12 @@ def evaluate_order_diff(
 
     equity = q2(portfolio.total_equity_rub)
     cash = q2(portfolio.cash_rub)
-    comm_rate = (
-        commission_rate_pct if commission_rate_pct is not None else portfolio.commission_rate_pct
-    )
+    if commission_rate_pct is not None:
+        comm_rate = commission_rate_pct
+    elif asset_class == "futures":
+        comm_rate = limits.futures_commission_pct
+    else:
+        comm_rate = limits.stock_commission_pct
     if comm_rate < ZERO:
         comm_rate = DEFAULT_COMMISSION_RATE_PCT
 
@@ -476,6 +612,24 @@ def evaluate_order_diff(
         q2(entry_price * Decimal(quantity)) if entry_price > ZERO and quantity > 0 else ZERO
     )
     commission_rub = compute_commission(notional_rub, comm_rate)
+    round_trip_commission_rub = q2(commission_rub * _TWO)
+    if quantity > 0 and notional_rub > ZERO:
+        if spread_abs is not None and spread_abs > ZERO:
+            estimated_spread_cost_rub = q2(spread_abs * Decimal(quantity))
+        else:
+            estimated_spread_cost_rub = q2(notional_rub * DEFAULT_SPREAD_ESTIMATE_RATE)
+    else:
+        estimated_spread_cost_rub = ZERO
+    total_friction_rub = q2(round_trip_commission_rub + estimated_spread_cost_rub)
+
+    is_short_entry = (
+        request.side == OrderSide.SELL
+        and effective_short_allowed
+        and quantity > max(0, current_qty)
+    )
+    short_open_qty = max(0, quantity - max(0, current_qty)) if is_short_entry else 0
+    short_open_notional = q2(Decimal(short_open_qty) * entry_price) if short_open_qty > 0 else ZERO
+
     if quantity > 0:
         total_cash_impact_rub = (
             q2(-(notional_rub + commission_rub))
@@ -499,12 +653,15 @@ def evaluate_order_diff(
     take_distance_pct: Decimal | None = None
     potential_profit_rub: Decimal | None = None
     risk_reward_ratio: Decimal | None = None
+    friction_pct_of_target: Decimal | None = None
     if take_profit is not None and take_valid and entry_price > ZERO:
         per_share_reward = abs(take_profit - entry_price)
         # Signed relative to entry: long TP above entry is positive (e.g. +9.12%).
         take_distance_pct = q2((take_profit - entry_price) / entry_price * HUNDRED)
         if quantity > 0:
             potential_profit_rub = q2(per_share_reward * Decimal(quantity))
+            if potential_profit_rub > ZERO:
+                friction_pct_of_target = q2(total_friction_rub / potential_profit_rub * HUNDRED)
             if risk_rub is not None and risk_rub > ZERO:
                 risk_reward_ratio = q2(potential_profit_rub / risk_rub)
 
@@ -513,9 +670,27 @@ def evaluate_order_diff(
     after_equity = q2(max(ZERO, equity - commission_rub))
     if request.side == OrderSide.BUY:
         after_qty = current_qty + quantity
-        after_lots = current_lots + safe_lots
-        after_pos_value = q2(current_ticker_value + notional_rub)
-        after_sector_value = q2(current_sector_value + notional_rub)
+        after_lots = after_qty // max(lot_size, 1)
+        if current_qty < 0:
+            after_pos_value = q2(Decimal(after_qty) * entry_price)
+            after_sector_value = q2(
+                max(ZERO, current_sector_value - current_ticker_value + after_pos_value)
+            )
+        else:
+            after_pos_value = q2(current_ticker_value + notional_rub)
+            after_sector_value = q2(current_sector_value + notional_rub)
+    elif effective_short_allowed:
+        after_qty = current_qty - quantity
+        after_lots = after_qty // max(lot_size, 1)
+        if is_short_entry:
+            after_pos_value = q2(Decimal(after_qty) * entry_price)
+            after_sector_value = q2(
+                max(ZERO, current_sector_value - current_ticker_value) + abs(after_pos_value)
+            )
+        else:
+            reduced_value = min(notional_rub, current_ticker_value)
+            after_pos_value = q2(current_ticker_value - reduced_value)
+            after_sector_value = q2(max(ZERO, current_sector_value - reduced_value))
     else:
         after_qty = max(0, current_qty - quantity)
         after_lots = max(0, current_lots - safe_lots)
@@ -714,7 +889,31 @@ def evaluate_order_diff(
                 )
             )
     else:
-        if quantity > current_qty:
+        if is_short_entry:
+            required_margin = q2(short_open_notional + commission_rub)
+            if required_margin > cash:
+                checks.append(
+                    RiskCheckItem(
+                        code="INSUFFICIENT_CASH",
+                        severity="BLOCK",
+                        message=(
+                            f"Недостаточно средств для обеспечения шорта {symbol}: "
+                            f"требуется {_fmt_dec(required_margin)} ₽, доступно {_fmt_dec(cash)} ₽."
+                        ),
+                    )
+                )
+            else:
+                checks.append(
+                    RiskCheckItem(
+                        code="POSITION_CHECK",
+                        severity="OK",
+                        message=(
+                            f"Шорт разрешён ({symbol}): обеспечение "
+                            f"{_fmt_dec(required_margin)} ₽ покрыто кэшем {_fmt_dec(cash)} ₽."
+                        ),
+                    )
+                )
+        elif quantity > current_qty:
             checks.append(
                 RiskCheckItem(
                     code="INSUFFICIENT_POSITION",
@@ -753,6 +952,83 @@ def evaluate_order_diff(
             )
         )
 
+    # 9. Round-trip friction ratio warning (> 25% of target profit)
+    if friction_pct_of_target is not None and friction_pct_of_target > HIGH_FRICTION_WARN_PCT:
+        checks.append(
+            RiskCheckItem(
+                code="HIGH_FRICTION_RATIO",
+                severity="WARN",
+                message=(
+                    f"Высокая доля издержек (комиссия туда-обратно + спред): "
+                    f"{_fmt_dec(total_friction_rub)} ₽ "
+                    f"({_fmt_dec(friction_pct_of_target)}% от целевой прибыли)."
+                ),
+            )
+        )
+
+    # 10. Anti-tilt: daily trades limit
+    if limits.max_trades_per_day > 0 and trades_today_count >= limits.max_trades_per_day:
+        checks.append(
+            RiskCheckItem(
+                code="MAX_TRADES_PER_DAY",
+                severity="BLOCK",
+                message=(
+                    f"Анти-тильт: достигнут лимит сделок за день "
+                    f"({trades_today_count}/{limits.max_trades_per_day})."
+                ),
+            )
+        )
+
+    # 11. Anti-tilt: cooldown timer after consecutive losing closes
+    effective_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(tz=UTC)
+    if limits.cooldown_until_utc is not None:
+        cooldown_until = _ensure_utc(limits.cooldown_until_utc)
+        if effective_now < cooldown_until:
+            remaining_sec = int((cooldown_until - effective_now).total_seconds())
+            remaining_min = max(1, (remaining_sec + 59) // 60)
+            checks.append(
+                RiskCheckItem(
+                    code="ANTITILT_COOLDOWN",
+                    severity="BLOCK",
+                    message=(
+                        "Анти-тильт пауза активна до "
+                        f"{cooldown_until.astimezone(MSK_TZ).strftime('%H:%M')} МСК "
+                        f"(осталось ~{remaining_min} мин)."
+                    ),
+                )
+            )
+
+    # 12. MOEX session guards (applied strictly when caller provides now_utc)
+    if now_utc is not None:
+        session_status = classify_moex_session(effective_now)
+        if order_type == "MARKET" and session_status.is_thin:
+            checks.append(
+                RiskCheckItem(
+                    code="THIN_SESSION_MARKET",
+                    severity="WARN",
+                    message=(
+                        f"Тонкая сессия ({session_status.label_ru}): "
+                        "рыночная заявка (MARKET) подвержена повышенному проскальзыванию."
+                    ),
+                )
+            )
+        if (
+            limits.block_overnight_warn
+            and session_status.session in ("MAIN", "EVENING")
+            and session_status.minutes_to_close is not None
+            and session_status.minutes_to_close < 30
+        ):
+            checks.append(
+                RiskCheckItem(
+                    code="OVERNIGHT_GAP_RISK",
+                    severity="WARN",
+                    message=(
+                        f"Риск овернайт-гэпа: до конца сессии "
+                        f"{session_status.minutes_to_close} мин."
+                    ),
+                )
+            )
+
     return OrderDiffEvaluation(
         ticker=symbol,
         ticker_name=ticker_name,
@@ -771,6 +1047,12 @@ def evaluate_order_diff(
         notional_rub=notional_rub,
         commission_rub=commission_rub,
         total_cash_impact_rub=total_cash_impact_rub,
+        round_trip_commission_rub=round_trip_commission_rub,
+        estimated_spread_cost_rub=estimated_spread_cost_rub,
+        total_friction_rub=total_friction_rub,
+        friction_pct_of_target=friction_pct_of_target,
+        commission_rate_pct=comm_rate,
+        is_short_entry=is_short_entry,
         risk_rub=risk_rub,
         risk_pct=risk_pct,
         potential_profit_rub=potential_profit_rub,
