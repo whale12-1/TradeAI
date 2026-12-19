@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.ai.tools import (
     OPENAI_TOOL_SCHEMAS,
+    TOOL_MODULE_MAP,
     BacktestServiceProtocol,
     MarketHubProtocol,
     MlDiagnosticsProtocol,
@@ -28,6 +29,7 @@ from src.ai.tools import (
     format_decimal_ru,
     format_pct_ru,
     format_rub_ru,
+    get_active_tool_schemas,
 )
 from src.core.logging import redact_secrets
 from src.db.sqlite import CopilotMessage, utc_now
@@ -105,6 +107,15 @@ _SYSTEM_ALIAS_MAP: dict[str, str] = {
     "архив": "recorder",
     "blackbox": "recorder",
     "рекордер": "recorder",
+    "bonds": "bonds",
+    "bond": "bonds",
+    "облигации": "bonds",
+    "облигация": "bonds",
+    "офз": "bonds",
+    "вдо": "bonds",
+    "screener": "screener",
+    "скринер": "screener",
+    "таблица": "screener",
 }
 
 _NUMBER_RE = r"\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?"
@@ -134,6 +145,8 @@ class ParsedMentions:
     wants_xray: bool = False
     wants_news: bool = False
     wants_recorder: bool = False
+    wants_bonds: bool = False
+    wants_screener: bool = False
 
 
 class ChartVisibleRange(BaseModel):
@@ -277,6 +290,10 @@ def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> Par
                 parsed.wants_news = True
             elif canon == "recorder":
                 parsed.wants_recorder = True
+            elif canon == "bonds":
+                parsed.wants_bonds = True
+            elif canon == "screener":
+                parsed.wants_screener = True
             continue
 
         if up in _UNIVERSE_SET:
@@ -1248,6 +1265,9 @@ class CopilotService:
         xray_service: XrayServiceProtocol | None = None,
         news_radar: Any | None = None,
         recorder: Any | None = None,
+        module_registry: Any | None = None,
+        screener_service: Any | None = None,
+        bonds_service: Any | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -1261,6 +1281,9 @@ class CopilotService:
         self._xray_service = xray_service
         self._news_radar = news_radar
         self._recorder = recorder
+        self._module_registry = module_registry
+        self._screener_service = screener_service
+        self._bonds_service = bonds_service
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
         self._tools = ToolExecutor(
@@ -1272,7 +1295,42 @@ class CopilotService:
             xray_service=xray_service,
             news_radar=news_radar,
             recorder=recorder,
+            screener_service=screener_service,
+            bonds_service=bonds_service,
         )
+
+    def _get_enabled_modules(self) -> frozenset[str] | None:
+        if self._module_registry is None:
+            return None
+        return cast(frozenset[str], self._module_registry.enabled_module_ids())
+
+    def get_tool_budget_summary(self) -> dict[str, Any]:
+        """Return active vs total Copilot tool budget for the current module configuration."""
+        enabled = self._get_enabled_modules()
+        active_schemas = get_active_tool_schemas(enabled)
+        active_llm_names = [
+            str((s.get("function") or {}).get("name") or "") for s in active_schemas
+        ]
+        summary: dict[str, Any] = {
+            "active_llm_tools_count": len(active_llm_names),
+            "total_llm_tools_count": len(OPENAI_TOOL_SCHEMAS),
+            "active_llm_tools": active_llm_names,
+            "core_tools_count": sum(1 for v in TOOL_MODULE_MAP.values() if v is None),
+            "enabled_modules": sorted(enabled) if enabled is not None else None,
+            "active_profile": None,
+            "active_copilot_tools_count": len(active_llm_names),
+            "total_copilot_tools_count": len(OPENAI_TOOL_SCHEMAS),
+        }
+        if self._module_registry is not None:
+            status = self._module_registry.list_status()
+            summary["active_profile"] = status.get("active_profile")
+            summary["active_copilot_tools_count"] = status.get(
+                "active_copilot_tools_count", len(active_llm_names)
+            )
+            summary["total_copilot_tools_count"] = status.get(
+                "total_copilot_tools_count", len(OPENAI_TOOL_SCHEMAS)
+            )
+        return summary
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
         active_ticker = req.active_ticker.upper().strip() or "SBER"
@@ -1473,6 +1531,9 @@ class CopilotService:
         backtest_summary: dict[str, Any] | None = None
         final_text = ""
 
+        enabled_modules = self._get_enabled_modules()
+        active_tool_schemas = get_active_tool_schemas(enabled_modules)
+
         async with httpx.AsyncClient(
             timeout=self._llm_timeout_sec,
             transport=self._llm_transport,
@@ -1481,7 +1542,7 @@ class CopilotService:
                 payload = {
                     "model": model_name,
                     "messages": messages,
-                    "tools": OPENAI_TOOL_SCHEMAS,
+                    "tools": active_tool_schemas,
                     "tool_choice": "auto",
                     "temperature": 0.2,
                 }
@@ -1514,6 +1575,7 @@ class CopilotService:
                         tool_name,
                         parsed_args,
                         chart_context=req.chart_context,
+                        enabled_modules=enabled_modules,
                     )
                     trace.append(result.trace)
                     if result.order_diff is not None:
@@ -1786,6 +1848,13 @@ class CopilotService:
                 "статус архива",
             )
         )
+        wants_bonds = parsed.wants_bonds or any(
+            kw in low for kw in ("облигац", "офз", "вдо", "купон", "нкд", "ytm")
+        )
+        wants_screener = parsed.wants_screener or any(
+            kw in low for kw in ("скринер", "таблиц", "текущих торгов")
+        )
+        enabled_mods = self._get_enabled_modules()
         wants_corr = "корреляц" in low or "диверсификац" in low
         wants_ml = parsed.wants_ml or "похож" in low or "аналог" in low
         wants_regimes = parsed.wants_regimes or "режим" in low
@@ -1813,12 +1882,63 @@ class CopilotService:
                 "get_blackbox_status",
                 {},
                 chart_context=req.chart_context,
+                enabled_modules=enabled_mods,
             )
             trace.append(rec_res.trace)
             if rec_res.trace.status == "ok":
                 sections.append(_format_recorder_summary(rec_res.payload))
             else:
                 sections.append(rec_res.trace.summary)
+
+        if wants_bonds:
+            bond_args: dict[str, Any] = {}
+            if "офз" in low:
+                bond_args["bond_type"] = "OFZ"
+            elif "вдо" in low:
+                bond_args["bond_type"] = "CORP"
+            bonds_res = await self._tools.execute(
+                "get_bonds_screener",
+                bond_args,
+                chart_context=req.chart_context,
+                enabled_modules=enabled_mods,
+            )
+            trace.append(bonds_res.trace)
+            if bonds_res.trace.status == "ok":
+                bonds_list = bonds_res.payload.get("bonds") or []
+                lines = [f"**Скринер облигаций ОФЗ / ВДО ({bonds_res.payload.get('count', 0)})**"]
+                for b in bonds_list[:8]:
+                    lines.append(
+                        f"- **{b.get('secid')}** ({b.get('short_name') or b.get('name')}): "
+                        f"YTM **{format_pct_ru(b.get('ytm_pct'))}**, "
+                        f"НКД {format_rub_ru(b.get('accrued_interest_rub'))}, "
+                        f"купон {format_pct_ru(b.get('coupon_rate_pct'))}, "
+                        f"срок {format_decimal_ru(b.get('years_to_maturity'), 1)} л."
+                    )
+                sections.append("\n".join(lines))
+            else:
+                sections.append(bonds_res.trace.summary)
+
+        if wants_screener:
+            scr_res = await self._tools.execute(
+                "get_market_screener",
+                {},
+                chart_context=req.chart_context,
+                enabled_modules=enabled_mods,
+            )
+            trace.append(scr_res.trace)
+            if scr_res.trace.status == "ok":
+                rows_list = scr_res.payload.get("rows") or []
+                lines = [f"**Таблица текущих торгов QUIK ({scr_res.payload.get('count', 0)})**"]
+                for r in rows_list[:10]:
+                    lines.append(
+                        f"- **{r.get('ticker')}** [{r.get('asset_class')}]: "
+                        f"{format_rub_ru(r.get('last_price'))} "
+                        f"({format_pct_ru(r.get('change_pct'), signed=True)}), "
+                        f"RVOL {format_decimal_ru(r.get('rvol'), 2)}"
+                    )
+                sections.append("\n".join(lines))
+            else:
+                sections.append(scr_res.trace.summary)
 
         if wants_xray:
             xray_res = await self._tools.execute(
@@ -1969,6 +2089,8 @@ class CopilotService:
                 or wants_xray
                 or wants_news
                 or wants_recorder
+                or wants_bonds
+                or wants_screener
             )
             or any(kw in low for kw in ("стакан", "уровн", "разбер", "ema", "график"))
         ):
@@ -1984,6 +2106,8 @@ class CopilotService:
             or wants_xray
             or wants_news
             or wants_recorder
+            or wants_bonds
+            or wants_screener
         ):
             for sym in target_tickers[:2]:
                 res = await self._tools.execute(

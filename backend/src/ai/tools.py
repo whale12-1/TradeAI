@@ -66,6 +66,8 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "get_account_xray_audit",
         "get_news_radar",
         "get_blackbox_status",
+        "get_market_screener",
+        "get_bonds_screener",
     }
 )
 
@@ -115,7 +117,102 @@ _TOOL_LABELS: dict[str, str] = {
     "get_account_xray_audit": "Рентген счёта и поведенческие утечки",
     "get_news_radar": "Радар новостей MOEX",
     "get_blackbox_status": "Статус чёрного ящика и Event-Study",
+    "get_market_screener": "Таблица текущих торгов MOEX",
+    "get_bonds_screener": "Скринер облигаций ОФЗ / ВДО",
 }
+
+# Mapping of every implemented Copilot tool to its Stage 8 module id (None = Core).
+TOOL_MODULE_MAP: dict[str, str | None] = {
+    # Core (always active)
+    "get_portfolio_summary": None,
+    "get_ticker_snapshot": None,
+    "get_risk_settings": None,
+    "propose_order_diff": None,
+    "get_trades_journal": None,
+    "inspect_chart_selection": None,
+    # Module: intraday_micro
+    "get_intraday_scanner": "intraday_micro",
+    "get_microstructure_snapshot": "intraday_micro",
+    "get_session_guard_status": "intraday_micro",
+    # Module: news_blackbox
+    "get_news_radar": "news_blackbox",
+    "get_blackbox_status": "news_blackbox",
+    # Module: market_table
+    "get_market_screener": "market_table",
+    # Module: bonds_yield
+    "get_bonds_screener": "bonds_yield",
+    # Module: ml_xray
+    "analyze_position_analogues": "ml_xray",
+    "get_market_regime": "ml_xray",
+    "analyze_stop_noise": "ml_xray",
+    "analyze_portfolio_correlations": "ml_xray",
+    "run_strategy_backtest": "ml_xray",
+    "get_account_xray_audit": "ml_xray",
+}
+
+# Reserved module-owned tools (empty once all Stage 8 tools are live).
+RESERVED_FUTURE_TOOL_MODULES: dict[str, str] = {}
+
+_RESERVED_TOOL_LABELS: dict[str, str] = {
+    "get_market_screener": "Таблица текущих торгов MOEX",
+    "get_bonds_screener": "Скринер облигаций ОФЗ / ВДО",
+}
+
+# Complete metadata index (module_id, label, reserved) without polluting OpenAI tool dicts.
+TOOL_METADATA: dict[str, dict[str, Any]] = {
+    **{
+        name: {
+            "name": name,
+            "module_id": mod_id,
+            "label": _TOOL_LABELS.get(name, name),
+            "reserved": False,
+        }
+        for name, mod_id in TOOL_MODULE_MAP.items()
+    },
+    **{
+        name: {
+            "name": name,
+            "module_id": mod_id,
+            "label": _RESERVED_TOOL_LABELS.get(name, name),
+            "reserved": True,
+        }
+        for name, mod_id in RESERVED_FUTURE_TOOL_MODULES.items()
+    },
+}
+
+
+def is_tool_module_enabled(
+    tool_name: str,
+    enabled_modules: set[str] | frozenset[str] | None,
+) -> bool:
+    """Return True if the tool is a Core tool or its owning module is enabled."""
+    if enabled_modules is None:
+        return True
+    module_id = TOOL_MODULE_MAP.get(tool_name)
+    if module_id is None:
+        if tool_name in RESERVED_FUTURE_TOOL_MODULES:
+            return RESERVED_FUTURE_TOOL_MODULES[tool_name] in enabled_modules
+        return True
+    return module_id in enabled_modules
+
+
+def get_active_tool_schemas(
+    enabled_modules: set[str] | frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return OpenAI tool schemas filtered by enabled Stage 8 modules.
+
+    When ``enabled_modules`` is ``None``, all registered schemas are returned
+    for backward compatibility.
+    """
+    if enabled_modules is None:
+        return list(OPENAI_TOOL_SCHEMAS)
+    active: list[dict[str, Any]] = []
+    for schema in OPENAI_TOOL_SCHEMAS:
+        fn = schema.get("function") or {}
+        name = str(fn.get("name") or "")
+        if is_tool_module_enabled(name, enabled_modules):
+            active.append(schema)
+    return active
 
 
 class MlDiagnosticsProtocol(Protocol):
@@ -713,6 +810,57 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market_screener",
+            "description": (
+                "Получить строки Таблицы текущих торгов QUIK (@screener / @таблица): "
+                "котировки, оборот, RVOL, расстояние до VWAP, режим и сигналы плагинов."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_class": {
+                        "type": "string",
+                        "enum": ["all", "stock", "futures", "bond"],
+                        "description": "Фильтр по классу актива.",
+                    },
+                    "preset": {
+                        "type": "string",
+                        "enum": ["all", "rvol_high", "news_shock", "futures", "bonds"],
+                        "description": "Пресет фильтрации скринера.",
+                    },
+                    "search": {"type": "string", "description": "Поиск по тикеру или названию."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_bonds_screener",
+            "description": (
+                "Получить скринер облигаций ОФЗ и ВДО (@bonds / @облигации): "
+                "YTM %, НКД ₽, купон, дюрация, срок до погашения и спред к ключевой ставке."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "bond_type": {
+                        "type": "string",
+                        "enum": ["OFZ", "CORP", "FLOATER"],
+                        "description": "Тип облигаций.",
+                    },
+                    "min_ytm": {"type": "string", "description": "Минимальная доходность YTM %."},
+                    "max_years": {"type": "string", "description": "Максимальный срок (лет)."},
+                    "search": {"type": "string", "description": "Поиск по названию/ISIN/коду."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -936,6 +1084,8 @@ class ToolExecutor:
         xray_service: XrayServiceProtocol | None = None,
         news_radar: Any | None = None,
         recorder: Any | None = None,
+        screener_service: Any | None = None,
+        bonds_service: Any | None = None,
     ) -> None:
         self._market_hub = market_hub
         self._order_service = order_service
@@ -945,6 +1095,8 @@ class ToolExecutor:
         self._xray_service = xray_service
         self._news_radar = news_radar
         self._recorder = recorder
+        self._screener_service = screener_service
+        self._bonds_service = bonds_service
 
     async def execute(
         self,
@@ -952,8 +1104,9 @@ class ToolExecutor:
         args: dict[str, Any] | None = None,
         *,
         chart_context: Any | None = None,
+        enabled_modules: set[str] | frozenset[str] | None = None,
     ) -> ToolExecutionResult:
-        """Dispatch a tool call, enforcing the AI-to-Money Wall on every request."""
+        """Dispatch a tool call, enforcing the AI-to-Money Wall and module gating."""
         clean_name = tool_name.strip()
         safe_args = _to_json_dict(args) if isinstance(args, dict) else {}
 
@@ -986,6 +1139,33 @@ class ToolExecutor:
                     summary=msg,
                 ),
                 payload={"error": msg},
+            )
+
+        owner_module = TOOL_MODULE_MAP.get(clean_name)
+        if (
+            owner_module is not None
+            and enabled_modules is not None
+            and owner_module not in enabled_modules
+        ):
+            label = _TOOL_LABELS[clean_name]
+            msg = (
+                f"Инструмент '{clean_name}' недоступен: модуль '{owner_module}' отключён. "
+                "Включите его в разделе «Настройки → Модули»."
+            )
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool=clean_name,
+                    label=label,
+                    status="blocked",
+                    args=safe_args,
+                    summary=msg,
+                ),
+                payload={
+                    "error": msg,
+                    "blocked": True,
+                    "module_id": owner_module,
+                    "reason": "module_disabled",
+                },
             )
 
         label = _TOOL_LABELS[clean_name]
@@ -1024,6 +1204,10 @@ class ToolExecutor:
                 return self._exec_get_news_radar(label, safe_args)
             if clean_name == "get_blackbox_status":
                 return self._exec_get_blackbox_status(label)
+            if clean_name == "get_market_screener":
+                return await self._exec_get_market_screener(label, safe_args)
+            if clean_name == "get_bonds_screener":
+                return self._exec_get_bonds_screener(label, safe_args)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -2507,3 +2691,91 @@ class ToolExecutor:
             ),
             payload=stats,
         )
+
+    async def _exec_get_market_screener(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        if self._screener_service is None:
+            msg = "Модуль «Таблица текущих торгов» недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_market_screener",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        asset_class = str(args.get("asset_class") or "all")
+        preset = str(args.get("preset") or "all")
+        search = args.get("search")
+        rows = await self._screener_service.get_rows(
+            asset_class=asset_class,
+            preset=preset,
+            search=str(search) if search else None,
+        )
+        items = [_to_json_dict(r) for r in rows[:20]]
+        summary = f"Инструментов в скринере: {len(rows)} (показано {len(items)})."
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_market_screener",
+                label=label,
+                status="ok",
+                args=args,
+                summary=summary,
+            ),
+            payload={"rows": items, "count": len(rows)},
+        )
+
+    def _exec_get_bonds_screener(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        if self._bonds_service is None:
+            msg = "Модуль «Облигации ОФЗ / ВДО» недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_bonds_screener",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        bond_type = str(args["bond_type"]).upper() if args.get("bond_type") else None
+        min_ytm = _parse_filter_decimal(args.get("min_ytm"))
+        max_years = _parse_filter_decimal(args.get("max_years"))
+        search = str(args["search"]) if args.get("search") else None
+        bonds = self._bonds_service.list_bonds(
+            bond_type=bond_type,
+            min_ytm=min_ytm,
+            max_years=max_years,
+            search=search,
+        )
+        items = [_to_json_dict(b) for b in bonds[:20]]
+        summary = f"Найдено облигаций: {len(bonds)} (показано {len(items)})."
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_bonds_screener",
+                label=label,
+                status="ok",
+                args=args,
+                summary=summary,
+            ),
+            payload={"bonds": items, "count": len(bonds)},
+        )
+
+
+def _parse_filter_decimal(raw: Any) -> Decimal | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        dec = Decimal(str(raw).replace(",", ".").strip())
+        return dec if dec.is_finite() else None
+    except InvalidOperation:
+        return None

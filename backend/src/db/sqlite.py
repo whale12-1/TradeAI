@@ -547,6 +547,48 @@ class NewsItemRecord(Base):
     )
 
 
+class ModuleStateRecord(Base):
+    """Persisted Stage 8 modular terminal state, active profile, and cache retention."""
+
+    __tablename__ = "module_states"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    active_profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class UserWorkspaceRecord(Base):
+    """Persisted Stage 8 user workspace layout preset."""
+
+    __tablename__ = "user_workspaces"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    view_type: Mapped[str] = mapped_column(String(32), nullable=False, default="trading")
+    layout_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
