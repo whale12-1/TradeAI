@@ -1,0 +1,68 @@
+"""Isolated SQLAlchemy declarative base and table for Stage 8 conditional & OCO orders."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import DateTime, Engine, Integer, String, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from src.db.sqlite import ExactDecimal, utc_now
+
+
+class QuikBase(DeclarativeBase):
+    """Separate declarative base for Stage 8 QUIK tables on the shared SQLite engine."""
+
+
+class ConditionalOrderRecord(QuikBase):
+    """Persisted STOP_LIMIT, OCO, or TRAILING_STOP conditional order record."""
+
+    __tablename__ = "conditional_orders"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    ticker_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    order_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="DRAFT", index=True)
+    lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    trigger_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    limit_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    protective_spread_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    trail_offset_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    peak_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    oco_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    linked_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    oco_leg: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    estimated_notional_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    estimated_commission_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    max_slippage_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    last_seen_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    executed_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    filled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+def init_quik_db(engine: Engine) -> None:
+    """Create all Stage 8 QUIK tables idempotently on ``engine``."""
+    QuikBase.metadata.create_all(engine)

@@ -1,0 +1,674 @@
+"""Service orchestrating QUIK conditional orders (STOP_LIMIT, OCO, TRAILING_STOP)."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, cast
+
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.brokers.base import BrokerError, OrderRequest, ReadOnlyBrokerError
+from src.brokers.paper import FALLBACK_PRICES
+from src.core.logging import redact_secrets
+from src.db.quik_store import ConditionalOrderRecord, init_quik_db
+from src.db.sqlite import utc_now
+from src.domain.conditional_orders import (
+    DEFAULT_PROTECTIVE_SPREAD_PCT,
+    ConditionalOrderStatus,
+    ConditionalOrderType,
+    ConditionalOrderView,
+    OcoLeg,
+    advance_trailing_stop,
+    compute_conditional_estimates,
+    compute_protective_limit_price,
+    compute_trailing_trigger,
+    is_trigger_crossed,
+    quantize_price,
+)
+from src.domain.models import ZERO, BrokerMode, OrderSide
+from src.domain.universe import DEFAULT_TICKER_META
+
+logger = logging.getLogger(__name__)
+
+
+class ConditionalOrderNotFoundError(Exception):
+    """Raised when a conditional order ID does not exist."""
+
+
+class ConditionalOrderConflictError(Exception):
+    """Raised when a state transition is invalid for a conditional order."""
+
+
+class ConditionalOrderBlockedError(ConditionalOrderConflictError):
+    """Raised when risk guardrails (kill switch / read-only mode) block activation."""
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _record_to_view(row: ConditionalOrderRecord) -> ConditionalOrderView:
+    return ConditionalOrderView(
+        id=row.id,
+        broker_mode=BrokerMode(row.broker_mode),
+        ticker=row.ticker,
+        ticker_name=row.ticker_name,
+        side=OrderSide(row.side),
+        order_type=ConditionalOrderType(row.order_type),
+        status=ConditionalOrderStatus(row.status),
+        lots=int(row.lots),
+        quantity=int(row.quantity),
+        lot_size=int(row.lot_size),
+        trigger_price=row.trigger_price,
+        limit_price=row.limit_price,
+        protective_spread_pct=row.protective_spread_pct,
+        trail_offset_pct=row.trail_offset_pct,
+        peak_price=row.peak_price,
+        oco_group_id=row.oco_group_id,
+        linked_order_id=row.linked_order_id,
+        oco_leg=cast(OcoLeg | None, row.oco_leg),
+        take_profit_price=row.take_profit_price,
+        stop_loss_price=row.stop_loss_price,
+        estimated_notional_rub=row.estimated_notional_rub,
+        estimated_commission_rub=row.estimated_commission_rub,
+        max_slippage_rub=row.max_slippage_rub,
+        last_seen_price=row.last_seen_price,
+        executed_order_id=row.executed_order_id,
+        executed_price=row.executed_price,
+        reason=row.reason,
+        created_at=_ensure_utc(row.created_at),
+        updated_at=_ensure_utc(row.updated_at),
+        triggered_at=_ensure_utc(row.triggered_at) if row.triggered_at else None,
+        filled_at=_ensure_utc(row.filled_at) if row.filled_at else None,
+        cancelled_at=_ensure_utc(row.cancelled_at) if row.cancelled_at else None,
+    )
+
+
+class ConditionalOrderService:
+    """Manages persistent DRAFT/ACTIVE/TRIGGERED conditional and linked OCO orders."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        market_hub: Any,
+        order_service: Any | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._market_hub = market_hub
+        self._order_service = order_service
+
+        bind = session_factory.kw.get("bind")
+        if isinstance(bind, Engine):
+            init_quik_db(bind)
+
+    def _get_broker(self) -> Any:
+        broker = getattr(self._market_hub, "active_broker", None)
+        if broker is None:
+            broker = getattr(self._market_hub, "broker", None)
+        return broker
+
+    def _get_mode(self) -> BrokerMode:
+        raw_mode = getattr(self._market_hub, "active_mode", None)
+        if raw_mode is None:
+            broker = self._get_broker()
+            raw_mode = getattr(broker, "mode", BrokerMode.PAPER)
+        if isinstance(raw_mode, BrokerMode):
+            return raw_mode
+        try:
+            return BrokerMode(str(raw_mode))
+        except ValueError:
+            return BrokerMode.PAPER
+
+    def _is_halted(self) -> bool:
+        fn = getattr(self._market_hub, "is_trading_halted", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:  # noqa: BLE001
+                return False
+        if self._order_service is not None:
+            get_risk = getattr(self._order_service, "get_risk_settings", None)
+            if callable(get_risk):
+                try:
+                    return bool(get_risk().trading_halted)
+                except Exception:  # noqa: BLE001
+                    return False
+        return False
+
+    def _resolve_reference_price(self, ticker: str, override: Decimal | None) -> Decimal:
+        if override is not None and override > ZERO:
+            return quantize_price(override, override)
+        quote_cache = getattr(self._market_hub, "_quote_cache", None)
+        if isinstance(quote_cache, dict):
+            q = quote_cache.get(ticker)
+            if q is not None and getattr(q, "last_price", None) and q.last_price > ZERO:
+                return quantize_price(q.last_price, q.last_price)
+        return FALLBACK_PRICES.get(ticker, Decimal("100.00"))
+
+    def create_draft(
+        self,
+        *,
+        ticker: str,
+        side: OrderSide,
+        order_type: ConditionalOrderType,
+        lots: int,
+        trigger_price: Decimal | None = None,
+        protective_spread_pct: Decimal = DEFAULT_PROTECTIVE_SPREAD_PCT,
+        trail_offset_pct: Decimal | None = None,
+        reference_price: Decimal | None = None,
+        take_profit_price: Decimal | None = None,
+        stop_loss_price: Decimal | None = None,
+    ) -> list[ConditionalOrderView]:
+        """Validate, compute exact Decimal bounds, and persist DRAFT conditional order(s).
+
+        Returns a 1-element list for ``STOP_LIMIT`` / ``TRAILING_STOP``, or a 2-element
+        linked list ``[take_profit_leg, stop_loss_leg]`` for ``OCO``.
+        """
+        symbol = ticker.strip().upper().lstrip("@")
+        if not symbol:
+            raise ValueError("Тикер не может быть пустым.")
+        if isinstance(lots, bool) or lots < 1:
+            raise ValueError("Количество лотов должно быть целым числом >= 1.")
+
+        meta = DEFAULT_TICKER_META.get(symbol)
+        lot_size = meta.lot_size if meta is not None else 1
+        ticker_name = meta.name if meta is not None else symbol
+        commission_pct = meta.default_commission_pct if meta is not None else Decimal("0.05")
+        quantity = lots * lot_size
+
+        mode = self._get_mode()
+        warnings: list[str] = []
+        if self._is_halted():
+            warnings.append("Kill Switch активен — активация будет заблокирована.")
+        if mode == BrokerMode.TINVEST_READONLY:
+            warnings.append("Режим T-Invest Read-Only — исполнение заявок запрещено.")
+        warning_reason = " ".join(warnings) if warnings else None
+
+        now = utc_now()
+        records: list[ConditionalOrderRecord] = []
+
+        if order_type == ConditionalOrderType.STOP_LIMIT:
+            if trigger_price is None or trigger_price <= ZERO:
+                raise ValueError("Для STOP_LIMIT требуется положительная trigger_price.")
+            norm_trigger = quantize_price(trigger_price, trigger_price)
+            limit_price = compute_protective_limit_price(norm_trigger, side, protective_spread_pct)
+            notional, commission, slippage = compute_conditional_estimates(
+                norm_trigger, limit_price, quantity, commission_pct
+            )
+            records.append(
+                ConditionalOrderRecord(
+                    id=f"cnd-{uuid.uuid4().hex[:12]}",
+                    broker_mode=mode.value,
+                    ticker=symbol,
+                    ticker_name=ticker_name,
+                    side=side.value,
+                    order_type=order_type.value,
+                    status=ConditionalOrderStatus.DRAFT.value,
+                    lots=lots,
+                    quantity=quantity,
+                    lot_size=lot_size,
+                    trigger_price=norm_trigger,
+                    limit_price=limit_price,
+                    protective_spread_pct=protective_spread_pct,
+                    estimated_notional_rub=notional,
+                    estimated_commission_rub=commission,
+                    max_slippage_rub=slippage,
+                    reason=warning_reason,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        elif order_type == ConditionalOrderType.TRAILING_STOP:
+            if trail_offset_pct is None or trail_offset_pct <= ZERO:
+                raise ValueError("Для TRAILING_STOP требуется положительный trail_offset_pct.")
+            peak = self._resolve_reference_price(symbol, reference_price or trigger_price)
+            norm_trigger = compute_trailing_trigger(peak, side, trail_offset_pct)
+            limit_price = compute_protective_limit_price(norm_trigger, side, protective_spread_pct)
+            notional, commission, slippage = compute_conditional_estimates(
+                norm_trigger, limit_price, quantity, commission_pct
+            )
+            records.append(
+                ConditionalOrderRecord(
+                    id=f"cnd-{uuid.uuid4().hex[:12]}",
+                    broker_mode=mode.value,
+                    ticker=symbol,
+                    ticker_name=ticker_name,
+                    side=side.value,
+                    order_type=order_type.value,
+                    status=ConditionalOrderStatus.DRAFT.value,
+                    lots=lots,
+                    quantity=quantity,
+                    lot_size=lot_size,
+                    trigger_price=norm_trigger,
+                    limit_price=limit_price,
+                    protective_spread_pct=protective_spread_pct,
+                    trail_offset_pct=trail_offset_pct,
+                    peak_price=peak,
+                    estimated_notional_rub=notional,
+                    estimated_commission_rub=commission,
+                    max_slippage_rub=slippage,
+                    last_seen_price=peak,
+                    reason=warning_reason,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        elif order_type == ConditionalOrderType.OCO:
+            if take_profit_price is None or take_profit_price <= ZERO:
+                raise ValueError("Для OCO требуется положительная take_profit_price.")
+            if stop_loss_price is None or stop_loss_price <= ZERO:
+                raise ValueError("Для OCO требуется положительная stop_loss_price.")
+            if side == OrderSide.SELL and take_profit_price <= stop_loss_price:
+                raise ValueError("Для SELL OCO take_profit_price должен быть выше stop_loss_price.")
+            if side == OrderSide.BUY and take_profit_price >= stop_loss_price:
+                raise ValueError("Для BUY OCO take_profit_price должен быть ниже stop_loss_price.")
+
+            group_id = f"oco-{uuid.uuid4().hex[:10]}"
+            tp_id = f"cnd-{uuid.uuid4().hex[:12]}"
+            sl_id = f"cnd-{uuid.uuid4().hex[:12]}"
+            tp_trigger = quantize_price(take_profit_price, take_profit_price)
+            sl_trigger = quantize_price(stop_loss_price, stop_loss_price)
+
+            tp_limit = compute_protective_limit_price(tp_trigger, side, protective_spread_pct)
+            sl_limit = compute_protective_limit_price(sl_trigger, side, protective_spread_pct)
+
+            tp_notional, tp_comm, tp_slip = compute_conditional_estimates(
+                tp_trigger, tp_limit, quantity, commission_pct
+            )
+            sl_notional, sl_comm, sl_slip = compute_conditional_estimates(
+                sl_trigger, sl_limit, quantity, commission_pct
+            )
+
+            records.append(
+                ConditionalOrderRecord(
+                    id=tp_id,
+                    broker_mode=mode.value,
+                    ticker=symbol,
+                    ticker_name=ticker_name,
+                    side=side.value,
+                    order_type=order_type.value,
+                    status=ConditionalOrderStatus.DRAFT.value,
+                    lots=lots,
+                    quantity=quantity,
+                    lot_size=lot_size,
+                    trigger_price=tp_trigger,
+                    limit_price=tp_limit,
+                    protective_spread_pct=protective_spread_pct,
+                    oco_group_id=group_id,
+                    linked_order_id=sl_id,
+                    oco_leg="TAKE_PROFIT",
+                    take_profit_price=tp_trigger,
+                    stop_loss_price=sl_trigger,
+                    estimated_notional_rub=tp_notional,
+                    estimated_commission_rub=tp_comm,
+                    max_slippage_rub=tp_slip,
+                    reason=warning_reason,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            records.append(
+                ConditionalOrderRecord(
+                    id=sl_id,
+                    broker_mode=mode.value,
+                    ticker=symbol,
+                    ticker_name=ticker_name,
+                    side=side.value,
+                    order_type=order_type.value,
+                    status=ConditionalOrderStatus.DRAFT.value,
+                    lots=lots,
+                    quantity=quantity,
+                    lot_size=lot_size,
+                    trigger_price=sl_trigger,
+                    limit_price=sl_limit,
+                    protective_spread_pct=protective_spread_pct,
+                    oco_group_id=group_id,
+                    linked_order_id=tp_id,
+                    oco_leg="STOP_LOSS",
+                    take_profit_price=tp_trigger,
+                    stop_loss_price=sl_trigger,
+                    estimated_notional_rub=sl_notional,
+                    estimated_commission_rub=sl_comm,
+                    max_slippage_rub=sl_slip,
+                    reason=warning_reason,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        else:
+            raise ValueError(f"Неподдерживаемый тип условной заявки: {order_type}")
+
+        with self._session_factory() as session:
+            for rec in records:
+                session.add(rec)
+            session.commit()
+            for rec in records:
+                session.refresh(rec)
+            return [_record_to_view(rec) for rec in records]
+
+    def approve(self, order_id: str) -> list[ConditionalOrderView]:
+        """Activate a DRAFT conditional order (and sibling leg if part of an OCO group)."""
+        if self._is_halted():
+            raise ConditionalOrderBlockedError(
+                "Активация заблокирована: включён Kill Switch (торговля остановлена)."
+            )
+        if self._get_mode() == BrokerMode.TINVEST_READONLY:
+            raise ConditionalOrderBlockedError(
+                "Активация заблокирована: режим T-Invest Read-Only запрещает заявки."
+            )
+
+        now = utc_now()
+        with self._session_factory() as session:
+            target = session.get(ConditionalOrderRecord, order_id)
+            if target is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            if target.status != ConditionalOrderStatus.DRAFT.value:
+                raise ConditionalOrderConflictError(
+                    f"Заявка '{order_id}' имеет статус {target.status}; активация невозможна."
+                )
+
+            rows = [target]
+            if target.oco_group_id:
+                siblings = (
+                    session.execute(
+                        select(ConditionalOrderRecord).where(
+                            ConditionalOrderRecord.oco_group_id == target.oco_group_id,
+                            ConditionalOrderRecord.id != target.id,
+                            ConditionalOrderRecord.status == ConditionalOrderStatus.DRAFT.value,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                rows.extend(siblings)
+
+            for row in rows:
+                row.status = ConditionalOrderStatus.ACTIVE.value
+                row.reason = None
+                row.updated_at = now
+
+            session.commit()
+            for row in rows:
+                session.refresh(row)
+            return [_record_to_view(row) for row in rows]
+
+    def cancel(self, order_id: str) -> list[ConditionalOrderView]:
+        """Cancel a DRAFT or ACTIVE order (and mark linked OCO sibling CANCELLED_BY_OCO)."""
+        now = utc_now()
+        with self._session_factory() as session:
+            target = session.get(ConditionalOrderRecord, order_id)
+            if target is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            if target.status not in (
+                ConditionalOrderStatus.DRAFT.value,
+                ConditionalOrderStatus.ACTIVE.value,
+            ):
+                raise ConditionalOrderConflictError(
+                    f"Заявка '{order_id}' уже завершена (статус {target.status})."
+                )
+
+            target.status = ConditionalOrderStatus.CANCELLED.value
+            target.cancelled_at = now
+            target.updated_at = now
+            target.reason = "Отменена пользователем."
+            updated = [target]
+
+            if target.oco_group_id:
+                siblings = (
+                    session.execute(
+                        select(ConditionalOrderRecord).where(
+                            ConditionalOrderRecord.oco_group_id == target.oco_group_id,
+                            ConditionalOrderRecord.id != target.id,
+                            ConditionalOrderRecord.status.in_(
+                                [
+                                    ConditionalOrderStatus.DRAFT.value,
+                                    ConditionalOrderStatus.ACTIVE.value,
+                                ]
+                            ),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for sib in siblings:
+                    sib.status = ConditionalOrderStatus.CANCELLED_BY_OCO.value
+                    sib.cancelled_at = now
+                    sib.updated_at = now
+                    sib.reason = f"Отменена вместе со связанной OCO-заявкой {target.id}."
+                    updated.append(sib)
+
+            session.commit()
+            for row in updated:
+                session.refresh(row)
+            return [_record_to_view(row) for row in updated]
+
+    def cancel_all(self) -> int:
+        """Cancel all DRAFT and ACTIVE conditional orders and return the count cancelled."""
+        now = utc_now()
+        with self._session_factory() as session:
+            rows = (
+                session.execute(
+                    select(ConditionalOrderRecord).where(
+                        ConditionalOrderRecord.status.in_(
+                            [
+                                ConditionalOrderStatus.DRAFT.value,
+                                ConditionalOrderStatus.ACTIVE.value,
+                            ]
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                row.status = ConditionalOrderStatus.CANCELLED.value
+                row.cancelled_at = now
+                row.updated_at = now
+                row.reason = "Массовая отмена условных заявок."
+            session.commit()
+            return len(rows)
+
+    def list_orders(
+        self,
+        *,
+        status: str | None = None,
+        ticker: str | None = None,
+    ) -> list[ConditionalOrderView]:
+        """List persisted conditional orders sorted newest-first."""
+        with self._session_factory() as session:
+            stmt = select(ConditionalOrderRecord).order_by(
+                ConditionalOrderRecord.created_at.desc(),
+                ConditionalOrderRecord.id.desc(),
+            )
+            if status and status.strip().lower() != "all":
+                stmt = stmt.where(ConditionalOrderRecord.status == status.strip().upper())
+            if ticker and ticker.strip():
+                stmt = stmt.where(
+                    ConditionalOrderRecord.ticker == ticker.strip().upper().lstrip("@")
+                )
+            rows = session.execute(stmt).scalars().all()
+            return [_record_to_view(row) for row in rows]
+
+    async def evaluate_conditional_orders(
+        self,
+        ticker: str,
+        last_price: Decimal,
+    ) -> list[ConditionalOrderView]:
+        """Evaluate ACTIVE conditional orders for ``ticker`` against ``last_price``.
+
+        Ratchets trailing stops, cancels sibling OCO legs on trigger, and submits
+        triggered orders via the active broker adapter without crashing on errors.
+        """
+        symbol = ticker.strip().upper().lstrip("@")
+        if not symbol or last_price <= ZERO:
+            return []
+
+        now = utc_now()
+        touched_ids: list[str] = []
+        orders_to_execute: list[tuple[str, str, OrderSide, int, Decimal]] = []
+
+        with self._session_factory() as session:
+            active_rows = (
+                session.execute(
+                    select(ConditionalOrderRecord)
+                    .where(
+                        ConditionalOrderRecord.ticker == symbol,
+                        ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
+                    )
+                    .order_by(ConditionalOrderRecord.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+            if not active_rows:
+                return []
+
+            cancelled_by_oco_ids: set[str] = set()
+            for row in active_rows:
+                if row.id in cancelled_by_oco_ids:
+                    continue
+
+                row.last_seen_price = last_price
+                row.updated_at = now
+                touched_ids.append(row.id)
+
+                order_type = ConditionalOrderType(row.order_type)
+                side = OrderSide(row.side)
+
+                if order_type == ConditionalOrderType.TRAILING_STOP and row.trail_offset_pct:
+                    current_peak = row.peak_price or last_price
+                    new_peak, new_trigger, new_limit, ratcheted = advance_trailing_stop(
+                        side=side,
+                        current_peak=current_peak,
+                        last_price=last_price,
+                        trail_offset_pct=row.trail_offset_pct,
+                        protective_spread_pct=row.protective_spread_pct,
+                    )
+                    if ratcheted:
+                        meta = DEFAULT_TICKER_META.get(symbol)
+                        comm_pct = meta.default_commission_pct if meta else Decimal("0.05")
+                        notional, comm, slippage = compute_conditional_estimates(
+                            new_trigger, new_limit, row.quantity, comm_pct
+                        )
+                        row.peak_price = new_peak
+                        row.trigger_price = new_trigger
+                        row.limit_price = new_limit
+                        row.estimated_notional_rub = notional
+                        row.estimated_commission_rub = comm
+                        row.max_slippage_rub = slippage
+
+                if is_trigger_crossed(
+                    order_type,
+                    side,
+                    row.trigger_price,
+                    last_price,
+                    oco_leg=row.oco_leg,
+                ):
+                    row.status = ConditionalOrderStatus.TRIGGERED.value
+                    row.triggered_at = now
+                    row.reason = f"Сработало по цене {format(last_price, 'f')} ₽."
+
+                    if row.oco_group_id:
+                        siblings = (
+                            session.execute(
+                                select(ConditionalOrderRecord).where(
+                                    ConditionalOrderRecord.oco_group_id == row.oco_group_id,
+                                    ConditionalOrderRecord.id != row.id,
+                                    ConditionalOrderRecord.status.in_(
+                                        [
+                                            ConditionalOrderStatus.DRAFT.value,
+                                            ConditionalOrderStatus.ACTIVE.value,
+                                        ]
+                                    ),
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
+                        for sib in siblings:
+                            sib.status = ConditionalOrderStatus.CANCELLED_BY_OCO.value
+                            sib.cancelled_at = now
+                            sib.updated_at = now
+                            sib.reason = f"Отменена связанной OCO-заявкой {row.id}."
+                            cancelled_by_oco_ids.add(sib.id)
+                            touched_ids.append(sib.id)
+
+                    orders_to_execute.append((row.id, symbol, side, row.lots, row.limit_price))
+
+            session.commit()
+
+        # Execute triggered orders outside the DB transaction.
+        broker = self._get_broker()
+        mode = self._get_mode()
+        halted = self._is_halted()
+
+        for order_id, sym, side, lots, limit_price in orders_to_execute:
+            exec_now = utc_now()
+            if halted:
+                self._mark_rejected(
+                    order_id, exec_now, "Kill Switch активен — исполнение отменено."
+                )
+                continue
+            if mode == BrokerMode.TINVEST_READONLY or broker is None:
+                self._mark_rejected(
+                    order_id,
+                    exec_now,
+                    "Режим Read-Only или брокер недоступен — заявка не отправлена.",
+                )
+                continue
+            try:
+                req = OrderRequest(
+                    ticker=sym,
+                    side=side,
+                    lots=lots,
+                    order_type="LIMIT",
+                    limit_price=limit_price,
+                    price=limit_price,
+                )
+                result = await broker.place_order(req)
+                with self._session_factory() as session:
+                    rec = session.get(ConditionalOrderRecord, order_id)
+                    if rec is not None:
+                        rec.status = ConditionalOrderStatus.FILLED.value
+                        rec.executed_order_id = result.order_id
+                        rec.executed_price = result.price
+                        rec.filled_at = result.executed_at or exec_now
+                        rec.updated_at = exec_now
+                        session.commit()
+            except (ReadOnlyBrokerError, BrokerError, Exception) as exc:  # noqa: BLE001
+                logger.warning(
+                    "Conditional order %s execution failed: %s",
+                    order_id,
+                    redact_secrets(str(exc)),
+                )
+                self._mark_rejected(order_id, exec_now, redact_secrets(str(exc)))
+
+        with self._session_factory() as session:
+            unique_ids = list(dict.fromkeys(touched_ids))
+            rows = (
+                session.execute(
+                    select(ConditionalOrderRecord).where(ConditionalOrderRecord.id.in_(unique_ids))
+                )
+                .scalars()
+                .all()
+            )
+            by_id = {r.id: _record_to_view(r) for r in rows}
+            return [by_id[oid] for oid in unique_ids if oid in by_id]
+
+    def _mark_rejected(self, order_id: str, now: datetime, reason: str) -> None:
+        with self._session_factory() as session:
+            rec = session.get(ConditionalOrderRecord, order_id)
+            if rec is not None:
+                rec.status = ConditionalOrderStatus.REJECTED.value
+                rec.reason = reason
+                rec.updated_at = now
+                session.commit()

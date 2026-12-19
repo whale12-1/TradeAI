@@ -244,6 +244,7 @@ class NewsRadarService:
         on_new_item: Callable[[NewsItemView], Any] | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
         resolve_dns_on_add: bool = True,
+        is_enabled_check: Callable[[], bool] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._market_store = market_store
@@ -252,6 +253,7 @@ class NewsRadarService:
         self._on_new_item = on_new_item
         self._http_transport = http_transport
         self._resolve_dns_on_add = resolve_dns_on_add
+        self._is_enabled_check = is_enabled_check
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
 
@@ -284,7 +286,8 @@ class NewsRadarService:
             pass
         while not self._stop_event.is_set():
             try:
-                await self.refresh_now()
+                if self._is_enabled_check is None or self._is_enabled_check():
+                    await self.refresh_now()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("NewsRadar poll cycle failed: %s", type(exc).__name__)
             try:

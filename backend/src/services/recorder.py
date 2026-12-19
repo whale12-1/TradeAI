@@ -138,6 +138,7 @@ class BlackBoxRecorder:
         snapshot_interval_sec: float = 60.0,
         enabled: bool = True,
         tracked_tickers: tuple[str, ...] = DEFAULT_TRACKED_TICKERS,
+        is_enabled_check: Any | None = None,
     ) -> None:
         self.store = store
         self.market_store = market_store
@@ -145,6 +146,7 @@ class BlackBoxRecorder:
         self.news_radar = news_radar
         self.snapshot_interval_sec = max(1.0, float(snapshot_interval_sec))
         self._enabled = bool(enabled)
+        self._is_enabled_check = is_enabled_check
         self.tracked_tickers = tuple(t.upper().strip() for t in tracked_tickers if t.strip())
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
@@ -183,7 +185,10 @@ class BlackBoxRecorder:
         assert self._stop_event is not None
         while not self._stop_event.is_set():
             try:
-                if self._enabled:
+                module_on = (
+                    True if self._is_enabled_check is None else bool(self._is_enabled_check())
+                )
+                if self._enabled and module_on:
                     self.record_market_snapshot()
                     if tick % 5 == 0:
                         self.run_event_study_labeler()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import time
 from collections import deque
@@ -344,8 +345,23 @@ class MarketHub:
         self._last_paper_tapes: dict[str, list[TapePrint]] = {}
         self._last_live_fetch_monotonic: float = 0.0
         self._tick_seq: int = 0
+        self._conditional_evaluator: Callable[[str, Decimal], Any] | None = None
+        self._module_enabled_check: Callable[[str], bool] | None = None
 
         self._bootstrap_state()
+
+    def set_conditional_evaluator(self, evaluator: Callable[[str, Decimal], Any] | None) -> None:
+        """Register Stage 8 callback invoked on ticks to evaluate conditional orders."""
+        self._conditional_evaluator = evaluator
+
+    def set_module_enabled_check(self, checker: Callable[[str], bool] | None) -> None:
+        """Register Stage 8 module checker so disabled modules skip optional work (e.g. tape)."""
+        self._module_enabled_check = checker
+
+    def _is_module_enabled(self, module_id: str) -> bool:
+        if self._module_enabled_check is None:
+            return True
+        return bool(self._module_enabled_check(module_id))
 
     def get_session_status(self) -> MoexSessionStatus:
         """Return current MOEX trading session classification using the hub clock."""
@@ -1061,6 +1077,21 @@ class MarketHub:
                         fill_events.extend(
                             self._paper.check_and_fill_limit_orders(quote.ticker, quote.last_price)
                         )
+                        if self._conditional_evaluator is not None and self._is_module_enabled(
+                            "conditional_orders"
+                        ):
+                            try:
+                                eval_result = self._conditional_evaluator(
+                                    quote.ticker, quote.last_price
+                                )
+                                if inspect.isawaitable(eval_result):
+                                    await eval_result
+                            except Exception as exc:  # noqa: BLE001
+                                logger.debug(
+                                    "Conditional evaluator failed for %s: %s",
+                                    quote.ticker,
+                                    redact_secrets(str(exc)),
+                                )
             active_quote = quote_map.get(symbol)
             mid_price = (
                 active_quote.last_price
@@ -1101,12 +1132,14 @@ class MarketHub:
                     source=ob_source,
                 )
                 self._last_paper_orderbooks[symbol] = orderbook
-                if should_apply_ticks:
+                if should_apply_ticks and self._is_module_enabled("intraday_micro"):
                     tape = self._paper_stream.record_tick_prints(symbol, mid_price, count=2)
                     self._last_paper_tapes[symbol] = list(tape)
-                else:
+                elif self._is_module_enabled("intraday_micro"):
                     tape = await self._paper_stream.fetch_tape(symbol, limit=_TAPE_MAX_LEN)
                     self._last_paper_tapes[symbol] = list(tape)
+                else:
+                    tape = []
 
         queued_events = self._drain_order_updates()
         all_order_events = [*queued_events, *fill_events]

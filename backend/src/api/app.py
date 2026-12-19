@@ -26,28 +26,38 @@ from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
+from src.api.routers.modules import create_modules_router
 from src.api.routers.news import create_news_router
+from src.api.routers.plugins import create_plugins_router
+from src.api.routers.quik import create_quik_router
 from src.api.routers.risk_orders import create_risk_orders_router
 from src.api.routers.xray import create_xray_router
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
 from src.core.config import Settings, get_settings
 from src.core.hardware import collect_hardware_telemetry
 from src.core.logging import configure_logging, redact_secrets
+from src.core.modules import ModuleRegistry
+from src.core.storage import StorageManager
 from src.core.tls import configure_windows_truststore
 from src.core.vault import KeyringVault, TokenVault, VaultError
 from src.db.blackbox_store import BlackBoxStore
 from src.db.market_store import MarketStore
+from src.db.quik_store import init_quik_db
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
+from src.market_data.bonds import BondsService
 from src.market_data.moex import MoexIssClient
 from src.ml.diagnostics import MlDiagnosticsService
 from src.ml.meta_model import PersonalMetaModel
+from src.plugins.manager import PluginManager
 from src.services.backtest import BacktestService
+from src.services.conditional_orders import ConditionalOrderService
 from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
 from src.services.orders import OrderDiffService
 from src.services.recorder import BlackBoxRecorder
+from src.services.screener import ScreenerService
 from src.services.xray import XrayService
 
 logger = logging.getLogger(__name__)
@@ -91,7 +101,10 @@ def create_app(
 
     engine = create_sqlite_engine(cfg.resolved_sqlite_path)
     init_sqlite_db(engine)
+    init_quik_db(engine)
     session_factory = make_session_factory(engine)
+    module_registry = ModuleRegistry(session_factory)
+    storage_manager = StorageManager(cfg.data_dir, module_registry)
 
     resolved_store = market_store or MarketStore(cfg.resolved_market_dir)
     resolved_moex = moex_client or MoexIssClient(base_url=cfg.moex_base_url, timeout=4.0)
@@ -106,6 +119,7 @@ def create_app(
         tinvest_transport=tinvest_transport,
         allow_live_moex=allow_live_moex,
     )
+    hub.set_module_enabled_check(module_registry.is_enabled)
     ml_service = MlDiagnosticsService(
         market_store=resolved_store,
         models_dir=cfg.resolved_models_dir / "ml",
@@ -126,6 +140,7 @@ def create_app(
         session_factory=session_factory,
         market_store=resolved_store,
         moex_base_url=cfg.moex_base_url,
+        is_enabled_check=lambda: module_registry.is_enabled("news_blackbox"),
     )
     blackbox_store = BlackBoxStore(cfg.resolved_blackbox_dir)
     recorder = BlackBoxRecorder(
@@ -133,6 +148,7 @@ def create_app(
         market_store=resolved_store,
         market_hub=hub,
         news_radar=news_radar,
+        is_enabled_check=lambda: module_registry.is_enabled("news_blackbox"),
     )
     order_service = OrderDiffService(
         hub,
@@ -140,6 +156,58 @@ def create_app(
         ml_service=ml_service,
         meta_model=meta_model,
         news_radar=news_radar,
+    )
+    bonds_service = BondsService(
+        cfg.resolved_market_dir,
+        moex_base_url=cfg.moex_base_url,
+    )
+    conditional_service = ConditionalOrderService(
+        session_factory=session_factory,
+        market_hub=hub,
+        order_service=order_service,
+    )
+    hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
+
+    def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
+        sym = ticker.upper().strip()
+        q = hub._quote_cache.get(sym)
+        return q.model_dump(mode="json") if q is not None else None
+
+    def _plugin_candles_provider(
+        ticker: str,
+        timeframe: str = "15m",
+        limit: int = 120,
+    ) -> list[dict[str, Any]]:
+        try:
+            tf = Timeframe(timeframe)
+        except ValueError:
+            tf = Timeframe.D1
+        candles = hub.get_candles(ticker.upper().strip(), tf, limit=limit)
+        return [c.model_dump(mode="json") for c in candles]
+
+    def _plugin_bonds_provider() -> list[dict[str, Any]]:
+        return [b.model_dump(mode="json") for b in bonds_service.list_bonds()]
+
+    def _plugin_portfolio_provider() -> dict[str, Any] | None:
+        try:
+            return hub.paper_broker.build_portfolio_summary().model_dump(mode="json")
+        except Exception:  # noqa: BLE001
+            return None
+
+    plugin_manager = PluginManager(
+        data_dir=cfg.data_dir,
+        quote_provider=_plugin_quote_provider,
+        candles_provider=_plugin_candles_provider,
+        bonds_provider=_plugin_bonds_provider,
+        portfolio_provider=_plugin_portfolio_provider,
+    )
+    screener_service = ScreenerService(
+        market_hub=hub,
+        market_store=resolved_store,
+        bonds_service=bonds_service,
+        news_radar=news_radar,
+        plugin_badges_provider=lambda _tickers: plugin_manager.get_screener_badges(),
+        is_module_enabled=module_registry.is_enabled,
     )
     model_hub = ModelHub(
         settings=cfg,
@@ -157,6 +225,9 @@ def create_app(
         xray_service=xray_service,
         news_radar=news_radar,
         recorder=recorder,
+        module_registry=module_registry,
+        screener_service=screener_service,
+        bonds_service=bonds_service,
     )
     journal_service = JournalService(
         session_factory=session_factory,
@@ -204,6 +275,12 @@ def create_app(
     application.state.news_radar = news_radar
     application.state.blackbox_store = blackbox_store
     application.state.recorder = recorder
+    application.state.module_registry = module_registry
+    application.state.storage_manager = storage_manager
+    application.state.bonds_service = bonds_service
+    application.state.screener_service = screener_service
+    application.state.conditional_service = conditional_service
+    application.state.plugin_manager = plugin_manager
 
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_models_router(model_hub))
@@ -223,6 +300,11 @@ def create_app(
     application.include_router(create_xray_router(xray_service))
     application.include_router(create_news_router(news_radar, recorder))
     application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
+    application.include_router(create_modules_router(module_registry, storage_manager))
+    application.include_router(
+        create_quik_router(screener_service, bonds_service, conditional_service)
+    )
+    application.include_router(create_plugins_router(plugin_manager))
 
     application.add_middleware(
         SessionAuthMiddleware,
