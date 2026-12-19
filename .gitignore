@@ -19,6 +19,7 @@ __pycache__/
 # Local databases & market data dumps
 data/
 data/datasets/
+data/blackbox/
 *.db
 *.db-shm
 *.db-wal
