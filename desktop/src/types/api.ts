@@ -1,6 +1,8 @@
 export type BrokerMode = "paper" | "tinvest_sandbox" | "tinvest_readonly";
 
-export type Timeframe = "1d" | "1h";
+export type Timeframe = "1m" | "5m" | "15m" | "1h" | "1d";
+
+export type AssetClass = "stock" | "futures" | "index";
 
 export type DecimalInput = string | number | null | undefined;
 
@@ -16,6 +18,10 @@ export interface Quote {
   volume: string | null;
   updated_at: string;
   is_index: boolean;
+  asset_class?: AssetClass;
+  board?: string;
+  short_allowed?: boolean;
+  default_commission_pct?: string;
 }
 
 export interface Candle {
@@ -144,13 +150,16 @@ export interface MarketStats {
   market_dir?: string;
   rows_1d?: number;
   rows_1h?: number;
+  rows_1m?: number;
   total_rows?: number;
   unique_tickers?: number;
   size_bytes_1d?: number;
   size_bytes_1h?: number;
+  size_bytes_1m?: number;
   total_size_bytes?: number;
   latest_ts_1d?: string | null;
   latest_ts_1h?: string | null;
+  latest_ts_1m?: string | null;
   latest_ts?: string | null;
   row_counts?: Record<string, number>;
   [key: string]: unknown;
@@ -182,6 +191,7 @@ export interface WsMarketSnapshot {
   quotes?: Quote[];
   orderbook?: Orderbook | null;
   tape?: TapePrint[];
+  microstructure?: MicrostructureSnapshot | null;
   order_update?: OrderUpdateEvent | null;
   order_updates?: OrderUpdateEvent[];
   portfolio_summary?: PortfolioSummary | null;
@@ -216,6 +226,13 @@ export interface RiskLimits {
   max_position_pct: string;
   daily_loss_limit_pct: string;
   max_daily_loss_rub: string;
+  max_trades_per_day?: number;
+  cooldown_losses_trigger?: number;
+  cooldown_minutes?: number;
+  cooldown_until_utc?: string | null;
+  stock_commission_pct?: string;
+  futures_commission_pct?: string;
+  block_overnight_warn?: boolean;
   updated_at?: string | null;
 }
 
@@ -224,6 +241,12 @@ export interface RiskLimitsUpdatePayload {
   max_position_weight_pct?: string;
   daily_loss_limit_pct?: string;
   max_daily_loss_rub?: string;
+  max_trades_per_day?: number;
+  cooldown_losses_trigger?: number;
+  cooldown_minutes?: number;
+  stock_commission_pct?: string;
+  futures_commission_pct?: string;
+  block_overnight_warn?: boolean;
 }
 
 export interface RiskCheckItem {
@@ -288,6 +311,12 @@ export interface OrderDiffView {
   safe_stop_price?: string | null;
   noise_band_low?: string | null;
   noise_band_high?: string | null;
+  round_trip_commission_rub?: string;
+  estimated_spread_cost_rub?: string;
+  total_friction_rub?: string;
+  friction_pct_of_target?: string | null;
+  commission_rate_pct?: string;
+  is_short_entry?: boolean;
   checks: RiskCheckItem[];
   execution: OrderExecutionResult | null;
   reason: string | null;
@@ -631,7 +660,10 @@ export type BacktestStrategyId =
   | "ema_cross"
   | "rsi_pullback"
   | "volume_breakout"
-  | "bollinger_mean_reversion";
+  | "bollinger_mean_reversion"
+  | "vwap_reversion"
+  | "orb_breakout"
+  | "rvol_momentum";
 
 export interface BacktestStrategyMeta {
   id: BacktestStrategyId;
@@ -644,6 +676,8 @@ export interface BacktestRequest {
   ticker: string;
   strategy: BacktestStrategyId;
   period_years?: number;
+  timeframe?: Timeframe;
+  eod_flat?: boolean;
   initial_capital_rub?: string;
   stop_loss_pct?: string | null;
   take_profit_pct?: string | null;
@@ -661,7 +695,7 @@ export interface BacktestTrade {
   exit_price: string;
   lots: number;
   quantity: number;
-  exit_reason: "signal" | "stop_loss" | "take_profit" | "end_of_period";
+  exit_reason: "signal" | "stop_loss" | "take_profit" | "end_of_period" | "eod_flat";
   pnl_rub: string;
   pnl_pct: string;
   commission_rub: string;
@@ -696,6 +730,10 @@ export interface BacktestResult {
   win_rate_pct: string | null;
   profit_factor: string | null;
   trades_count: number;
+  total_commission_rub?: string;
+  eod_flat_exits?: number;
+  timeframe?: Timeframe | string;
+  eod_flat?: boolean;
   equity_curve: BacktestEquityPoint[];
   trades: BacktestTrade[];
   ml_filter_note_ru: string | null;
@@ -791,6 +829,7 @@ export interface MarketRefreshResponse {
   updated_tickers: string[];
   new_bars_1d: number;
   new_bars_1h: number;
+  new_bars_1m?: number;
   last_bar_ts: string | null;
   errors: Record<string, string>;
 }
@@ -897,4 +936,116 @@ export interface DatasetExportResponse {
   size_bytes: number;
   sample_count: number;
   by_category: Record<string, number>;
+}
+
+/* ============================================================================
+ * Stage 5 — Intraday MOEX/FORTS, Overlays, Microstructure & Session Guard
+ * ========================================================================== */
+
+export type IntradayPositionState =
+  | "above_vwap"
+  | "below_vwap"
+  | "orb_breakout_up"
+  | "orb_breakout_down"
+  | "neutral";
+
+export type OrbSignal = "BREAKOUT_UP" | "BREAKOUT_DOWN" | "INSIDE" | "UNKNOWN";
+
+export interface IntradayOverlayPoint {
+  ts: string;
+  vwap: string | null;
+  vwap_upper_1s: string | null;
+  vwap_lower_1s: string | null;
+  vwap_upper_2s: string | null;
+  vwap_lower_2s: string | null;
+  rvol: string | null;
+  atr_intraday: string | null;
+}
+
+export interface IntradayOverlaysResponse {
+  ticker: string;
+  timeframe: Timeframe;
+  session_date: string | null;
+  vwap: string | null;
+  vwap_upper_1s: string | null;
+  vwap_lower_1s: string | null;
+  orh: string | null;
+  orl: string | null;
+  rvol: string | null;
+  atr_intraday: string | null;
+  position_state: IntradayPositionState;
+  points: IntradayOverlayPoint[];
+}
+
+export interface IntradayScannerRow {
+  ticker: string;
+  name: string;
+  asset_class: AssetClass;
+  board: string;
+  last_price: string | null;
+  change_pct: string | null;
+  vwap: string | null;
+  vwap_deviation_pct: string | null;
+  orh: string | null;
+  orl: string | null;
+  rvol: string | null;
+  atr_intraday: string | null;
+  position_state: IntradayPositionState;
+  in_play_score: string;
+  orb_signal: OrbSignal;
+}
+
+export interface OrderbookWall {
+  side: "BID" | "ASK";
+  price: string;
+  lots: number;
+  notional_rub: string;
+  multiple_of_median: string;
+  distance_bps: string;
+}
+
+export interface MicrostructureSnapshot {
+  ticker: string;
+  spread_bps: string | null;
+  imbalance_ratio: string | null;
+  bid_volume: number;
+  ask_volume: number;
+  tape_buy_pressure_pct: string | null;
+  tape_prints_per_min: string | null;
+  median_level_volume: string | null;
+  wall_threshold_multiple: string;
+  walls: OrderbookWall[];
+  updated_at: string;
+}
+
+export type MoexSessionCode =
+  | "MORNING"
+  | "MAIN"
+  | "CLOSING_AUCTION"
+  | "EVENING"
+  | "WEEKEND"
+  | "CLOSED";
+
+export interface SessionGuardStatus {
+  session: MoexSessionCode;
+  label_ru: string;
+  is_thin: boolean;
+  is_open: boolean;
+  minutes_to_close: number | null;
+  msk_time_iso: string;
+  overnight_cash_hint: string | null;
+  trades_today: number;
+  max_trades_per_day: number;
+  cooldown_active: boolean;
+  cooldown_until_utc: string | null;
+  cooldown_remaining_seconds: number;
+  consecutive_losses: number;
+  cooldown_losses_trigger: number;
+  cooldown_minutes: number;
+}
+
+export interface CooldownResetResponse {
+  status: string;
+  audit_message: string;
+  session_status: SessionGuardStatus;
 }

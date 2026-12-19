@@ -18,11 +18,13 @@ import type {
   HardwareTelemetry,
   MarketRegimeView,
   MarketStats,
+  MicrostructureSnapshot,
   MlDiagnosticsStatus,
   OrderDiffStatus,
   OrderDiffView,
   Orderbook,
   OrderbookLevel,
+  OrderbookWall,
   RiskCheckSeverity,
   RiskLimits,
   RiskLimitsUpdatePayload,
@@ -43,6 +45,7 @@ export interface SessionEvent {
 interface BottomPanelProps {
   ticker: string;
   orderbook: Orderbook | null;
+  microstructure?: MicrostructureSnapshot | null;
   tape?: TapePrint[];
   activeOrders?: ActiveOrder[];
   onCancelOrder?: (orderId: string) => Promise<void> | void;
@@ -137,9 +140,66 @@ function normalizeDecimalField(raw: string): string | null {
   return cleaned;
 }
 
+function normalizeIntegerField(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, "");
+  if (!/^\d+$/.test(cleaned)) {
+    return null;
+  }
+  const num = Number(cleaned);
+  return Number.isSafeInteger(num) ? num : null;
+}
+
+function formatDecimalRu(value: string | number | null | undefined, decimals = 1): string {
+  const formatted = formatPercent(value, false, decimals);
+  return formatted === "—" ? "—" : formatted.replace(/%$/, "");
+}
+
+function formatSignedDecimalRu(value: string | number | null | undefined, decimals = 2): string {
+  const formatted = formatPercent(value, true, decimals);
+  return formatted === "—" ? "—" : formatted.replace(/%$/, "");
+}
+
+function findMatchingWall(
+  walls: OrderbookWall[],
+  side: "BID" | "ASK",
+  price: string,
+): OrderbookWall | undefined {
+  if (walls.length === 0) {
+    return undefined;
+  }
+  const priceNum = toChartNumber(price);
+  return walls.find((w) => {
+    if (w.side !== side) {
+      return false;
+    }
+    if (w.price === price) {
+      return true;
+    }
+    const wallNum = toChartNumber(w.price);
+    return priceNum !== undefined && wallNum !== undefined && wallNum === priceNum;
+  });
+}
+
+function imbalanceBarWidths(ratio: string | null | undefined): {
+  bidPct: string;
+  askPct: string;
+} {
+  const num = toChartNumber(ratio);
+  if (num === undefined) {
+    return { bidPct: "50%", askPct: "50%" };
+  }
+  const clamped = Math.max(-1, Math.min(1, num));
+  const bid = ((clamped + 1) / 2) * 100;
+  return {
+    bidPct: `${bid.toFixed(1)}%`,
+    askPct: `${(100 - bid).toFixed(1)}%`,
+  };
+}
+
 export function BottomPanel({
   ticker,
   orderbook,
+  microstructure = null,
   tape = [],
   activeOrders = [],
   onCancelOrder,
@@ -182,6 +242,23 @@ export function BottomPanel({
   const [dailyLossInput, setDailyLossInput] = useState(() =>
     toRuDecimalInput(riskLimits?.daily_loss_limit_pct),
   );
+  const [maxTradesInput, setMaxTradesInput] = useState(() =>
+    riskLimits?.max_trades_per_day !== undefined ? String(riskLimits.max_trades_per_day) : "",
+  );
+  const [cooldownLossesInput, setCooldownLossesInput] = useState(() =>
+    riskLimits?.cooldown_losses_trigger !== undefined
+      ? String(riskLimits.cooldown_losses_trigger)
+      : "",
+  );
+  const [cooldownMinutesInput, setCooldownMinutesInput] = useState(() =>
+    riskLimits?.cooldown_minutes !== undefined ? String(riskLimits.cooldown_minutes) : "",
+  );
+  const [stockCommissionInput, setStockCommissionInput] = useState(() =>
+    toRuDecimalInput(riskLimits?.stock_commission_pct),
+  );
+  const [futuresCommissionInput, setFuturesCommissionInput] = useState(() =>
+    toRuDecimalInput(riskLimits?.futures_commission_pct),
+  );
   const [savingLimits, setSavingLimits] = useState(false);
   const [limitsMessage, setLimitsMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
@@ -196,10 +273,30 @@ export function BottomPanel({
       toRuDecimalInput(riskLimits.max_position_weight_pct ?? riskLimits.max_position_pct),
     );
     setDailyLossInput(toRuDecimalInput(riskLimits.daily_loss_limit_pct));
+    if (riskLimits.max_trades_per_day !== undefined) {
+      setMaxTradesInput(String(riskLimits.max_trades_per_day));
+    }
+    if (riskLimits.cooldown_losses_trigger !== undefined) {
+      setCooldownLossesInput(String(riskLimits.cooldown_losses_trigger));
+    }
+    if (riskLimits.cooldown_minutes !== undefined) {
+      setCooldownMinutesInput(String(riskLimits.cooldown_minutes));
+    }
+    if (riskLimits.stock_commission_pct !== undefined) {
+      setStockCommissionInput(toRuDecimalInput(riskLimits.stock_commission_pct));
+    }
+    if (riskLimits.futures_commission_pct !== undefined) {
+      setFuturesCommissionInput(toRuDecimalInput(riskLimits.futures_commission_pct));
+    }
   }, [riskLimits]);
 
   const bids = orderbook?.bids ?? [];
   const asks = orderbook?.asks ?? [];
+  const walls = useMemo(() => microstructure?.walls ?? [], [microstructure]);
+  const imbWidths = useMemo(
+    () => imbalanceBarWidths(microstructure?.imbalance_ratio),
+    [microstructure?.imbalance_ratio],
+  );
   const maxTotal = useMemo(
     () => calcMaxTotal(orderbook?.bids ?? [], orderbook?.asks ?? []),
     [orderbook],
@@ -220,14 +317,57 @@ export function BottomPanel({
       return;
     }
 
+    const payload: RiskLimitsUpdatePayload = {
+      max_risk_per_trade_pct: perTrade,
+      max_position_weight_pct: posWeight,
+      daily_loss_limit_pct: dailyLoss,
+    };
+
+    if (maxTradesInput.trim() !== "") {
+      const parsed = normalizeIntegerField(maxTradesInput);
+      if (parsed === null) {
+        setLimitsMessage({ kind: "err", text: "Макс. сделок: целое число" });
+        return;
+      }
+      payload.max_trades_per_day = parsed;
+    }
+    if (cooldownLossesInput.trim() !== "") {
+      const parsed = normalizeIntegerField(cooldownLossesInput);
+      if (parsed === null) {
+        setLimitsMessage({ kind: "err", text: "Стопы подряд: целое число" });
+        return;
+      }
+      payload.cooldown_losses_trigger = parsed;
+    }
+    if (cooldownMinutesInput.trim() !== "") {
+      const parsed = normalizeIntegerField(cooldownMinutesInput);
+      if (parsed === null) {
+        setLimitsMessage({ kind: "err", text: "Минуты охлаждения: целое число" });
+        return;
+      }
+      payload.cooldown_minutes = parsed;
+    }
+    if (stockCommissionInput.trim() !== "") {
+      const parsed = normalizeDecimalField(stockCommissionInput);
+      if (parsed === null) {
+        setLimitsMessage({ kind: "err", text: "Проверьте тариф акции %" });
+        return;
+      }
+      payload.stock_commission_pct = parsed;
+    }
+    if (futuresCommissionInput.trim() !== "") {
+      const parsed = normalizeDecimalField(futuresCommissionInput);
+      if (parsed === null) {
+        setLimitsMessage({ kind: "err", text: "Проверьте тариф FORTS %" });
+        return;
+      }
+      payload.futures_commission_pct = parsed;
+    }
+
     setSavingLimits(true);
     setLimitsMessage(null);
     try {
-      await onSaveRiskLimits({
-        max_risk_per_trade_pct: perTrade,
-        max_position_weight_pct: posWeight,
-        daily_loss_limit_pct: dailyLoss,
-      });
+      await onSaveRiskLimits(payload);
       setLimitsMessage({ kind: "ok", text: "Лимиты сохранены" });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Ошибка сохранения";
@@ -378,7 +518,60 @@ export function BottomPanel({
 
       {/* Tab Body */}
       {tab === "orderbook" && (
-        <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[#1e2937] overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Compact Microstructure Strip */}
+          <div
+            data-testid="microstructure-strip"
+            className="h-[24px] shrink-0 border-b border-[#1e2937] bg-[#0c1017] px-2.5 flex items-center justify-between gap-2 text-[10px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="text-[#8b9bb0]">
+                Спред:{" "}
+                <span className="font-num font-medium text-[#e6edf3]">
+                  {formatDecimalRu(microstructure?.spread_bps, 1)} б.п.
+                </span>
+              </span>
+
+              <div className="flex items-center gap-1.5" title="Дисбаланс Bid/Ask в стакане">
+                <span className="text-[#8b9bb0]">Дисбаланс:</span>
+                <div className="w-[64px] h-[6px] rounded-full bg-[#1a2330] overflow-hidden flex shrink-0 border border-[#1e2937]">
+                  <div
+                    className="h-full bg-emerald-500/80 transition-[width] duration-150"
+                    style={{ width: imbWidths.bidPct }}
+                  />
+                  <div
+                    className="h-full bg-rose-500/80 transition-[width] duration-150"
+                    style={{ width: imbWidths.askPct }}
+                  />
+                </div>
+                <span className="font-num font-medium text-[#e6edf3]">
+                  {formatSignedDecimalRu(microstructure?.imbalance_ratio, 2)}
+                </span>
+              </div>
+
+              <span className="text-[#8b9bb0]">
+                Покупки в ленте:{" "}
+                <span className="font-num font-medium text-emerald-300">
+                  {formatPercent(microstructure?.tape_buy_pressure_pct, false, 1)}
+                </span>
+                <span className="text-[#5d6d82] font-num ml-1">
+                  · {formatDecimalRu(microstructure?.tape_prints_per_min, 1)} принтов/мин
+                </span>
+              </span>
+            </div>
+
+            <span
+              className={`shrink-0 px-1.5 py-px rounded border text-[9.5px] font-medium font-num ${
+                walls.length > 0
+                  ? "border-amber-500/40 bg-amber-500/12 text-amber-300"
+                  : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]"
+              }`}
+            >
+              Плотности: {walls.length}
+            </span>
+          </div>
+
+          <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[#1e2937] overflow-hidden">
           {/* Left: Dense Bid/Ask Orderbook */}
           <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[#1e2937]/70 overflow-hidden" data-testid="orderbook-panel">
             {/* Bids */}
@@ -394,22 +587,42 @@ export function BottomPanel({
                     Ожидание стакана…
                   </div>
                 ) : (
-                  bids.map((lvl, idx) => (
-                    <div
-                      key={`b-${idx}-${lvl.price}`}
-                      className="relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70"
-                    >
+                  bids.map((lvl, idx) => {
+                    const wall = findMatchingWall(walls, "BID", lvl.price);
+                    return (
                       <div
-                        className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
-                        style={{ width: barWidthPct(lvl, maxTotal) }}
-                      />
-                      <span className="relative text-[#8b9bb0] truncate">{formatRub(lvl.total_rub, 0)}</span>
-                      <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
-                      <span className="relative text-right font-medium text-emerald-400 truncate">
-                        {formatPrice(lvl.price)}
-                      </span>
-                    </div>
-                  ))
+                        key={`b-${idx}-${lvl.price}`}
+                        className={`relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
+                          wall
+                            ? "border-l-2 border-amber-400 bg-amber-500/8"
+                            : ""
+                        }`}
+                      >
+                        <div
+                          className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
+                          style={{ width: barWidthPct(lvl, maxTotal) }}
+                        />
+                        <span className="relative text-[#8b9bb0] truncate flex items-center gap-1 min-w-0">
+                          {wall ? (
+                            <span
+                              data-testid="orderbook-wall-badge"
+                              title={`Плотность BID: ${formatRub(wall.notional_rub, 0)}`}
+                              className="px-1 py-px rounded border border-amber-400/50 bg-amber-500/18 text-[9px] font-semibold text-amber-300 leading-none shrink-0"
+                            >
+                              ×{formatDecimalRu(wall.multiple_of_median, 1)}
+                            </span>
+                          ) : null}
+                          <span className="truncate">
+                            {formatRub(wall ? wall.notional_rub : lvl.total_rub, 0)}
+                          </span>
+                        </span>
+                        <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
+                        <span className="relative text-right font-medium text-emerald-400 truncate">
+                          {formatPrice(lvl.price)}
+                        </span>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -427,22 +640,42 @@ export function BottomPanel({
                     Ожидание стакана…
                   </div>
                 ) : (
-                  asks.map((lvl, idx) => (
-                    <div
-                      key={`a-${idx}-${lvl.price}`}
-                      className="relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70"
-                    >
+                  asks.map((lvl, idx) => {
+                    const wall = findMatchingWall(walls, "ASK", lvl.price);
+                    return (
                       <div
-                        className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
-                        style={{ width: barWidthPct(lvl, maxTotal) }}
-                      />
-                      <span className="relative font-medium text-red-400 truncate">
-                        {formatPrice(lvl.price)}
-                      </span>
-                      <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
-                      <span className="relative text-right text-[#8b9bb0] truncate">{formatRub(lvl.total_rub, 0)}</span>
-                    </div>
-                  ))
+                        key={`a-${idx}-${lvl.price}`}
+                        className={`relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
+                          wall
+                            ? "border-r-2 border-cyan-400 bg-cyan-500/8"
+                            : ""
+                        }`}
+                      >
+                        <div
+                          className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
+                          style={{ width: barWidthPct(lvl, maxTotal) }}
+                        />
+                        <span className="relative font-medium text-red-400 truncate">
+                          {formatPrice(lvl.price)}
+                        </span>
+                        <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
+                        <span className="relative text-right text-[#8b9bb0] truncate flex items-center justify-end gap-1 min-w-0">
+                          <span className="truncate">
+                            {formatRub(wall ? wall.notional_rub : lvl.total_rub, 0)}
+                          </span>
+                          {wall ? (
+                            <span
+                              data-testid="orderbook-wall-badge"
+                              title={`Плотность ASK: ${formatRub(wall.notional_rub, 0)}`}
+                              className="px-1 py-px rounded border border-cyan-400/50 bg-cyan-500/18 text-[9px] font-semibold text-cyan-300 leading-none shrink-0"
+                            >
+                              ×{formatDecimalRu(wall.multiple_of_median, 1)}
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -495,6 +728,7 @@ export function BottomPanel({
                 })
               )}
             </div>
+          </div>
           </div>
         </div>
       )}
@@ -795,7 +1029,7 @@ export function BottomPanel({
           </div>
 
           {/* Right compact column: RiskEngine Limits */}
-          <div className="w-[216px] shrink-0 flex flex-col min-h-0 overflow-hidden bg-[#0c1017]/60">
+          <div className="w-[244px] shrink-0 flex flex-col min-h-0 overflow-hidden bg-[#0c1017]/60">
             <div className="h-[30px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center gap-1.5 text-[11px] font-medium text-[#e6edf3]">
               <Shield className="h-3.5 w-3.5 text-teal-400 shrink-0" />
               <span className="truncate">Лимиты RiskEngine</span>
@@ -821,7 +1055,7 @@ export function BottomPanel({
                   }}
                   placeholder="1,0"
                   data-testid="risk-limit-per-trade"
-                  className="w-[68px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
                 />
               </label>
 
@@ -837,7 +1071,7 @@ export function BottomPanel({
                   }}
                   placeholder="25,0"
                   data-testid="risk-limit-position-weight"
-                  className="w-[68px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
                 />
               </label>
 
@@ -853,9 +1087,98 @@ export function BottomPanel({
                   }}
                   placeholder="3,0"
                   data-testid="risk-limit-daily-loss"
-                  className="w-[68px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
                 />
               </label>
+
+              <div className="border-t border-[#1e2937]/60 pt-1.5 mt-0.5 space-y-1.5">
+                <label className="flex items-center justify-between gap-2 text-[10px] text-[#8b9bb0]">
+                  <span className="truncate">Макс. сделок/день</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={maxTradesInput}
+                    onChange={(e) => {
+                      setMaxTradesInput(e.target.value);
+                      setLimitsMessage(null);
+                    }}
+                    placeholder="10"
+                    data-testid="risk-limit-max-trades"
+                    className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-1 text-[10px] text-[#8b9bb0]">
+                  <span className="truncate" title="Охлаждение: стопов подряд / минут">
+                    Охлаждение: стоп / мин
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Охлаждение: стопов подряд"
+                      title="Охлаждение: стопов подряд"
+                      value={cooldownLossesInput}
+                      onChange={(e) => {
+                        setCooldownLossesInput(e.target.value);
+                        setLimitsMessage(null);
+                      }}
+                      placeholder="3"
+                      data-testid="risk-limit-cooldown-losses"
+                      className="w-[34px] h-[22px] px-1 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                    />
+                    <span className="text-[#5d6d82]">/</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Охлаждение: минут"
+                      title="Охлаждение: минут"
+                      value={cooldownMinutesInput}
+                      onChange={(e) => {
+                        setCooldownMinutesInput(e.target.value);
+                        setLimitsMessage(null);
+                      }}
+                      placeholder="30"
+                      data-testid="risk-limit-cooldown-minutes"
+                      className="w-[40px] h-[22px] px-1 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#8b9bb0]">
+                    <span className="truncate">Тариф акции %</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={stockCommissionInput}
+                      onChange={(e) => {
+                        setStockCommissionInput(e.target.value);
+                        setLimitsMessage(null);
+                      }}
+                      placeholder="0,05"
+                      data-testid="risk-limit-stock-commission"
+                      className="w-full h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#8b9bb0]">
+                    <span className="truncate">FORTS %</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={futuresCommissionInput}
+                      onChange={(e) => {
+                        setFuturesCommissionInput(e.target.value);
+                        setLimitsMessage(null);
+                      }}
+                      placeholder="0,01"
+                      data-testid="risk-limit-futures-commission"
+                      className="w-full h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                    />
+                  </label>
+                </div>
+              </div>
 
               <div className="mt-auto pt-1 flex items-center justify-between gap-2">
                 <div className="min-w-0 text-[10px] truncate">

@@ -10,6 +10,7 @@ import type {
   CancelAllOrdersResponse,
   Candle,
   CloudConfigUpdatePayload,
+  CooldownResetResponse,
   CopilotChatRequest,
   CopilotChatResponse,
   CopilotFeedbackPayload,
@@ -21,11 +22,14 @@ import type {
   DownloadJobView,
   HardwareTelemetry,
   HealthResponse,
+  IntradayOverlaysResponse,
+  IntradayScannerRow,
   JournalAiReviewResponse,
   JournalEntryUpsertPayload,
   JournalTradeView,
   MarketRefreshResponse,
   MarketRegimeView,
+  MicrostructureSnapshot,
   MlDiagnosticsStatus,
   ModelCatalogItem,
   ModelHubStatus,
@@ -42,6 +46,7 @@ import type {
   RiskLimitsUpdatePayload,
   RiskStatus,
   ScreenCaptureResult,
+  SessionGuardStatus,
   StartModelDownloadPayload,
   TapePrint,
   TickerDiagnosticsResponse,
@@ -619,5 +624,43 @@ export async function fetchDatasetPreview(limit = 10): Promise<DatasetPreviewRes
 export async function exportDatasetJsonl(): Promise<DatasetExportResponse> {
   return requestJson<DatasetExportResponse>("/api/v1/dataset/export", {
     method: "POST",
+  });
+}
+
+/* ============================================================================
+ * Stage 5 — Intraday MOEX/FORTS, Overlays, Microstructure & Session Guard
+ * ========================================================================== */
+
+export async function fetchIntradayScanner(
+  assetClass: "all" | "stock" | "futures" = "all",
+): Promise<IntradayScannerRow[]> {
+  return requestJson<IntradayScannerRow[]>(
+    `/api/v1/intraday/scanner?asset_class=${encodeURIComponent(assetClass)}`,
+  );
+}
+
+export async function fetchIntradayOverlays(
+  ticker: string,
+  timeframe: Timeframe = "5m",
+): Promise<IntradayOverlaysResponse> {
+  return requestJson<IntradayOverlaysResponse>(
+    `/api/v1/intraday/${encodeURIComponent(ticker)}/overlays?timeframe=${encodeURIComponent(timeframe)}`,
+  );
+}
+
+export async function fetchMicrostructure(ticker: string): Promise<MicrostructureSnapshot> {
+  return requestJson<MicrostructureSnapshot>(
+    `/api/v1/intraday/${encodeURIComponent(ticker)}/microstructure`,
+  );
+}
+
+export async function fetchSessionStatus(): Promise<SessionGuardStatus> {
+  return requestJson<SessionGuardStatus>("/api/v1/intraday/session-status");
+}
+
+export async function resetAntiTiltCooldown(reason: string): Promise<CooldownResetResponse> {
+  return requestJson<CooldownResetResponse>("/api/v1/risk/cooldown/reset", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
   });
 }

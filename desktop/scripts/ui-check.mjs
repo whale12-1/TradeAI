@@ -105,7 +105,7 @@ async function run() {
     }
 
     // Timeframe switching
-    await page.getByTestId("tf-btn-1h").click();
+    await page.getByTestId("tf-1h").click();
     await page.waitForFunction(
       () => {
         const el = document.querySelector('[data-testid="ohlcv-readout"]');
@@ -113,7 +113,7 @@ async function run() {
       },
       { timeout: 10000 },
     );
-    await page.getByTestId("tf-btn-1d").click();
+    await page.getByTestId("tf-1d").click();
 
     // Open & close T-Invest modal
     await page.getByTestId("connect-broker-btn").click();
@@ -166,6 +166,8 @@ async function run() {
     await page.waitForSelector('[data-testid="tool-trace-toggle"]', { timeout: 15000 });
     const diffCard = page.locator('[data-testid^="order-diff-card-"]').first();
     await diffCard.waitFor({ state: "visible", timeout: 15000 });
+    await diffCard.getByTestId("order-diff-friction").waitFor({ state: "visible", timeout: 10000 });
+    const frictionText = (await diffCard.getByTestId("order-diff-friction").textContent()) || "";
 
     // Check chart price-line badge appears on SBER
     await page.waitForSelector('[data-testid="chart-diff-badge"]', { timeout: 10000 });
@@ -430,6 +432,90 @@ async function run() {
     await page.getByTestId("model-hub-close-btn").click();
     await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "detached", timeout: 5000 });
 
+    // ------------------------------------------------------------------
+    // Stage 5: Intraday MOEX/FORTS, VWAP/ORB, Microstructure, Ctrl+P, EOD-Flat Backtest
+    // ------------------------------------------------------------------
+    await page.getByTestId("session-guard-badge").waitFor({ state: "visible", timeout: 10000 });
+    const sessionBadgeText = (await page.getByTestId("session-guard-badge").textContent()) || "";
+    const tradesCounterText = (await page.getByTestId("trades-counter").textContent()) || "";
+
+    // Open «В игре» scanner tab and switch to FORTS perpetual IMOEXF
+    await page.getByTestId("sidebar-tab-scanner").click();
+    await page.waitForSelector('[data-testid="scanner-filter-all"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid^="scanner-row-"]', { timeout: 15000 });
+    const scannerCountAll = await page.locator('[data-testid^="scanner-row-"]').count();
+    await page.getByTestId("scanner-filter-futures").click();
+    await page.waitForSelector('[data-testid="scanner-row-IMOEXF"]', { timeout: 10000 });
+    await page.getByTestId("scanner-row-IMOEXF").click();
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector('[data-testid="chart-ticker"]');
+        return t && t.textContent?.trim() === "IMOEXF";
+      },
+      { timeout: 10000 },
+    );
+
+    // Switch to 5m timeframe and ensure VWAP & ORB overlays are enabled
+    await page.getByTestId("tf-5m").click();
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="ohlcv-readout"]');
+        return el && el.textContent && !el.textContent.includes("OHLCV —");
+      },
+      { timeout: 15000 },
+    );
+    const vwapBtn = page.getByTestId("toggle-vwap");
+    if ((await vwapBtn.getAttribute("aria-pressed")) !== "true") {
+      await vwapBtn.click();
+    }
+    const orbBtn = page.getByTestId("toggle-orb");
+    if ((await orbBtn.getAttribute("aria-pressed")) !== "true") {
+      await orbBtn.click();
+    }
+
+    // Check Orderbook microstructure strip
+    await page.getByTestId("bottom-tab-orderbook").click();
+    await page.waitForSelector('[data-testid="microstructure-strip"]', { timeout: 10000 });
+    await page.waitForTimeout(700);
+    const microText = (await page.getByTestId("microstructure-strip").textContent()) || "";
+    await checkOverflow(page, "1440x900-stage5-vwap");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage5_intraday_vwap_1440.png"), fullPage: false });
+
+    // Copilot @intraday query
+    await page.getByTestId("copilot-input").fill("Что сегодня в игре @intraday?");
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForTimeout(1500);
+
+    // Open Command Palette via Ctrl+P, search IMOEXF, screenshot, then press Enter
+    await page.locator('[data-testid="chart-ticker"]').click();
+    await page.keyboard.press("Control+p");
+    await page.waitForSelector('[data-testid="command-palette"]', { state: "visible", timeout: 5000 });
+    await page.getByTestId("command-palette-input").fill("IMOEXF");
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(OUT_DIR, "stage5_command_palette_1440.png"), fullPage: false });
+    await page.keyboard.press("Enter");
+    await page.waitForSelector('[data-testid="command-palette"]', { state: "detached", timeout: 5000 });
+
+    // Intraday Backtest (5m · EOD Flat · ORB Breakout)
+    await page.getByTestId("bottom-tab-backtest").click();
+    await page.waitForSelector('[data-testid="bt-mode-intraday"]', { timeout: 10000 });
+    await page.getByTestId("bt-mode-intraday").click();
+    await page.waitForSelector('[data-testid="bt-eod-flat-toggle"]', { timeout: 5000 });
+    await page.getByTestId("bt-strategy-select").selectOption("orb_breakout");
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.getByTestId("bt-run-btn").click();
+    await page.waitForSelector('[data-testid="bt-equity-svg"]', { timeout: 15000 });
+    await page.waitForSelector('[data-testid="bt-kpi-commission"]', { timeout: 10000 });
+    const btCommissionText = (await page.getByTestId("bt-kpi-commission").textContent()) || "";
+    const btEodCountText = (await page.getByTestId("bt-eod-flat-count").textContent()) || "";
+    await checkOverflow(page, "1440x900-stage5-bt");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage5_intraday_backtest_1440.png"), fullPage: false });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+
+    // Restore Watchlist tab and 5m view for 1280x800 check
+    await page.getByTestId("tab-watchlist").click();
+    await page.getByTestId("bottom-tab-orderbook").click();
+
     // 1280x800 overflow check + screenshot
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(350);
@@ -454,6 +540,15 @@ async function run() {
         journalReviewed,
         loraStatsSummary: loraStatsText.trim().slice(0, 120),
         loraExportSummary: exportText.trim().slice(0, 160),
+      },
+      stage5: {
+        sessionBadgeText: sessionBadgeText.trim(),
+        tradesCounterText: tradesCounterText.trim(),
+        scannerCountAll,
+        frictionText: frictionText.trim().slice(0, 140),
+        microText: microText.trim().slice(0, 140),
+        btCommissionText: btCommissionText.trim(),
+        btEodCountText: btEodCountText.trim(),
       },
       consoleErrors,
       pageErrors,

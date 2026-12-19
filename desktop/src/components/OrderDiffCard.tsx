@@ -61,6 +61,29 @@ const VERDICT_META: Record<
   },
 };
 
+const CHECK_CODE_LABELS: Record<string, { label: string; cls: string }> = {
+  THIN_SESSION_MARKET: {
+    label: "Тонкий рынок",
+    cls: "border-amber-500/45 bg-amber-500/15 text-amber-200",
+  },
+  OVERNIGHT_GAP_RISK: {
+    label: "Овернайт-риск",
+    cls: "border-amber-500/45 bg-amber-500/15 text-amber-200",
+  },
+  HIGH_FRICTION_RATIO: {
+    label: "Высокое трение",
+    cls: "border-amber-500/50 bg-amber-500/18 text-amber-200",
+  },
+  ANTITILT_COOLDOWN: {
+    label: "Анти-тильт пауза",
+    cls: "border-rose-500/50 bg-rose-500/18 text-rose-200",
+  },
+  MAX_TRADES_PER_DAY: {
+    label: "Лимит сделок/день",
+    cls: "border-rose-500/50 bg-rose-500/18 text-rose-200",
+  },
+};
+
 function formatRatio(value: string | null | undefined): string {
   if (!value) {
     return "—";
@@ -91,6 +114,7 @@ export function OrderDiffCard({
   onReject,
 }: OrderDiffCardProps) {
   const isBuy = diff.side === "buy";
+  const isShortEntry = !isBuy && Boolean(diff.is_short_entry);
   const orderType = diff.order_type ?? "MARKET";
   const isLimitOrder = orderType === "LIMIT";
   const statusMeta = STATUS_META[diff.status];
@@ -98,6 +122,15 @@ export function OrderDiffCard({
   const isDraft = diff.status === "DRAFT";
   const isBlocked = diff.verdict === "BLOCK";
   const approveDisabled = isBlocked || tradingHalted || busy;
+
+  const hasFriction =
+    diff.round_trip_commission_rub !== undefined ||
+    diff.estimated_spread_cost_rub !== undefined ||
+    diff.total_friction_rub !== undefined;
+  const frictionPctNum = toChartNumber(diff.friction_pct_of_target);
+  const isHighFriction =
+    diff.checks.some((c) => c.code === "HIGH_FRICTION_RATIO") ||
+    (frictionPctNum !== undefined && frictionPctNum > 25);
 
   const approveTitle = tradingHalted
     ? "Kill Switch активен — исполнение заявок заблокировано."
@@ -129,14 +162,23 @@ export function OrderDiffCard({
             {diff.ticker}
           </span>
           <span
+            data-testid="order-side-badge"
             className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold tracking-wide ${
               isBuy
                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                 : "border-rose-500/40 bg-rose-500/15 text-rose-300"
             }`}
           >
-            {isBuy ? "ПОКУПКА" : "ПРОДАЖА"}
+            {isBuy ? "ПОКУПКА" : isShortEntry ? "ПРОДАЖА / ШОРТ" : "ПРОДАЖА"}
           </span>
+          {isShortEntry && (
+            <span
+              data-testid="order-short-pill"
+              className="px-1.5 py-0.5 rounded border border-purple-500/45 bg-purple-500/15 text-[9px] font-semibold font-mono tracking-wide text-purple-200 whitespace-nowrap"
+            >
+              FORTS/ШОРТ
+            </span>
+          )}
           <span
             data-testid="order-type-badge"
             className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono tracking-wide whitespace-nowrap ${
@@ -275,6 +317,30 @@ export function OrderDiffCard({
           <MetricItem label="R/R" value={formatRatio(diff.risk_reward_ratio)} />
         </div>
 
+        {/* Round-Trip Friction Row */}
+        {hasFriction && (
+          <div
+            data-testid="order-diff-friction"
+            className={`rounded border px-2 py-1 text-[10px] leading-snug font-num ${
+              isHighFriction
+                ? "border-amber-500/45 bg-amber-500/12 text-amber-200"
+                : "border-[#1e2937]/80 bg-[#10151d]/70 text-[#8b9bb0]"
+            }`}
+          >
+            <span className="font-sans font-medium text-[#e6edf3]">Трение (круг): </span>
+            <span>комиссия {formatRub(diff.round_trip_commission_rub)}</span>
+            <span> + спред {formatRub(diff.estimated_spread_cost_rub)}</span>
+            <span className={`font-semibold ${isHighFriction ? "text-amber-300" : "text-[#e6edf3]"}`}>
+              {" "}= {formatRub(diff.total_friction_rub)}
+            </span>
+            {diff.friction_pct_of_target != null && diff.friction_pct_of_target !== "" && (
+              <span className={isHighFriction ? "text-amber-300 font-medium" : "text-[#8b9bb0]"}>
+                {" "}({formatPercent(diff.friction_pct_of_target, false, 1)} от цели)
+              </span>
+            )}
+          </div>
+        )}
+
         {/* RiskEngine Checks */}
         {diff.checks.length > 0 && (
           <div className="space-y-1">
@@ -285,13 +351,24 @@ export function OrderDiffCard({
                   : check.severity === "WARN"
                     ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
                     : "border-rose-500/35 bg-rose-500/12 text-rose-200";
+              const codeMeta = CHECK_CODE_LABELS[check.code];
               return (
                 <div
                   key={`${check.code}-${idx}`}
                   className={`flex items-start gap-1.5 px-2 py-1 rounded border text-[10px] leading-snug ${tone}`}
                 >
                   <CheckIcon severity={check.severity} />
-                  <span>{check.message}</span>
+                  <div className="min-w-0 flex flex-wrap items-center gap-1">
+                    {codeMeta && (
+                      <span
+                        data-testid={`risk-check-badge-${check.code}`}
+                        className={`px-1 py-px rounded border text-[9px] font-semibold leading-tight shrink-0 ${codeMeta.cls}`}
+                      >
+                        {codeMeta.label}
+                      </span>
+                    )}
+                    <span>{check.message}</span>
+                  </div>
                 </div>
               );
             })}

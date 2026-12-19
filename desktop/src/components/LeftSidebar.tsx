@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { RotateCcw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search } from "lucide-react";
 import {
   decimalSign,
   formatPercent,
@@ -7,9 +7,20 @@ import {
   formatRub,
   formatSignedRub,
 } from "../lib/format";
-import type { BrokerMode, MarketRegimeView, PortfolioSummary, Quote, RegimeId } from "../types/api";
+import type {
+  BrokerMode,
+  IntradayScannerRow,
+  MarketRegimeView,
+  OrbSignal,
+  PortfolioSummary,
+  Quote,
+  RegimeId,
+} from "../types/api";
 
-type SidebarTab = "portfolio" | "watchlist";
+type SidebarTab = "portfolio" | "watchlist" | "scanner";
+type ScannerAssetFilter = "all" | "stock" | "futures";
+
+const FORTS_TICKERS = new Set(["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"]);
 
 const REGIME_DOT_COLORS: Record<RegimeId, string> = {
   calm_trend_up: "bg-emerald-400",
@@ -17,6 +28,43 @@ const REGIME_DOT_COLORS: Record<RegimeId, string> = {
   choppy_range: "bg-amber-400",
   high_vol_stress: "bg-sky-400",
 };
+
+function isFuturesQuote(q: Quote): boolean {
+  return q.asset_class === "futures" || q.board === "RFUD" || FORTS_TICKERS.has(q.ticker);
+}
+
+function formatRvol(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw.trim() === "") {
+    return "—";
+  }
+  const formatted = formatPrice(raw, 2);
+  return formatted === "—" ? "—" : `${formatted}x`;
+}
+
+function orbBadge(signal: OrbSignal): { label: string; className: string } {
+  if (signal === "BREAKOUT_UP") {
+    return {
+      label: "↑ ORB",
+      className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    };
+  }
+  if (signal === "BREAKOUT_DOWN") {
+    return {
+      label: "↓ ORB",
+      className: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+    };
+  }
+  if (signal === "INSIDE") {
+    return {
+      label: "в диапазоне",
+      className: "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]",
+    };
+  }
+  return {
+    label: "—",
+    className: "border-[#1e2937] bg-[#090c10] text-[#5d6d82]",
+  };
+}
 
 interface LeftSidebarProps {
   quotes: Quote[];
@@ -27,6 +75,11 @@ interface LeftSidebarProps {
   regimes?: Record<string, MarketRegimeView>;
   onSelectTicker: (ticker: string) => void;
   onResetPaper: () => void;
+  scannerRows?: IntradayScannerRow[];
+  scannerLoading?: boolean;
+  scannerFilter?: ScannerAssetFilter;
+  onScannerFilterChange?: (f: ScannerAssetFilter) => void;
+  onRefreshScanner?: () => void;
 }
 
 export function LeftSidebar({
@@ -38,9 +91,25 @@ export function LeftSidebar({
   regimes,
   onSelectTicker,
   onResetPaper,
+  scannerRows = [],
+  scannerLoading = false,
+  scannerFilter,
+  onScannerFilterChange,
+  onRefreshScanner,
 }: LeftSidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("watchlist");
   const [search, setSearch] = useState("");
+  const [fortsExpanded, setFortsExpanded] = useState(true);
+  const [internalScannerFilter, setInternalScannerFilter] = useState<ScannerAssetFilter>("all");
+
+  const effectiveScannerFilter = scannerFilter ?? internalScannerFilter;
+  const handleFilterChange = (f: ScannerAssetFilter) => {
+    if (onScannerFilterChange) {
+      onScannerFilterChange(f);
+    } else {
+      setInternalScannerFilter(f);
+    }
+  };
 
   const normalizedSearch = search.trim().toLowerCase();
 
@@ -56,6 +125,19 @@ export function LeftSidebar({
     );
   }, [quotes, normalizedSearch]);
 
+  const { stockQuotes, fortsQuotes } = useMemo(() => {
+    const stocks: Quote[] = [];
+    const forts: Quote[] = [];
+    for (const q of filteredQuotes) {
+      if (isFuturesQuote(q)) {
+        forts.push(q);
+      } else {
+        stocks.push(q);
+      }
+    }
+    return { stockQuotes: stocks, fortsQuotes: forts };
+  }, [filteredQuotes]);
+
   const filteredPositions = useMemo(() => {
     const positions = portfolio?.positions ?? [];
     if (!normalizedSearch) {
@@ -68,16 +150,96 @@ export function LeftSidebar({
     );
   }, [portfolio, normalizedSearch]);
 
+  const filteredScannerRows = useMemo(() => {
+    return scannerRows.filter((row) => {
+      if (effectiveScannerFilter !== "all" && row.asset_class !== effectiveScannerFilter) {
+        return false;
+      }
+      if (!normalizedSearch) {
+        return true;
+      }
+      return (
+        row.ticker.toLowerCase().includes(normalizedSearch) ||
+        row.name.toLowerCase().includes(normalizedSearch)
+      );
+    });
+  }, [scannerRows, effectiveScannerFilter, normalizedSearch]);
+
   const unrealizedSign = decimalSign(portfolio?.unrealized_pnl_rub);
+
+  const renderQuoteRow = (q: Quote, isForts: boolean) => {
+    const isSelected = q.ticker === activeTicker;
+    const chgSign = decimalSign(q.change_pct);
+    const chgClass =
+      chgSign === 1
+        ? "text-emerald-400 bg-emerald-500/10"
+        : chgSign === -1
+          ? "text-red-400 bg-red-500/10"
+          : "text-[#8b9bb0] bg-[#141b24]";
+    return (
+      <button
+        key={q.ticker}
+        type="button"
+        onClick={() => onSelectTicker(q.ticker)}
+        data-testid={`watchlist-row-${q.ticker}`}
+        className={`w-full px-2.5 py-2 flex items-center justify-between text-left transition-colors cursor-pointer border-l-2 ${
+          isSelected
+            ? "bg-[#141b24] border-l-emerald-500"
+            : "border-l-transparent hover:bg-[#141b24]/60"
+        }`}
+      >
+        <div className="min-w-0 pr-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[12px] font-semibold text-[#e6edf3]">
+              {q.ticker}
+            </span>
+            {regimes?.[q.ticker] && (() => {
+              const regime = regimes[q.ticker]!;
+              const dotClass = REGIME_DOT_COLORS[regime.regime] ?? "bg-[#5d6d82]";
+              return (
+                <span
+                  data-testid={`regime-dot-${q.ticker}`}
+                  title={`${regime.label_ru} (${Math.round(regime.confidence_pct)}%)`}
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                />
+              );
+            })()}
+            {isForts && (
+              <span
+                data-testid={`forts-badge-${q.ticker}`}
+                className="text-[9px] px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold"
+              >
+                FORTS
+              </span>
+            )}
+            {q.is_index && (
+              <span className="text-[9px] px-1 py-0.5 rounded bg-teal-500/15 text-teal-300 font-medium">
+                ИНД
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-[#5d6d82] truncate">{q.name}</div>
+        </div>
+        <div className="text-right shrink-0">
+          <div className="text-[12px] font-num font-medium text-[#e6edf3]">
+            {formatPrice(q.last_price)}
+          </div>
+          <div className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-num font-medium ${chgClass}`}>
+            {formatPercent(q.change_pct, true)}
+          </div>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <aside className="w-[250px] shrink-0 border-r border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden">
       {/* Tabs */}
-      <div className="h-[36px] shrink-0 border-b border-[#1e2937] grid grid-cols-2 text-[12px] font-medium">
+      <div className="h-[36px] shrink-0 border-b border-[#1e2937] grid grid-cols-3 text-[11px] font-medium">
         <button
           type="button"
           onClick={() => setTab("portfolio")}
-          className={`transition-colors cursor-pointer border-b-2 ${
+          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
             tab === "portfolio"
               ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
               : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
@@ -89,7 +251,7 @@ export function LeftSidebar({
         <button
           type="button"
           onClick={() => setTab("watchlist")}
-          className={`transition-colors cursor-pointer border-b-2 ${
+          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
             tab === "watchlist"
               ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
               : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
@@ -97,6 +259,18 @@ export function LeftSidebar({
           data-testid="tab-watchlist"
         >
           Watchlist
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("scanner")}
+          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
+            tab === "scanner"
+              ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
+              : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
+          }`}
+          data-testid="sidebar-tab-scanner"
+        >
+          В игре
         </button>
       </div>
 
@@ -117,69 +291,162 @@ export function LeftSidebar({
 
       {/* Content */}
       {tab === "watchlist" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1e2937]/60" data-testid="watchlist-list">
+        <div className="flex-1 min-h-0 overflow-y-auto" data-testid="watchlist-list">
           {filteredQuotes.length === 0 ? (
             <div className="p-4 text-[12px] text-[#5d6d82] text-center">
               {quotes.length === 0 ? "Загрузка котировок MOEX…" : "Тикеры не найдены"}
             </div>
           ) : (
-            filteredQuotes.map((q) => {
-              const isSelected = q.ticker === activeTicker;
-              const chgSign = decimalSign(q.change_pct);
-              const chgClass =
-                chgSign === 1
-                  ? "text-emerald-400 bg-emerald-500/10"
-                  : chgSign === -1
-                    ? "text-red-400 bg-red-500/10"
-                    : "text-[#8b9bb0] bg-[#141b24]";
+            <>
+              <div className="divide-y divide-[#1e2937]/60">
+                {stockQuotes.map((q) => renderQuoteRow(q, false))}
+              </div>
+              {fortsQuotes.length > 0 && (
+                <div className="border-t border-[#1e2937]" data-testid="watchlist-forts-section">
+                  <button
+                    type="button"
+                    onClick={() => setFortsExpanded((v) => !v)}
+                    className="w-full h-7 px-2.5 bg-[#0c1118] hover:bg-[#141b24] flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90 cursor-pointer border-b border-[#1e2937]/60"
+                    data-testid="watchlist-forts-toggle"
+                  >
+                    {fortsExpanded ? (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate">Вечные фьючерсы FORTS</span>
+                    <span className="ml-auto text-[9.5px] font-num text-[#5d6d82]">
+                      {fortsQuotes.length}
+                    </span>
+                  </button>
+                  {fortsExpanded && (
+                    <div className="divide-y divide-[#1e2937]/60">
+                      {fortsQuotes.map((q) => renderQuoteRow(q, true))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : tab === "scanner" ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="scanner-view">
+          {/* Filter Pills */}
+          <div className="px-2 py-1.5 shrink-0 border-b border-[#1e2937] bg-[#0c1118] flex items-center gap-1">
+            {(
+              [
+                { id: "all", label: "Все" },
+                { id: "stock", label: "Акции" },
+                { id: "futures", label: "FORTS" },
+              ] as const
+            ).map((f) => {
+              const active = effectiveScannerFilter === f.id;
               return (
                 <button
-                  key={q.ticker}
+                  key={f.id}
                   type="button"
-                  onClick={() => onSelectTicker(q.ticker)}
-                  data-testid={`watchlist-row-${q.ticker}`}
-                  className={`w-full px-2.5 py-2 flex items-center justify-between text-left transition-colors cursor-pointer border-l-2 ${
-                    isSelected
-                      ? "bg-[#141b24] border-l-emerald-500"
-                      : "border-l-transparent hover:bg-[#141b24]/60"
+                  onClick={() => handleFilterChange(f.id)}
+                  data-testid={`scanner-filter-${f.id}`}
+                  className={`h-6 px-2 rounded text-[10.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
+                      : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
                   }`}
                 >
-                  <div className="min-w-0 pr-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[12px] font-semibold text-[#e6edf3]">
-                        {q.ticker}
-                      </span>
-                      {regimes?.[q.ticker] && (() => {
-                        const regime = regimes[q.ticker]!;
-                        const dotClass = REGIME_DOT_COLORS[regime.regime] ?? "bg-[#5d6d82]";
-                        return (
-                          <span
-                            data-testid={`regime-dot-${q.ticker}`}
-                            title={`${regime.label_ru} (${Math.round(regime.confidence_pct)}%)`}
-                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
-                          />
-                        );
-                      })()}
-                      {q.is_index && (
-                        <span className="text-[9px] px-1 py-0.5 rounded bg-teal-500/15 text-teal-300 font-medium">
-                          ИНД
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[#5d6d82] truncate">{q.name}</div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-[12px] font-num font-medium text-[#e6edf3]">
-                      {formatPrice(q.last_price)}
-                    </div>
-                    <div className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-num font-medium ${chgClass}`}>
-                      {formatPercent(q.change_pct, true)}
-                    </div>
-                  </div>
+                  {f.label}
                 </button>
               );
-            })
-          )}
+            })}
+            {onRefreshScanner && (
+              <button
+                type="button"
+                onClick={onRefreshScanner}
+                disabled={scannerLoading}
+                data-testid="scanner-refresh-btn"
+                title="Обновить сканер «В игре»"
+                aria-label="Обновить сканер"
+                className="ml-auto h-6 w-6 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${scannerLoading ? "animate-spin" : ""}`} />
+              </button>
+            )}
+          </div>
+
+          {/* Ranked list */}
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1e2937]/60" data-testid="scanner-list">
+            {scannerLoading && filteredScannerRows.length === 0 ? (
+              <div className="p-4 text-[11.5px] text-[#5d6d82] text-center">
+                Расчёт сканера «В игре»…
+              </div>
+            ) : filteredScannerRows.length === 0 ? (
+              <div className="p-4 text-[11.5px] text-[#5d6d82] text-center">
+                Нет 1m данных для сканера «В игре». Обновите свечи MOEX.
+              </div>
+            ) : (
+              filteredScannerRows.map((row) => {
+                const isSelected = row.ticker === activeTicker;
+                const isFutures = row.asset_class === "futures";
+                const vwapDevSign = decimalSign(row.vwap_deviation_pct);
+                const vwapDevClass =
+                  vwapDevSign === 1
+                    ? "text-emerald-400"
+                    : vwapDevSign === -1
+                      ? "text-rose-400"
+                      : "text-[#8b9bb0]";
+                const orb = orbBadge(row.orb_signal);
+                return (
+                  <button
+                    key={row.ticker}
+                    type="button"
+                    onClick={() => onSelectTicker(row.ticker)}
+                    data-testid={`scanner-row-${row.ticker}`}
+                    className={`w-full px-2.5 py-2 text-left transition-colors cursor-pointer border-l-2 ${
+                      isSelected
+                        ? "bg-[#141b24] border-l-emerald-500"
+                        : "border-l-transparent hover:bg-[#141b24]/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-[12px] font-semibold text-[#e6edf3]">
+                          {row.ticker}
+                        </span>
+                        {isFutures && (
+                          <span className="text-[8.5px] px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold shrink-0">
+                            FORTS
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[10px] font-num font-semibold shrink-0"
+                        title="In-Play Score"
+                      >
+                        {formatPrice(row.in_play_score, 1)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-1 text-[10px] font-num">
+                      <span className="text-[#8b9bb0]">
+                        RVOL <span className="text-[#e6edf3]">{formatRvol(row.rvol)}</span>
+                      </span>
+                      <span className={vwapDevClass} title="Отклонение от VWAP">
+                        VWAP {formatPercent(row.vwap_deviation_pct, true, 2)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-1">
+                      <span
+                        className={`px-1.5 py-0.2 rounded border text-[9.5px] font-medium whitespace-nowrap ${orb.className}`}
+                      >
+                        {orb.label}
+                      </span>
+                      <span className="text-[10.5px] font-num text-[#c9d4e3]">
+                        {formatPrice(row.last_price)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portfolio-view">
@@ -273,7 +540,13 @@ export function LeftSidebar({
       {/* Footer */}
       <div className="h-[26px] shrink-0 border-t border-[#1e2937] px-2.5 flex items-center justify-between text-[10px] text-[#5d6d82]">
         <span className="truncate">{portfolio?.account_name ?? "MOEX TQBR"}</span>
-        <span className="font-num">{tab === "watchlist" ? filteredQuotes.length : filteredPositions.length} поз.</span>
+        <span className="font-num">
+          {tab === "watchlist"
+            ? `${filteredQuotes.length} тик.`
+            : tab === "scanner"
+              ? `${filteredScannerRows.length} в игре`
+              : `${filteredPositions.length} поз.`}
+        </span>
       </div>
     </aside>
   );

@@ -1,0 +1,465 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Clock,
+  Cpu,
+  Database,
+  Layers,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  TrendingUp,
+  XCircle,
+} from "lucide-react";
+import { formatPrice } from "../lib/format";
+import type { BrokerMode, Quote, Timeframe } from "../types/api";
+
+interface CommandPaletteProps {
+  open: boolean;
+  onClose: () => void;
+  quotes: Quote[];
+  activeTicker: string;
+  activeTimeframe: Timeframe;
+  showVwap: boolean;
+  showOrb: boolean;
+  tradingHalted: boolean;
+  brokerMode: BrokerMode;
+  onSelectTicker: (ticker: string) => void;
+  onSelectTimeframe: (tf: Timeframe) => void;
+  onToggleVwap: () => void;
+  onToggleOrb: () => void;
+  onRefreshMoex: () => void;
+  onOpenModelHub: () => void;
+  onCancelAllOrders: () => void;
+  onExportLora: () => void;
+  onToggleKillSwitch: () => void;
+  onResetPaper: () => void;
+}
+
+type CommandGroup = "actions" | "timeframes" | "tickers";
+
+interface PaletteItem {
+  id: string;
+  group: CommandGroup;
+  label: string;
+  sublabel?: string;
+  badge?: string;
+  badgeClass?: string;
+  meta?: string;
+  hint?: string;
+  keywords: string;
+  active?: boolean;
+  execute: () => void;
+}
+
+const GROUP_LABELS: Record<CommandGroup, string> = {
+  actions: "Быстрые команды",
+  timeframes: "Таймфреймы",
+  tickers: "Тикеры и фьючерсы",
+};
+
+const FORTS_TICKERS = new Set(["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"]);
+
+function isFuturesQuote(q: Quote): boolean {
+  return q.asset_class === "futures" || q.board === "RFUD" || FORTS_TICKERS.has(q.ticker);
+}
+
+/** Simple case-insensitive substring + subsequence fuzzy ranker (lower is better, null = no match). */
+function fuzzyScore(text: string, query: string): number | null {
+  const haystack = text.toLowerCase();
+  const needle = query.toLowerCase();
+  if (!needle) return 0;
+
+  const exactIdx = haystack.indexOf(needle);
+  if (exactIdx !== -1) {
+    return exactIdx === 0 ? 0 : 10 + exactIdx;
+  }
+
+  let hi = 0;
+  let score = 100;
+  let lastMatch = -1;
+  for (let ni = 0; ni < needle.length; ni++) {
+    const ch = needle[ni]!;
+    const found = haystack.indexOf(ch, hi);
+    if (found === -1) {
+      return null;
+    }
+    if (lastMatch !== -1 && found > lastMatch + 1) {
+      score += found - lastMatch;
+    }
+    lastMatch = found;
+    hi = found + 1;
+  }
+  return score;
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  quotes,
+  activeTicker,
+  activeTimeframe,
+  showVwap,
+  showOrb,
+  tradingHalted,
+  brokerMode,
+  onSelectTicker,
+  onSelectTimeframe,
+  onToggleVwap,
+  onToggleOrb,
+  onRefreshMoex,
+  onOpenModelHub,
+  onCancelAllOrders,
+  onExportLora,
+  onToggleKillSwitch,
+  onResetPaper,
+}: CommandPaletteProps) {
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setActiveIndex(0);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    }
+  }, [open]);
+
+  const allItems = useMemo<PaletteItem[]>(() => {
+    const tickerItems: PaletteItem[] = quotes.map((q) => {
+      const futures = isFuturesQuote(q);
+      return {
+        id: `ticker-${q.ticker}`,
+        group: "tickers",
+        label: q.ticker,
+        sublabel: q.name,
+        badge: futures ? "FORTS" : q.is_index ? "ИНД" : undefined,
+        badgeClass: futures
+          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+          : "border-teal-500/40 bg-teal-500/15 text-teal-300",
+        meta: formatPrice(q.last_price),
+        keywords: `${q.ticker} ${q.name} ${q.sector} ${q.board ?? ""} ${futures ? "forts фьючерс futures" : ""}`,
+        active: q.ticker === activeTicker,
+        execute: () => onSelectTicker(q.ticker),
+      };
+    });
+
+    const tfItems: PaletteItem[] = (
+      [
+        { tf: "1m", label: "Таймфрейм 1m", hint: "1" },
+        { tf: "5m", label: "Таймфрейм 5m", hint: "2" },
+        { tf: "15m", label: "Таймфрейм 15m", hint: "3" },
+        { tf: "1h", label: "Таймфрейм 1H", hint: "4" },
+        { tf: "1d", label: "Таймфрейм 1D", hint: "5" },
+      ] as const
+    ).map((entry) => ({
+      id: `tf-${entry.tf}`,
+      group: "timeframes",
+      label: entry.label,
+      hint: entry.hint,
+      keywords: `tf timeframe таймфрейм ${entry.tf}`,
+      active: activeTimeframe === entry.tf,
+      execute: () => onSelectTimeframe(entry.tf),
+    }));
+
+    const actionItems: PaletteItem[] = [
+      {
+        id: "action-vwap",
+        group: "actions",
+        label: "Переключить VWAP",
+        sublabel: showVwap ? "Сейчас: вкл" : "Сейчас: выкл",
+        hint: "V",
+        keywords: "vwap overlay ввап канал",
+        execute: onToggleVwap,
+      },
+      {
+        id: "action-orb",
+        group: "actions",
+        label: "Переключить ORB",
+        sublabel: showOrb ? "Сейчас: вкл" : "Сейчас: выкл",
+        keywords: "orb opening range орб пробой",
+        execute: onToggleOrb,
+      },
+      {
+        id: "action-refresh-moex",
+        group: "actions",
+        label: "Обновить MOEX",
+        keywords: "refresh moex свечи обновить рынок",
+        execute: onRefreshMoex,
+      },
+      {
+        id: "action-model-hub",
+        group: "actions",
+        label: "Открыть Model Hub",
+        keywords: "models llm gguf ollama hub модели",
+        execute: onOpenModelHub,
+      },
+      {
+        id: "action-cancel-all",
+        group: "actions",
+        label: "Отменить все заявки",
+        keywords: "cancel all orders limit отменить заявки",
+        execute: onCancelAllOrders,
+      },
+      {
+        id: "action-export-lora",
+        group: "actions",
+        label: "Экспорт LoRA",
+        keywords: "export lora dataset jsonl экспорт датасет",
+        execute: onExportLora,
+      },
+      {
+        id: "action-kill-switch",
+        group: "actions",
+        label: "Переключить Kill Switch",
+        sublabel: tradingHalted ? "Сейчас: СТОП активен" : "Сейчас: торговля разрешена",
+        keywords: "kill switch halt стоп экстренная остановка",
+        execute: onToggleKillSwitch,
+      },
+      ...(brokerMode === "paper"
+        ? [
+            {
+              id: "action-reset-paper",
+              group: "actions" as const,
+              label: "Сбросить Paper",
+              sublabel: "Восстановить 1 000 000 ₽",
+              keywords: "reset paper сбросить счет демо",
+              execute: onResetPaper,
+            },
+          ]
+        : []),
+    ];
+
+    return [...actionItems, ...tfItems, ...tickerItems];
+  }, [
+    quotes,
+    activeTicker,
+    activeTimeframe,
+    showVwap,
+    showOrb,
+    tradingHalted,
+    brokerMode,
+    onSelectTicker,
+    onSelectTimeframe,
+    onToggleVwap,
+    onToggleOrb,
+    onRefreshMoex,
+    onOpenModelHub,
+    onCancelAllOrders,
+    onExportLora,
+    onToggleKillSwitch,
+    onResetPaper,
+  ]);
+
+  const filteredItems = useMemo(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return allItems;
+    }
+    const ranked: Array<{ item: PaletteItem; score: number }> = [];
+    for (const item of allItems) {
+      const sLabel = fuzzyScore(item.label, trimmed);
+      const sSub = item.sublabel ? fuzzyScore(item.sublabel, trimmed) : null;
+      const sKw = fuzzyScore(item.keywords, trimmed);
+      const best = [sLabel, sSub !== null ? sSub + 5 : null, sKw !== null ? sKw + 15 : null]
+        .filter((v): v is number => v !== null)
+        .sort((a, b) => a - b)[0];
+      if (best !== undefined) {
+        ranked.push({ item, score: best });
+      }
+    }
+    ranked.sort((a, b) => a.score - b.score);
+    return ranked.map((r) => r.item);
+  }, [allItems, query]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    const el = itemRefs.current[activeIndex];
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIndex]);
+
+  if (!open) {
+    return null;
+  }
+
+  const executeItem = (item: PaletteItem | undefined) => {
+    if (!item) return;
+    onClose();
+    item.execute();
+  };
+
+  const renderIcon = (item: PaletteItem) => {
+    if (item.group === "tickers") return <TrendingUp className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
+    if (item.group === "timeframes") return <Clock className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
+    if (item.id === "action-vwap" || item.id === "action-orb") {
+      return <Layers className="h-3.5 w-3.5 text-cyan-400 shrink-0" />;
+    }
+    if (item.id === "action-refresh-moex") return <RefreshCw className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
+    if (item.id === "action-model-hub") return <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
+    if (item.id === "action-cancel-all") return <XCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
+    if (item.id === "action-export-lora") return <Database className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
+    if (item.id === "action-kill-switch") return <ShieldAlert className="h-3.5 w-3.5 text-rose-400 shrink-0" />;
+    return <RotateCcw className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
+  };
+
+  const showGroupHeaders = query.trim().length === 0;
+  let lastGroup: CommandGroup | null = null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[1px] flex items-start justify-center pt-[12vh] px-4"
+      data-testid="command-palette"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Палитра команд"
+        className="w-full max-w-[560px] rounded-lg border border-[#2a384b] bg-[#0e141c] shadow-2xl shadow-black/70 overflow-hidden flex flex-col max-h-[70vh]"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+            return;
+          }
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            if (filteredItems.length > 0) {
+              setActiveIndex((prev) => (prev + 1) % filteredItems.length);
+            }
+            return;
+          }
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            if (filteredItems.length > 0) {
+              setActiveIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+            }
+            return;
+          }
+          if (e.key === "Enter") {
+            e.preventDefault();
+            executeItem(filteredItems[activeIndex]);
+          }
+        }}
+      >
+        {/* Search Input */}
+        <div className="h-11 px-3 border-b border-[#1e2937] flex items-center gap-2 shrink-0 bg-[#10151d]">
+          <Search className="h-4 w-4 text-[#5d6d82] shrink-0" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Тикер, таймфрейм или команда (например, IMOEXF, VWAP)…"
+            data-testid="command-palette-input"
+            className="flex-1 bg-transparent text-[13px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:outline-none"
+          />
+          <kbd className="px-1.5 py-0.5 rounded border border-[#2a384b] bg-[#090c10] text-[10px] font-mono text-[#8b9bb0]">
+            Esc
+          </kbd>
+        </div>
+
+        {/* Results */}
+        <div className="flex-1 min-h-0 overflow-y-auto py-1.5" role="listbox">
+          {filteredItems.length === 0 ? (
+            <div className="px-4 py-8 text-center text-[12px] text-[#5d6d82]">
+              Ничего не найдено по запросу «{query}»
+            </div>
+          ) : (
+            filteredItems.map((item, idx) => {
+              const showHeader = showGroupHeaders && item.group !== lastGroup;
+              lastGroup = item.group;
+              const isSelected = idx === activeIndex;
+              return (
+                <div key={item.id}>
+                  {showHeader && (
+                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#5d6d82]">
+                      {GROUP_LABELS[item.group]}
+                    </div>
+                  )}
+                  <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    data-testid={`command-item-${item.id}`}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => executeItem(item)}
+                    className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                      isSelected ? "bg-[#1a2636] text-[#e6edf3]" : "text-[#c9d4e3] hover:bg-[#141b24]"
+                    }`}
+                  >
+                    {renderIcon(item)}
+                    <div className="min-w-0 flex-1 flex items-center gap-2">
+                      <span className="text-[12.5px] font-medium truncate">{item.label}</span>
+                      {item.badge && (
+                        <span
+                          className={`px-1 py-0.2 rounded border text-[9px] font-semibold uppercase shrink-0 ${
+                            item.badgeClass ?? "border-[#2a384b] text-[#8b9bb0]"
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                      {item.sublabel && (
+                        <span className="text-[11px] text-[#5d6d82] truncate">{item.sublabel}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.meta && (
+                        <span className="text-[11.5px] font-num text-[#8b9bb0]">{item.meta}</span>
+                      )}
+                      {item.active && (
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          активен
+                        </span>
+                      )}
+                      {item.hint && (
+                        <kbd className="px-1.5 py-0.5 rounded border border-[#2a384b] bg-[#090c10] text-[10px] font-mono text-[#8b9bb0]">
+                          {item.hint}
+                        </kbd>
+                      )}
+                    </div>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="h-7 px-3 border-t border-[#1e2937] bg-[#10151d] flex items-center gap-3 text-[10px] text-[#5d6d82] shrink-0">
+          <span>↑↓ выбор</span>
+          <span>Enter выполнить</span>
+          <span>Esc закрыть</span>
+          <span className="ml-auto font-num">
+            {filteredItems.length}{" "}
+            {(() => {
+              const mod100 = filteredItems.length % 100;
+              const mod10 = filteredItems.length % 10;
+              if (mod100 >= 11 && mod100 <= 14) return "команд";
+              if (mod10 === 1) return "команда";
+              if (mod10 >= 2 && mod10 <= 4) return "команды";
+              return "команд";
+            })()}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

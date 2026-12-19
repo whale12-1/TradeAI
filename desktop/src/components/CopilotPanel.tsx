@@ -104,6 +104,16 @@ const SYSTEM_MENTIONS: MentionCandidate[] = [
   { token: "@regimes", label: "Режимы рынка", group: "system" },
   { token: "@selection", label: "Выделенный участок графика", group: "system" },
   { token: "@backtest", label: "Бэктест стратегии", group: "system" },
+  { token: "@intraday", label: "Интрадей-сканер (VWAP/ORB/RVOL)", group: "system" },
+  { token: "@micro", label: "Микроструктура, плотности и лента", group: "system" },
+  { token: "@session", label: "Сессия MOEX и анти-тильт", group: "system" },
+];
+
+const PINNED_FUTURES_MENTIONS: MentionCandidate[] = [
+  { token: "@IMOEXF", label: "Фьючерс Индекс МосБиржи", group: "ticker" },
+  { token: "@CNYRUBF", label: "Фьючерс Юань / Рубль", group: "ticker" },
+  { token: "@USDRUBF", label: "Фьючерс Доллар / Рубль", group: "ticker" },
+  { token: "@GLDRUBF", label: "Фьючерс Золото / Рубль", group: "ticker" },
 ];
 
 function formatLevelsCountRu(count: number): string {
@@ -370,20 +380,28 @@ export function CopilotPanel({
             group: "ticker" as const,
           }))
         : [{ token: `@${activeTicker}`, label: "Активный тикер", group: "ticker" as const }];
-    const all = [...SYSTEM_MENTIONS, ...tickerItems];
+    const seen = new Set<string>();
+    const all: MentionCandidate[] = [];
+    for (const item of [...SYSTEM_MENTIONS, ...PINNED_FUTURES_MENTIONS, ...tickerItems]) {
+      const key = item.token.toUpperCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        all.push(item);
+      }
+    }
     if (!mentionQuery) {
       return [];
     }
     const q = mentionQuery.query.trim().toLowerCase();
     if (!q) {
-      return all.slice(0, 10);
+      return all.slice(0, 12);
     }
     return all
       .filter(
         (item) =>
           item.token.toLowerCase().includes(q) || item.label.toLowerCase().includes(q),
       )
-      .slice(0, 10);
+      .slice(0, 12);
   }, [tickers, activeTicker, mentionQuery]);
 
   const autocompleteOpen = Boolean(mentionQuery && mentionCandidates.length > 0);
@@ -1146,6 +1164,31 @@ export function CopilotPanel({
             </button>
           </div>
         )}
+
+        {/* Compact scrollable quick chips */}
+        <div
+          data-testid="copilot-quick-chips"
+          className="flex items-center gap-1 overflow-x-auto pb-0.5 whitespace-nowrap"
+        >
+          {[
+            { id: "intraday", text: "Что в игре @intraday?" },
+            { id: "micro", text: "Плотности и VWAP @micro" },
+          ].map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              data-testid={`quick-chip-${chip.id}`}
+              onClick={() => {
+                setPrompt(chip.text);
+                setMentionQuery(null);
+                inputRef.current?.focus();
+              }}
+              className="shrink-0 px-2 py-0.5 rounded-full border border-[#1e2937] bg-[#10151d] hover:border-teal-500/50 hover:text-teal-200 text-[10px] text-[#8b9bb0] transition-colors cursor-pointer"
+            >
+              {chip.text}
+            </button>
+          ))}
+        </div>
 
         <div className="rounded-md border border-[#1e2937] focus-within:border-teal-500/60 bg-[#10151d] p-2">
           <textarea

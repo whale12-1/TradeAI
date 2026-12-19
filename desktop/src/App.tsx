@@ -8,12 +8,15 @@ import {
   cancelAllActiveOrders,
   clearCopilotHistory,
   connectBroker,
+  exportDatasetJsonl,
   fetchActiveOrders,
   fetchBrokerStatus,
   fetchCandles,
   fetchCopilotHistory,
   fetchHardware,
   fetchHealth,
+  fetchIntradayOverlays,
+  fetchIntradayScanner,
   fetchMarketTape,
   fetchMlRegimes,
   fetchModelHubStatus,
@@ -22,10 +25,12 @@ import {
   fetchPortfolio,
   fetchRiskSettings,
   fetchRiskStatus,
+  fetchSessionStatus,
   fetchTickers,
   fetchTrades,
   refreshMarketData,
   rejectOrderDiff,
+  resetAntiTiltCooldown,
   resetPaperAccount,
   sendCopilotChat,
   setKillSwitch,
@@ -43,6 +48,7 @@ import {
 } from "./components/CopilotPanel";
 import { ConnectBrokerModal } from "./components/ConnectBrokerModal";
 import { ModelHubModal } from "./components/ModelHubModal";
+import { CommandPalette } from "./components/CommandPalette";
 import type {
   ActiveOrder,
   AttachmentMeta,
@@ -57,7 +63,10 @@ import type {
   CopilotMessageView,
   HardwareTelemetry,
   HealthResponse,
+  IntradayOverlaysResponse,
+  IntradayScannerRow,
   MarketRegimeView,
+  MicrostructureSnapshot,
   MlDiagnosticsStatus,
   ModelHubStatus,
   Orderbook,
@@ -67,6 +76,7 @@ import type {
   Quote,
   RiskLimits,
   RiskLimitsUpdatePayload,
+  SessionGuardStatus,
   TapePrint,
   Timeframe,
   TradeRecordView,
@@ -133,14 +143,33 @@ export function App() {
   const [refreshingMarket, setRefreshingMarket] = useState(false);
   const [lastBarTs, setLastBarTs] = useState<string | null>(null);
 
+  // Stage 5 state — Intraday Overlays, Scanner, Microstructure, Session Guard & Command Palette
+  const [overlays, setOverlays] = useState<IntradayOverlaysResponse | null>(null);
+  const [showVwap, setShowVwap] = useState(true);
+  const [showOrb, setShowOrb] = useState(true);
+  const [scannerRows, setScannerRows] = useState<IntradayScannerRow[]>([]);
+  const [scannerLoading, setScannerLoading] = useState(false);
+  const [scannerFilter, setScannerFilter] = useState<"all" | "stock" | "futures">("all");
+  const [sessionStatus, setSessionStatus] = useState<SessionGuardStatus | null>(null);
+  const [microstructure, setMicrostructure] = useState<MicrostructureSnapshot | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
   const timeframeRef = useRef(timeframe);
+  const scannerFilterRef = useRef(scannerFilter);
+  const paletteOpenRef = useRef(paletteOpen);
+  const modalOpenRef = useRef(modalOpen);
+  const modelHubOpenRef = useRef(modelHubOpen);
   const copilotInputRef = useRef<HTMLTextAreaElement | null>(null);
   const eventIdRef = useRef(1);
 
   activeTickerRef.current = activeTicker;
   timeframeRef.current = timeframe;
+  scannerFilterRef.current = scannerFilter;
+  paletteOpenRef.current = paletteOpen;
+  modalOpenRef.current = modalOpen;
+  modelHubOpenRef.current = modelHubOpen;
 
   const pushEvent = useCallback((level: SessionEvent["level"], text: string) => {
     const id = eventIdRef.current++;
@@ -164,13 +193,38 @@ export function App() {
     }
   }, []);
 
+  const refreshSessionStatus = useCallback(async () => {
+    try {
+      const next = await fetchSessionStatus();
+      setSessionStatus(next);
+    } catch {
+      // Keep last known session status silently.
+    }
+  }, []);
+
+  const refreshScanner = useCallback(async (filter?: "all" | "stock" | "futures") => {
+    const activeFilter = filter ?? scannerFilterRef.current;
+    setScannerLoading(true);
+    try {
+      const rows = await fetchIntradayScanner(activeFilter);
+      if (activeFilter === scannerFilterRef.current) {
+        setScannerRows(rows);
+      }
+    } catch {
+      // Keep previous rows or empty state silently.
+    } finally {
+      setScannerLoading(false);
+    }
+  }, []);
+
   const refreshTradingData = useCallback(async () => {
-    const [pRes, diffsRes, tradesRes, rLimRes, ordersRes] = await Promise.allSettled([
+    const [pRes, diffsRes, tradesRes, rLimRes, ordersRes, sessRes] = await Promise.allSettled([
       fetchPortfolio(),
       fetchOrderDiffs({ limit: 50 }),
       fetchTrades(100),
       fetchRiskSettings(),
       fetchActiveOrders(),
+      fetchSessionStatus(),
     ]);
     if (pRes.status === "fulfilled") {
       setPortfolio(pRes.value);
@@ -192,6 +246,9 @@ export function App() {
     if (ordersRes.status === "fulfilled") {
       setActiveOrders(ordersRes.value);
     }
+    if (sessRes.status === "fulfilled") {
+      setSessionStatus(sessRes.value);
+    }
   }, []);
 
   // Initial REST bootstrap
@@ -212,6 +269,7 @@ export function App() {
         mhRes,
         regRes,
         ordersRes,
+        sessRes,
       ] = await Promise.allSettled([
         fetchHealth(),
         fetchHardware(),
@@ -226,6 +284,7 @@ export function App() {
         fetchModelHubStatus(),
         fetchMlRegimes(),
         fetchActiveOrders(),
+        fetchSessionStatus(),
       ]);
 
       if (cancelled) {
@@ -287,6 +346,9 @@ export function App() {
       if (ordersRes.status === "fulfilled") {
         setActiveOrders(ordersRes.value);
       }
+      if (sessRes.status === "fulfilled") {
+        setSessionStatus(sessRes.value);
+      }
       pushEvent("ok", "Терминал инициализирован");
     }
 
@@ -295,6 +357,52 @@ export function App() {
       cancelled = true;
     };
   }, [pushEvent]);
+
+  // Refresh intraday scanner on filter change and every 60s
+  useEffect(() => {
+    void refreshScanner(scannerFilter);
+    const timer = window.setInterval(() => {
+      void refreshScanner(scannerFilter);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [scannerFilter, refreshScanner]);
+
+  // Refresh session guard status every 30s
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void refreshSessionStatus();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [refreshSessionStatus]);
+
+  // Clear stale microstructure when ticker changes
+  useEffect(() => {
+    setMicrostructure(null);
+  }, [activeTicker]);
+
+  // Load intraday overlays (VWAP/±1σ/ORH/ORL/RVOL) on 1m/5m/15m, clear on 1h/1d
+  useEffect(() => {
+    const isIntraday = timeframe === "1m" || timeframe === "5m" || timeframe === "15m";
+    if (!isIntraday) {
+      setOverlays(null);
+      return;
+    }
+    let cancelled = false;
+    fetchIntradayOverlays(activeTicker, timeframe)
+      .then((res) => {
+        if (!cancelled) {
+          setOverlays(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOverlays(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTicker, timeframe]);
 
   // Load candles, fallback orderbook & live tape when ticker/timeframe changes
   useEffect(() => {
@@ -387,6 +495,12 @@ export function App() {
           ) {
             setTape(msg.tape);
           }
+          if (
+            msg.microstructure &&
+            (!msg.ticker || msg.ticker === activeTickerRef.current)
+          ) {
+            setMicrostructure(msg.microstructure);
+          }
           if (msg.portfolio_summary) {
             setPortfolio(msg.portfolio_summary);
           }
@@ -453,15 +567,82 @@ export function App() {
     };
   }, [pushEvent, refreshTradingData]);
 
-  // Global Ctrl+K shortcut for AI Copilot
+  // Global Command Palette (Ctrl+P), Copilot (Ctrl+K), and trader hotkeys
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) {
+        return false;
+      }
+      const tag = target.tagName.toLowerCase();
+      return (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target.isContentEditable ||
+        Boolean(target.closest("[contenteditable='true']"))
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const keyLower = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && keyLower === "p") {
         e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && keyLower === "k") {
+        e.preventDefault();
+        setPaletteOpen(false);
         setCopilotOpen(true);
         requestAnimationFrame(() => {
-          copilotInputRef.current?.focus();
+          const domInput = document.querySelector<HTMLTextAreaElement>(
+            '[data-testid="copilot-input"]',
+          );
+          (domInput ?? copilotInputRef.current)?.focus();
         });
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (paletteOpenRef.current) {
+          e.preventDefault();
+          setPaletteOpen(false);
+        }
+        return;
+      }
+
+      if (
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        paletteOpenRef.current ||
+        modalOpenRef.current ||
+        modelHubOpenRef.current ||
+        isEditableTarget(e.target)
+      ) {
+        return;
+      }
+
+      if (e.key === "1") {
+        e.preventDefault();
+        setTimeframe("1m");
+      } else if (e.key === "2") {
+        e.preventDefault();
+        setTimeframe("5m");
+      } else if (e.key === "3") {
+        e.preventDefault();
+        setTimeframe("15m");
+      } else if (e.key === "4") {
+        e.preventDefault();
+        setTimeframe("1h");
+      } else if (e.key === "5") {
+        e.preventDefault();
+        setTimeframe("1d");
+      } else if (keyLower === "v" || keyLower === "м") {
+        e.preventDefault();
+        setShowVwap((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -757,9 +938,10 @@ export function App() {
       if (res.last_bar_ts) {
         setLastBarTs(res.last_bar_ts);
       }
-      const [cRes, tRes] = await Promise.allSettled([
+      const [cRes, tRes, scRes] = await Promise.allSettled([
         fetchCandles(activeTickerRef.current, timeframeRef.current, 500),
         fetchTickers(),
+        fetchIntradayScanner(scannerFilterRef.current),
       ]);
       if (cRes.status === "fulfilled") {
         setCandles(cRes.value);
@@ -767,12 +949,21 @@ export function App() {
       if (tRes.status === "fulfilled") {
         setQuotes(tRes.value);
       }
+      if (scRes.status === "fulfilled") {
+        setScannerRows(scRes.value);
+      }
+      const tfNow = timeframeRef.current;
+      if (tfNow === "1m" || tfNow === "5m" || tfNow === "15m") {
+        fetchIntradayOverlays(activeTickerRef.current, tfNow)
+          .then(setOverlays)
+          .catch(() => {});
+      }
       const errCount = Object.keys(res.errors ?? {}).length;
       pushEvent(
         errCount > 0 ? "warn" : "ok",
         `MOEX обновлён: ${res.updated_tickers.length} тик., +${res.new_bars_1d} (1D) / +${res.new_bars_1h} (1H)${
-          errCount > 0 ? `, ошибок: ${errCount}` : ""
-        }`,
+          res.new_bars_1m ? ` / +${res.new_bars_1m} (1m)` : ""
+        }${errCount > 0 ? `, ошибок: ${errCount}` : ""}`,
       );
     } catch (err) {
       pushEvent(
@@ -813,6 +1004,30 @@ export function App() {
     }
   }, [pushEvent, refreshTradingData]);
 
+  const handleResetCooldown = useCallback(
+    async (reason: string) => {
+      const res = await resetAntiTiltCooldown(reason);
+      setSessionStatus(res.session_status);
+      pushEvent("warn", res.audit_message || "Анти-тильт охлаждение сброшено оператором");
+    },
+    [pushEvent],
+  );
+
+  const handleExportLora = useCallback(async () => {
+    try {
+      const res = await exportDatasetJsonl();
+      pushEvent(
+        "ok",
+        `LoRA датасет экспортирован: ${res.filename} (${res.sample_count} примеров)`,
+      );
+    } catch (err) {
+      pushEvent(
+        "warn",
+        err instanceof Error ? err.message : "Не удалось экспортировать LoRA датасет",
+      );
+    }
+  }, [pushEvent]);
+
   const activeQuote = useMemo(
     () => quotes.find((q) => q.ticker === activeTicker) ?? null,
     [quotes, activeTicker],
@@ -843,6 +1058,9 @@ export function App() {
         onRefreshMarket={() => void handleRefreshMarket()}
         refreshingMarket={refreshingMarket}
         lastBarTs={lastBarTs}
+        sessionStatus={sessionStatus}
+        onResetCooldown={handleResetCooldown}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
       {backendError && (
@@ -877,6 +1095,11 @@ export function App() {
             regimes={regimesMap}
             onSelectTicker={setActiveTicker}
             onResetPaper={() => void handleResetPaper()}
+            scannerRows={scannerRows}
+            scannerLoading={scannerLoading}
+            scannerFilter={scannerFilter}
+            onScannerFilterChange={setScannerFilter}
+            onRefreshScanner={() => void refreshScanner(scannerFilter)}
           />
         </div>
 
@@ -918,6 +1141,11 @@ export function App() {
             onAnalyzeSelection={handleAnalyzeSelection}
             onClearAiAnnotations={() => setAiAnnotationsState(null)}
             onClearBacktestTrades={() => setBacktestOverlay(null)}
+            overlays={overlays}
+            showVwap={showVwap}
+            onToggleVwap={() => setShowVwap((v) => !v)}
+            showOrb={showOrb}
+            onToggleOrb={() => setShowOrb((v) => !v)}
           />
 
           <div
@@ -941,6 +1169,7 @@ export function App() {
           <BottomPanel
             ticker={activeTicker}
             orderbook={orderbook}
+            microstructure={microstructure}
             tape={tape}
             activeOrders={activeOrders}
             onCancelOrder={handleCancelOrder}
@@ -1036,6 +1265,28 @@ export function App() {
         onClose={() => setModelHubOpen(false)}
         hardware={hardware}
         onStatusChange={setModelHubStatus}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        quotes={quotes}
+        activeTicker={activeTicker}
+        activeTimeframe={timeframe}
+        showVwap={showVwap}
+        showOrb={showOrb}
+        tradingHalted={tradingHalted}
+        brokerMode={activeBrokerMode}
+        onSelectTicker={setActiveTicker}
+        onSelectTimeframe={setTimeframe}
+        onToggleVwap={() => setShowVwap((v) => !v)}
+        onToggleOrb={() => setShowOrb((v) => !v)}
+        onRefreshMoex={() => void handleRefreshMarket()}
+        onOpenModelHub={() => setModelHubOpen(true)}
+        onCancelAllOrders={() => void handleCancelAllOrders()}
+        onExportLora={() => void handleExportLora()}
+        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onResetPaper={() => void handleResetPaper()}
       />
     </div>
   );

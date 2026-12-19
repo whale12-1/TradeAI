@@ -27,7 +27,7 @@ export interface BacktestLabTabProps {
   showingBacktestTrades?: boolean;
 }
 
-const DEFAULT_STRATEGIES: BacktestStrategyMeta[] = [
+const DEFAULT_DAILY_STRATEGIES: BacktestStrategyMeta[] = [
   {
     id: "ema_cross",
     name: "EMA Cross",
@@ -54,6 +54,43 @@ const DEFAULT_STRATEGIES: BacktestStrategyMeta[] = [
   },
 ];
 
+const DEFAULT_INTRADAY_STRATEGIES: BacktestStrategyMeta[] = [
+  {
+    id: "vwap_reversion",
+    name: "VWAP Reversion",
+    description_ru: "Возврат к внутридневному VWAP",
+    default_params: {},
+  },
+  {
+    id: "orb_breakout",
+    name: "ORB Breakout",
+    description_ru: "Пробой диапазона открытия (Opening Range)",
+    default_params: {},
+  },
+  {
+    id: "rvol_momentum",
+    name: "RVOL Momentum",
+    description_ru: "Импульс на повышенном относительном объёме",
+    default_params: {},
+  },
+];
+
+const DAILY_STRATEGY_IDS = new Set<BacktestStrategyId>([
+  "ema_cross",
+  "rsi_pullback",
+  "volume_breakout",
+  "bollinger_mean_reversion",
+]);
+
+const INTRADAY_STRATEGY_IDS = new Set<BacktestStrategyId>([
+  "vwap_reversion",
+  "orb_breakout",
+  "rvol_momentum",
+]);
+
+type BacktestMode = "daily" | "intraday";
+type IntradayTimeframe = "5m" | "15m";
+
 function normalizeDecimalField(raw: string): string | null {
   const cleaned = raw.trim().replace(/\s+/g, "").replace(",", ".");
   if (!/^\d+(?:\.\d+)?$/.test(cleaned)) {
@@ -79,6 +116,8 @@ function exitReasonLabel(reason: BacktestTrade["exit_reason"]): string {
       return "SL";
     case "take_profit":
       return "TP";
+    case "eod_flat":
+      return "EOD Flat";
     case "end_of_period":
       return "Конец";
     default:
@@ -239,8 +278,14 @@ export function BacktestLabTab({
   onShowBacktestTrades,
   showingBacktestTrades = false,
 }: BacktestLabTabProps) {
-  const [strategies, setStrategies] = useState<BacktestStrategyMeta[]>(DEFAULT_STRATEGIES);
+  const [mode, setMode] = useState<BacktestMode>("daily");
+  const [strategies, setStrategies] = useState<BacktestStrategyMeta[]>([
+    ...DEFAULT_DAILY_STRATEGIES,
+    ...DEFAULT_INTRADAY_STRATEGIES,
+  ]);
   const [strategy, setStrategy] = useState<BacktestStrategyId>("ema_cross");
+  const [intradayTimeframe, setIntradayTimeframe] = useState<IntradayTimeframe>("5m");
+  const [eodFlat, setEodFlat] = useState(true);
   const [periodYears, setPeriodYears] = useState<number>(3);
   const [slInput, setSlInput] = useState("5,0");
   const [tpInput, setTpInput] = useState("10,0");
@@ -254,7 +299,14 @@ export function BacktestLabTab({
     fetchBacktestStrategies()
       .then((list) => {
         if (active && list.length > 0) {
-          setStrategies(list);
+          const byId = new Map<BacktestStrategyId, BacktestStrategyMeta>();
+          for (const item of [...DEFAULT_DAILY_STRATEGIES, ...DEFAULT_INTRADAY_STRATEGIES]) {
+            byId.set(item.id, item);
+          }
+          for (const item of list) {
+            byId.set(item.id, item);
+          }
+          setStrategies(Array.from(byId.values()));
         }
       })
       .catch(() => {
@@ -264,6 +316,28 @@ export function BacktestLabTab({
       active = false;
     };
   }, []);
+
+  const visibleStrategies = useMemo(
+    () =>
+      strategies.filter((item) =>
+        mode === "intraday"
+          ? INTRADAY_STRATEGY_IDS.has(item.id)
+          : DAILY_STRATEGY_IDS.has(item.id),
+      ),
+    [mode, strategies],
+  );
+
+  const handleModeChange = (nextMode: BacktestMode) => {
+    setMode(nextMode);
+    setError(null);
+    if (nextMode === "intraday") {
+      if (!INTRADAY_STRATEGY_IDS.has(strategy)) {
+        setStrategy("vwap_reversion");
+      }
+    } else if (!DAILY_STRATEGY_IDS.has(strategy)) {
+      setStrategy("ema_cross");
+    }
+  };
 
   const handleRun = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -277,14 +351,28 @@ export function BacktestLabTab({
     setRunning(true);
     setError(null);
     try {
-      const res = await runBacktest({
-        ticker,
-        strategy,
-        period_years: periodYears,
-        stop_loss_pct: sl,
-        take_profit_pct: tp,
-        skip_high_vol_stress: skipStress,
-      });
+      const res = await runBacktest(
+        mode === "intraday"
+          ? {
+              ticker,
+              strategy,
+              period_years: periodYears,
+              timeframe: intradayTimeframe,
+              eod_flat: eodFlat,
+              stop_loss_pct: sl,
+              take_profit_pct: tp,
+              skip_high_vol_stress: skipStress,
+            }
+          : {
+              ticker,
+              strategy,
+              period_years: periodYears,
+              timeframe: "1d",
+              stop_loss_pct: sl,
+              take_profit_pct: tp,
+              skip_high_vol_stress: skipStress,
+            },
+      );
       setResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка запуска бэктеста");
@@ -312,29 +400,68 @@ export function BacktestLabTab({
         onSubmit={(e) => void handleRun(e)}
         className="shrink-0 border-b border-[#1e2937] px-2.5 py-1.5 flex items-center gap-2 flex-wrap text-[11px]"
       >
+        <div className="inline-flex rounded border border-[#1e2937] bg-[#090c10] p-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleModeChange("daily")}
+            data-testid="bt-mode-daily"
+            className={`h-[20px] px-2 rounded text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              mode === "daily"
+                ? "bg-teal-500/20 text-teal-200 border border-teal-500/40"
+                : "text-[#8b9bb0] hover:text-[#e6edf3] border border-transparent"
+            }`}
+          >
+            Дневной (1D)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeChange("intraday")}
+            data-testid="bt-mode-intraday"
+            className={`h-[20px] px-2 rounded text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              mode === "intraday"
+                ? "bg-sky-500/20 text-sky-200 border border-sky-500/40"
+                : "text-[#8b9bb0] hover:text-[#e6edf3] border border-transparent"
+            }`}
+          >
+            Интрадей (5m · EOD Flat)
+          </button>
+        </div>
+
         <select
           value={strategy}
           onChange={(e) => setStrategy(e.target.value as BacktestStrategyId)}
           data-testid="bt-strategy-select"
           className="h-[24px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] text-[#e6edf3] text-[11px] focus:border-teal-500/60 focus:outline-none"
         >
-          {strategies.map((item) => (
+          {visibleStrategies.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
             </option>
           ))}
         </select>
 
-        <select
-          value={periodYears}
-          onChange={(e) => setPeriodYears(Number(e.target.value))}
-          data-testid="bt-period-select"
-          className="h-[24px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] text-[#e6edf3] text-[11px] focus:border-teal-500/60 focus:outline-none"
-        >
-          <option value={1}>1 год</option>
-          <option value={2}>2 года</option>
-          <option value={3}>3 года</option>
-        </select>
+        {mode === "intraday" ? (
+          <select
+            value={intradayTimeframe}
+            onChange={(e) => setIntradayTimeframe(e.target.value as IntradayTimeframe)}
+            data-testid="bt-timeframe-select"
+            className="h-[24px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] text-[#e6edf3] text-[11px] focus:border-teal-500/60 focus:outline-none"
+          >
+            <option value="5m">5m</option>
+            <option value="15m">15m</option>
+          </select>
+        ) : (
+          <select
+            value={periodYears}
+            onChange={(e) => setPeriodYears(Number(e.target.value))}
+            data-testid="bt-period-select"
+            className="h-[24px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] text-[#e6edf3] text-[11px] focus:border-teal-500/60 focus:outline-none"
+          >
+            <option value={1}>1 год</option>
+            <option value={2}>2 года</option>
+            <option value={3}>3 года</option>
+          </select>
+        )}
 
         <label className="flex items-center gap-1 text-[10px] text-[#8b9bb0]">
           <span>SL %</span>
@@ -359,6 +486,19 @@ export function BacktestLabTab({
             className="w-[46px] h-[24px] px-1 rounded bg-[#090c10] border border-[#1e2937] text-right font-num text-[11px] text-[#e6edf3] focus:border-teal-500/60 focus:outline-none"
           />
         </label>
+
+        {mode === "intraday" && (
+          <label className="flex items-center gap-1.5 text-[10px] text-sky-200 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={eodFlat}
+              onChange={(e) => setEodFlat(e.target.checked)}
+              data-testid="bt-eod-flat-toggle"
+              className="accent-sky-500"
+            />
+            <span>Закрывать всё в кэш к концу дня (EOD Flat)</span>
+          </label>
+        )}
 
         <label className="flex items-center gap-1.5 text-[10px] text-[#8b9bb0] cursor-pointer select-none whitespace-nowrap">
           <input
@@ -422,7 +562,7 @@ export function BacktestLabTab({
         <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-2">
           {/* KPI row */}
           <div
-            className="grid grid-cols-4 md:grid-cols-7 gap-1.5"
+            className="grid grid-cols-4 lg:grid-cols-8 gap-1.5"
             data-testid="bt-kpi-row"
           >
             <div className="rounded border border-[#1e2937] bg-[#0c1017]/80 px-2 py-1 min-w-0">
@@ -462,12 +602,29 @@ export function BacktestLabTab({
               </div>
             </div>
             <div className="rounded border border-[#1e2937] bg-[#0c1017]/80 px-2 py-1 min-w-0">
+              <div className="text-[9px] text-[#5d6d82] truncate">Комиссии</div>
+              <div
+                data-testid="bt-kpi-commission"
+                className="text-[11px] font-num font-semibold text-amber-200 truncate"
+              >
+                {formatRub(result.total_commission_rub, 2)}
+              </div>
+            </div>
+            <div className="rounded border border-[#1e2937] bg-[#0c1017]/80 px-2 py-1 min-w-0">
               <div className="text-[9px] text-[#5d6d82] truncate">Сделок</div>
-              <div className="text-[11px] font-num font-semibold text-[#e6edf3] flex items-baseline gap-1">
+              <div className="text-[11px] font-num font-semibold text-[#e6edf3] flex items-baseline gap-1 flex-wrap">
                 <span>{result.trades_count}</span>
                 {result.skip_high_vol_stress && (
                   <span className="text-[9px] font-normal text-amber-300 truncate">
                     (−{result.stress_bars_skipped} стр.)
+                  </span>
+                )}
+                {((result.eod_flat_exits ?? 0) > 0 || mode === "intraday" || result.eod_flat) && (
+                  <span
+                    data-testid="bt-eod-flat-count"
+                    className="text-[9px] font-normal text-sky-300 whitespace-nowrap"
+                  >
+                    EOD-закрытий: {result.eod_flat_exits ?? 0}
                   </span>
                 )}
               </div>

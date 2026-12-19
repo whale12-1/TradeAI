@@ -28,6 +28,7 @@ import type {
   Candle,
   ChartAnnotation,
   ChartSelection,
+  IntradayOverlaysResponse,
   OrderDiffView,
   Quote,
   Timeframe,
@@ -53,6 +54,29 @@ interface CandleChartProps {
   onAnalyzeSelection?: (selection: ChartSelection) => void;
   onClearAiAnnotations?: () => void;
   onClearBacktestTrades?: () => void;
+  overlays?: IntradayOverlaysResponse | null;
+  showVwap?: boolean;
+  onToggleVwap?: () => void;
+  showOrb?: boolean;
+  onToggleOrb?: () => void;
+}
+
+const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "1d"];
+
+function isIntradayTimeframe(tf: Timeframe): boolean {
+  return tf === "1m" || tf === "5m" || tf === "15m";
+}
+
+function formatTfLabel(tf: Timeframe): string {
+  return tf === "1h" || tf === "1d" ? tf.toUpperCase() : tf;
+}
+
+function formatRvol(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw.trim() === "") {
+    return "—";
+  }
+  const formatted = formatPrice(raw, 2);
+  return formatted === "—" ? "—" : `${formatted}x`;
 }
 
 type DrawMode = "none" | "add_level" | "select_range";
@@ -130,6 +154,11 @@ export function CandleChart({
   onAnalyzeSelection,
   onClearAiAnnotations,
   onClearBacktestTrades,
+  overlays = null,
+  showVwap,
+  onToggleVwap,
+  showOrb,
+  onToggleOrb,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -137,16 +166,28 @@ export function CandleChart({
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const ema20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const vwapSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const vwapUpperSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const vwapLowerSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const candleMapRef = useRef<Map<number, Candle>>(new Map());
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const userLevelLinesRef = useRef<IPriceLine[]>([]);
   const aiAnnotationLinesRef = useRef<IPriceLine[]>([]);
+  const orbLinesRef = useRef<IPriceLine[]>([]);
 
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
+  const [internalShowVwap, setInternalShowVwap] = useState(true);
+  const [internalShowOrb, setInternalShowOrb] = useState(true);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [drawMode, setDrawMode] = useState<DrawMode>("none");
   const [pendingRangeStart, setPendingRangeStart] = useState<UTCTimestamp | null>(null);
+
+  const isIntraday = isIntradayTimeframe(timeframe);
+  const effectiveShowVwap = showVwap ?? internalShowVwap;
+  const effectiveShowOrb = showOrb ?? internalShowOrb;
+  const handleToggleVwap = onToggleVwap ?? (() => setInternalShowVwap((v) => !v));
+  const handleToggleOrb = onToggleOrb ?? (() => setInternalShowOrb((v) => !v));
 
   const isDiffActive = Boolean(
     activeOrderDiff && activeOrderDiff.ticker === ticker && activeOrderDiff.status === "DRAFT",
@@ -270,6 +311,32 @@ export function CandleChart({
       crosshairMarkerVisible: false,
     });
 
+    const vwapSeries = chart.addLineSeries({
+      color: "#22d3ee",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+
+    const vwapUpperSeries = chart.addLineSeries({
+      color: "rgba(34, 211, 238, 0.55)",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+
+    const vwapLowerSeries = chart.addLineSeries({
+      color: "rgba(34, 211, 238, 0.55)",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || typeof param.time !== "number") {
         setHoveredCandle(null);
@@ -357,6 +424,9 @@ export function CandleChart({
     volumeSeriesRef.current = volumeSeries;
     ema20SeriesRef.current = ema20Series;
     ema50SeriesRef.current = ema50Series;
+    vwapSeriesRef.current = vwapSeries;
+    vwapUpperSeriesRef.current = vwapUpperSeries;
+    vwapLowerSeriesRef.current = vwapLowerSeries;
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
@@ -378,12 +448,16 @@ export function CandleChart({
       priceLinesRef.current = [];
       userLevelLinesRef.current = [];
       aiAnnotationLinesRef.current = [];
+      orbLinesRef.current = [];
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
       ema20SeriesRef.current = null;
       ema50SeriesRef.current = null;
+      vwapSeriesRef.current = null;
+      vwapUpperSeriesRef.current = null;
+      vwapLowerSeriesRef.current = null;
     };
   }, []);
 
@@ -441,7 +515,7 @@ export function CandleChart({
     setHoveredCandle(null);
 
     chart.timeScale().applyOptions({
-      timeVisible: timeframe === "1h",
+      timeVisible: timeframe !== "1d",
     });
 
     candleSeries.setData(ohlcData);
@@ -462,6 +536,106 @@ export function CandleChart({
   useEffect(() => {
     ema50SeriesRef.current?.applyOptions({ visible: showEma50 });
   }, [showEma50]);
+
+  // Update VWAP & ±1σ intraday channel series
+  useEffect(() => {
+    const vwapSeries = vwapSeriesRef.current;
+    const upperSeries = vwapUpperSeriesRef.current;
+    const lowerSeries = vwapLowerSeriesRef.current;
+    if (!vwapSeries || !upperSeries || !lowerSeries) {
+      return;
+    }
+
+    const visible = isIntraday && effectiveShowVwap;
+    vwapSeries.applyOptions({ visible });
+    upperSeries.applyOptions({ visible });
+    lowerSeries.applyOptions({ visible });
+
+    if (!isIntraday || !overlays?.points?.length) {
+      vwapSeries.setData([]);
+      upperSeries.setData([]);
+      lowerSeries.setData([]);
+      return;
+    }
+
+    const vwapMap = new Map<number, number>();
+    const upperMap = new Map<number, number>();
+    const lowerMap = new Map<number, number>();
+
+    for (const pt of overlays.points) {
+      const t = toChartTimestamp(pt.ts, timeframe);
+      if (t === null) continue;
+      const v = toChartNumber(pt.vwap);
+      if (v !== undefined) vwapMap.set(t, v);
+      const u = toChartNumber(pt.vwap_upper_1s);
+      if (u !== undefined) upperMap.set(t, u);
+      const l = toChartNumber(pt.vwap_lower_1s);
+      if (l !== undefined) lowerMap.set(t, l);
+    }
+
+    const toSortedLine = (m: Map<number, number>): LineData<UTCTimestamp>[] =>
+      Array.from(m.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([time, value]) => ({ time: time as UTCTimestamp, value }));
+
+    vwapSeries.setData(toSortedLine(vwapMap));
+    upperSeries.setData(toSortedLine(upperMap));
+    lowerSeries.setData(toSortedLine(lowerMap));
+  }, [overlays, timeframe, isIntraday, effectiveShowVwap]);
+
+  // Render ORH / ORL dashed horizontal price lines on intraday timeframes
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+
+    const clearLines = () => {
+      for (const line of orbLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      orbLinesRef.current = [];
+    };
+
+    clearLines();
+
+    if (isIntraday && effectiveShowOrb && overlays) {
+      const created: IPriceLine[] = [];
+      const orhNum = toChartNumber(overlays.orh);
+      if (orhNum !== undefined && overlays.orh) {
+        created.push(
+          candleSeries.createPriceLine({
+            price: orhNum,
+            color: "#10b981",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `ORH · ${formatPrice(overlays.orh, 2)}`,
+          }),
+        );
+      }
+      const orlNum = toChartNumber(overlays.orl);
+      if (orlNum !== undefined && overlays.orl) {
+        created.push(
+          candleSeries.createPriceLine({
+            price: orlNum,
+            color: "#f43f5e",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `ORL · ${formatPrice(overlays.orl, 2)}`,
+          }),
+        );
+      }
+      orbLinesRef.current = created;
+    }
+
+    return clearLines;
+  }, [overlays, isIntraday, effectiveShowOrb]);
 
   // Render Order Diff horizontal price lines (Entry / SL / TP) for active DRAFT on current ticker
   useEffect(() => {
@@ -761,26 +935,36 @@ export function CandleChart({
         <div className="h-4 w-px bg-[#1e2937] shrink-0" />
 
         {/* Timeframe Switcher */}
-        <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Таймфрейм">
-          {(["1d", "1h"] as Timeframe[]).map((tf) => {
+        <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Таймфрейм">
+          {TIMEFRAMES.map((tf) => {
             const active = timeframe === tf;
             return (
               <button
                 key={tf}
                 type="button"
                 onClick={() => onChangeTimeframe(tf)}
-                data-testid={`tf-btn-${tf}`}
-                className={`h-6 px-1.5 rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer ${
+                data-testid={`tf-${tf}`}
+                className={`h-6 px-1.5 rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? "bg-emerald-500/20 border border-emerald-500/50 text-emerald-300"
                     : "bg-[#090c10] border border-[#1e2937] text-[#8b9bb0] hover:text-[#e6edf3]"
                 }`}
               >
-                {tf.toUpperCase()}
+                {formatTfLabel(tf)}
               </button>
             );
           })}
         </div>
+
+        {overlays?.rvol && (
+          <span
+            data-testid="rvol-badge"
+            title="Относительный объём к среднему за ту же минуту сессии"
+            className="h-5 px-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 text-cyan-300 text-[10px] font-num font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
+          >
+            RVOL {formatRvol(overlays.rvol)}
+          </span>
+        )}
 
         <div className="h-4 w-px bg-[#1e2937] shrink-0" />
 
@@ -801,8 +985,8 @@ export function CandleChart({
                 : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
             }`}
           >
-            <Minus className="h-3 w-3" />
-            <span>+ Уровень</span>
+            <Minus className="h-3 w-3 shrink-0" />
+            <span className="hidden xl:inline">Уровень</span>
           </button>
           <button
             type="button"
@@ -819,8 +1003,8 @@ export function CandleChart({
                 : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
             }`}
           >
-            <Crosshair className="h-3 w-3" />
-            <span>Выделить участок</span>
+            <Crosshair className="h-3 w-3 shrink-0" />
+            <span className="hidden 2xl:inline">Участок</span>
           </button>
         </div>
 
@@ -839,8 +1023,39 @@ export function CandleChart({
           </span>
         )}
 
-        {/* EMA Toggles & Chart Capture */}
+        {/* EMA / VWAP / ORB Toggles & Chart Capture */}
         <div className="ml-auto flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleVwap}
+            disabled={!isIntraday}
+            aria-pressed={isIntraday && effectiveShowVwap}
+            data-testid="toggle-vwap"
+            title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на таймфреймах 1m/5m/15m"}
+            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              isIntraday && effectiveShowVwap
+                ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
+                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+            }`}
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+            VWAP
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleOrb}
+            disabled={!isIntraday}
+            aria-pressed={isIntraday && effectiveShowOrb}
+            data-testid="toggle-orb"
+            title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на таймфреймах 1m/5m/15m"}
+            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              isIntraday && effectiveShowOrb
+                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+            }`}
+          >
+            ORB
+          </button>
           <button
             type="button"
             onClick={() => setShowEma20((v) => !v)}
@@ -875,8 +1090,8 @@ export function CandleChart({
             title="Отправить снимок графика в AI Copilot"
             className="h-6 px-1.5 rounded text-[10px] font-medium border border-[#1e2937] bg-[#141b24] text-[#e6edf3] hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
           >
-            <Camera className="h-3 w-3 text-teal-400" />
-            <span>В Copilot</span>
+            <Camera className="h-3 w-3 text-teal-400 shrink-0" />
+            <span className="hidden 2xl:inline">В Copilot</span>
           </button>
         </div>
       </div>
@@ -1020,6 +1235,21 @@ export function CandleChart({
               {showEma50 && activeCandle.ema50 && (
                 <span className="text-amber-300">
                   E50 {formatPrice(activeCandle.ema50, 2)}
+                </span>
+              )}
+              {isIntraday && effectiveShowVwap && overlays?.vwap && (
+                <span className="text-cyan-300">
+                  VWAP {formatPrice(overlays.vwap, 2)}
+                </span>
+              )}
+              {isIntraday && effectiveShowOrb && overlays?.orh && (
+                <span className="text-emerald-300">
+                  ORH {formatPrice(overlays.orh, 2)}
+                </span>
+              )}
+              {isIntraday && effectiveShowOrb && overlays?.orl && (
+                <span className="text-rose-300">
+                  ORL {formatPrice(overlays.orl, 2)}
                 </span>
               )}
             </>
