@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from src.core.logging import redact_secrets
 from src.domain.models import Timeframe
 from src.domain.universe import ALL_UNIVERSE_TICKERS
+from src.domain.zone_analyzer import analyze_zone
 
 _FORTS_PERPETUAL_FALLBACK: frozenset[str] = frozenset({"IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"})
 
@@ -46,6 +47,20 @@ class CooldownResetRequest(BaseModel):
         if len(cleaned) < 3:
             raise ValueError("Причина сброса паузы должна содержать минимум 3 символа.")
         return cleaned
+
+
+class AnalyzeZoneRequest(BaseModel):
+    """Request body for Cursor Zone AI chart-zone geometry & pattern analysis."""
+
+    timeframe: Literal["1m", "5m", "15m", "1h", "1d"] = "1d"
+    from_ts: str | None = None
+    to_ts: str | None = None
+
+
+class SimulatorToggleRequest(BaseModel):
+    """Request body to toggle closed-market micro-tick simulator."""
+
+    enabled: bool
 
 
 def _known_universe() -> frozenset[str]:
@@ -107,11 +122,69 @@ def create_intraday_router(
     market_hub: Any,
     market_store: Any,
     order_service: Any,
+    *,
+    ml_service: Any | None = None,
 ) -> APIRouter:
-    """Create APIRouter exposing Stage 5 intraday scanner, overlays, microstructure, and guard."""
+    """Create APIRouter exposing intraday scanner, overlays, microstructure, zones, and feed."""
     router = APIRouter(prefix="/api/v1")
 
-    # Static routes MUST be declared before /intraday/{ticker}/* routes.
+    # Static routes MUST be declared before parameterized routes.
+    @router.get("/market/feed-status")
+    async def get_market_feed_status() -> dict[str, Any]:
+        """Return honest market feed status, simulator flag, and MOEX session classification."""
+        if market_hub is None:
+            raise HTTPException(status_code=501, detail="MarketHub недоступен.")
+        if hasattr(market_hub, "get_feed_status_payload"):
+            data = _serialize_json_safe(market_hub.get_feed_status_payload())
+            return data if isinstance(data, dict) else {"result": data}
+        sim_enabled = bool(getattr(market_hub, "simulator_enabled", False))
+        feed_status = str(getattr(market_hub, "feed_status", "market_closed"))
+        session_obj = market_hub.get_session_status()
+        return {
+            "simulator_enabled": sim_enabled,
+            "feed_status": feed_status,
+            "session": session_obj.session,
+            "label_ru": session_obj.label_ru,
+            "is_open": session_obj.is_open,
+        }
+
+    @router.post("/market/simulator")
+    async def set_market_simulator(body: SimulatorToggleRequest) -> dict[str, Any]:
+        """Enable or disable closed-market micro-tick simulation explicitly."""
+        if market_hub is None or not hasattr(market_hub, "set_simulator_enabled"):
+            raise HTTPException(
+                status_code=501,
+                detail="Управление симулятором недоступно в текущей конфигурации.",
+            )
+        result = market_hub.set_simulator_enabled(body.enabled)
+        data = _serialize_json_safe(result)
+        return data if isinstance(data, dict) else {"result": data}
+
+    @router.post("/market/{ticker}/analyze-zone")
+    async def analyze_market_zone(ticker: str, body: AnalyzeZoneRequest) -> dict[str, Any]:
+        """Analyze geometry, pattern, volume profile, POC, and indicators inside a chart zone."""
+        symbol = _validate_ticker(ticker)
+        tf = _TIMEFRAME_MAP[body.timeframe]
+        try:
+            candles = _load_candles(market_store, market_hub, symbol, tf, 2000)
+            analysis = analyze_zone(
+                symbol,
+                tf,
+                body.from_ts,
+                body.to_ts,
+                market_store=market_store,
+                candles=candles,
+                ml_service=ml_service,
+            )
+            data = _serialize_json_safe(analysis)
+            return data if isinstance(data, dict) else {"result": data}
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
     @router.get("/intraday/scanner")
     async def get_intraday_scanner(
         asset_class: Annotated[Literal["all", "stock", "futures"], Query()] = "all",

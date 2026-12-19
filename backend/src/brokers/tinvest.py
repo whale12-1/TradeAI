@@ -680,6 +680,183 @@ class TInvestAdapter:
             )
         return result
 
+    async def get_operations_history(
+        self,
+        *,
+        days: int = 180,
+        limit_per_page: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Fetch executed BUY/SELL trade operations strictly read-only via cursor pagination."""
+        account_id, _ = await self._ensure_account()
+        clamped_days = min(max(int(days), 1), 1095)
+        clamped_limit = min(max(int(limit_per_page), 1), 1000)
+        to_dt = datetime.now(tz=UTC)
+        from_dt = to_dt - timedelta(days=clamped_days)
+
+        cursor: str | None = None
+        max_pages = 50
+        normalized: list[dict[str, Any]] = []
+
+        for _ in range(max_pages):
+            payload: dict[str, Any] = {
+                "accountId": account_id,
+                "from": from_dt.isoformat().replace("+00:00", "Z"),
+                "to": to_dt.isoformat().replace("+00:00", "Z"),
+                "state": "OPERATION_STATE_EXECUTED",
+                "limit": clamped_limit,
+                "operationTypes": [
+                    "OPERATION_TYPE_BUY",
+                    "OPERATION_TYPE_SELL",
+                    "OPERATION_TYPE_BUY_CARD",
+                    "OPERATION_TYPE_BUY_MARGIN",
+                    "OPERATION_TYPE_SELL_MARGIN",
+                ],
+                "withoutTrades": False,
+                "withoutCommissions": False,
+                "withoutOvernights": True,
+            }
+            if cursor:
+                payload["cursor"] = cursor
+
+            data = await self._post_json(
+                "OperationsService/GetOperationsByCursor",
+                payload,
+                mutating=False,
+            )
+            raw_items = data.get("items")
+            items = raw_items if isinstance(raw_items, list) else []
+
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                state = str(item.get("state") or "").upper()
+                if state and state != "OPERATION_STATE_EXECUTED":
+                    continue
+                op_type = str(item.get("type") or "").upper()
+                if "BUY" in op_type:
+                    side: Literal["BUY", "SELL"] = "BUY"
+                elif "SELL" in op_type:
+                    side = "SELL"
+                else:
+                    continue
+
+                op_id = str(item.get("id") or "")
+                ticker = str(item.get("ticker") or item.get("figi") or "").upper().strip()
+                figi = str(item.get("figi") or "").strip()
+                if not ticker and not figi:
+                    continue
+                raw_inst_type = str(item.get("instrumentType") or "").lower()
+                if "future" in raw_inst_type:
+                    asset_class = "futures"
+                elif "bond" in raw_inst_type:
+                    asset_class = "bond"
+                elif "etf" in raw_inst_type:
+                    asset_class = "etf"
+                else:
+                    meta = DEFAULT_TICKER_META.get(ticker)
+                    asset_class = meta.asset_class if meta else "stock"
+
+                meta = DEFAULT_TICKER_META.get(ticker)
+                lot_size = meta.lot_size if meta else 1
+
+                raw_qty = item.get("quantity", 0)
+                try:
+                    qty = abs(int(raw_qty))
+                except (TypeError, ValueError):
+                    qty = 0
+
+                raw_price = parse_quotation(item.get("price"))
+                raw_payment = parse_quotation(item.get("payment"))
+                raw_commission = parse_quotation(item.get("commission"))
+                commission = abs(raw_commission) if raw_commission is not None else ZERO
+                op_ts = _parse_iso_ts(item.get("date"))
+
+                trades_info = item.get("tradesInfo")
+                raw_trades = trades_info.get("trades") if isinstance(trades_info, dict) else None
+                if isinstance(raw_trades, list) and raw_trades:
+                    valid_fills: list[tuple[Decimal, int, datetime]] = []
+                    total_fill_qty = 0
+                    for fill in raw_trades:
+                        if not isinstance(fill, dict):
+                            continue
+                        f_price = parse_quotation(fill.get("price"))
+                        if f_price is None or f_price <= ZERO:
+                            continue
+                        try:
+                            f_qty = abs(int(fill.get("quantity", 0)))
+                        except (TypeError, ValueError):
+                            f_qty = 0
+                        if f_qty <= 0:
+                            continue
+                        f_ts = _parse_iso_ts(fill.get("date")) if fill.get("date") else op_ts
+                        valid_fills.append((f_price, f_qty, f_ts))
+                        total_fill_qty += f_qty
+
+                    if valid_fills and total_fill_qty > 0:
+                        allocated_comm = ZERO
+                        for idx, (f_price, f_qty, f_ts) in enumerate(valid_fills):
+                            if idx == len(valid_fills) - 1:
+                                fill_comm = commission - allocated_comm
+                            else:
+                                fill_comm = (
+                                    commission * Decimal(f_qty) / Decimal(total_fill_qty)
+                                ).quantize(Decimal("0.0001"))
+                                allocated_comm += fill_comm
+                            normalized.append(
+                                {
+                                    "operation_id": f"{op_id}:{idx}" if op_id else "",
+                                    "ticker": ticker or figi,
+                                    "figi": figi,
+                                    "asset_class": asset_class,
+                                    "side": side,
+                                    "quantity": f_qty,
+                                    "lot_size": lot_size,
+                                    "price": format(f_price, "f"),
+                                    "payment_rub": format(f_price * Decimal(f_qty), "f"),
+                                    "commission_rub": format(max(ZERO, fill_comm), "f"),
+                                    "executed_at": f_ts.isoformat(),
+                                    "instrument_type": raw_inst_type or "share",
+                                }
+                            )
+                        continue
+
+                if qty <= 0:
+                    continue
+                if raw_price is None or raw_price <= ZERO:
+                    if raw_payment is not None and raw_payment != ZERO:
+                        raw_price = abs(raw_payment) / Decimal(qty)
+                    else:
+                        continue
+                payment_abs = (
+                    abs(raw_payment) if raw_payment is not None else raw_price * Decimal(qty)
+                )
+                normalized.append(
+                    {
+                        "operation_id": op_id,
+                        "ticker": ticker or figi,
+                        "figi": figi,
+                        "asset_class": asset_class,
+                        "side": side,
+                        "quantity": qty,
+                        "lot_size": lot_size,
+                        "price": format(raw_price, "f"),
+                        "payment_rub": format(payment_abs, "f"),
+                        "commission_rub": format(commission, "f"),
+                        "executed_at": op_ts.isoformat(),
+                        "instrument_type": raw_inst_type or "share",
+                    }
+                )
+
+            has_next = bool(data.get("hasNext"))
+            next_cursor_raw = data.get("nextCursor")
+            next_cursor = str(next_cursor_raw).strip() if next_cursor_raw else ""
+            if not has_next or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+
+        normalized.sort(key=lambda row: str(row.get("executed_at") or ""))
+        return normalized
+
     async def cancel_order(self, order_id: str) -> ActiveOrder | None:
         # Must raise BEFORE any HTTP request when in read-only mode.
         self._assert_writable()

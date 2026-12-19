@@ -346,6 +346,15 @@ async def test_tinvest_sandbox_active_orders_cancel_and_tape_stream() -> None:
 def test_rest_endpoints_and_ws_tape_and_order_update(tmp_path: Path) -> None:
     headers = {"X-Session-Token": "test-stage4-token"}
     with _make_test_app(tmp_path) as client:
+        # Ensure deterministic tape prints even when tests run outside MOEX trading hours.
+        sim_resp = client.post(
+            "/api/v1/market/simulator",
+            json={"enabled": True},
+            headers=headers,
+        )
+        assert sim_resp.status_code == 200
+        assert sim_resp.json()["simulator_enabled"] is True
+
         # 1. GET /api/v1/market/SBER/tape returns realistic prints.
         tape_resp = client.get("/api/v1/market/SBER/tape?limit=30", headers=headers)
         assert tape_resp.status_code == 200

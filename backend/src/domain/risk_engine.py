@@ -350,6 +350,7 @@ class OrderDiffView(DecimalModel):
     before: OrderDiffSideSnapshot
     after: OrderDiffSideSnapshot
     checks: list[RiskCheckItem] = Field(default_factory=list)
+    personal_meta: dict[str, Any] | None = None
     execution: OrderResult | None = None
     reason: str | None = None
     created_at: datetime

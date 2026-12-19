@@ -6,6 +6,7 @@ import hashlib
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Protocol
@@ -50,6 +51,7 @@ from src.domain.models import (
     compute_change,
     q2,
 )
+from src.domain.risk_engine import MoexSessionStatus, classify_moex_session
 from src.domain.universe import ALL_UNIVERSE_TICKERS, DEFAULT_TICKER_META
 from src.market_data.moex import MoexIssClient
 
@@ -314,6 +316,7 @@ class MarketHub:
         vault: TokenVault,
         tinvest_transport: httpx.AsyncBaseTransport | None = None,
         allow_live_moex: bool = True,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory
@@ -322,6 +325,8 @@ class MarketHub:
         self._vault = vault
         self._tinvest_transport = tinvest_transport
         self._allow_live_moex = allow_live_moex
+        self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(tz=UTC))
+        self._simulator_enabled: bool = False
 
         self._paper = PaperBrokerAdapter(session_factory, market_store)
         self._paper_stream = PaperMarketStreamProvider(self._paper)
@@ -333,11 +338,59 @@ class MarketHub:
         self._last_risk_notice: str | None = None
 
         self._quote_cache: dict[str, Quote] = {}
-        self._quote_source: str = "simulated"
+        self._has_store_quotes: bool = False
+        self._quote_source: str = "market_closed"
+        self._last_paper_orderbooks: dict[str, Orderbook] = {}
+        self._last_paper_tapes: dict[str, list[TapePrint]] = {}
         self._last_live_fetch_monotonic: float = 0.0
         self._tick_seq: int = 0
 
         self._bootstrap_state()
+
+    def get_session_status(self) -> MoexSessionStatus:
+        """Return current MOEX trading session classification using the hub clock."""
+        return classify_moex_session(self._clock())
+
+    @property
+    def simulator_enabled(self) -> bool:
+        return self._simulator_enabled
+
+    @property
+    def feed_status(self) -> str:
+        """Return honest market feed status: moex_live | market_closed | simulator | broker."""
+        if self._simulator_enabled:
+            return "simulator"
+        session = self.get_session_status()
+        if not session.is_open:
+            return "market_closed"
+        if self._active_mode != BrokerMode.PAPER:
+            return "tinvest_live"
+        if self._quote_source == "moex_live":
+            return "moex_live"
+        return self._quote_source
+
+    def get_feed_status_payload(self) -> dict[str, Any]:
+        """Return JSON-safe feed & session status payload for REST endpoints."""
+        session = self.get_session_status()
+        return {
+            "simulator_enabled": self._simulator_enabled,
+            "feed_status": self.feed_status,
+            "session": session.session,
+            "label_ru": session.label_ru,
+            "is_open": session.is_open,
+        }
+
+    def set_simulator_enabled(self, enabled: bool) -> dict[str, Any]:
+        """Toggle closed-market micro-tick simulator and return updated feed status."""
+        self._simulator_enabled = bool(enabled)
+        return self.get_feed_status_payload()
+
+    def _effective_paper_source(self, session: MoexSessionStatus) -> str:
+        if self._simulator_enabled:
+            return "simulator"
+        if not session.is_open:
+            return "moex_replay" if self._has_store_quotes else "market_closed"
+        return self._quote_source
 
     @property
     def active_mode(self) -> BrokerMode:
@@ -382,7 +435,13 @@ class MarketHub:
             prints = await self.stream_provider.fetch_tape(symbol, limit=clamped)
             if prints:
                 return prints
-        return await self._paper_stream.fetch_tape(symbol, limit=clamped)
+        session = self.get_session_status()
+        if not session.is_open and not self._simulator_enabled:
+            # Never synthesize night-timestamped tape prints while market is closed.
+            return list(self._last_paper_tapes.get(symbol, []))[:clamped]
+        prints = await self._paper_stream.fetch_tape(symbol, limit=clamped)
+        self._last_paper_tapes[symbol] = list(prints)
+        return prints
 
     async def get_active_orders(self) -> list[ActiveOrder]:
         """Return active resting LIMIT orders from the currently active broker."""
@@ -580,8 +639,9 @@ class MarketHub:
         return quotes
 
     async def refresh_quotes(self, *, force_live: bool = False) -> tuple[list[Quote], str]:
-        """Return ordered universe quotes from MOEX live, DuckDB store, or fallback."""
+        """Return ordered universe quotes from MOEX live, DuckDB store, or closed fallback."""
         now_mono = time.monotonic()
+        session = self.get_session_status()
         if not self._quote_cache:
             store_quotes = self._market_store.get_latest_quotes_from_store(
                 list(ALL_UNIVERSE_TICKERS)
@@ -590,10 +650,12 @@ class MarketHub:
                 merged = self._build_fallback_quotes()
                 merged.update({sym: self._enrich_quote_meta(q) for sym, q in store_quotes.items()})
                 self._quote_cache = merged
+                self._has_store_quotes = True
                 self._quote_source = "moex_replay"
             else:
                 self._quote_cache = self._build_fallback_quotes()
-                self._quote_source = "simulated"
+                self._has_store_quotes = False
+                self._quote_source = "market_closed" if not session.is_open else "simulated"
 
         should_fetch_live = self._allow_live_moex and (
             force_live or (now_mono - self._last_live_fetch_monotonic) >= _LIVE_QUOTE_TTL_SEC
@@ -609,7 +671,12 @@ class MarketHub:
                         if quote.last_price is not None:
                             merged[sym] = self._enrich_quote_meta(quote)
                     self._quote_cache = merged
-                    self._quote_source = "moex_live"
+                    if session.is_open:
+                        self._quote_source = "moex_live"
+                    elif self._quote_source == "moex_live":
+                        self._quote_source = (
+                            "moex_replay" if self._has_store_quotes else "market_closed"
+                        )
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "MOEX live quote fetch unavailable (%s); using %s",
@@ -617,10 +684,14 @@ class MarketHub:
                     self._quote_source,
                 )
 
+        if not session.is_open and self._quote_source == "moex_live":
+            self._quote_source = "moex_replay" if self._has_store_quotes else "market_closed"
+
+        effective_source = self._effective_paper_source(session)
         ordered = [
             self._quote_cache[sym] for sym in ALL_UNIVERSE_TICKERS if sym in self._quote_cache
         ]
-        return ordered, self._quote_source
+        return ordered, effective_source
 
     async def get_tickers(self) -> list[Quote]:
         quotes, _ = await self.refresh_quotes()
@@ -948,13 +1019,21 @@ class MarketHub:
     async def build_ws_message(self, ticker: str, *, msg_type: str = "tick") -> dict[str, Any]:
         """Build a real-time WebSocket snapshot or micro-tick payload."""
         symbol = ticker.upper().strip() or "SBER"
-        if msg_type == "tick":
+        session = self.get_session_status()
+        sim_active = self._simulator_enabled
+        is_paused_closed = (
+            self._active_mode == BrokerMode.PAPER and not session.is_open and not sim_active
+        )
+        should_apply_ticks = msg_type == "tick" and (
+            sim_active or (session.is_open and self._active_mode == BrokerMode.PAPER)
+        )
+        if should_apply_ticks:
             self._tick_seq += 1
 
         base_quotes, source = await self.refresh_quotes()
         quotes = (
             self._apply_micro_ticks(base_quotes, self._tick_seq)
-            if msg_type == "tick"
+            if should_apply_ticks
             else base_quotes
         )
         quote_map = {q.ticker: q for q in quotes}
@@ -971,16 +1050,17 @@ class MarketHub:
 
         if self._active_mode != BrokerMode.PAPER:
             orderbook = await self.get_orderbook(symbol, depth=10)
-            ob_source = orderbook.source
+            ob_source = "simulator" if sim_active else orderbook.source
             tape = await self.get_tape(symbol, limit=_TAPE_MAX_LEN)
             fill_events: list[OrderUpdateEvent] = []
         else:
             fill_events = []
-            for quote in quotes:
-                if quote.last_price is not None and quote.last_price > ZERO:
-                    fill_events.extend(
-                        self._paper.check_and_fill_limit_orders(quote.ticker, quote.last_price)
-                    )
+            if not is_paused_closed:
+                for quote in quotes:
+                    if quote.last_price is not None and quote.last_price > ZERO:
+                        fill_events.extend(
+                            self._paper.check_and_fill_limit_orders(quote.ticker, quote.last_price)
+                        )
             active_quote = quote_map.get(symbol)
             mid_price = (
                 active_quote.last_price
@@ -990,19 +1070,43 @@ class MarketHub:
                 else FALLBACK_PRICES.get(symbol, Decimal("100.00"))
             )
             meta = DEFAULT_TICKER_META.get(symbol)
-            orderbook = build_simulated_orderbook(
-                symbol,
-                mid_price,
-                depth=10,
-                lot_size=meta.lot_size if meta else 1,
-                step_seed=self._tick_seq,
-                source=source,
-            )
             ob_source = source
-            if msg_type == "tick":
-                tape = self._paper_stream.record_tick_prints(symbol, mid_price, count=2)
+            if is_paused_closed:
+                cached_ob = self._last_paper_orderbooks.get(symbol)
+                if cached_ob is not None and cached_ob.source == ob_source:
+                    orderbook = cached_ob
+                else:
+                    built_ob = build_simulated_orderbook(
+                        symbol,
+                        mid_price,
+                        depth=10,
+                        lot_size=meta.lot_size if meta else 1,
+                        step_seed=0,
+                        source=ob_source,
+                    )
+                    if active_quote is not None:
+                        built_ob = built_ob.model_copy(
+                            update={"updated_at": active_quote.updated_at}
+                        )
+                    orderbook = built_ob
+                    self._last_paper_orderbooks[symbol] = orderbook
+                tape = list(self._last_paper_tapes.get(symbol, []))
             else:
-                tape = await self._paper_stream.fetch_tape(symbol, limit=_TAPE_MAX_LEN)
+                orderbook = build_simulated_orderbook(
+                    symbol,
+                    mid_price,
+                    depth=10,
+                    lot_size=meta.lot_size if meta else 1,
+                    step_seed=self._tick_seq,
+                    source=ob_source,
+                )
+                self._last_paper_orderbooks[symbol] = orderbook
+                if should_apply_ticks:
+                    tape = self._paper_stream.record_tick_prints(symbol, mid_price, count=2)
+                    self._last_paper_tapes[symbol] = list(tape)
+                else:
+                    tape = await self._paper_stream.fetch_tape(symbol, limit=_TAPE_MAX_LEN)
+                    self._last_paper_tapes[symbol] = list(tape)
 
         queued_events = self._drain_order_updates()
         all_order_events = [*queued_events, *fill_events]
@@ -1027,12 +1131,18 @@ class MarketHub:
                 )
 
         microstructure = analyze_microstructure(orderbook, tape[:_TAPE_MAX_LEN])
+        feed_status = self.feed_status
+        if is_paused_closed and ob_source == "moex_live":
+            ob_source = "moex_replay" if self._has_store_quotes else "market_closed"
 
         return {
             "type": msg_type,
             "ticker": symbol,
-            "ts": datetime.now(tz=UTC).isoformat(),
+            "ts": self._clock().isoformat(),
             "source": ob_source,
+            "feed_status": feed_status,
+            "simulator_enabled": sim_active,
+            "session_is_open": session.is_open,
             "quotes": [q.model_dump(mode="json") for q in quotes],
             "orderbook": orderbook.model_dump(mode="json"),
             "tape": [p.model_dump(mode="json") for p in tape[:_TAPE_MAX_LEN]],

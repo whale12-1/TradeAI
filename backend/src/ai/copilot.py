@@ -24,6 +24,7 @@ from src.ai.tools import (
     OrderDiffServiceProtocol,
     ToolExecutor,
     ToolTraceEntry,
+    XrayServiceProtocol,
     format_decimal_ru,
     format_pct_ru,
     format_rub_ru,
@@ -50,7 +51,14 @@ SYSTEM_PROMPT_RU = (
     "«Подтвердить и исполнить».\n"
     "3. Все суммы и проценты указывай аккуратно по данным инструментов (русский формат, "
     "запятая в дробной части). Не придумывай котировки или сделки.\n"
-    "4. Отвечай кратко, структурированно и на русском языке."
+    "4. При разборе выделенной зоны графика (@selection / inspect_chart_selection) всегда "
+    "отвечай в 4 чётких нумерованных пунктах на русском:\n"
+    "   1. Что происходит\n"
+    "   2. Где главный объём (POC) и уровни\n"
+    "   3. Два сценария: удержание / пробой\n"
+    "   4. Главные риски\n"
+    "   (строго без ИИР).\n"
+    "5. Отвечай кратко, структурированно и на русском языке."
 )
 
 _MENTION_RE = re.compile(r"(?:^|\s)@([A-Za-zА-Яа-яЁё0-9._-]+)")
@@ -85,6 +93,11 @@ _SYSTEM_ALIAS_MAP: dict[str, str] = {
     "лента": "micro",
     "session": "session",
     "сессия": "session",
+    "xray": "xray",
+    "аудит": "xray",
+    "утечки": "xray",
+    "audit": "xray",
+    "рентген": "xray",
 }
 
 _NUMBER_RE = r"\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?"
@@ -111,6 +124,7 @@ class ParsedMentions:
     wants_intraday: bool = False
     wants_micro: bool = False
     wants_session: bool = False
+    wants_xray: bool = False
 
 
 class ChartVisibleRange(BaseModel):
@@ -248,6 +262,8 @@ def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> Par
                 parsed.wants_micro = True
             elif canon == "session":
                 parsed.wants_session = True
+            elif canon == "xray":
+                parsed.wants_xray = True
             continue
 
         if up in _UNIVERSE_SET:
@@ -599,26 +615,222 @@ def _format_correlations_summary(payload: dict[str, Any]) -> str:
 
 def _format_selection_summary(payload: dict[str, Any]) -> str:
     ticker = payload.get("ticker", "—")
+    tf = payload.get("timeframe", "1d")
     start_d = payload.get("start_date") or "—"
     end_d = payload.get("end_date") or "—"
-    lines = [
-        f"**Разбор выделения @selection · {ticker}** ({start_d} … {end_d})",
-        f"- Баров: **{payload.get('bars_count', 0)}**, изменение: "
-        f"**{format_pct_ru(payload.get('change_pct'), signed=True)}**",
-        f"- Диапазон: {format_rub_ru(payload.get('low'))} — {format_rub_ru(payload.get('high'))}",
-        f"- Средний объём бара: {format_decimal_ru(payload.get('avg_volume'), decimals=0)}",
-    ]
+    raw_zone = payload.get("zone_analysis")
+    zone: dict[str, Any] = raw_zone if isinstance(raw_zone, dict) else {}
+
+    bars_count = zone.get("bars_count") or payload.get("bars_count", 0)
+    duration = zone.get("duration_label_ru") or f"{bars_count} баров ({tf})"
+    pattern_label = zone.get("pattern_label_ru") or "Ценовой диапазон"
+    change_pct = zone.get("change_pct")
+    if change_pct is None:
+        change_pct = payload.get("change_pct")
+    change_rub = zone.get("change_rub")
+    low_px = zone.get("low") if zone.get("low") is not None else payload.get("low")
+    high_px = zone.get("high") if zone.get("high") is not None else payload.get("high")
+    range_pct = zone.get("range_pct")
+    close_px = zone.get("close") if zone.get("close") is not None else payload.get("close")
+    close_pos = zone.get("close_position_pct")
+    vol_ratio = zone.get("vol_ratio")
+    vol_trend_ru = zone.get("volume_trend_label_ru")
+    poc_px = zone.get("volume_poc_price")
+    support_px = zone.get("support_level") if zone.get("support_level") is not None else low_px
+    resistance_px = (
+        zone.get("resistance_level") if zone.get("resistance_level") is not None else high_px
+    )
+    ema20 = zone.get("ema20")
+    ema50 = zone.get("ema50")
+    ema_ctx = zone.get("ema_context_ru")
+    vwap = zone.get("vwap")
+    vwap_dist = zone.get("vwap_dist_pct")
+    rsi_start = zone.get("rsi14_start")
+    rsi_end = zone.get("rsi14_end")
+    atr14 = zone.get("atr14")
+    move_in_atr = zone.get("move_in_atr")
+    facts = [str(f) for f in (zone.get("pattern_facts") or []) if f]
     levels = payload.get("nearest_user_levels") or []
+
+    # 1. Что происходит
+    chg_part = format_pct_ru(change_pct, signed=True)
+    if change_rub is not None:
+        chg_part += f" ({format_rub_ru(change_rub)})"
+    s1_lines = [
+        "**1. Что происходит**",
+        f"- Паттерн зоны: **{pattern_label}** · длительность: {duration}, баров: **{bars_count}**.",
+        f"- Движение: **{chg_part}**, закрытие {format_rub_ru(close_px)}"
+        + (
+            f" ({format_pct_ru(close_pos, decimals=1)} внутри диапазона)"
+            if close_pos is not None
+            else ""
+        )
+        + (
+            f", размах {format_rub_ru(low_px)} — {format_rub_ru(high_px)}"
+            + (f" ({format_pct_ru(range_pct)})" if range_pct is not None else "")
+            if low_px is not None or high_px is not None
+            else ""
+        ),
+    ]
+    if ema_ctx:
+        ema_vals = ""
+        if ema20 is not None or ema50 is not None:
+            ema_vals = f" (EMA20 {format_rub_ru(ema20)}, EMA50 {format_rub_ru(ema50)})"
+        s1_lines.append(f"- Контекст EMA: {ema_ctx}{ema_vals}.")
+    if rsi_start is not None or rsi_end is not None:
+        s1_lines.append(
+            f"- RSI(14): {format_decimal_ru(rsi_start, decimals=1)} → "
+            f"{format_decimal_ru(rsi_end, decimals=1)}."
+        )
+    if facts:
+        s1_lines.append(f"- Наблюдение: {'; '.join(facts[:3])}")
+
+    # 2. Где главный объём (POC) и уровни
+    vol_bits: list[str] = [f"главный объём (Volume POC): **{format_rub_ru(poc_px)}**"]
+    if vol_ratio is not None:
+        vol_bits.append(f"относит. объём: **{format_decimal_ru(vol_ratio, decimals=2)}×**")
+    if vol_trend_ru:
+        vol_bits.append(f"динамика: {vol_trend_ru}")
+    s2_lines = [
+        "**2. Где главный объём (POC) и уровни**",
+        f"- Объёмный профиль — {', '.join(vol_bits)}.",
+        f"- Границы зоны: поддержка **{format_rub_ru(support_px)}** · "
+        f"сопротивление **{format_rub_ru(resistance_px)}**.",
+    ]
+    if vwap is not None:
+        s2_lines.append(
+            f"- VWAP зоны: **{format_rub_ru(vwap)}**"
+            + (f" (дистанция {format_pct_ru(vwap_dist, signed=True)})" if vwap_dist else "")
+            + "."
+        )
     if levels:
         lvl_str = ", ".join(
             f"{lvl.get('label') or lvl.get('kind')} {format_rub_ru(lvl.get('price'))}"
             for lvl in levels[:4]
         )
-        lines.append(f"- Ближайшие уровни пользователя: {lvl_str}")
+        s2_lines.append(f"- Ближайшие уровни пользователя: {lvl_str}.")
+
+    # 3. Два сценария: удержание / пробой
+    s3_lines = [
+        "**3. Два сценария: удержание / пробой**",
+        f"- **Удержание:** при сохранении цены выше поддержки {format_rub_ru(support_px)} "
+        f"и/или POC {format_rub_ru(poc_px)} возможна консолидация или повторный тест "
+        f"сопротивления {format_rub_ru(resistance_px)}.",
+        f"- **Пробой:** закрепление ниже {format_rub_ru(support_px)} либо выше "
+        f"{format_rub_ru(resistance_px)} на повышенном объёме усилит направленный импульс "
+        "за пределы выделенного диапазона.",
+    ]
+
+    # 4. Главные риски
+    s4_lines = ["**4. Главные риски**"]
+    risk_items: list[str] = []
+    if move_in_atr is not None:
+        risk_items.append(
+            f"амплитуда хода составляет {format_decimal_ru(move_in_atr, decimals=2)}× ATR(14) "
+            f"({format_rub_ru(atr14)}) — возможен повышенный шум/откат"
+        )
+    elif atr14 is not None:
+        risk_items.append(f"текущий ATR(14): {format_rub_ru(atr14)}")
+    if vol_ratio is not None:
+        try:
+            vr_val = Decimal(str(vol_ratio))
+            if vr_val < Decimal("0.8"):
+                risk_items.append(
+                    "пониженный объём повышает вероятность ложных пробоев границ зоны"
+                )
+            elif vr_val > Decimal("1.5"):
+                risk_items.append(
+                    "всплеск объёма часто сопровождается расширением спреда и резкими возвратами"
+                )
+        except InvalidOperation:
+            pass
+    if rsi_end is not None:
+        try:
+            rsi_val = Decimal(str(rsi_end))
+            if rsi_val >= Decimal("70"):
+                risk_items.append(
+                    f"RSI(14) в зоне перекупленности ({format_decimal_ru(rsi_val, decimals=1)})"
+                )
+            elif rsi_val <= Decimal("30"):
+                risk_items.append(
+                    f"RSI(14) в зоне перепроданности ({format_decimal_ru(rsi_val, decimals=1)})"
+                )
+        except InvalidOperation:
+            pass
+    if not risk_items:
+        risk_items.append(
+            "риск ложного выхода за границы диапазона без подтверждения объёмом и "
+            "расширение волатильности внутри сессии"
+        )
+    for item in risk_items:
+        s4_lines.append(f"- {item[:1].upper()}{item[1:]}.")
+
+    sections = [
+        f"**Рентген выделенной зоны @selection · {ticker} ({tf})** ({start_d} … {end_d})",
+        "\n".join(s1_lines),
+        "\n".join(s2_lines),
+        "\n".join(s3_lines),
+        "\n".join(s4_lines),
+    ]
     analogues = payload.get("analogues")
     if isinstance(analogues, dict):
+        sections.append(_format_analogues_summary(analogues))
+    sections.append("_Аналитика носит вероятностный характер и не является ИИР._")
+    return "\n\n".join(sections)
+
+
+def _format_xray_summary(payload: dict[str, Any]) -> str:
+    net_pnl = format_rub_ru(payload.get("actual_net_pnl_rub"))
+    win_rate = format_pct_ru(payload.get("win_rate_pct"), decimals=1)
+    pf = format_decimal_ru(payload.get("profit_factor"), decimals=2)
+    total_trades = payload.get("total_trades", 0)
+    commission = format_rub_ru(payload.get("total_commission_rub"))
+    leaks = payload.get("leaks") or []
+    what_if = payload.get("what_if") if isinstance(payload.get("what_if"), dict) else {}
+    model_status = (
+        payload.get("model_status") if isinstance(payload.get("model_status"), dict) else {}
+    )
+
+    lines = [
+        "**Рентген счёта и поведенческие утечки (@xray)**",
+        f"- Чистый P&L: **{net_pnl}** · Win Rate: **{win_rate}** · Profit Factor: **{pf}**",
+        f"- Всего сделок: **{total_trades}** · Комиссии: {commission}",
+    ]
+    if leaks:
         lines.append("")
-        lines.append(_format_analogues_summary(analogues))
+        lines.append("**Главные утечки:**")
+        for leak in leaks[:5]:
+            if not isinstance(leak, dict):
+                continue
+            lines.append(
+                f"- **{leak.get('title_ru', '—')}**: {leak.get('trades_count', 0)} сд., "
+                f"WR {format_pct_ru(leak.get('win_rate_pct'), decimals=1)}, "
+                f"P&L {format_rub_ru(leak.get('net_pnl_rub'))}"
+            )
+    else:
+        lines.append("- Значимых поведенческих утечек на текущей выборке не выявлено.")
+
+    if what_if:
+        lines.append("")
+        lines.append(
+            "**Сценарий What-If (без утечек):** "
+            f"{format_rub_ru(what_if.get('actual_net_pnl_rub'))} → "
+            f"**{format_rub_ru(what_if.get('filtered_net_pnl_rub'))}** "
+            f"(экономия **{format_rub_ru(what_if.get('saved_rub'))}**)"
+        )
+
+    if model_status:
+        m_status = model_status.get("status") or "—"
+        m_engine = model_status.get("engine") or "—"
+        m_auc = format_decimal_ru(model_status.get("val_auc"), decimals=3)
+        m_saved = format_rub_ru(model_status.get("val_pnl_saved_rub"))
+        lines.append(
+            f"- Личная ML-модель: **{m_status}** ({m_engine}), "
+            f"val AUC: {m_auc}, эконом. на валидации: {m_saved}"
+        )
+
+    lines.append("")
+    lines.append("_Аудит основан на исторических сделках счёта и не является ИИР._")
     return "\n".join(lines)
 
 
@@ -911,6 +1123,7 @@ class CopilotService:
         ml_service: MlDiagnosticsProtocol | None = None,
         backtest_service: BacktestServiceProtocol | None = None,
         market_store: Any | None = None,
+        xray_service: XrayServiceProtocol | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -921,6 +1134,7 @@ class CopilotService:
         self._ml_service = ml_service
         self._backtest_service = backtest_service
         self._market_store = market_store
+        self._xray_service = xray_service
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
         self._tools = ToolExecutor(
@@ -929,6 +1143,7 @@ class CopilotService:
             ml_service=ml_service,
             backtest_service=backtest_service,
             market_store=market_store,
+            xray_service=xray_service,
         )
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
@@ -1333,9 +1548,18 @@ class CopilotService:
             and any(kw in low for kw in ("выделен", "отрезок", "участок", "разбер"))
         )
         if wants_selection:
+            sel_args: dict[str, Any] = {"ticker": primary_ticker, "timeframe": req.timeframe}
+            if req.chart_context is not None and req.chart_context.selection is not None:
+                sel_obj = req.chart_context.selection
+                sel_from = getattr(sel_obj, "from_ts", None) or sel_obj.from_date
+                sel_to = getattr(sel_obj, "to_ts", None) or sel_obj.to
+                if sel_from:
+                    sel_args["from_ts"] = sel_from
+                if sel_to:
+                    sel_args["to_ts"] = sel_to
             sel_res = await self._tools.execute(
                 "inspect_chart_selection",
-                {"ticker": primary_ticker, "timeframe": req.timeframe},
+                sel_args,
                 chart_context=req.chart_context,
             )
             trace.append(sel_res.trace)
@@ -1407,12 +1631,37 @@ class CopilotService:
             kw in low
             for kw in ("сесси", "анти-тильт", "антитильт", "кулдаун", "cooldown", "лимит сдел")
         )
+        wants_xray = parsed.wants_xray or any(
+            kw in low
+            for kw in (
+                "где я теряю деньги",
+                "теряю деньги",
+                "поведенческ",
+                "утечк",
+                "рентген сч",
+                "рентген",
+                "аудит сч",
+                "аудит торг",
+            )
+        )
         wants_corr = "корреляц" in low or "диверсификац" in low
         wants_ml = parsed.wants_ml or "похож" in low or "аналог" in low
         wants_regimes = parsed.wants_regimes or "режим" in low
         wants_portfolio = parsed.wants_portfolio or "портфел" in low or "баланс" in low
         wants_risk = parsed.wants_risk or "лимит" in low or "риск" in low or "kill switch" in low
         wants_journal = parsed.wants_journal or "журнал" in low or "сделк" in low
+
+        if wants_xray:
+            xray_res = await self._tools.execute(
+                "get_account_xray_audit",
+                {},
+                chart_context=req.chart_context,
+            )
+            trace.append(xray_res.trace)
+            if xray_res.trace.status == "ok":
+                sections.append(_format_xray_summary(xray_res.payload))
+            else:
+                sections.append(xray_res.trace.summary)
 
         if wants_intraday:
             asset_class = "all"
@@ -1548,6 +1797,7 @@ class CopilotService:
                 or wants_intraday
                 or wants_micro
                 or wants_session
+                or wants_xray
             )
             or any(kw in low for kw in ("стакан", "уровн", "разбер", "ema", "график"))
         ):
@@ -1560,6 +1810,7 @@ class CopilotService:
             or wants_intraday
             or wants_micro
             or wants_session
+            or wants_xray
         ):
             for sym in target_tickers[:2]:
                 res = await self._tools.execute(
@@ -1585,8 +1836,8 @@ class CopilotService:
 
         if not sections:
             sections.append(
-                "Укажите контекст (`@portfolio`, `@risk`, `@intraday`, `@micro`, `@session`, "
-                "`@ml`, `@regimes`, `@selection`, `@backtest`, `@SBER`, `@IMOEXF`) "
+                "Укажите контекст (`@portfolio`, `@risk`, `@xray`, `@intraday`, `@micro`, "
+                "`@session`, `@ml`, `@regimes`, `@selection`, `@backtest`, `@SBER`, `@IMOEXF`) "
                 "или опишите черновик заявки."
             )
         return (

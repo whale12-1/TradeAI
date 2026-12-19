@@ -63,6 +63,7 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "get_intraday_scanner",
         "get_microstructure_snapshot",
         "get_session_guard_status",
+        "get_account_xray_audit",
     }
 )
 
@@ -109,6 +110,7 @@ _TOOL_LABELS: dict[str, str] = {
     "get_intraday_scanner": "Интрадей-радар «В игре»",
     "get_microstructure_snapshot": "Микроструктура и VWAP",
     "get_session_guard_status": "Статус сессии и анти-тильта",
+    "get_account_xray_audit": "Рентген счёта и поведенческие утечки",
 }
 
 
@@ -177,6 +179,12 @@ class OrderDiffServiceProtocol(Protocol):
     def get_diff(self, diff_id: str) -> Any | None: ...
 
     def list_trades(self, *, limit: int = 100) -> list[Any]: ...
+
+
+class XrayServiceProtocol(Protocol):
+    """Subset of XrayService consumed by Copilot tools."""
+
+    def get_summary(self) -> dict[str, Any]: ...
 
 
 class ToolTraceEntry(BaseModel):
@@ -515,8 +523,12 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "inspect_chart_selection",
             "description": (
-                "Разобрать выделенный диапазон на графике (@selection): точная статистика "
-                "баров, объём, ближайшие пользовательские уровни и исторические ML-аналоги."
+                "Рентген выделенного диапазона на графике (@selection): точная статистика "
+                "баров, паттерн, объёмный профиль (Volume POC), поддержка/сопротивление зоны, "
+                "EMA/VWAP/RSI/ATR, ближайшие уровни пользователя и исторические ML-аналоги. "
+                "После вызова отвечай в 4 пунктах: 1. Что происходит, 2. Где главный объём "
+                "(POC) и уровни, 3. Два сценария: удержание / пробой, 4. Главные риски "
+                "(строго без ИИР)."
             ),
             "parameters": {
                 "type": "object",
@@ -537,6 +549,16 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "end_date": {
                         "type": ["string", "null"],
                         "description": "Конец диапазона YYYY-MM-DD (по умолчанию из выделения).",
+                    },
+                    "from_ts": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Начало диапазона ISO-8601 (опционально, точнее start_date)."
+                        ),
+                    },
+                    "to_ts": {
+                        "type": ["string", "null"],
+                        "description": "Конец диапазона ISO-8601 (опционально, точнее end_date).",
                     },
                 },
                 "additionalProperties": False,
@@ -608,6 +630,22 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": (
                 "Получить статус торговой сессии MOEX (MSK), счётчик сделок за день, "
                 "анти-тильт паузу (@session / @сессия) и подсказку по фондам ликвидности TMON/LQDT."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_account_xray_audit",
+            "description": (
+                "Выполнить рентген счёта и аудит поведенческих утечек (@xray / @аудит / @утечки): "
+                "KPI (чистый P&L, win rate, profit factor, комиссии), главные утечки, "
+                "What-If экономия и статус личной ML-модели."
             ),
             "parameters": {
                 "type": "object",
@@ -817,12 +855,14 @@ class ToolExecutor:
         ml_service: MlDiagnosticsProtocol | None = None,
         backtest_service: BacktestServiceProtocol | None = None,
         market_store: Any | None = None,
+        xray_service: XrayServiceProtocol | None = None,
     ) -> None:
         self._market_hub = market_hub
         self._order_service = order_service
         self._ml_service = ml_service
         self._backtest_service = backtest_service
         self._market_store = market_store
+        self._xray_service = xray_service
 
     async def execute(
         self,
@@ -896,6 +936,8 @@ class ToolExecutor:
                 return await self._get_microstructure_snapshot(label, safe_args)
             if clean_name == "get_session_guard_status":
                 return await self._get_session_guard_status(label)
+            if clean_name == "get_account_xray_audit":
+                return self._get_account_xray_audit(label)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -1519,6 +1561,28 @@ class ToolExecutor:
             backtest_summary=payload,
         )
 
+    def _compute_fallback_zone_poc(self, bars: list[Candle]) -> Decimal | None:
+        if not bars:
+            return None
+        lo = min(c.low for c in bars)
+        hi = max(c.high for c in bars)
+        if hi <= lo:
+            return lo.quantize(Decimal("0.01"))
+        bins = 10
+        span = hi - lo
+        step = span / Decimal(bins)
+        if step <= _ZERO:
+            return lo.quantize(Decimal("0.01"))
+        weights = [_ZERO] * bins
+        for bar in bars:
+            typical = (bar.high + bar.low + bar.close) / Decimal("3")
+            idx = int(((typical - lo) / step).to_integral_value(rounding="ROUND_FLOOR"))
+            idx = max(0, min(bins - 1, idx))
+            weights[idx] += bar.volume if bar.volume > _ZERO else Decimal("1")
+        best_idx = max(range(bins), key=lambda i: weights[i])
+        center = lo + step * (Decimal(best_idx) + Decimal("0.5"))
+        return center.quantize(Decimal("0.01"))
+
     def _inspect_chart_selection(
         self,
         label: str,
@@ -1536,47 +1600,110 @@ class ToolExecutor:
 
         raw_ticker = str(args.get("ticker") or ctx_ticker or "SBER").strip().upper().lstrip("@")
         raw_tf = str(args.get("timeframe") or ctx_tf or "1d").strip().lower()
-        tf = Timeframe.H1 if raw_tf == "1h" else Timeframe.D1
+        tf = _TIMEFRAME_MAP.get(raw_tf, Timeframe.D1)
 
-        start_date = (
-            str(args["start_date"]).strip()
+        from_ts = (
+            str(args["from_ts"]).strip()
+            if args.get("from_ts")
+            else str(args["start_date"]).strip()
             if args.get("start_date")
-            else (getattr(ctx_sel, "from_date", None) if ctx_sel is not None else None)
+            else (
+                getattr(ctx_sel, "from_ts", None) or getattr(ctx_sel, "from_date", None)
+                if ctx_sel is not None
+                else None
+            )
         )
-        end_date = (
-            str(args["end_date"]).strip()
+        to_ts = (
+            str(args["to_ts"]).strip()
+            if args.get("to_ts")
+            else str(args["end_date"]).strip()
             if args.get("end_date")
-            else (getattr(ctx_sel, "to", None) if ctx_sel is not None else None)
+            else (
+                getattr(ctx_sel, "to_ts", None) or getattr(ctx_sel, "to", None)
+                if ctx_sel is not None
+                else None
+            )
         )
+        start_date = from_ts[:10] if from_ts else None
+        end_date = to_ts[:10] if to_ts else None
 
-        candles = self._market_hub.get_candles(raw_ticker, tf, limit=500)
+        store = self._resolve_market_store()
+        candles: list[Candle] = []
+        if store is not None and hasattr(store, "get_candles"):
+            try:
+                candles = list(store.get_candles(raw_ticker, tf, limit=500))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Store candle load skipped for %s: %s", raw_ticker, exc)
+        if not candles:
+            try:
+                candles = list(self._market_hub.get_candles(raw_ticker, tf, limit=500))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Hub candle load skipped for %s: %s", raw_ticker, exc)
+
         selected_bars: list[Candle] = []
         if start_date and end_date:
-            lo_date, hi_date = sorted((start_date[:10], end_date[:10]))
+            lo_date, hi_date = sorted((start_date, end_date))
             selected_bars = [c for c in candles if lo_date <= c.ts.date().isoformat() <= hi_date]
         elif candles:
             selected_bars = candles[-20:]
+
+        zone_dict: dict[str, Any] | None = None
+        eff_from_ts = from_ts or (selected_bars[0].ts.isoformat() if selected_bars else None)
+        eff_to_ts = to_ts or (selected_bars[-1].ts.isoformat() if selected_bars else None)
+        if eff_from_ts and eff_to_ts:
+            try:
+                from src.domain.zone_analyzer import analyze_zone
+
+                zone_obj = analyze_zone(
+                    raw_ticker,
+                    tf,
+                    eff_from_ts,
+                    eff_to_ts,
+                    market_store=store,
+                    candles=candles or None,
+                    ml_service=self._ml_service,
+                )
+                zone_dict = _to_json_dict(zone_obj)
+            except ImportError:
+                zone_dict = None
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("analyze_zone fallback for %s: %s", raw_ticker, exc)
+                zone_dict = None
 
         sel_high: Decimal | None = None
         sel_low: Decimal | None = None
         sel_open: Decimal | None = None
         sel_close: Decimal | None = None
+        sel_change_rub: Decimal | None = None
         sel_change_pct: Decimal | None = None
+        sel_range_pct: Decimal | None = None
+        sel_close_pos_pct: Decimal | None = None
         total_volume = _ZERO
         avg_volume: Decimal | None = None
         bars_count = len(selected_bars)
+        poc_price: Decimal | None = None
 
         if selected_bars:
             sel_high = max(c.high for c in selected_bars)
             sel_low = min(c.low for c in selected_bars)
             sel_open = selected_bars[0].open
             sel_close = selected_bars[-1].close
+            sel_change_rub = (sel_close - sel_open).quantize(Decimal("0.01"))
             if sel_open > _ZERO:
                 sel_change_pct = ((sel_close - sel_open) / sel_open * Decimal("100")).quantize(
                     Decimal("0.01")
                 )
+            if sel_low > _ZERO:
+                sel_range_pct = ((sel_high - sel_low) / sel_low * Decimal("100")).quantize(
+                    Decimal("0.01")
+                )
+            if sel_high > sel_low:
+                sel_close_pos_pct = (
+                    (sel_close - sel_low) / (sel_high - sel_low) * Decimal("100")
+                ).quantize(Decimal("0.1"))
             total_volume = sum((c.volume for c in selected_bars), _ZERO)
             avg_volume = (total_volume / Decimal(bars_count)).quantize(Decimal("0.01"))
+            poc_price = self._compute_fallback_zone_poc(selected_bars)
         elif ctx_sel is not None:
             bars_count = int(getattr(ctx_sel, "bars_count", 0) or 0)
             sel_high = _parse_optional_decimal(getattr(ctx_sel, "high", None), "high")
@@ -1585,10 +1712,109 @@ class ToolExecutor:
                 getattr(ctx_sel, "change_pct", None),
                 "change_pct",
             )
+            if sel_high is not None and sel_low is not None:
+                poc_price = ((sel_high + sel_low) / Decimal("2")).quantize(Decimal("0.01"))
 
-        ref_price = sel_close
-        if ref_price is None and sel_high is not None and sel_low is not None:
-            ref_price = (sel_high + sel_low) / Decimal("2")
+        if zone_dict is None:
+            ema20, ema50 = _extract_last_emas(selected_bars or candles)
+            ema_context_ru = "данных EMA недостаточно"
+            if sel_close is not None and ema20 is not None and ema50 is not None:
+                if sel_close > ema20 > ema50:
+                    ema_context_ru = "цена выше EMA20 и EMA50 (восходящий контекст)"
+                elif sel_close < ema20 < ema50:
+                    ema_context_ru = "цена ниже EMA20 и EMA50 (нисходящий контекст)"
+                else:
+                    ema_context_ru = "смешанная структура вокруг EMA20/EMA50"
+
+            pattern_type = "consolidation"
+            pattern_label_ru = "Консолидация / боковик"
+            if sel_change_pct is not None:
+                if sel_change_pct >= Decimal("2"):
+                    pattern_type = "impulse_up"
+                    pattern_label_ru = "Восходящий импульс"
+                elif sel_change_pct <= Decimal("-2"):
+                    pattern_type = "impulse_down"
+                    pattern_label_ru = "Нисходящий импульс"
+
+            vol_ratio: Decimal | None = None
+            baseline_volume: Decimal | None = None
+            if candles and avg_volume is not None and avg_volume > _ZERO:
+                all_vols = [c.volume for c in candles if c.volume > _ZERO]
+                if all_vols:
+                    baseline_volume = (sum(all_vols, _ZERO) / Decimal(len(all_vols))).quantize(
+                        Decimal("0.01")
+                    )
+                    if baseline_volume > _ZERO:
+                        vol_ratio = (avg_volume / baseline_volume).quantize(Decimal("0.01"))
+
+            fallback_facts: list[str] = []
+            if bars_count > 0:
+                fallback_facts.append(f"Диапазон охватывает {bars_count} баров ({tf.value}).")
+            if vol_ratio is not None:
+                fallback_facts.append(
+                    f"Средний объём к базовому: {format_decimal_ru(vol_ratio, decimals=2)}×."
+                )
+
+            zone_dict = {
+                "ticker": raw_ticker,
+                "timeframe": tf.value,
+                "from_ts": eff_from_ts,
+                "to_ts": eff_to_ts,
+                "bars_count": bars_count,
+                "duration_label_ru": f"{bars_count} баров ({tf.value})" if bars_count else "—",
+                "open": format(sel_open, "f") if sel_open is not None else None,
+                "close": format(sel_close, "f") if sel_close is not None else None,
+                "change_rub": format(sel_change_rub, "f") if sel_change_rub is not None else None,
+                "change_pct": format(sel_change_pct, "f") if sel_change_pct is not None else None,
+                "high": format(sel_high, "f") if sel_high is not None else None,
+                "low": format(sel_low, "f") if sel_low is not None else None,
+                "range_pct": format(sel_range_pct, "f") if sel_range_pct is not None else None,
+                "close_position_pct": (
+                    format(sel_close_pos_pct, "f") if sel_close_pos_pct is not None else None
+                ),
+                "pattern_type": pattern_type,
+                "pattern_label_ru": pattern_label_ru,
+                "pattern_facts": fallback_facts,
+                "total_volume": format(total_volume, "f") if selected_bars else None,
+                "avg_volume": format(avg_volume, "f") if avg_volume is not None else None,
+                "baseline_volume": (
+                    format(baseline_volume, "f") if baseline_volume is not None else None
+                ),
+                "vol_ratio": format(vol_ratio, "f") if vol_ratio is not None else None,
+                "volume_poc_price": format(poc_price, "f") if poc_price is not None else None,
+                "volume_trend": "stable",
+                "volume_trend_label_ru": "ровный профиль объёма",
+                "support_level": format(sel_low, "f") if sel_low is not None else None,
+                "resistance_level": format(sel_high, "f") if sel_high is not None else None,
+                "ema20": format(ema20, "f") if ema20 is not None else None,
+                "ema50": format(ema50, "f") if ema50 is not None else None,
+                "ema_context_ru": ema_context_ru,
+                "vwap": None,
+                "vwap_dist_pct": None,
+                "rsi14_start": None,
+                "rsi14_end": None,
+                "atr14": None,
+                "move_in_atr": None,
+                "chart_annotations": [],
+                "cnn_analogues_summary": None,
+            }
+
+        # Sync top-level backwards-compatible metrics from zone_dict when present
+        z_high = _parse_optional_decimal(zone_dict.get("high"), "high")
+        z_low = _parse_optional_decimal(zone_dict.get("low"), "low")
+        z_open = _parse_optional_decimal(zone_dict.get("open"), "open")
+        z_close = _parse_optional_decimal(zone_dict.get("close"), "close")
+        z_change_pct = _parse_optional_decimal(zone_dict.get("change_pct"), "change_pct")
+        z_total_vol = _parse_optional_decimal(zone_dict.get("total_volume"), "total_volume")
+        z_avg_vol = _parse_optional_decimal(zone_dict.get("avg_volume"), "avg_volume")
+        z_bars = int(zone_dict.get("bars_count") or bars_count)
+        z_poc = zone_dict.get("volume_poc_price")
+        z_support = zone_dict.get("support_level") or zone_dict.get("low")
+        z_resistance = zone_dict.get("resistance_level") or zone_dict.get("high")
+
+        ref_price = z_close if z_close is not None else sel_close
+        if ref_price is None and z_high is not None and z_low is not None:
+            ref_price = (z_high + z_low) / Decimal("2")
 
         level_items: list[dict[str, Any]] = []
         for lvl in ctx_levels:
@@ -1611,7 +1837,9 @@ class ToolExecutor:
         ]
 
         analogues_payload: dict[str, Any] | None = None
-        if self._ml_service is not None:
+        if isinstance(zone_dict.get("cnn_analogues_summary"), dict):
+            analogues_payload = zone_dict["cnn_analogues_summary"]
+        elif self._ml_service is not None:
             try:
                 report = self._ml_service.analyze_analogues(
                     raw_ticker,
@@ -1625,23 +1853,28 @@ class ToolExecutor:
                 logger.debug("Selection analogues skipped for %s: %s", raw_ticker, exc)
 
         annotations: list[dict[str, Any]] = []
-        if sel_high is not None:
-            annotations.append(
-                {
-                    "price": format(sel_high, "f"),
-                    "label": f"Максимум выделения ({format_rub_ru(sel_high)})",
-                    "kind": "level",
-                    "color": "#38bdf8",
-                }
-            )
-        if sel_low is not None:
-            annotations.append(
-                {
-                    "price": format(sel_low, "f"),
-                    "label": f"Минимум выделения ({format_rub_ru(sel_low)})",
-                    "kind": "level",
-                    "color": "#38bdf8",
-                }
+        seen_ann: set[tuple[str, str]] = set()
+
+        def _add_ann(price: Any, ann_label: str, kind: str, color: str) -> None:
+            if price is None:
+                return
+            p_str = str(price)
+            key = (ann_label, p_str)
+            if key in seen_ann:
+                return
+            seen_ann.add(key)
+            annotations.append({"price": p_str, "label": ann_label, "kind": kind, "color": color})
+
+        if z_poc is not None:
+            _add_ann(z_poc, f"Volume POC ({format_rub_ru(z_poc)})", "level", "#f59e0b")
+        if z_support is not None:
+            _add_ann(z_support, f"Поддержка зоны ({format_rub_ru(z_support)})", "level", "#10b981")
+        if z_resistance is not None:
+            _add_ann(
+                z_resistance,
+                f"Сопротивление зоны ({format_rub_ru(z_resistance)})",
+                "level",
+                "#f43f5e",
             )
         for lvl in nearest_levels[:2]:
             lvl_kind = lvl["kind"]
@@ -1652,13 +1885,27 @@ class ToolExecutor:
                 if lvl_kind == "resistance"
                 else "Уровень"
             )
-            annotations.append(
-                {
-                    "price": lvl["price"],
-                    "label": f"{lbl} ({format_rub_ru(lvl['price'])})",
-                    "kind": "level",
-                    "color": "#a78bfa",
-                }
+            _add_ann(lvl["price"], f"{lbl} ({format_rub_ru(lvl['price'])})", "level", "#a78bfa")
+
+        # Include any extra annotations produced by zone_analyzer without duplicating labels
+        existing_labels = {a["label"].split(" (")[0].lower() for a in annotations}
+        for raw_ann in zone_dict.get("chart_annotations") or []:
+            if not isinstance(raw_ann, dict) or raw_ann.get("price") is None:
+                continue
+            r_label = str(raw_ann.get("label") or "")
+            if r_label.split(" (")[0].lower() in existing_labels:
+                continue
+            raw_kind = str(raw_ann.get("kind") or "level")
+            norm_kind = (
+                raw_kind
+                if raw_kind in {"level", "noise_bound", "target", "stop_suggestion"}
+                else "level"
+            )
+            _add_ann(
+                raw_ann["price"],
+                r_label or "Уровень зоны",
+                norm_kind,
+                str(raw_ann.get("color") or "#38bdf8"),
             )
 
         payload: dict[str, Any] = {
@@ -1666,27 +1913,29 @@ class ToolExecutor:
             "timeframe": tf.value,
             "start_date": start_date,
             "end_date": end_date,
-            "bars_count": bars_count,
-            "high": format(sel_high, "f") if sel_high is not None else None,
-            "low": format(sel_low, "f") if sel_low is not None else None,
-            "open": format(sel_open, "f") if sel_open is not None else None,
-            "close": format(sel_close, "f") if sel_close is not None else None,
-            "change_pct": format(sel_change_pct, "f") if sel_change_pct is not None else None,
-            "total_volume": format(total_volume, "f") if selected_bars else None,
-            "avg_volume": format(avg_volume, "f") if avg_volume is not None else None,
+            "bars_count": z_bars,
+            "high": format(z_high, "f") if z_high is not None else None,
+            "low": format(z_low, "f") if z_low is not None else None,
+            "open": format(z_open, "f") if z_open is not None else None,
+            "close": format(z_close, "f") if z_close is not None else None,
+            "change_pct": format(z_change_pct, "f") if z_change_pct is not None else None,
+            "total_volume": format(z_total_vol, "f") if z_total_vol is not None else None,
+            "avg_volume": format(z_avg_vol, "f") if z_avg_vol is not None else None,
             "nearest_user_levels": nearest_levels,
             "analogues": analogues_payload,
+            "zone_analysis": zone_dict,
         }
         range_text = f"{start_date}…{end_date}" if start_date and end_date else "последние бары"
         summary = (
-            f"{raw_ticker} ({range_text}): {bars_count} баров, "
-            f"изм. {format_pct_ru(sel_change_pct, signed=True)}, "
-            f"диапазон {format_rub_ru(sel_low)}–{format_rub_ru(sel_high)}."
+            f"{raw_ticker} ({range_text}): {z_bars} баров, "
+            f"изм. {format_pct_ru(z_change_pct, signed=True)}, "
+            f"POC {format_rub_ru(z_poc)}, "
+            f"диапазон {format_rub_ru(z_low)}–{format_rub_ru(z_high)}."
         )
-        ml_summary = (
+        ml_summary: dict[str, Any] | None = (
             {"kind": "selection_analogues", "ticker": raw_ticker, "analogues": analogues_payload}
             if analogues_payload is not None
-            else None
+            else {"kind": "zone_analysis", "ticker": raw_ticker, "zone_analysis": zone_dict}
         )
         return ToolExecutionResult(
             trace=ToolTraceEntry(
@@ -1971,6 +2220,43 @@ class ToolExecutor:
         return ToolExecutionResult(
             trace=ToolTraceEntry(
                 tool="get_session_guard_status",
+                label=label,
+                status="ok",
+                args={},
+                summary=summary,
+            ),
+            payload=payload,
+        )
+
+    def _get_account_xray_audit(self, label: str) -> ToolExecutionResult:
+        if self._xray_service is None:
+            msg = "Модуль рентгена счёта (X-Ray) недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_account_xray_audit",
+                    label=label,
+                    status="error",
+                    args={},
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_summary = self._xray_service.get_summary()
+        payload = _to_json_dict(raw_summary)
+        net_pnl = payload.get("actual_net_pnl_rub")
+        win_rate = payload.get("win_rate_pct")
+        leaks = payload.get("leaks") or []
+        what_if = payload.get("what_if") or {}
+        saved_rub = what_if.get("saved_rub") if isinstance(what_if, dict) else None
+        summary = (
+            f"Чистый P&L: {format_rub_ru(net_pnl)}, "
+            f"Win Rate: {format_pct_ru(win_rate)}, "
+            f"утечек: {len(leaks)}, "
+            f"потенц. экономия What-If: {format_rub_ru(saved_rub)}."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_account_xray_audit",
                 label=label,
                 status="ok",
                 args={},

@@ -27,6 +27,8 @@ from src.domain.models import (
     OrderUpdateEvent,
     PortfolioSummary,
     TapePrint,
+    Timeframe,
+    compute_ema_series,
     q2,
 )
 from src.domain.risk_engine import (
@@ -72,6 +74,15 @@ class StopNoiseAnalyzerProtocol(Protocol):
     ) -> Any: ...
 
 
+class PersonalMetaModelProtocol(Protocol):
+    """Subset of PersonalMetaModel consumed by OrderDiffService."""
+
+    @property
+    def is_trained(self) -> bool: ...
+
+    def predict_trade_edge(self, features: dict[str, Any]) -> dict[str, Any] | None: ...
+
+
 class OrderDiffNotFoundError(Exception):
     """Raised when an Order Diff record does not exist."""
 
@@ -108,6 +119,7 @@ def _serialize_before_after(
     evaluation: OrderDiffEvaluation,
     *,
     stop_noise_metrics: Mapping[str, str | None] | None = None,
+    personal_meta: Mapping[str, Any] | None = None,
 ) -> str:
     metrics: dict[str, Any] = {
         "ticker_name": evaluation.ticker_name,
@@ -128,6 +140,8 @@ def _serialize_before_after(
     }
     if stop_noise_metrics:
         metrics.update(stop_noise_metrics)
+    if personal_meta is not None:
+        metrics["personal_meta"] = dict(personal_meta)
     payload: dict[str, Any] = {
         "before": evaluation.before.model_dump(mode="json"),
         "after": evaluation.after.model_dump(mode="json"),
@@ -208,6 +222,9 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
     ):
         stop_distance_pct = -stop_distance_pct
 
+    raw_personal_meta = metrics.get("personal_meta")
+    personal_meta = dict(raw_personal_meta) if isinstance(raw_personal_meta, dict) else None
+
     return OrderDiffView(
         id=row.id,
         broker_mode=BrokerMode(row.broker_mode),
@@ -249,6 +266,7 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         before=before,
         after=after,
         checks=checks,
+        personal_meta=personal_meta,
         execution=execution,
         reason=row.reason,
         created_at=_ensure_utc(row.created_at),
@@ -272,10 +290,12 @@ class OrderDiffService:
         session_factory: sessionmaker[Session],
         *,
         ml_service: StopNoiseAnalyzerProtocol | None = None,
+        meta_model: PersonalMetaModelProtocol | None = None,
     ) -> None:
         self._hub = hub
         self._session_factory = session_factory
         self._ml_service = ml_service
+        self._meta_model = meta_model
 
     def _apply_stop_noise(
         self,
@@ -330,6 +350,158 @@ class OrderDiffService:
             return checks, evaluation.verdict, {}
 
         return checks, _compute_verdict(checks), noise_metrics
+
+    def _minutes_since_prev_trade(self, session: Session, now_utc: datetime) -> float | None:
+        last_ts = session.execute(
+            select(PaperTrade.executed_at)
+            .order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if last_ts is None:
+            return None
+        delta_sec = (_ensure_utc(now_utc) - _ensure_utc(last_ts)).total_seconds()
+        return max(0.0, round(delta_sec / 60.0, 2))
+
+    def _extract_meta_market_features(
+        self,
+        ticker: str,
+        entry_price: Decimal,
+    ) -> tuple[float | None, float | None, float | None, str | None]:
+        rvol_at_entry: float | None = None
+        vwap_dist_pct: float | None = None
+        ema20_dist_pct: float | None = None
+        market_regime: str | None = None
+
+        try:
+            get_candles_fn = getattr(self._hub, "get_candles", None)
+            if callable(get_candles_fn):
+                candles = list(get_candles_fn(ticker, Timeframe.M5, limit=120))
+                if not candles:
+                    candles = list(get_candles_fn(ticker, Timeframe.D1, limit=60))
+                if candles:
+                    closes = [c.close for c in candles]
+                    ema_series = compute_ema_series(closes, 20)
+                    last_ema = ema_series[-1] if ema_series else None
+                    if last_ema is not None and last_ema > ZERO and entry_price > ZERO:
+                        ema20_dist_pct = round(
+                            float((entry_price - last_ema) / last_ema * HUNDRED),
+                            4,
+                        )
+                    try:
+                        from src.domain.intraday import build_intraday_overlays
+
+                        overlays = build_intraday_overlays(ticker, Timeframe.M5, candles)
+                        raw_rvol = getattr(overlays, "rvol", None)
+                        raw_vwap = getattr(overlays, "vwap", None)
+                        if raw_rvol is not None:
+                            rvol_at_entry = float(raw_rvol)
+                        if raw_vwap is not None and raw_vwap > ZERO and entry_price > ZERO:
+                            vwap_dist_pct = round(
+                                float((entry_price - raw_vwap) / raw_vwap * HUNDRED),
+                                4,
+                            )
+                    except (ImportError, Exception):  # noqa: BLE001
+                        vols = [float(c.volume) for c in candles[-21:-1] if c.volume > ZERO]
+                        if vols and candles[-1].volume > ZERO:
+                            avg_v = sum(vols) / len(vols)
+                            if avg_v > 0:
+                                rvol_at_entry = round(float(candles[-1].volume) / avg_v, 3)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Meta market features skipped for %s: %s", ticker, exc)
+
+        if self._ml_service is not None:
+            try:
+                get_regime_fn = getattr(self._ml_service, "get_ticker_regime", None)
+                if callable(get_regime_fn):
+                    reg = get_regime_fn(ticker)
+                    if reg is not None:
+                        raw_reg = getattr(reg, "regime", None)
+                        market_regime = str(raw_reg) if raw_reg is not None else None
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Meta regime lookup skipped for %s: %s", ticker, exc)
+
+        return rvol_at_entry, vwap_dist_pct, ema20_dist_pct, market_regime
+
+    def _apply_personal_meta(
+        self,
+        evaluation: OrderDiffEvaluation,
+        effective_now: datetime,
+        trades_today: int,
+        session: Session,
+        *,
+        checks: list[RiskCheckItem] | None = None,
+    ) -> tuple[list[RiskCheckItem], RiskCheckSeverity, dict[str, Any] | None]:
+        result_checks = list(checks) if checks is not None else list(evaluation.checks)
+        if self._meta_model is None or not getattr(self._meta_model, "is_trained", False):
+            return result_checks, _compute_verdict(result_checks), None
+
+        utc_now_dt = _ensure_utc(effective_now)
+        msk_dt = utc_now_dt.astimezone(MSK_TZ)
+        session_info = classify_moex_session(utc_now_dt)
+        meta = DEFAULT_TICKER_META.get(evaluation.ticker.upper())
+        asset_class = meta.asset_class if meta is not None else "stock"
+
+        rvol_at_entry, vwap_dist_pct, ema20_dist_pct, market_regime = (
+            self._extract_meta_market_features(evaluation.ticker, evaluation.entry_price)
+        )
+        minutes_since_prev = self._minutes_since_prev_trade(session, utc_now_dt)
+        prev_losses_streak = self._count_consecutive_losses(session)
+
+        commission_to_gross_ratio: float | None = None
+        if evaluation.potential_profit_rub is not None and evaluation.potential_profit_rub > ZERO:
+            commission_to_gross_ratio = round(
+                float(evaluation.total_friction_rub / evaluation.potential_profit_rub),
+                4,
+            )
+
+        features: dict[str, Any] = {
+            "session_phase": session_info.session,
+            "hour_msk": msk_dt.hour,
+            "weekday": msk_dt.weekday(),
+            "asset_class": asset_class,
+            "side": evaluation.side.value,
+            "rvol_at_entry": rvol_at_entry,
+            "vwap_dist_pct": vwap_dist_pct,
+            "ema20_dist_pct": ema20_dist_pct,
+            "market_regime": market_regime,
+            "minutes_since_prev_trade": minutes_since_prev,
+            "prev_losses_streak": prev_losses_streak,
+            "trades_today_before": trades_today,
+            "commission_to_gross_ratio": commission_to_gross_ratio,
+        }
+
+        try:
+            prediction = self._meta_model.predict_trade_edge(features)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Personal meta-model check skipped for %s: %s",
+                evaluation.ticker,
+                redact_secrets(str(exc)),
+            )
+            return result_checks, _compute_verdict(result_checks), None
+
+        if not isinstance(prediction, dict):
+            return result_checks, _compute_verdict(result_checks), None
+
+        raw_prob = prediction.get("win_prob_pct")
+        if raw_prob is not None:
+            try:
+                prob = float(raw_prob)
+                if prob < 42.0:
+                    result_checks.append(
+                        RiskCheckItem(
+                            code="LOW_PERSONAL_EDGE",
+                            severity="WARN",
+                            message=(
+                                "По твоей истории похожие входы часто убыточны — "
+                                f"личный ML-скор {prob:.0f}%."
+                            ),
+                        )
+                    )
+            except (TypeError, ValueError):
+                pass
+
+        return result_checks, _compute_verdict(result_checks), dict(prediction)
 
     def _get_or_create_risk_row(self, session: Session) -> RiskSetting:
         row = session.execute(select(RiskSetting).order_by(RiskSetting.id.asc())).scalars().first()
@@ -627,6 +799,14 @@ class OrderDiffService:
             short_allowed=meta.short_allowed if meta is not None else False,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+        with self._session_factory() as session:
+            checks, verdict, personal_meta = self._apply_personal_meta(
+                evaluation,
+                effective_now,
+                trades_today,
+                session,
+                checks=checks,
+            )
 
         now = utc_now()
         diff_id = f"diff-{uuid.uuid4().hex[:12]}"
@@ -651,6 +831,7 @@ class OrderDiffService:
             before_after_json=_serialize_before_after(
                 evaluation,
                 stop_noise_metrics=noise_metrics,
+                personal_meta=personal_meta,
             ),
             checks_json=_serialize_checks(checks),
             execution_json=None,
@@ -752,6 +933,13 @@ class OrderDiffService:
 
         now = utc_now()
         with self._session_factory() as session:
+            checks, verdict, personal_meta = self._apply_personal_meta(
+                evaluation,
+                effective_now,
+                trades_today,
+                session,
+                checks=checks,
+            )
             row = session.get(OrderDiffRecord, diff_id)
             if row is None:
                 raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
@@ -766,6 +954,7 @@ class OrderDiffService:
             row.before_after_json = _serialize_before_after(
                 evaluation,
                 stop_noise_metrics=noise_metrics,
+                personal_meta=personal_meta,
             )
             row.checks_json = _serialize_checks(checks)
             row.updated_at = now

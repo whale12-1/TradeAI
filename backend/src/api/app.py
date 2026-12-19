@@ -27,6 +27,7 @@ from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.risk_orders import create_risk_orders_router
+from src.api.routers.xray import create_xray_router
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
 from src.core.config import Settings, get_settings
 from src.core.hardware import collect_hardware_telemetry
@@ -38,10 +39,12 @@ from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_fac
 from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
 from src.market_data.moex import MoexIssClient
 from src.ml.diagnostics import MlDiagnosticsService
+from src.ml.meta_model import PersonalMetaModel
 from src.services.backtest import BacktestService
 from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.orders import OrderDiffService
+from src.services.xray import XrayService
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +106,24 @@ def create_app(
         market_store=resolved_store,
         models_dir=cfg.resolved_models_dir / "ml",
     )
+    meta_model = PersonalMetaModel(models_dir=cfg.resolved_models_dir / "ml")
+    xray_service = XrayService(
+        session_factory=session_factory,
+        market_store=resolved_store,
+        market_hub=hub,
+        meta_model=meta_model,
+        ml_service=ml_service,
+    )
     backtest_service = BacktestService(
         market_store=resolved_store,
         ml_service=ml_service,
     )
-    order_service = OrderDiffService(hub, session_factory, ml_service=ml_service)
+    order_service = OrderDiffService(
+        hub,
+        session_factory,
+        ml_service=ml_service,
+        meta_model=meta_model,
+    )
     model_hub = ModelHub(
         settings=cfg,
         session_factory=session_factory,
@@ -121,6 +137,7 @@ def create_app(
         ml_service=ml_service,
         backtest_service=backtest_service,
         market_store=resolved_store,
+        xray_service=xray_service,
     )
     journal_service = JournalService(
         session_factory=session_factory,
@@ -149,6 +166,8 @@ def create_app(
     application.state.settings = cfg
     application.state.hub = hub
     application.state.ml_service = ml_service
+    application.state.meta_model = meta_model
+    application.state.xray_service = xray_service
     application.state.backtest_service = backtest_service
     application.state.order_service = order_service
     application.state.model_hub = model_hub
@@ -168,7 +187,10 @@ def create_app(
         )
     )
     application.include_router(create_backtest_router(backtest_service))
-    application.include_router(create_intraday_router(hub, resolved_store, order_service))
+    application.include_router(
+        create_intraday_router(hub, resolved_store, order_service, ml_service=ml_service)
+    )
+    application.include_router(create_xray_router(xray_service))
     application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
 
     application.add_middleware(

@@ -437,6 +437,61 @@ class BrokerProfile(Base):
     )
 
 
+class XrayTradeRecord(Base):
+    """Persisted closed trade for Account X-Ray analytics and personal Meta-Model training."""
+
+    __tablename__ = "xray_trades"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    asset_class: Mapped[str] = mapped_column(String(24), nullable=False, default="stock")
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    entry_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    exit_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    entry_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    exit_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    gross_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    commission_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    net_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    net_pnl_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    hold_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    features_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+
+class MetaModelRunRecord(Base):
+    """Training run snapshot for the local personal Meta-Model (CatBoost / HGB)."""
+
+    __tablename__ = "meta_model_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    engine: Mapped[str] = mapped_column(String(40), nullable=False)
+    trades_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    train_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    val_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    train_time_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    val_auc: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    val_accuracy: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    val_precision_top_bucket: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    val_pnl_baseline_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    val_pnl_filtered_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    val_pnl_saved_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    model_path: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    trained_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
