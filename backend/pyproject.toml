@@ -17,6 +17,7 @@ dependencies = [
     "psutil>=6.1,<8.0",
     "torch>=2.5",
     "truststore>=0.10,<1.0",
+    "catboost>=1.2.10",
 ]
 
 [dependency-groups]
