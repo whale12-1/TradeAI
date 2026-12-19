@@ -1,0 +1,68 @@
+"""Structured logging helpers with strict secret redaction."""
+
+from __future__ import annotations
+
+import logging
+import re
+
+_TOKEN_PATTERNS = (
+    re.compile(r"(t\.[A-Za-z0-9_\-]{12,})"),
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
+    re.compile(r"(X-Session-Token['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
+    re.compile(r"(token=)[^&\s]+", re.IGNORECASE),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask T-Invest tokens, bearer headers, and session tokens inside free text."""
+    result = text
+    result = _TOKEN_PATTERNS[0].sub("[REDACTED_TINVEST_TOKEN]", result)
+    result = _TOKEN_PATTERNS[1].sub(r"\1[REDACTED]", result)
+    result = _TOKEN_PATTERNS[2].sub(r"\1[REDACTED]", result)
+    result = _TOKEN_PATTERNS[3].sub(r"\1[REDACTED]", result)
+    return result
+
+
+def mask_token(token: str | None) -> str:
+    """Return a safe display preview like `t.ab…yz` or empty marker."""
+    if not token:
+        return "не задан"
+    clean = token.strip()
+    if len(clean) <= 8:
+        return "***"
+    return f"{clean[:4]}…{clean[-4:]}"
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that strips secrets from formatted log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_secrets(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_secrets(a) if isinstance(a, str) else a for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: redact_secrets(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def configure_logging(level: int = logging.INFO) -> None:
+    """Configure root logger with secret redaction filter attached."""
+    root = logging.getLogger()
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+        )
+        root.addHandler(handler)
+    root.setLevel(level)
+    redactor = SecretRedactingFilter()
+    for handler in root.handlers:
+        if not any(isinstance(f, SecretRedactingFilter) for f in handler.filters):
+            handler.addFilter(redactor)

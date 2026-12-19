@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+
+# Local databases & market data dumps
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.parquet
+*.duckdb
+*.duckdb.wal
+
+# Node / Vite / Tauri
+node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/playwright-report/
+desktop/test-results/
+*.log
+
+# QA screenshots & temporary artifacts
+screenshots/
+qa_out/
+tmp/
+.tmp/
+
+# IDE / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

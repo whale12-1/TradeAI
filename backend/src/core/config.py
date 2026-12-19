@@ -1,0 +1,62 @@
+"""Shared Pydantic settings, logging secret redaction, and hardware constants."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    """Runtime settings sourced from environment variables."""
+
+    model_config = SettingsConfigDict(env_prefix="TRADECURSOR_", extra="ignore")
+
+    app_name: str = "TradeCursor"
+    env: str = "dev"
+    host: str = "127.0.0.1"
+    port: int = 8765
+
+    # Injected by Tauri at launch to protect the local HTTP/WS port.
+    session_token: str | None = None
+
+    # Local storage roots (gitignored under data/).
+    data_dir: Path = REPO_ROOT / "data"
+    sqlite_path: Path | None = None
+    market_dir: Path | None = None
+
+    # Broker defaults.
+    default_broker_mode: str = "paper"
+
+    # Hardware budget policy (single active LLM slot on 32 GB DDR5 laptop).
+    max_active_llm_slots: int = 1
+    ml_device_policy: str = "cpu"
+
+    # External endpoints.
+    moex_base_url: str = "https://iss.moex.com/iss"
+    tinvest_sandbox_url: str = "https://sandbox-invest-public-api.tinkoff.ru/rest"
+    tinvest_prod_url: str = "https://invest-public-api.tinkoff.ru/rest"
+
+    # WebSocket tick cadence (seconds).
+    ws_tick_interval_sec: float = 2.0
+
+    @property
+    def resolved_sqlite_path(self) -> Path:
+        if self.sqlite_path is not None:
+            return self.sqlite_path
+        return self.data_dir / "tradecursor.db"
+
+    @property
+    def resolved_market_dir(self) -> Path:
+        if self.market_dir is not None:
+            return self.market_dir
+        return self.data_dir / "market"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached process settings."""
+    return Settings()

@@ -1,0 +1,100 @@
+# TradeCursor — Architecture & ADRs
+
+## 1. High-Level 4-Layer Architecture
+
+```mermaid
+flowchart TB
+    subgraph L1["Layer 1: Native Desktop Shell (Tauri v2 / Rust)"]
+        WIN["Frameless/Dark Native Window\n1440x900 (min 1100x720)"]
+        IPC["Tauri IPC Commands\nsysinfo / backend health / screen capture stub"]
+        SUP["Backend Process Supervisor\nspawns FastAPI with X-Session-Token\nclean shutdown on window close"]
+    end
+
+    subgraph L2["Layer 2: Terminal UI (Vite / React / TS / Tailwind)"]
+        TOP["Top Bar (44px)\nBroker Mode + T-Invest Modal + Equity + RAM/GPU + Kill Switch"]
+        LEFT["Left Pane (250px)\nPortfolio | Watchlist (WS live ticks)"]
+        CENTER["Center Pane\nlightweight-charts (1D/1H, Vol, EMA 20/50)\n+ Orderbook / Stage 2-3 Tabs"]
+        RIGHT["Right Pane (340px, Ctrl+K)\nAI Copilot Scaffold + Model Hub Hardware Status"]
+    end
+
+    subgraph L3["Layer 3: Local Backend Service (FastAPI / Python 3.12 / uv)"]
+        AUTH["Session Auth Middleware\nX-Session-Token + loopback CORS"]
+        API["REST /api/v1/* + WS /ws/market"]
+        SVC["Services: MarketHub, RiskManager, Telemetry"]
+        DOM["Domain (pure Decimal)\nP&L, fees, lot sizing, EMA, orderbook metrics"]
+        BRK["Brokers\nPaperBrokerAdapter | TInvestAdapter"]
+        ML["ML Scaffold (PyTorch CPU-only)\nnever competes with LLM slot"]
+    end
+
+    subgraph L4["Layer 4: Local Storage & External Gateways"]
+        DPAPI["Windows Credential Manager / DPAPI\n(via keyring)"]
+        SQLITE["SQLite (SQLAlchemy 2.0)\npaper accounts, positions, trades, risk, broker metadata"]
+        DUCK["DuckDB + Parquet\ncandles_1d.parquet, candles_1h.parquet"]
+        MOEX["MOEX ISS Public API"]
+        TINV["T-Invest REST API\n(Sandbox / Production Read-Only)"]
+    end
+
+    WIN --> L2
+    SUP -->|env TRADECURSOR_SESSION_TOKEN| AUTH
+    L2 <-->|REST + WS + X-Session-Token| AUTH
+    L2 <-->|Tauri IPC| IPC
+    AUTH --> API --> SVC
+    SVC --> DOM
+    SVC --> BRK
+    SVC --> ML
+    BRK --> DPAPI
+    BRK --> SQLITE
+    BRK --> TINV
+    SVC --> DUCK
+    DUCK <--> MOEX
+```
+
+## 2. Hardware Profile & Resource Policy (Target Machine)
+Measured on the developer workstation during Stage 0:
+- **CPU:** AMD Ryzen 7 8845H w/ Radeon 780M Graphics (8 cores / 16 threads)
+- **RAM:** ~32 GB DDR5 installed (~27.8 GB visible to OS; ~4 GB UMA allocated to iGPU)
+- **GPU:** AMD Radeon 780M (integrated, no discrete NVIDIA/CUDA)
+
+Because the machine relies on unified DDR5 memory shared with an integrated GPU:
+1. **Single active LLM slot** (future `Model Hub` in Stage 2): at most one local `llama-server` model resident in memory at a time (e.g., 7B–14B Q4_K_M GGUF via Vulkan or CPU, capped context window).
+2. **CPU-only PyTorch diagnostics**: lightweight statistical/feature diagnostics run strictly on CPU threads without reserving VRAM/shared GPU heaps.
+3. **DuckDB memory cap**: fast columnar scans over Parquet files with bounded memory footprint.
+
+## 3. Architecture Decision Records (ADRs)
+
+### ADR-001: Tauri v2 + Vite/React/TS instead of Electron
+- **Decision:** Use Tauri v2 (Rust + system WebView2) with a Vite/React/TypeScript frontend.
+- **Rationale:** WebView2 is preinstalled on Windows (v159 observed), keeping binary size and idle RAM drastically lower than Electron — critical on a unified-memory laptop where DDR5 is reserved for local AI inference.
+
+### ADR-002: Dedicated Local FastAPI Service (Python 3.12 + `uv`)
+- **Decision:** Run all domain logic, market ingestion, broker integration, storage, and future ML/AI orchestration inside a local FastAPI process managed by Tauri.
+- **Rationale:** Native access to `Decimal`, DuckDB, SQLAlchemy, PyTorch, `httpx`, and `keyring`. Isolating financial math in Python enforces zero calculation drift in JS/TS.
+
+### ADR-003: Dual Local Storage — SQLite + DuckDB/Parquet
+- **Decision:** Use SQLite (SQLAlchemy 2.0) for transactional state (`paper_accounts`, `paper_positions`, `paper_trades`, `risk_settings`, `broker_profiles`) and DuckDB over Parquet (`candles_1d.parquet`, `candles_1h.parquet`) for OLAP market data.
+- **Rationale:** SQLite gives reliable ACID semantics for orders/positions; DuckDB + Parquet delivers millisecond columnar reads, rolling windows, and compact disk footprint for 3+ years of MOEX candles.
+
+### ADR-004: Windows DPAPI (`keyring`) + Ephemeral `X-Session-Token`
+- **Decision:** Store broker API tokens strictly in Windows Credential Manager / DPAPI via `keyring` (never `.env`/JSON/SQLite). Inject a CSPRNG `X-Session-Token` from Tauri to FastAPI on startup.
+- **Rationale:** Prevents token leaks in files, git, or logs, and blocks cross-site/local-browser-tab access to the local HTTP/WebSocket port.
+
+### ADR-005: Hard Broker Mode Separation
+- **Decision:** Support `paper`, `tinvest_sandbox`, and `tinvest_readonly` behind a unified `BrokerAdapter` protocol.
+- **Rationale:** Default `paper` eliminates accidental real trades. In `tinvest_readonly`, mutating calls raise `ReadOnlyBrokerError` unconditionally inside the adapter.
+
+### ADR-006: Single-Slot `Model Hub` & CPU-First PyTorch
+- **Decision:** Design the telemetry and AI panel around a single active LLM slot, paired with a CPU-only PyTorch diagnostic scaffold.
+- **Rationale:** Prevents OOM / memory thrashing on 32 GB unified DDR5 hardware without CUDA.
+
+### ADR-007: Pure `Decimal` Domain Layer & Locale-Aware UI Formatting
+- **Decision:** Compute prices, averages, commissions, P&L, and EMA in Python `Decimal` and serialize cleanly as JSON strings/numbers without JS arithmetic. UI formats `null → —`, preserves `0`, applies `tabular-nums`, and uses Russian comma decimals.
+- **Rationale:** Eliminates IEEE-754 rounding bugs in financial figures and enforces consistent Russian terminal ergonomics.
+
+## 4. Roadmap (Stages 1–4)
+
+| Stage | Scope | Status |
+|---|---|---|
+| **Stage 1** | Vertical skeleton: Windows toolchain, docs, DuckDB/Parquet + MOEX ISS (top-20 + `IMOEX`), SQLite paper state, DPAPI vault, `PaperBrokerAdapter` + `TInvestAdapter` (read-only guard), FastAPI + `X-Session-Token` + `/ws/market`, Tauri v2 shell + 3-pane Cursor/TradingView UI | **Current** |
+| **Stage 2** | `Model Hub` (`llama-server` single-slot lifecycle), `@`-context & Snip-to-Copilot (using Rust screen capture command), `Order Diff` proposal cards with explicit user confirmation, live `tinvest_sandbox` order execution | Planned |
+| **Stage 3** | CPU-first PyTorch ML diagnostics tab (regime/volatility/anomaly features), vectorized backtester over DuckDB candles, trade journal with AI post-mortems | Planned |
+| **Stage 4** | Portfolio risk engine (max drawdown, position limits, auto-alerts), installer packaging (NSIS/MSI with bundled backend), hardened audit logs & replay | Planned |
