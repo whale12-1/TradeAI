@@ -23,6 +23,25 @@ vi.mock("../lib/api", () => ({
   fetchMlRegimes: (...args: unknown[]) => mockFetchMlRegimes(...args),
   fetchBacktestStrategies: (...args: unknown[]) => mockFetchBacktestStrategies(...args),
   runBacktest: (...args: unknown[]) => mockRunBacktest(...args),
+  fetchNews: vi.fn().mockResolvedValue({ items: [], count: 0 }),
+  fetchNewsSources: vi.fn().mockResolvedValue({ sources: [], count: 0 }),
+  fetchRecorderStatus: vi.fn().mockResolvedValue({
+    enabled: true,
+    market_snapshots_count: 0,
+    news_events_count: 0,
+    labeled_count: 0,
+    pending_count: 0,
+    disk_bytes: 0,
+    disk_kb: 0,
+    disk_mb: 0,
+    max_days: 90,
+    max_mb: 512,
+    ml_ready: false,
+    ml_readiness_note_ru: "Сбор данных",
+    category_summary: [],
+    last_snapshot_at: null,
+    last_labeled_at: null,
+  }),
 }));
 
 const SAMPLE_IMOEX_REGIME: MarketRegimeView = {

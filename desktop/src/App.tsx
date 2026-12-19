@@ -22,6 +22,7 @@ import {
   fetchMarketTape,
   fetchMlRegimes,
   fetchModelHubStatus,
+  fetchNewsChartMarkers,
   fetchOrderbook,
   fetchOrderDiffs,
   fetchPortfolio,
@@ -73,6 +74,7 @@ import type {
   MicrostructureSnapshot,
   MlDiagnosticsStatus,
   ModelHubStatus,
+  NewsChartMarker,
   Orderbook,
   OrderDiffView,
   OrderUpdateEvent,
@@ -86,6 +88,7 @@ import type {
   TradeRecordView,
   UserChartLevel,
   WsMessage,
+  ZoneAnalysisResponse,
 } from "./types/api";
 
 const DEFAULT_TICKER = "SBER";
@@ -163,6 +166,14 @@ export function App() {
   const [simulatorEnabled, setSimulatorEnabled] = useState(false);
   const [sessionIsOpen, setSessionIsOpen] = useState<boolean | undefined>(undefined);
   const [zoneLevelsBusy, setZoneLevelsBusy] = useState(false);
+
+  // Stage 7 state — News Radar chart markers & zone related news
+  const [newsMarkers, setNewsMarkers] = useState<NewsChartMarker[]>([]);
+  const [newsVersion, setNewsVersion] = useState(0);
+  const [zoneAnalysisState, setZoneAnalysisState] = useState<{
+    ticker: string;
+    data: ZoneAnalysisResponse;
+  } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
@@ -397,6 +408,25 @@ export function App() {
   useEffect(() => {
     setMicrostructure(null);
   }, [activeTicker]);
+
+  // Load news chart markers when ticker changes or news feed refreshes
+  useEffect(() => {
+    let cancelled = false;
+    fetchNewsChartMarkers(activeTicker)
+      .then((res) => {
+        if (!cancelled) {
+          setNewsMarkers(Array.isArray(res.markers) ? res.markers : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNewsMarkers([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTicker, newsVersion]);
 
   // Load intraday overlays (VWAP/±1σ/ORH/ORL/RVOL) on 1m/5m/15m, clear on 1h/1d
   useEffect(() => {
@@ -836,9 +866,10 @@ export function App() {
     [activeTicker, pushEvent],
   );
 
-  // Clear selection when ticker or timeframe changes
+  // Clear selection & zone analysis when ticker or timeframe changes
   useEffect(() => {
     setChartSelection(null);
+    setZoneAnalysisState(null);
   }, [activeTicker, timeframe]);
 
   const activeUserLevels = useMemo(
@@ -993,6 +1024,7 @@ export function App() {
         if (res.chart_annotations && res.chart_annotations.length > 0) {
           setAiAnnotationsState({ ticker: activeTicker, items: res.chart_annotations });
         }
+        setZoneAnalysisState({ ticker: activeTicker, data: res });
         if (res.change_pct !== null && res.change_pct !== undefined) {
           setChartSelection((prev) =>
             prev && prev.from === sel.from && prev.to === sel.to
@@ -1015,6 +1047,39 @@ export function App() {
     },
     [activeTicker, pushEvent, timeframe],
   );
+
+  const handleAskCopilotNewsPrompt = useCallback(
+    (promptText: string) => {
+      setCopilotOpen(true);
+      const foundMentions = promptText.match(/(?:^|\s)(@[a-zA-Z0-9._-]+)/g);
+      const mentions = new Set<string>([`@${activeTicker}`, "@news"]);
+      if (foundMentions) {
+        for (const raw of foundMentions) {
+          mentions.add(raw.trim());
+        }
+      }
+      void handleSendCopilotMessage(promptText, Array.from(mentions));
+    },
+    [activeTicker, handleSendCopilotMessage],
+  );
+
+  const handleAskCopilotNewsFromChart = useCallback(
+    (news: {
+      id: string;
+      title: string;
+      primary_source: string;
+      ts: string;
+    }) => {
+      const promptText = `Разбери новость по @${activeTicker} @news: «${news.title}» (${news.primary_source}, ${news.ts}). Объясни факты, возможный эффект на волатильность и риски без ИИР.`;
+      setCopilotOpen(true);
+      void handleSendCopilotMessage(promptText, [`@${activeTicker}`, "@news"]);
+    },
+    [activeTicker, handleSendCopilotMessage],
+  );
+
+  const handleNewsUpdated = useCallback(() => {
+    setNewsVersion((v) => v + 1);
+  }, []);
 
   const handleClearCopilotHistory = useCallback(async () => {
     await clearCopilotHistory();
@@ -1232,10 +1297,22 @@ export function App() {
             aiAnnotations={activeAiAnnotations}
             backtestTrades={activeBacktestTrades}
             onChangeUserLevels={handleChangeUserLevels}
-            onChangeSelection={setChartSelection}
+            onChangeSelection={(next) => {
+              setChartSelection(next);
+              if (!next) {
+                setZoneAnalysisState(null);
+              }
+            }}
             onAnalyzeSelection={handleAnalyzeSelection}
             onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
             zoneLevelsBusy={zoneLevelsBusy}
+            zoneAnalysis={
+              zoneAnalysisState?.ticker === activeTicker && chartSelection
+                ? zoneAnalysisState.data
+                : null
+            }
+            newsMarkers={newsMarkers}
+            onAskCopilotNews={handleAskCopilotNewsFromChart}
             onClearAiAnnotations={() => setAiAnnotationsState(null)}
             onClearBacktestTrades={() => setBacktestOverlay(null)}
             overlays={overlays}
@@ -1294,6 +1371,9 @@ export function App() {
             feedStatus={feedStatus}
             simulatorEnabled={simulatorEnabled}
             onToggleSimulator={handleToggleSimulator}
+            onNewsUpdated={handleNewsUpdated}
+            onAskCopilot={handleAskCopilotNewsPrompt}
+            onSelectTicker={setActiveTicker}
           />
         </div>
 

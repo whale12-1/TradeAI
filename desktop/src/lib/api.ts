@@ -1,5 +1,6 @@
 import type {
   ActiveOrder,
+  AddNewsSourcePayload,
   BacktestRequest,
   BacktestResult,
   BacktestStrategyMeta,
@@ -34,12 +35,20 @@ import type {
   MlDiagnosticsStatus,
   ModelCatalogItem,
   ModelHubStatus,
+  NewsChartMarkersResponse,
+  NewsListResponse,
+  NewsRefreshResponse,
+  NewsSeedDemoResponse,
+  NewsSourcesResponse,
+  NewsSourceView,
   Orderbook,
   OrderDiffCreatePayload,
   OrderDiffView,
   PortfolioDiagnosticsView,
   PortfolioSummary,
   Quote,
+  RecorderLabelNowResponse,
+  RecorderStatusResponse,
   RegisteredModelView,
   RegisterLocalModelPayload,
   ReindexStatus,
@@ -730,5 +739,102 @@ export async function trainXrayMetaModel(): Promise<XraySummaryResponse> {
 export async function clearXrayTrades(): Promise<XraySummaryResponse> {
   return requestJson<XraySummaryResponse>("/api/v1/xray/trades", {
     method: "DELETE",
+  });
+}
+
+/* ============================================================================
+ * Stage 7 — News Radar & Black-Box Recorder
+ * ========================================================================== */
+
+export async function fetchNews(params?: {
+  ticker?: string | null;
+  shock_level?: string | null;
+  category?: string | null;
+  hours?: number | null;
+  limit?: number;
+}): Promise<NewsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.ticker) qs.set("ticker", params.ticker);
+  if (params?.shock_level) qs.set("shock_level", params.shock_level);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.hours != null) qs.set("hours", String(params.hours));
+  if (params?.limit != null) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<NewsListResponse>(`/api/v1/news${suffix}`);
+}
+
+export async function fetchNewsChartMarkers(
+  ticker: string,
+  params?: { from_ts?: string | null; to_ts?: string | null; limit?: number },
+): Promise<NewsChartMarkersResponse> {
+  const qs = new URLSearchParams();
+  if (params?.from_ts) qs.set("from_ts", params.from_ts);
+  if (params?.to_ts) qs.set("to_ts", params.to_ts);
+  if (params?.limit != null) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<NewsChartMarkersResponse>(
+    `/api/v1/news/chart-markers/${encodeURIComponent(ticker)}${suffix}`,
+  );
+}
+
+export async function refreshNewsNow(): Promise<NewsRefreshResponse> {
+  return requestJson<NewsRefreshResponse>("/api/v1/news/refresh", {
+    method: "POST",
+  });
+}
+
+export async function seedDemoNews(): Promise<NewsSeedDemoResponse> {
+  return requestJson<NewsSeedDemoResponse>("/api/v1/news/seed-demo", {
+    method: "POST",
+  });
+}
+
+export async function fetchNewsSources(): Promise<NewsSourcesResponse> {
+  return requestJson<NewsSourcesResponse>("/api/v1/news/sources");
+}
+
+export async function addNewsSource(payload: AddNewsSourcePayload): Promise<NewsSourceView> {
+  return requestJson<NewsSourceView>("/api/v1/news/sources", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function toggleNewsSource(
+  sourceId: string,
+  enabled: boolean,
+): Promise<NewsSourceView> {
+  return requestJson<NewsSourceView>(
+    `/api/v1/news/sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export async function deleteNewsSource(sourceId: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/api/v1/news/sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export async function fetchRecorderStatus(): Promise<RecorderStatusResponse> {
+  return requestJson<RecorderStatusResponse>("/api/v1/recorder/status");
+}
+
+export async function toggleRecorder(enabled: boolean): Promise<RecorderStatusResponse> {
+  return requestJson<RecorderStatusResponse>("/api/v1/recorder/toggle", {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function runRecorderLabelNow(): Promise<RecorderLabelNowResponse> {
+  return requestJson<RecorderLabelNowResponse>("/api/v1/recorder/label-now", {
+    method: "POST",
   });
 }

@@ -21,6 +21,7 @@ import {
   exportDatasetJsonl,
   fetchDatasetPreview,
   fetchDatasetStats,
+  fetchHardware,
   fetchModelCatalog,
   fetchModelHubStatus,
   loadModel,
@@ -141,6 +142,7 @@ export function ModelHubModal({
   const [tab, setTab] = useState<HubTab>("catalog");
   const [status, setStatus] = useState<ModelHubStatus | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalogItem[]>([]);
+  const [fallbackHardware, setFallbackHardware] = useState<HardwareTelemetry | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -177,9 +179,10 @@ export function ModelHubModal({
   const refreshAll = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [stRes, catRes] = await Promise.allSettled([
+    const [stRes, catRes, hwRes] = await Promise.allSettled([
       fetchModelHubStatus(),
       fetchModelCatalog(),
+      fetchHardware(),
     ]);
     if (stRes.status === "fulfilled") {
       applyStatus(stRes.value);
@@ -195,6 +198,9 @@ export function ModelHubModal({
     }
     if (catRes.status === "fulfilled") {
       setCatalog(catRes.value);
+    }
+    if (hwRes.status === "fulfilled" && hwRes.value?.hardware) {
+      setFallbackHardware(hwRes.value.hardware);
     }
     setLoading(false);
   }, [applyStatus]);
@@ -276,7 +282,7 @@ export function ModelHubModal({
     return null;
   }
 
-  const effectiveHw = status?.hardware ?? hardware;
+  const effectiveHw = status?.hardware ?? hardware ?? fallbackHardware;
   const primaryGpu = effectiveHw?.gpus[0] ?? null;
   const modeInfo = MODE_LABELS[status?.active_mode ?? "fallback"];
 
@@ -517,7 +523,9 @@ export function ModelHubModal({
             <p className="text-[11px] text-[#8b9bb0] mt-0.5 font-num truncate">
               {effectiveHw
                 ? `${effectiveHw.cpu_model} · RAM ${formatGb(effectiveHw.ram_used_gb)} / ${formatGb(effectiveHw.ram_total_gb)} (${formatPercent(effectiveHw.ram_percent)}) · ${primaryGpu?.name ?? "CPU"}`
-                : "Загрузка телеметрии оборудования…"}
+                : loading
+                  ? "Загрузка телеметрии оборудования…"
+                  : "Телеметрия оборудования недоступна — нажмите «Обновить статус»"}
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

@@ -29,7 +29,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { captureActiveScreen, submitCopilotFeedback } from "../lib/api";
+import { captureActiveScreen, fetchHardware, submitCopilotFeedback } from "../lib/api";
 import { formatGb, formatPercent, formatTimeShort } from "../lib/format";
 import type {
   AttachmentMeta,
@@ -108,6 +108,8 @@ const SYSTEM_MENTIONS: MentionCandidate[] = [
   { token: "@micro", label: "Микроструктура, плотности и лента", group: "system" },
   { token: "@session", label: "Сессия MOEX и анти-тильт", group: "system" },
   { token: "@xray", label: "Рентген счёта и утечки P&L", group: "system" },
+  { token: "@news", label: "Новости и шоки MOEX/ЦБ/ЦРКИ", group: "system" },
+  { token: "@recorder", label: "Статус Чёрного ящика и Event-Study", group: "system" },
 ];
 
 const PINNED_FUTURES_MENTIONS: MentionCandidate[] = [
@@ -170,9 +172,12 @@ function extractMentionsFromText(text: string): string[] {
   return matches.map((raw) => raw.trim());
 }
 
+const INLINE_MARKDOWN_PATTERN =
+  /(\*\*[^*]+\*\*|`[^`]+`|(?<![\p{L}\p{N}_])_(?:[^\s_](?:[^_]*[^\s_])?)_(?![\p{L}\p{N}_]))/gu;
+
 function renderInlineFormatting(line: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const pattern = new RegExp(INLINE_MARKDOWN_PATTERN.source, INLINE_MARKDOWN_PATTERN.flags);
   let lastIndex = 0;
   let match: RegExpExecArray | null = pattern.exec(line);
   let partIdx = 0;
@@ -182,13 +187,13 @@ function renderInlineFormatting(line: string, keyPrefix: string): ReactNode[] {
       nodes.push(line.slice(lastIndex, match.index));
     }
     const token = match[0];
-    if (token.startsWith("**") && token.endsWith("**")) {
+    if (token.startsWith("**") && token.endsWith("**") && token.length >= 4) {
       nodes.push(
         <strong key={`${keyPrefix}-b-${partIdx}`} className="font-semibold text-[#e6edf3]">
-          {token.slice(2, -2)}
+          {renderInlineFormatting(token.slice(2, -2), `${keyPrefix}-b-${partIdx}`)}
         </strong>,
       );
-    } else if (token.startsWith("`") && token.endsWith("`")) {
+    } else if (token.startsWith("`") && token.endsWith("`") && token.length >= 2) {
       nodes.push(
         <code
           key={`${keyPrefix}-c-${partIdx}`}
@@ -197,6 +202,14 @@ function renderInlineFormatting(line: string, keyPrefix: string): ReactNode[] {
           {token.slice(1, -1)}
         </code>,
       );
+    } else if (token.startsWith("_") && token.endsWith("_") && token.length >= 3) {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${partIdx}`} className="italic text-[#cbd5e1]">
+          {token.slice(1, -1)}
+        </em>,
+      );
+    } else {
+      nodes.push(token);
     }
     lastIndex = match.index + token.length;
     partIdx += 1;
@@ -355,15 +368,60 @@ export function CopilotPanel({
   const [badEditorMsgId, setBadEditorMsgId] = useState<string | null>(null);
   const [badCorrectionDraft, setBadCorrectionDraft] = useState("");
   const [badNoteDraft, setBadNoteDraft] = useState("");
+  const [fallbackHardware, setFallbackHardware] = useState<HardwareTelemetry | null>(null);
+  const [telemetryError, setTelemetryError] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeMode: ModelHubMode = modelHubStatus?.active_mode ?? "fallback";
   const slotBadge = SLOT_BADGE_MAP[activeMode];
-  const effectiveHardware = modelHubStatus?.hardware ?? hardware;
+  const effectiveHardware = modelHubStatus?.hardware ?? hardware ?? fallbackHardware;
   const primaryGpu = effectiveHardware?.gpus[0] ?? null;
   const ramPct = effectiveHardware
     ? Math.min(100, Math.max(0, effectiveHardware.ram_percent))
     : 0;
+
+  useEffect(() => {
+    if (!open || modelHubStatus?.hardware || hardware || fallbackHardware) {
+      if (modelHubStatus?.hardware || hardware || fallbackHardware) {
+        setTelemetryError(false);
+      }
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const delays = [900, 2500, 5000];
+
+    const attempt = async (idx: number) => {
+      if (cancelled) return;
+      try {
+        const res = await fetchHardware();
+        if (!cancelled && res?.hardware) {
+          setFallbackHardware(res.hardware);
+          setTelemetryError(false);
+          return;
+        }
+      } catch {
+        // Retry below if attempts remain
+      }
+      if (cancelled) return;
+      if (idx + 1 < delays.length) {
+        timer = setTimeout(() => {
+          void attempt(idx + 1);
+        }, delays[idx + 1]);
+      } else {
+        setTelemetryError(true);
+      }
+    };
+
+    timer = setTimeout(() => {
+      void attempt(0);
+    }, delays[0]);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [open, modelHubStatus?.hardware, hardware, fallbackHardware]);
 
   useEffect(() => {
     const el = scrollEndRef.current;
@@ -395,14 +453,14 @@ export function CopilotPanel({
     }
     const q = mentionQuery.query.trim().toLowerCase();
     if (!q) {
-      return all.slice(0, 12);
+      return all.slice(0, 16);
     }
     return all
       .filter(
         (item) =>
           item.token.toLowerCase().includes(q) || item.label.toLowerCase().includes(q),
       )
-      .slice(0, 12);
+      .slice(0, 16);
   }, [tickers, activeTicker, mentionQuery]);
 
   const autocompleteOpen = Boolean(mentionQuery && mentionCandidates.length > 0);
@@ -811,7 +869,9 @@ export function CopilotPanel({
               </div>
             </div>
           ) : (
-            <div className="text-[10px] text-[#5d6d82]">Загрузка телеметрии…</div>
+            <div className="text-[10px] text-[#5d6d82]">
+              {telemetryError ? "Телеметрия недоступна — откройте Model Hub" : "Загрузка телеметрии…"}
+            </div>
           )}
         </div>
       </div>
@@ -1168,10 +1228,10 @@ export function CopilotPanel({
           </div>
         )}
 
-        {/* Compact scrollable quick chips */}
+        {/* Compact wrapping quick chips */}
         <div
           data-testid="copilot-quick-chips"
-          className="flex items-center gap-1 overflow-x-auto pb-0.5 whitespace-nowrap"
+          className="flex flex-wrap items-center gap-1 pb-0.5"
         >
           <button
             type="button"
@@ -1199,6 +1259,7 @@ export function CopilotPanel({
             Где я теряю деньги @xray?
           </button>
           {[
+            { id: "news", text: "Что по новостям @news?" },
             { id: "intraday", text: "Что в игре @intraday?" },
             { id: "micro", text: "Плотности и VWAP @micro" },
           ].map((chip) => (

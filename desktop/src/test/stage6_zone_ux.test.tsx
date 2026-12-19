@@ -1,9 +1,10 @@
-import { createRef } from "react";
+import { createRef, useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const setVisibleLogicalRangeMock = vi.fn();
 const fitContentMock = vi.fn();
+const applyOptionsMock = vi.fn();
 const createPriceLineMock = vi.fn(() => ({ id: Math.random() }));
 const removePriceLineMock = vi.fn();
 const subscribeVisibleTimeRangeChangeMock = vi.fn();
@@ -40,6 +41,7 @@ vi.mock("lightweight-charts", () => {
         setVisibleLogicalRange: setVisibleLogicalRangeMock,
         getVisibleLogicalRange: vi.fn(() => ({ from: 0, to: 10 })),
         timeToCoordinate: vi.fn((t: number) => (t % 1000) / 2 + 50),
+        coordinateToTime: vi.fn(() => null),
         logicalToCoordinate: vi.fn((idx: number) => idx * 20 + 40),
         coordinateToLogical: vi.fn((x: number) => Math.max(0, Math.floor((x - 40) / 20))),
         subscribeVisibleTimeRangeChange: subscribeVisibleTimeRangeChangeMock,
@@ -49,7 +51,7 @@ vi.mock("lightweight-charts", () => {
       })),
       subscribeCrosshairMove: vi.fn(),
       subscribeClick: vi.fn(),
-      applyOptions: vi.fn(),
+      applyOptions: applyOptionsMock,
       takeScreenshot: vi.fn(),
       remove: vi.fn(),
     })),
@@ -172,6 +174,7 @@ const SAMPLE_ORDERBOOK: Orderbook = {
 beforeEach(() => {
   setVisibleLogicalRangeMock.mockClear();
   fitContentMock.mockClear();
+  applyOptionsMock.mockClear();
   createPriceLineMock.mockClear();
   removePriceLineMock.mockClear();
   subscribeVisibleTimeRangeChangeMock.mockClear();
@@ -307,9 +310,164 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
       }),
     );
   });
+
+  const dispatchPointer = (
+    el: Element,
+    type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel",
+    init: { pointerId: number; clientX: number; clientY: number; button?: number; shiftKey?: boolean },
+  ) => {
+    const ev = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: init.button ?? 0,
+      clientX: init.clientX,
+      clientY: init.clientY,
+      shiftKey: init.shiftKey ?? false,
+    });
+    Object.defineProperty(ev, "pointerId", { value: init.pointerId });
+    fireEvent(el, ev);
+  };
+
+  it("finalizes zone selection on pointer drag (|dx| >= 6), disables panning, and shows floating bar", () => {
+    function ControlledChart() {
+      const [selection, setSelection] = useState<ChartSelection | null>(null);
+      return (
+        <CandleChart
+          ticker="SBER"
+          quote={SAMPLE_QUOTE}
+          timeframe="5m"
+          candles={INTRADAY_CANDLES}
+          loading={false}
+          error={null}
+          onChangeTimeframe={vi.fn()}
+          selection={selection}
+          onChangeSelection={setSelection}
+        />
+      );
+    }
+
+    render(<ControlledChart />);
+
+    const selectBtn = screen.getByTestId("chart-select-range-btn");
+    fireEvent.click(selectBtn);
+    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
+    expect(applyOptionsMock).toHaveBeenCalledWith({
+      handleScroll: { pressedMouseMove: false },
+    });
+
+    const overlay = screen.getByTestId("zone-pointer-overlay");
+    dispatchPointer(overlay, "pointerdown", { pointerId: 1, button: 0, clientX: 40, clientY: 120 });
+    dispatchPointer(overlay, "pointermove", { pointerId: 1, clientX: 100, clientY: 120 });
+    expect(screen.getByTestId("zone-drag-rect")).toBeInTheDocument();
+
+    dispatchPointer(overlay, "pointerup", { pointerId: 1, button: 0, clientX: 100, clientY: 120 });
+
+    // Auto-exits select_range mode and restores chart panning
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("zone-pointer-overlay")).not.toBeInTheDocument();
+    expect(applyOptionsMock).toHaveBeenLastCalledWith({
+      handleScroll: { pressedMouseMove: true },
+    });
+
+    // Floating bar appears immediately with bar count and open->close % change (280.00 -> 285.40 = +1.93%)
+    const floatingBar = screen.getByTestId("zone-floating-bar");
+    expect(floatingBar).toHaveTextContent("4 свечи");
+    expect(floatingBar).toHaveTextContent("+1,9%");
+  });
+
+  it("finalizes zone selection on 2 short clicks (|dx| < 6) and resets on Escape", () => {
+    function ControlledChart() {
+      const [selection, setSelection] = useState<ChartSelection | null>(null);
+      return (
+        <CandleChart
+          ticker="SBER"
+          quote={SAMPLE_QUOTE}
+          timeframe="5m"
+          candles={INTRADAY_CANDLES}
+          loading={false}
+          error={null}
+          onChangeTimeframe={vi.fn()}
+          selection={selection}
+          onChangeSelection={setSelection}
+        />
+      );
+    }
+
+    render(<ControlledChart />);
+
+    const selectBtn = screen.getByTestId("chart-select-range-btn");
+    fireEvent.click(selectBtn);
+    let overlay = screen.getByTestId("zone-pointer-overlay");
+
+    // 1st click locks start anchor and shows preview
+    dispatchPointer(overlay, "pointerdown", { pointerId: 2, button: 0, clientX: 40, clientY: 120 });
+    dispatchPointer(overlay, "pointerup", { pointerId: 2, button: 0, clientX: 42, clientY: 120 });
+    expect(screen.getByTestId("chart-levels-strip")).toHaveTextContent("Кликните второй бар участка…");
+
+    // Cursor move updates live shaded preview
+    dispatchPointer(overlay, "pointermove", { pointerId: 2, clientX: 100, clientY: 120 });
+    expect(screen.getByTestId("zone-drag-rect")).toBeInTheDocument();
+
+    // 2nd short click finalizes range
+    dispatchPointer(overlay, "pointerdown", { pointerId: 3, button: 0, clientX: 100, clientY: 120 });
+    dispatchPointer(overlay, "pointerup", { pointerId: 3, button: 0, clientX: 102, clientY: 120 });
+
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+    const floatingBar = screen.getByTestId("zone-floating-bar");
+    expect(floatingBar).toHaveTextContent("4 свечи");
+    expect(floatingBar).toHaveTextContent("+1,9%");
+
+    // Verify Escape cancels unfinished anchor cleanly
+    fireEvent.click(selectBtn);
+    overlay = screen.getByTestId("zone-pointer-overlay");
+    dispatchPointer(overlay, "pointerdown", { pointerId: 4, button: 0, clientX: 40, clientY: 120 });
+    dispatchPointer(overlay, "pointerup", { pointerId: 4, button: 0, clientX: 40, clientY: 120 });
+    expect(screen.getByTestId("chart-levels-strip")).toHaveTextContent("Кликните второй бар участка…");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("zone-pointer-overlay")).not.toBeInTheDocument();
+  });
+
+  it("activates pointer overlay while Shift is held and restores panning on keyup", () => {
+    function ControlledChart() {
+      const [selection, setSelection] = useState<ChartSelection | null>(null);
+      return (
+        <CandleChart
+          ticker="SBER"
+          quote={SAMPLE_QUOTE}
+          timeframe="5m"
+          candles={INTRADAY_CANDLES}
+          loading={false}
+          error={null}
+          onChangeTimeframe={vi.fn()}
+          selection={selection}
+          onChangeSelection={setSelection}
+        />
+      );
+    }
+
+    render(<ControlledChart />);
+    fireEvent.keyDown(window, { key: "Shift" });
+    const overlay = screen.getByTestId("zone-pointer-overlay");
+    expect(applyOptionsMock).toHaveBeenCalledWith({
+      handleScroll: { pressedMouseMove: false },
+    });
+
+    dispatchPointer(overlay, "pointerdown", { pointerId: 5, button: 0, clientX: 100, clientY: 120, shiftKey: true });
+    dispatchPointer(overlay, "pointermove", { pointerId: 5, clientX: 40, clientY: 120, shiftKey: true });
+    dispatchPointer(overlay, "pointerup", { pointerId: 5, button: 0, clientX: 40, clientY: 120, shiftKey: true });
+
+    expect(screen.getByTestId("zone-floating-bar")).toHaveTextContent("4 свечи");
+    fireEvent.keyUp(window, { key: "Shift" });
+    expect(screen.queryByTestId("zone-pointer-overlay")).not.toBeInTheDocument();
+    expect(applyOptionsMock).toHaveBeenLastCalledWith({
+      handleScroll: { pressedMouseMove: true },
+    });
+  });
 });
 
-describe("TopBar honest closed-market status & simulator toggle", () => {
+describe("TopBar compact Step 0 layout (no duplicate feed/simulator controls)", () => {
   const baseProps = {
     brokerMode: "paper" as const,
     portfolio: null,
@@ -324,56 +482,47 @@ describe("TopBar honest closed-market status & simulator toggle", () => {
     onFocusModelHub: vi.fn(),
   };
 
-  it("shows Биржа закрыта · пауза (never LIVE) and toggles simulator on/off", () => {
-    const onToggleSimulator = vi.fn();
-    const { rerender } = render(
+  it("omits duplicate market-closed/simulator controls and keeps Модели and Kill Switch shrink-0", () => {
+    render(
       <TopBar
         {...baseProps}
         feedStatus="market_closed"
         simulatorEnabled={false}
         sessionIsOpen={false}
-        onToggleSimulator={onToggleSimulator}
+        onToggleSimulator={vi.fn()}
+        sessionStatus={{
+          session: "CLOSED",
+          label_ru: "Торги MOEX закрыты",
+          is_thin: false,
+          is_open: false,
+          minutes_to_close: null,
+          msk_time_iso: "2026-12-19T22:00:00+03:00",
+          overnight_cash_hint: null,
+          trades_today: 1,
+          max_trades_per_day: 6,
+          cooldown_active: false,
+          cooldown_until_utc: null,
+          cooldown_remaining_seconds: 0,
+          consecutive_losses: 0,
+          cooldown_losses_trigger: 3,
+          cooldown_minutes: 30,
+        }}
       />,
     );
 
-    const badge = screen.getByTestId("feed-status-badge");
-    expect(badge).toHaveTextContent("Биржа закрыта · пауза");
-    expect(badge).not.toHaveTextContent("LIVE");
-    expect(badge.className).not.toContain("emerald");
-
-    const toggleBtn = screen.getByTestId("simulator-toggle-btn");
-    expect(toggleBtn).toHaveTextContent("Симулятор");
-    fireEvent.click(toggleBtn);
-    expect(onToggleSimulator).toHaveBeenCalledWith(true);
-
-    rerender(
-      <TopBar
-        {...baseProps}
-        feedStatus="simulator"
-        simulatorEnabled={true}
-        sessionIsOpen={false}
-        onToggleSimulator={onToggleSimulator}
-      />,
-    );
-    const simBadge = screen.getByTestId("feed-status-badge");
-    expect(simBadge).toHaveTextContent("Симулятор");
-    expect(simBadge.className).toContain("amber");
-    fireEvent.click(screen.getByTestId("simulator-toggle-btn"));
-    expect(onToggleSimulator).toHaveBeenCalledWith(false);
-  });
-
-  it("shows green LIVE only when connected and feed is live", () => {
-    render(
-      <TopBar
-        {...baseProps}
-        feedStatus="moex_live"
-        simulatorEnabled={false}
-        sessionIsOpen={true}
-      />,
-    );
-    const badge = screen.getByTestId("feed-status-badge");
-    expect(badge).toHaveTextContent("LIVE");
+    expect(screen.queryByTestId("feed-status-badge")).not.toBeInTheDocument();
     expect(screen.queryByTestId("simulator-toggle-btn")).not.toBeInTheDocument();
+    expect(screen.queryByText("Биржа закрыта · пауза")).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("session-guard-badge")).toHaveTextContent("Закрыто");
+    expect(screen.getByTestId("trades-counter")).toHaveTextContent("Сделок: 1/6");
+    expect(screen.getByTestId("ws-status-dot")).toHaveAttribute("title", "WebSocket подключён");
+
+    const modelsBtn = screen.getByTestId("topbar-models-btn");
+    const killBtn = screen.getByTestId("kill-switch-btn");
+    expect(modelsBtn.className).toContain("shrink-0");
+    expect(modelsBtn.className).not.toContain("hidden");
+    expect(killBtn.className).toContain("shrink-0");
   });
 });
 
@@ -432,6 +581,43 @@ describe("CopilotPanel Stage 6 provider badge & @xray chip", () => {
     const input = screen.getByTestId("copilot-input");
     fireEvent.change(input, { target: { value: "@xr", selectionStart: 3 } });
     expect(screen.getByTestId("mention-autocomplete")).toHaveTextContent("@xray");
+  });
+
+  it("renders _italic_ without mangling snake_case identifiers", () => {
+    const inputRef = createRef<HTMLTextAreaElement>();
+    const { container } = render(
+      <CopilotPanel
+        open={true}
+        activeTicker="SBER"
+        timeframe="1d"
+        hardware={SAMPLE_HW}
+        mlStatus={null}
+        inputRef={inputRef}
+        onClose={vi.fn()}
+        messages={[
+          {
+            id: "msg-md-1",
+            role: "assistant",
+            content:
+              "Проверь _ключевую ставку_ ЦБ и **жирный _акцент_**. Идентификаторы risk_engine, active_news_shock, слово_ещё_слово и `my_code_var` не ломаются.",
+            mentions: [],
+            tool_trace: [],
+            order_diff: null,
+            attachment_meta: null,
+            provider: "fallback_deterministic",
+            created_at: "2026-12-19T12:00:00Z",
+          },
+        ]}
+      />,
+    );
+
+    const emNodes = Array.from(container.querySelectorAll("em")).map((el) => el.textContent);
+    expect(emNodes).toEqual(["ключевую ставку", "акцент"]);
+    expect(container.textContent).toContain("risk_engine");
+    expect(container.textContent).toContain("active_news_shock");
+    expect(container.textContent).toContain("слово_ещё_слово");
+    const codeNode = container.querySelector("code");
+    expect(codeNode).toHaveTextContent("my_code_var");
   });
 });
 

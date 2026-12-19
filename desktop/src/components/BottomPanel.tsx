@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronUp, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
+import { NewsRadarTab } from "./NewsRadarTab";
 import { TradeJournalView } from "./TradeJournalView";
+import { fetchNews } from "../lib/api";
 import {
   formatPercent,
   formatPrice,
@@ -33,7 +35,7 @@ import type {
   TradeRecordView,
 } from "../types/api";
 
-type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "xray" | "journal";
+type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "xray" | "news" | "journal";
 type JournalSubTab = "trades" | "diffs" | "events";
 
 export interface SessionEvent {
@@ -74,6 +76,9 @@ interface BottomPanelProps {
   feedStatus?: string | null;
   simulatorEnabled?: boolean;
   onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
+  onNewsUpdated?: () => void;
+  onAskCopilot?: (prompt: string) => void;
+  onSelectTicker?: (ticker: string) => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -251,9 +256,14 @@ export function BottomPanel({
   feedStatus = null,
   simulatorEnabled = false,
   onToggleSimulator,
+  onNewsUpdated,
+  onAskCopilot,
+  onSelectTicker,
 }: BottomPanelProps) {
   const [tab, setTab] = useState<BottomTab>("orderbook");
   const [expanded, setExpanded] = useState(false);
+  const [highShockCount, setHighShockCount] = useState(0);
+  const [newsRefreshTick, setNewsRefreshTick] = useState(0);
   const [journalSubTab, setJournalSubTab] = useState<JournalSubTab>("trades");
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -290,6 +300,27 @@ export function BottomPanel({
   const [limitsMessage, setLimitsMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchNews({ shock_level: "HIGH", hours: 1, limit: 50 })
+      .then((res) => {
+        if (!cancelled) {
+          setHighShockCount(res?.count ?? res?.items?.length ?? 0);
+        }
+      })
+      .catch(() => {
+        // Ignore badge fetch errors silently so panel stays responsive offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [newsRefreshTick]);
+
+  const handleNewsUpdated = useCallback(() => {
+    setNewsRefreshTick((prev) => prev + 1);
+    onNewsUpdated?.();
+  }, [onNewsUpdated]);
 
   useEffect(() => {
     if (!riskLimits) {
@@ -489,6 +520,7 @@ export function BottomPanel({
               ["ml", "ML-диагностика", "bottom-tab-ml"],
               ["backtest", "Бэктест", "bottom-tab-backtest"],
               ["xray", "Рентген", "bottom-tab-xray"],
+              ["news", "Новости", "bottom-tab-news"],
               ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
             ] as [BottomTab, string, string][]
           ).map(([id, label, testId]) => (
@@ -504,7 +536,11 @@ export function BottomPanel({
                   : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
               }`}
             >
-              {id === "journal" ? (
+              {id === "orderbook" ? (
+                <span>
+                  Стакан<span className="hidden 2xl:inline"> и Лента</span>
+                </span>
+              ) : id === "journal" ? (
                 <span>
                   Журнал<span className="hidden 2xl:inline"> и Лимиты</span>
                 </span>
@@ -523,6 +559,15 @@ export function BottomPanel({
                   {activeOrders.length}
                 </span>
               )}
+              {id === "news" && highShockCount > 0 && (
+                <span
+                  data-testid="news-high-count-badge"
+                  title="HIGH-шоковые новости за последний час"
+                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/50 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
+                >
+                  {highShockCount}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -530,7 +575,7 @@ export function BottomPanel({
         {/* Spread & source */}
         <div className="flex items-center gap-1.5 xl:gap-2 text-[10.5px] xl:text-[11px] shrink-0">
           <span className="text-[#5d6d82] whitespace-nowrap">
-            <span className="hidden xl:inline">{ticker} · Спред: </span>
+            <span className="hidden 2xl:inline">{ticker} · Спред: </span>
             <span className="font-num text-[#e6edf3]">
               {formatPrice(orderbook?.spread_abs)} ₽
             </span>{" "}
@@ -908,6 +953,15 @@ export function BottomPanel({
         <AccountXrayTab
           expanded={expanded}
           onJournalEvent={onJournalEvent}
+        />
+      )}
+
+      {tab === "news" && (
+        <NewsRadarTab
+          activeTicker={ticker}
+          onSelectTicker={onSelectTicker}
+          onAskCopilot={onAskCopilot}
+          onNewsUpdated={handleNewsUpdated}
         />
       )}
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Loader2, Minus, Scissors, Sparkles, X } from "lucide-react";
+import { Camera, ExternalLink, Loader2, Minus, Newspaper, Scissors, Sparkles, X } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -29,10 +29,13 @@ import type {
   ChartAnnotation,
   ChartSelection,
   IntradayOverlaysResponse,
+  NewsChartMarker,
+  NewsItemView,
   OrderDiffView,
   Quote,
   Timeframe,
   UserChartLevel,
+  ZoneAnalysisResponse,
   ZoneAnnotation,
 } from "../types/api";
 
@@ -73,9 +76,26 @@ interface CandleChartProps {
   onToggleVwap?: () => void;
   showOrb?: boolean;
   onToggleOrb?: () => void;
+  newsMarkers?: NewsChartMarker[];
+  showNewsMarkers?: boolean;
+  onToggleNewsMarkers?: () => void;
+  zoneAnalysis?: ZoneAnalysisResponse | null;
+  onAskCopilotNews?: (news: {
+    id: string;
+    title: string;
+    primary_source: string;
+    ts: string;
+    category?: string;
+    sentiment?: string;
+    impact_score?: number;
+    shock_level?: string;
+    tickers?: string[];
+  }) => void;
 }
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "1d"];
+const EMPTY_NEWS_MARKERS: NewsChartMarker[] = [];
+const EMPTY_POSITIONED_MARKERS: PositionedNewsMarker[] = [];
 
 function isIntradayTimeframe(tf: Timeframe): boolean {
   return tf === "1m" || tf === "5m" || tf === "15m";
@@ -99,6 +119,140 @@ function levelColor(kind: UserChartLevel["kind"]): string {
   if (kind === "support") return "#10b981";
   if (kind === "resistance") return "#f43f5e";
   return "#a78bfa";
+}
+
+interface NewsPopupData {
+  id: string;
+  ts: string;
+  title: string;
+  category: string;
+  sentiment: string;
+  impact_score: number;
+  shock_level: string;
+  repost_count: number;
+  primary_source: string;
+  tickers: string[];
+  url: string;
+  ret_5m_pct?: string | null;
+  ret_15m_pct?: string | null;
+}
+
+interface PositionedNewsMarker {
+  marker: NewsChartMarker;
+  candleIdx: number;
+  candleTime: UTCTimestamp;
+}
+
+const NEWS_CATEGORY_LABELS_RU: Record<string, string> = {
+  DIVIDENDS: "Дивиденды",
+  EARNINGS: "Отчётность",
+  CBR_MACRO: "ЦБ / Макро",
+  SANCTIONS_REG: "Санкции / Регуляторика",
+  CORPORATE: "Корпоративное",
+  MARKET: "Рынок",
+};
+
+const NEWS_SENTIMENT_LABELS_RU: Record<string, string> = {
+  POSITIVE: "Позитив",
+  NEGATIVE: "Негатив",
+  NEUTRAL: "Нейтрал",
+};
+
+function newsMarkerColor(marker: Pick<NewsChartMarker, "shock_level" | "sentiment">): string {
+  if (marker.shock_level === "HIGH") return "#f59e0b";
+  if (marker.sentiment === "POSITIVE") return "#10b981";
+  if (marker.sentiment === "NEGATIVE") return "#f43f5e";
+  return "#38bdf8";
+}
+
+function newsMarkerClasses(marker: Pick<NewsChartMarker, "shock_level" | "sentiment">): string {
+  const isHigh = marker.shock_level === "HIGH";
+  if (marker.sentiment === "POSITIVE") {
+    return isHigh
+      ? "bg-emerald-500/90 text-[#090c10] ring-2 ring-amber-400 border-amber-300"
+      : "bg-emerald-500/25 text-emerald-300 border-emerald-500/60 hover:bg-emerald-500/40";
+  }
+  if (marker.sentiment === "NEGATIVE") {
+    return isHigh
+      ? "bg-rose-500/90 text-white ring-2 ring-amber-400 border-amber-300"
+      : "bg-rose-500/25 text-rose-300 border-rose-500/60 hover:bg-rose-500/40";
+  }
+  return isHigh
+    ? "bg-amber-500/90 text-[#090c10] ring-2 ring-amber-300/80 border-amber-200"
+    : "bg-sky-500/25 text-sky-300 border-sky-500/60 hover:bg-sky-500/40";
+}
+
+function formatMskDateTime(iso: string | null | undefined): string {
+  if (!iso) {
+    return "—";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  return (
+    new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "Europe/Moscow",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date) + " МСК"
+  );
+}
+
+function isSafeHttpUrl(url: string | null | undefined): boolean {
+  if (!url) {
+    return false;
+  }
+  return /^https?:\/\//i.test(url.trim());
+}
+
+function formatNewsCountRu(count: number): string {
+  const abs = Math.abs(count);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `${count} новость`;
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${count} новости`;
+  }
+  return `${count} новостей`;
+}
+
+function newsItemToPopupData(item: NewsItemView): NewsPopupData {
+  return {
+    id: item.id,
+    ts: item.ts_published_utc,
+    title: item.title,
+    category: item.category,
+    sentiment: item.sentiment,
+    impact_score: item.impact_score,
+    shock_level: item.shock_level,
+    repost_count: item.repost_count,
+    primary_source: item.primary_source,
+    tickers: item.tickers,
+    url: item.url,
+    ret_5m_pct: item.ret_5m_pct,
+    ret_15m_pct: item.ret_15m_pct,
+  };
+}
+
+function findClosestCandleIndexByUnix(indexed: IndexedCandle[], targetSec: number): number {
+  if (indexed.length === 0 || !Number.isFinite(targetSec)) {
+    return -1;
+  }
+  let bestIdx = 0;
+  let bestDiff = Math.abs(indexed[0]!.time - targetSec);
+  for (let i = 1; i < indexed.length; i++) {
+    const diff = Math.abs(indexed[i]!.time - targetSec);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 function findClosestCandleIndex(indexed: IndexedCandle[], targetDate: string): number {
@@ -161,6 +315,13 @@ function buildSelectionFromSlice(slice: IndexedCandle[], timeframe: Timeframe): 
       minLow = item.candle.low;
     }
   }
+  const firstOpenNum = toChartNumber(slice[0]!.candle.open);
+  const lastCloseNum = toChartNumber(slice[slice.length - 1]!.candle.close);
+  // Visual ruler preview delta (matches backend open→close convention); overwritten by server Decimal on analyzeChartZone.
+  const previewChangePct =
+    firstOpenNum !== undefined && firstOpenNum > 0 && lastCloseNum !== undefined
+      ? (((lastCloseNum - firstOpenNum) / firstOpenNum) * 100).toFixed(2)
+      : null;
   const firstTs = slice[0]!.candle.ts;
   const lastTs = slice[slice.length - 1]!.candle.ts;
   return {
@@ -169,7 +330,7 @@ function buildSelectionFromSlice(slice: IndexedCandle[], timeframe: Timeframe): 
     bars_count: slice.length,
     high: maxHigh,
     low: minLow,
-    change_pct: null,
+    change_pct: previewChangePct,
   };
 }
 
@@ -264,6 +425,11 @@ export function CandleChart({
   onToggleVwap,
   showOrb,
   onToggleOrb,
+  newsMarkers = EMPTY_NEWS_MARKERS,
+  showNewsMarkers,
+  onToggleNewsMarkers,
+  zoneAnalysis = null,
+  onAskCopilotNews,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -285,9 +451,18 @@ export function CandleChart({
   const [showEma50, setShowEma50] = useState(true);
   const [internalShowVwap, setInternalShowVwap] = useState(true);
   const [internalShowOrb, setInternalShowOrb] = useState(true);
+  const [internalShowNews, setInternalShowNews] = useState(true);
+  const [activeNewsPopup, setActiveNewsPopup] = useState<NewsPopupData | null>(null);
+  const [markerCoords, setMarkerCoords] = useState<
+    Array<{ id: string; left: number; count: number; hasHigh: boolean }>
+  >([]);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [drawMode, setDrawMode] = useState<DrawMode>("none");
-  const [pendingRangeStart, setPendingRangeStart] = useState<UTCTimestamp | null>(null);
+  const [shiftHeld, setShiftHeld] = useState(false);
+  const [pendingRangeAnchor, setPendingRangeAnchor] = useState<{
+    time: UTCTimestamp;
+    idx: number;
+  } | null>(null);
   const [activeZoomPreset, setActiveZoomPreset] = useState<ZoomPreset>(() =>
     isIntradayTimeframe(timeframe) ? "1d" : "all",
   );
@@ -298,17 +473,26 @@ export function CandleChart({
   } | null>(null);
   const [dragRect, setDragRect] = useState<{ left: number; width: number } | null>(null);
   const autoZoomedKeyRef = useRef<string | null>(null);
+  const pendingStartXRef = useRef<number>(0);
   const dragStateRef = useRef<{
+    pointerId: number;
     startX: number;
+    startY: number;
     startIdx: number;
+    startTime: UTCTimestamp;
+    currentX: number;
     currentIdx: number;
+    currentTime: UTCTimestamp;
+    isDragging: boolean;
   } | null>(null);
 
   const isIntraday = isIntradayTimeframe(timeframe);
   const effectiveShowVwap = showVwap ?? internalShowVwap;
   const effectiveShowOrb = showOrb ?? internalShowOrb;
+  const effectiveShowNews = showNewsMarkers ?? internalShowNews;
   const handleToggleVwap = onToggleVwap ?? (() => setInternalShowVwap((v) => !v));
   const handleToggleOrb = onToggleOrb ?? (() => setInternalShowOrb((v) => !v));
+  const handleToggleNews = onToggleNewsMarkers ?? (() => setInternalShowNews((v) => !v));
 
   const isDiffActive = Boolean(
     activeOrderDiff && activeOrderDiff.ticker === ticker && activeOrderDiff.status === "DRAFT",
@@ -328,17 +512,61 @@ export function CandleChart({
       .map(([time, candle]) => ({ time: time as UTCTimestamp, candle }));
   }, [candles, timeframe]);
 
+  const positionedNewsMarkers = useMemo<PositionedNewsMarker[]>(() => {
+    if (!effectiveShowNews || newsMarkers.length === 0 || normalizedCandles.length === 0) {
+      return EMPTY_POSITIONED_MARKERS;
+    }
+    const firstBarSec = Number(normalizedCandles[0]!.time);
+    const lastBarSec = Number(normalizedCandles[normalizedCandles.length - 1]!.time);
+    const toleranceSec =
+      timeframe === "1m"
+        ? 300
+        : timeframe === "5m"
+          ? 900
+          : timeframe === "15m"
+            ? 1800
+            : timeframe === "1h"
+              ? 7200
+              : 86400 * 2;
+    const items: PositionedNewsMarker[] = [];
+    for (const marker of newsMarkers) {
+      const targetSec = Number.isFinite(marker.time_unix)
+        ? marker.time_unix
+        : Math.floor(Date.parse(marker.ts) / 1000);
+      if (targetSec < firstBarSec - toleranceSec || targetSec > lastBarSec + toleranceSec) {
+        continue;
+      }
+      const candleIdx = findClosestCandleIndexByUnix(normalizedCandles, targetSec);
+      if (candleIdx >= 0) {
+        items.push({
+          marker,
+          candleIdx,
+          candleTime: normalizedCandles[candleIdx]!.time,
+        });
+      }
+    }
+    return items.sort(
+      (a, b) => a.candleTime - b.candleTime || b.marker.impact_score - a.marker.impact_score,
+    );
+  }, [effectiveShowNews, newsMarkers, normalizedCandles, timeframe]);
+
+  const positionedNewsMarkersRef = useRef<PositionedNewsMarker[]>(positionedNewsMarkers);
+  positionedNewsMarkersRef.current = positionedNewsMarkers;
+
   const latestCandle =
     normalizedCandles.length > 0
       ? (normalizedCandles[normalizedCandles.length - 1]?.candle ?? null)
       : null;
   const activeCandle = hoveredCandle ?? latestCandle;
 
-  // Refs for stable click handler without re-creating chart
+  // Refs for stable click/pointer handlers without re-creating chart
   const drawModeRef = useRef<DrawMode>(drawMode);
   drawModeRef.current = drawMode;
-  const pendingRangeRef = useRef<UTCTimestamp | null>(pendingRangeStart);
-  pendingRangeRef.current = pendingRangeStart;
+  const pendingRangeAnchorRef = useRef<{ time: UTCTimestamp; idx: number } | null>(
+    pendingRangeAnchor,
+  );
+  pendingRangeAnchorRef.current = pendingRangeAnchor;
+  const zoneCaptureActive = drawMode === "select_range" || shiftHeld;
   const normalizedCandlesRef = useRef<IndexedCandle[]>(normalizedCandles);
   normalizedCandlesRef.current = normalizedCandles;
   const userLevelsRef = useRef<UserChartLevel[]>(userLevels);
@@ -358,10 +586,91 @@ export function CandleChart({
   computeOverlayRect.current = () => {
     const chart = chartRef.current;
     const el = containerRef.current;
-    const sel = selectionRef.current;
     const indexed = normalizedCandlesRef.current;
+    const containerWidth = el?.clientWidth || 640;
+
+    // Recompute news marker pill X coordinates alongside selection overlay
+    const pMarkers = positionedNewsMarkersRef.current;
+    if (!chart || !el || pMarkers.length === 0 || indexed.length === 0) {
+      setMarkerCoords((prev) => (prev.length === 0 ? prev : []));
+    } else {
+      const tsScale = chart.timeScale();
+      const hasCoordFn =
+        typeof tsScale.timeToCoordinate === "function" ||
+        typeof tsScale.logicalToCoordinate === "function";
+      if (!hasCoordFn) {
+        setMarkerCoords((prev) => (prev.length === 0 ? prev : []));
+      } else {
+        const clusters: Array<{
+          id: string;
+          left: number;
+          impact: number;
+          count: number;
+          hasHigh: boolean;
+        }> = [];
+        for (const item of pMarkers) {
+          let x: number | null = null;
+          if (typeof tsScale.timeToCoordinate === "function") {
+            const c = tsScale.timeToCoordinate(item.candleTime);
+            if (c !== null && Number.isFinite(c)) x = Number(c);
+          }
+          if (x === null && typeof tsScale.logicalToCoordinate === "function") {
+            const c = tsScale.logicalToCoordinate(
+              item.candleIdx as unknown as Parameters<typeof tsScale.logicalToCoordinate>[0],
+            );
+            if (c !== null && Number.isFinite(c)) x = Number(c);
+          }
+          if (x === null || x < 2 || x > containerWidth - 52) {
+            continue;
+          }
+          const clamped = Math.max(14, Math.min(Math.max(14, containerWidth - 68), x));
+          const existing = clusters.find((cl) => Math.abs(cl.left - clamped) < 22);
+          if (existing) {
+            existing.count += 1;
+            if (item.marker.shock_level === "HIGH") {
+              existing.hasHigh = true;
+            }
+            if (item.marker.impact_score > existing.impact) {
+              existing.id = item.marker.id;
+              existing.impact = item.marker.impact_score;
+            }
+          } else {
+            clusters.push({
+              id: item.marker.id,
+              left: clamped,
+              impact: item.marker.impact_score,
+              count: 1,
+              hasHigh: item.marker.shock_level === "HIGH",
+            });
+          }
+        }
+        const nextCoords = clusters.map(({ id, left, count, hasHigh }) => ({
+          id,
+          left,
+          count,
+          hasHigh,
+        }));
+        setMarkerCoords((prev) => {
+          if (
+            prev.length === nextCoords.length &&
+            prev.every(
+              (item, idx) =>
+                item.id === nextCoords[idx]!.id &&
+                item.left === nextCoords[idx]!.left &&
+                item.count === nextCoords[idx]!.count &&
+                item.hasHigh === nextCoords[idx]!.hasHigh,
+            )
+          ) {
+            return prev;
+          }
+          return nextCoords;
+        });
+      }
+    }
+
+    const sel = selectionRef.current;
     if (!chart || !el || !sel || indexed.length === 0) {
-      setOverlayRect(null);
+      setOverlayRect((prev) => (prev === null ? prev : null));
       return;
     }
     const ts = chart.timeScale();
@@ -369,13 +678,13 @@ export function CandleChart({
       typeof ts.timeToCoordinate !== "function" &&
       typeof ts.logicalToCoordinate !== "function"
     ) {
-      setOverlayRect(null);
+      setOverlayRect((prev) => (prev === null ? prev : null));
       return;
     }
     const fromIdx = findClosestCandleIndex(indexed, sel.from);
     const toIdx = findClosestCandleIndex(indexed, sel.to);
     if (fromIdx < 0 || toIdx < 0) {
-      setOverlayRect(null);
+      setOverlayRect((prev) => (prev === null ? prev : null));
       return;
     }
     const loIdx = Math.min(fromIdx, toIdx);
@@ -396,37 +705,99 @@ export function CandleChart({
     const x1 = coordForIdx(loIdx);
     const x2 = coordForIdx(hiIdx);
     if (x1 === null || x2 === null) {
-      setOverlayRect(null);
+      setOverlayRect((prev) => (prev === null ? prev : null));
       return;
     }
-    const containerWidth = el.clientWidth || 640;
     const rawLeft = Math.min(x1, x2) - 4;
     const rawRight = Math.max(x1, x2) + 4;
     const clampedLeft = Math.max(0, Math.min(containerWidth, rawLeft));
     const clampedRight = Math.max(0, Math.min(containerWidth, rawRight));
     if (clampedRight - clampedLeft <= 0) {
-      setOverlayRect(null);
+      setOverlayRect((prev) => (prev === null ? prev : null));
       return;
     }
-    setOverlayRect({
+    const nextOverlay = {
       left: clampedLeft,
       width: Math.max(6, clampedRight - clampedLeft),
       containerWidth,
-    });
+    };
+    setOverlayRect((prev) =>
+      prev &&
+      prev.left === nextOverlay.left &&
+      prev.width === nextOverlay.width &&
+      prev.containerWidth === nextOverlay.containerWidth
+        ? prev
+        : nextOverlay,
+    );
   };
 
-  // Reset range anchor when ticker or timeframe changes
+  // Reset range anchor & news popup when ticker or timeframe changes
   useEffect(() => {
-    setPendingRangeStart(null);
+    setPendingRangeAnchor(null);
     setDragRect(null);
     dragStateRef.current = null;
+    setDrawMode((prev) => (prev === "select_range" ? "none" : prev));
     setActiveZoomPreset(isIntradayTimeframe(timeframe) ? "1d" : "all");
   }, [ticker, timeframe]);
 
-  // Recompute translucent zone overlay when selection or candles change
+  useEffect(() => {
+    setActiveNewsPopup(null);
+  }, [ticker]);
+
+  // Track Shift key + Escape / window blur so zone selection never gets stuck
+  useEffect(() => {
+    const cancelPendingSelection = () => {
+      dragStateRef.current = null;
+      setDragRect(null);
+      setPendingRangeAnchor(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Shift") {
+        setShiftHeld(true);
+      } else if (e.key === "Escape") {
+        cancelPendingSelection();
+        setActiveNewsPopup(null);
+        setDrawMode((prev) => (prev !== "none" ? "none" : prev));
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Shift") {
+        setShiftHeld(false);
+      }
+    };
+
+    const handleBlur = () => {
+      setShiftHeld(false);
+      cancelPendingSelection();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, []);
+
+  // Disable chart panning while selecting a zone or holding Shift
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || typeof chart.applyOptions !== "function") {
+      return;
+    }
+    chart.applyOptions({
+      handleScroll: { pressedMouseMove: !zoneCaptureActive },
+    });
+  }, [zoneCaptureActive]);
+
+  // Recompute translucent zone overlay & news marker coordinates when inputs change
   useEffect(() => {
     computeOverlayRect.current();
-  }, [selection, normalizedCandles]);
+  }, [selection, normalizedCandles, positionedNewsMarkers]);
 
   // Create chart once
   useEffect(() => {
@@ -566,42 +937,6 @@ export function CandleChart({
         onChangeUserLevelsRef.current?.([...userLevelsRef.current, newLevel]);
         setDrawMode("none");
         return;
-      }
-      if (mode === "select_range") {
-        let clickedTime: UTCTimestamp | null =
-          typeof param.time === "number" ? (param.time as UTCTimestamp) : null;
-        if (clickedTime === null && param.point && normalizedCandlesRef.current.length > 0) {
-          const tsScale = chart.timeScale();
-          const logical =
-            typeof tsScale.coordinateToLogical === "function"
-              ? tsScale.coordinateToLogical(param.point.x)
-              : null;
-          if (logical !== null && Number.isFinite(logical)) {
-            const clampedIdx = Math.max(
-              0,
-              Math.min(normalizedCandlesRef.current.length - 1, Math.round(Number(logical))),
-            );
-            clickedTime = normalizedCandlesRef.current[clampedIdx]?.time ?? null;
-          }
-        }
-        if (clickedTime === null) {
-          return;
-        }
-        const firstTime = pendingRangeRef.current;
-        if (firstTime === null) {
-          setPendingRangeStart(clickedTime);
-          return;
-        }
-        const minTime = Math.min(firstTime, clickedTime);
-        const maxTime = Math.max(firstTime, clickedTime);
-        const slice = normalizedCandlesRef.current.filter(
-          (item) => item.time >= minTime && item.time <= maxTime,
-        );
-        if (slice.length > 0) {
-          onChangeSelectionRef.current?.(buildSelectionFromSlice(slice, timeframeRef.current));
-        }
-        setPendingRangeStart(null);
-        setDrawMode("none");
       }
     });
 
@@ -798,100 +1133,228 @@ export function CandleChart({
     computeOverlayRect.current();
   };
 
-  // Shift + mouse drag range selection on the chart canvas
-  useEffect(() => {
-    const resolveLogicalIndex = (clientX: number): { x: number; idx: number } | null => {
-      const wrap = canvasWrapRef.current;
-      const chart = chartRef.current;
-      const indexed = normalizedCandlesRef.current;
-      if (!wrap || !chart || indexed.length === 0) {
-        return null;
-      }
-      const rect = wrap.getBoundingClientRect();
-      const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
-      const ts = chart.timeScale();
-      let idx: number;
-      if (typeof ts.coordinateToLogical === "function") {
-        const logical = ts.coordinateToLogical(x);
-        if (logical !== null && Number.isFinite(logical)) {
-          idx = Math.round(Number(logical));
-        } else {
-          idx = Math.round((x / Math.max(1, rect.width)) * (indexed.length - 1));
-        }
-      } else {
-        idx = Math.round((x / Math.max(1, rect.width)) * (indexed.length - 1));
-      }
-      return {
-        x,
-        idx: Math.max(0, Math.min(indexed.length - 1, idx)),
-      };
-    };
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const state = dragStateRef.current;
-      if (!state) return;
-      const pos = resolveLogicalIndex(e.clientX);
-      if (!pos) return;
-      state.currentIdx = pos.idx;
-      setDragRect({
-        left: Math.min(state.startX, pos.x),
-        width: Math.max(4, Math.abs(pos.x - state.startX)),
-      });
-    };
-
-    const handleMouseUp = () => {
-      const state = dragStateRef.current;
-      if (!state) return;
-      dragStateRef.current = null;
-      setDragRect(null);
-      const indexed = normalizedCandlesRef.current;
-      const lo = Math.min(state.startIdx, state.currentIdx);
-      const hi = Math.max(state.startIdx, state.currentIdx);
-      const slice = indexed.slice(lo, hi + 1);
-      if (slice.length >= 2) {
-        onChangeSelectionRef.current?.(buildSelectionFromSlice(slice, timeframeRef.current));
-        setDrawMode("none");
-        setPendingRangeStart(null);
-      }
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-    };
-  }, []);
-
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const canDrag = e.shiftKey || drawModeRef.current === "select_range";
-    if (!canDrag || e.button !== 0 || normalizedCandles.length === 0) {
-      return;
-    }
+  // Pointer overlay handlers for reliable Shift+drag AND 2-click zone selection
+  const resolveCandleAtClientX = (
+    clientX: number,
+  ): { x: number; idx: number; time: UTCTimestamp } | null => {
     const wrap = canvasWrapRef.current;
     const chart = chartRef.current;
-    if (!wrap || !chart) {
-      return;
+    const indexed = normalizedCandlesRef.current;
+    if (!wrap || !chart || indexed.length === 0 || !Number.isFinite(clientX)) {
+      return null;
     }
-    e.preventDefault();
-    e.stopPropagation();
     const rect = wrap.getBoundingClientRect();
-    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const width = rect.width || wrap.clientWidth || 640;
+    const x = Math.max(0, Math.min(width, clientX - rect.left));
+    if (!Number.isFinite(x)) {
+      return null;
+    }
     const ts = chart.timeScale();
+
+    if (typeof ts.coordinateToTime === "function") {
+      const rawTime = ts.coordinateToTime(x);
+      if (typeof rawTime === "number" && Number.isFinite(rawTime)) {
+        let bestIdx = 0;
+        let bestDiff = Math.abs(indexed[0]!.time - rawTime);
+        for (let i = 1; i < indexed.length; i++) {
+          const diff = Math.abs(indexed[i]!.time - rawTime);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+          }
+        }
+        return { x, idx: bestIdx, time: indexed[bestIdx]!.time };
+      }
+    }
+
     let idx: number;
     if (typeof ts.coordinateToLogical === "function") {
       const logical = ts.coordinateToLogical(x);
       if (logical !== null && Number.isFinite(logical)) {
         idx = Math.round(Number(logical));
       } else {
-        idx = Math.round((x / Math.max(1, rect.width)) * (normalizedCandles.length - 1));
+        idx = Math.round((x / Math.max(1, width)) * (indexed.length - 1));
       }
     } else {
-      idx = Math.round((x / Math.max(1, rect.width)) * (normalizedCandles.length - 1));
+      idx = Math.round((x / Math.max(1, width)) * (indexed.length - 1));
     }
-    const clampedIdx = Math.max(0, Math.min(normalizedCandles.length - 1, idx));
-    dragStateRef.current = { startX: x, startIdx: clampedIdx, currentIdx: clampedIdx };
-    setDragRect({ left: x, width: 4 });
+    const clampedIdx = Number.isFinite(idx)
+      ? Math.max(0, Math.min(indexed.length - 1, idx))
+      : 0;
+    const entry = indexed[clampedIdx];
+    if (!entry) {
+      return null;
+    }
+    return { x, idx: clampedIdx, time: entry.time };
+  };
+
+  const resolveXForAnchor = (anchor: { time: UTCTimestamp; idx: number }, fallbackX: number): number => {
+    const chart = chartRef.current;
+    if (!chart) {
+      return fallbackX;
+    }
+    const ts = chart.timeScale();
+    if (typeof ts.timeToCoordinate === "function") {
+      const c = ts.timeToCoordinate(anchor.time);
+      if (c !== null && Number.isFinite(c)) {
+        return Number(c);
+      }
+    }
+    if (typeof ts.logicalToCoordinate === "function") {
+      const c = ts.logicalToCoordinate(
+        anchor.idx as unknown as Parameters<typeof ts.logicalToCoordinate>[0],
+      );
+      if (c !== null && Number.isFinite(c)) {
+        return Number(c);
+      }
+    }
+    return fallbackX;
+  };
+
+  const finalizeZoneSelection = (
+    firstTime: UTCTimestamp,
+    secondTime: UTCTimestamp,
+    firstIdx: number,
+    secondIdx: number,
+  ) => {
+    const indexed = normalizedCandlesRef.current;
+    if (indexed.length === 0) {
+      return;
+    }
+    const minTime = Math.min(firstTime, secondTime);
+    const maxTime = Math.max(firstTime, secondTime);
+    let slice = indexed.filter((item) => item.time >= minTime && item.time <= maxTime);
+    if (slice.length === 0) {
+      const lo = Math.max(0, Math.min(indexed.length - 1, Math.min(firstIdx, secondIdx)));
+      const hi = Math.max(0, Math.min(indexed.length - 1, Math.max(firstIdx, secondIdx)));
+      slice = indexed.slice(lo, hi + 1);
+    }
+    if (slice.length > 0) {
+      onChangeSelectionRef.current?.(buildSelectionFromSlice(slice, timeframeRef.current));
+    }
+    dragStateRef.current = null;
+    setDragRect(null);
+    setPendingRangeAnchor(null);
+    setDrawMode("none");
+  };
+
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || normalizedCandlesRef.current.length === 0) {
+      return;
+    }
+    const pos = resolveCandleAtClientX(e.clientX);
+    if (!pos) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.currentTarget.setPointerCapture === "function") {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic pointer ids in tests
+      }
+    }
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: pos.x,
+      startY: e.clientY,
+      startIdx: pos.idx,
+      startTime: pos.time,
+      currentX: pos.x,
+      currentIdx: pos.idx,
+      currentTime: pos.time,
+      isDragging: false,
+    };
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pos = resolveCandleAtClientX(e.clientX);
+    if (!pos) {
+      return;
+    }
+    const state = dragStateRef.current;
+    if (state && state.pointerId === e.pointerId) {
+      const dx = pos.x - state.startX;
+      state.currentX = pos.x;
+      state.currentIdx = pos.idx;
+      state.currentTime = pos.time;
+      if (Math.abs(dx) >= 6) {
+        state.isDragging = true;
+        setDragRect({
+          left: Math.min(state.startX, pos.x),
+          width: Math.max(4, Math.abs(dx)),
+        });
+      }
+      return;
+    }
+    const anchor = pendingRangeAnchorRef.current;
+    if (anchor) {
+      const anchorX = resolveXForAnchor(anchor, pendingStartXRef.current);
+      setDragRect({
+        left: Math.min(anchorX, pos.x),
+        width: Math.max(4, Math.abs(pos.x - anchorX)),
+      });
+    }
+  };
+
+  const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (typeof e.currentTarget.releasePointerCapture === "function") {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+    }
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) {
+      return;
+    }
+    dragStateRef.current = null;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const pos = resolveCandleAtClientX(e.clientX) ?? {
+      x: state.currentX,
+      idx: state.currentIdx,
+      time: state.currentTime,
+    };
+    const dx = pos.x - state.startX;
+
+    if (state.isDragging || Math.abs(dx) >= 6) {
+      finalizeZoneSelection(state.startTime, pos.time, state.startIdx, pos.idx);
+      if (!e.shiftKey) {
+        setShiftHeld(false);
+      }
+      return;
+    }
+
+    // Short click (< 6px): 2-click selection flow
+    const anchor = pendingRangeAnchorRef.current;
+    if (!anchor) {
+      pendingStartXRef.current = pos.x;
+      setPendingRangeAnchor({ time: pos.time, idx: pos.idx });
+      setDragRect({ left: pos.x, width: 4 });
+      return;
+    }
+
+    finalizeZoneSelection(anchor.time, pos.time, anchor.idx, pos.idx);
+    if (!e.shiftKey) {
+      setShiftHeld(false);
+    }
+  };
+
+  const handleOverlayPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (typeof e.currentTarget.releasePointerCapture === "function") {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+    }
+    dragStateRef.current = null;
+    setDragRect(null);
+    setPendingRangeAnchor(null);
   };
 
   // Toggle EMA visibility without rebuilding series
@@ -1193,42 +1656,51 @@ export function CandleChart({
     return clearLines;
   }, [aiAnnotations]);
 
-  // Render backtest trade markers natively on candleSeries
+  // Render backtest trade markers & news event markers natively on candleSeries
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
-    if (!candleSeries) {
-      return;
-    }
-    if (!backtestTrades || backtestTrades.length === 0 || normalizedCandles.length === 0) {
-      candleSeries.setMarkers([]);
+    if (!candleSeries || typeof candleSeries.setMarkers !== "function") {
       return;
     }
     const markers: SeriesMarker<UTCTimestamp>[] = [];
-    for (const trade of backtestTrades) {
-      const entryIdx = findClosestCandleIndex(normalizedCandles, trade.entry_date);
-      if (entryIdx >= 0) {
-        markers.push({
-          time: normalizedCandles[entryIdx]!.time,
-          position: "belowBar",
-          color: "#10b981",
-          shape: "arrowUp",
-          text: `Вход ${formatPrice(trade.entry_price, 2)}`,
-        });
+    if (backtestTrades && backtestTrades.length > 0 && normalizedCandles.length > 0) {
+      for (const trade of backtestTrades) {
+        const entryIdx = findClosestCandleIndex(normalizedCandles, trade.entry_date);
+        if (entryIdx >= 0) {
+          markers.push({
+            time: normalizedCandles[entryIdx]!.time,
+            position: "belowBar",
+            color: "#10b981",
+            shape: "arrowUp",
+            text: `Вход ${formatPrice(trade.entry_price, 2)}`,
+          });
+        }
+        const exitIdx = findClosestCandleIndex(normalizedCandles, trade.exit_date);
+        if (exitIdx >= 0) {
+          markers.push({
+            time: normalizedCandles[exitIdx]!.time,
+            position: "aboveBar",
+            color: "#f43f5e",
+            shape: "arrowDown",
+            text: `Выход ${formatPercent(trade.pnl_pct, true, 1)}`,
+          });
+        }
       }
-      const exitIdx = findClosestCandleIndex(normalizedCandles, trade.exit_date);
-      if (exitIdx >= 0) {
+    }
+    if (effectiveShowNews && positionedNewsMarkers.length > 0) {
+      for (const item of positionedNewsMarkers) {
         markers.push({
-          time: normalizedCandles[exitIdx]!.time,
+          time: item.candleTime,
           position: "aboveBar",
-          color: "#f43f5e",
-          shape: "arrowDown",
-          text: `Выход ${formatPercent(trade.pnl_pct, true, 1)}`,
+          color: newsMarkerColor(item.marker),
+          shape: "circle",
+          text: item.marker.shock_level === "HIGH" ? "!" : "Н",
         });
       }
     }
     markers.sort((a, b) => a.time - b.time);
     candleSeries.setMarkers(markers);
-  }, [backtestTrades, normalizedCandles]);
+  }, [backtestTrades, effectiveShowNews, normalizedCandles, positionedNewsMarkers]);
 
   const handleCaptureChart = () => {
     if (!onCaptureChart) {
@@ -1353,7 +1825,9 @@ export function CandleChart({
             data-testid="chart-add-level-btn"
             aria-pressed={drawMode === "add_level"}
             onClick={() => {
-              setPendingRangeStart(null);
+              setPendingRangeAnchor(null);
+              setDragRect(null);
+              dragStateRef.current = null;
               setDrawMode((prev) => (prev === "add_level" ? "none" : "add_level"));
             }}
             title="Кликните на график, чтобы добавить горизонтальный уровень"
@@ -1371,7 +1845,9 @@ export function CandleChart({
             data-testid="chart-select-range-btn"
             aria-pressed={drawMode === "select_range"}
             onClick={() => {
-              setPendingRangeStart(null);
+              setPendingRangeAnchor(null);
+              setDragRect(null);
+              dragStateRef.current = null;
               setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
             }}
             title="Выделить зону: Shift + мышь или 2 клика по свечам"
@@ -1382,14 +1858,15 @@ export function CandleChart({
             }`}
           >
             <Scissors className="h-3 w-3 shrink-0 text-teal-400" />
-            <span>Выделить зону</span>
+            <span className="hidden min-[1380px]:inline">Выделить зону</span>
+            <span className="min-[1380px]:hidden">Зона</span>
           </button>
         </div>
 
         {isDiffActive && (
           <span
             data-testid="chart-diff-badge"
-            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden xl:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden 2xl:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
             title={
               isDiffLimit
                 ? "На графике показан лимитный черновик Order Diff"
@@ -1462,6 +1939,29 @@ export function CandleChart({
           </button>
           <button
             type="button"
+            onClick={handleToggleNews}
+            aria-pressed={effectiveShowNews}
+            data-testid="toggle-news-markers"
+            title="Показать/скрыть маркеры новостей на графике"
+            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+              effectiveShowNews
+                ? "border-amber-500/45 bg-amber-500/12 text-amber-200"
+                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82] hover:text-[#8b9bb0]"
+            }`}
+          >
+            <Newspaper className="h-3 w-3 shrink-0" />
+            <span className="hidden min-[1380px]:inline">Новости</span>
+            {newsMarkers.length > 0 && (
+              <span
+                data-testid="news-markers-count"
+                className="px-1 rounded bg-[#090c10]/70 text-[9px] font-num leading-tight"
+              >
+                {newsMarkers.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={handleCaptureChart}
             disabled={!onCaptureChart}
             data-testid="chart-capture-btn"
@@ -1490,8 +1990,8 @@ export function CandleChart({
           )}
           {drawMode === "select_range" && (
             <span className="text-[10px] text-teal-300 shrink-0 whitespace-nowrap">
-              {pendingRangeStart === null
-                ? "Кликните первый бар участка…"
+              {pendingRangeAnchor === null
+                ? "Протяните мышью или кликните первый бар участка…"
                 : "Кликните второй бар участка…"}
             </span>
           )}
@@ -1549,12 +2049,23 @@ export function CandleChart({
       {/* Canvas area */}
       <div
         ref={canvasWrapRef}
-        onMouseDown={handleCanvasMouseDown}
-        className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" ? "cursor-crosshair" : ""}`}
+        className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" || shiftHeld ? "cursor-crosshair" : ""}`}
       >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
 
-        {/* Live Shift+drag selection rectangle */}
+        {/* Transparent pointer overlay capturing drag & 2-click without chart panning */}
+        {zoneCaptureActive && (
+          <div
+            data-testid="zone-pointer-overlay"
+            className="absolute inset-0 z-20 cursor-crosshair touch-none"
+            onPointerDown={handleOverlayPointerDown}
+            onPointerMove={handleOverlayPointerMove}
+            onPointerUp={handleOverlayPointerUp}
+            onPointerCancel={handleOverlayPointerCancel}
+          />
+        )}
+
+        {/* Live Shift+drag / 2-click selection rectangle */}
         {dragRect && (
           <div
             data-testid="zone-drag-rect"
@@ -1572,7 +2083,212 @@ export function CandleChart({
           />
         )}
 
-        {/* Floating mini-panel over selected zone */}
+        {/* Interactive positioned news marker pills along bottom axis edge */}
+        {effectiveShowNews && positionedNewsMarkers.length > 0 && (
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-[28px] h-6 z-[15]"
+            data-testid="news-markers-strip"
+          >
+            {positionedNewsMarkers.map(({ marker }) => {
+              const coord = markerCoords.find((c) => c.id === marker.id);
+              if (!coord) {
+                return null;
+              }
+              const isSelected = activeNewsPopup?.id === marker.id;
+              return (
+                <button
+                  key={marker.id}
+                  type="button"
+                  data-testid="news-marker-pill"
+                  data-news-id={marker.id}
+                  data-shock-level={marker.shock_level}
+                  data-sentiment={marker.sentiment}
+                  title={`${marker.title} (${marker.primary_source})`}
+                  aria-label={`Новость: ${marker.title}`}
+                  onClick={() =>
+                    setActiveNewsPopup((prev) =>
+                      prev?.id === marker.id
+                        ? null
+                        : {
+                            id: marker.id,
+                            ts: marker.ts,
+                            title: marker.title,
+                            category: marker.category,
+                            sentiment: marker.sentiment,
+                            impact_score: marker.impact_score,
+                            shock_level: marker.shock_level,
+                            repost_count: marker.repost_count,
+                            primary_source: marker.primary_source,
+                            tickers: marker.tickers,
+                            url: marker.url,
+                            ret_5m_pct: marker.ret_5m_pct,
+                            ret_15m_pct: marker.ret_15m_pct,
+                          },
+                    )
+                  }
+                  style={{ left: `${coord.left}px` }}
+                  className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 h-5 min-w-[20px] px-1 rounded-full border text-[9.5px] font-bold flex items-center justify-center shadow-md shadow-black/50 transition-transform hover:scale-110 cursor-pointer ${newsMarkerClasses(marker)} ${
+                    isSelected ? "scale-110 ring-2 ring-white/70" : ""
+                  } ${coord.hasHigh && marker.shock_level !== "HIGH" ? "ring-1 ring-amber-400/80" : ""}`}
+                >
+                  {coord.hasHigh || marker.shock_level === "HIGH" ? "!" : "Н"}
+                  {coord.count > 1 ? (
+                    <span className="ml-0.5 text-[8px] font-num leading-none opacity-95">
+                      {coord.count}
+                    </span>
+                  ) : marker.repost_count > 1 ? (
+                    <span className="ml-0.5 text-[8px] font-num leading-none opacity-90">
+                      {marker.repost_count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* News marker click popover */}
+        {activeNewsPopup && (
+          <div
+            data-testid="news-marker-popover"
+            role="dialog"
+            aria-label="Детали новости"
+            className="absolute bottom-14 right-3 z-40 w-[min(340px,calc(100%-24px))] rounded-md border border-[#2f4054] bg-[#0d1219]/98 backdrop-blur-sm p-2.5 shadow-2xl shadow-black/70 space-y-2 text-[11px]"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono ${
+                    activeNewsPopup.shock_level === "HIGH"
+                      ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                      : activeNewsPopup.shock_level === "MEDIUM"
+                        ? "border-sky-500/45 bg-sky-500/15 text-sky-300"
+                        : "border-[#334155] bg-[#141b24] text-[#8b9bb0]"
+                  }`}
+                >
+                  {activeNewsPopup.shock_level} · {activeNewsPopup.impact_score}/100
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${
+                    activeNewsPopup.sentiment === "POSITIVE"
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : activeNewsPopup.sentiment === "NEGATIVE"
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                        : "border-[#334155] bg-[#141b24] text-[#94a3b8]"
+                  }`}
+                >
+                  {NEWS_SENTIMENT_LABELS_RU[activeNewsPopup.sentiment] ?? activeNewsPopup.sentiment}
+                </span>
+                <span className="px-1.5 py-0.5 rounded border border-[#1e2937] bg-[#141b24] text-[9px] text-[#94a3b8]">
+                  {NEWS_CATEGORY_LABELS_RU[activeNewsPopup.category] ?? activeNewsPopup.category}
+                </span>
+                {activeNewsPopup.repost_count > 1 && (
+                  <span
+                    data-testid="news-popover-repost-count"
+                    className="px-1.5 py-0.5 rounded border border-violet-500/40 bg-violet-500/15 text-[9px] font-num font-semibold text-violet-200"
+                  >
+                    ×{activeNewsPopup.repost_count}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveNewsPopup(null)}
+                aria-label="Закрыть новость"
+                className="h-5 w-5 shrink-0 rounded hover:bg-[#1a2430] flex items-center justify-center text-[#8b9bb0] hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="text-[11.5px] font-medium text-[#e6edf3] leading-snug break-words">
+              {activeNewsPopup.title}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[#8b9bb0]">
+              <span className="font-num">{formatMskDateTime(activeNewsPopup.ts)}</span>
+              <span className="truncate max-w-[160px]" title={activeNewsPopup.primary_source}>
+                {activeNewsPopup.primary_source}
+              </span>
+            </div>
+
+            {(activeNewsPopup.ret_5m_pct != null || activeNewsPopup.ret_15m_pct != null) && (
+              <div className="flex items-center gap-2 rounded border border-[#1e2937] bg-[#090c10] px-2 py-1 text-[10px] font-num">
+                <span className="text-[#5d6d82] font-sans">Реакция:</span>
+                <span>
+                  5м:{" "}
+                  <span
+                    className={
+                      decimalSign(activeNewsPopup.ret_5m_pct) === 1
+                        ? "text-emerald-300"
+                        : decimalSign(activeNewsPopup.ret_5m_pct) === -1
+                          ? "text-rose-300"
+                          : "text-[#cbd5e1]"
+                    }
+                  >
+                    {formatPercent(activeNewsPopup.ret_5m_pct, true, 2)}
+                  </span>
+                </span>
+                <span>
+                  15м:{" "}
+                  <span
+                    className={
+                      decimalSign(activeNewsPopup.ret_15m_pct) === 1
+                        ? "text-emerald-300"
+                        : decimalSign(activeNewsPopup.ret_15m_pct) === -1
+                          ? "text-rose-300"
+                          : "text-[#cbd5e1]"
+                    }
+                  >
+                    {formatPercent(activeNewsPopup.ret_15m_pct, true, 2)}
+                  </span>
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+              {onAskCopilotNews && (
+                <button
+                  type="button"
+                  data-testid="news-popover-ask-copilot"
+                  onClick={() => {
+                    onAskCopilotNews({
+                      id: activeNewsPopup.id,
+                      title: activeNewsPopup.title,
+                      primary_source: activeNewsPopup.primary_source,
+                      ts: activeNewsPopup.ts,
+                      category: activeNewsPopup.category,
+                      sentiment: activeNewsPopup.sentiment,
+                      impact_score: activeNewsPopup.impact_score,
+                      shock_level: activeNewsPopup.shock_level,
+                      tickers: activeNewsPopup.tickers,
+                    });
+                    setActiveNewsPopup(null);
+                  }}
+                  className="flex-1 h-6 px-2 rounded border border-teal-500/50 bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 text-[10px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>Разобрать новость в Copilot</span>
+                </button>
+              )}
+              {isSafeHttpUrl(activeNewsPopup.url) && (
+                <a
+                  href={activeNewsPopup.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="news-popover-link"
+                  title="Открыть источник"
+                  className="h-6 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/45 text-[#8b9bb0] hover:text-[#e6edf3] text-[10px] inline-flex items-center gap-1 shrink-0 transition-colors"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>Источник</span>
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Floating mini-panel over selected zone (z-30 stays above pointer overlay) */}
         {selection && (
           <div
             data-testid="zone-floating-bar"
@@ -1582,15 +2298,15 @@ export function CandleChart({
                     left: Math.max(
                       8,
                       Math.min(
-                        Math.max(8, overlayRect.containerWidth - 360),
-                        overlayRect.left + overlayRect.width / 2 - 170,
+                        Math.max(8, overlayRect.containerWidth - 420),
+                        overlayRect.left + overlayRect.width / 2 - 200,
                       ),
                     ),
                     top: 34,
                   }
                 : undefined
             }
-            className={`absolute z-20 flex items-center gap-1.5 rounded-md border border-teal-500/55 bg-[#0d1219]/95 backdrop-blur-sm px-2 py-1 shadow-xl shadow-black/50 ${
+            className={`absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-16px)] rounded-md border border-teal-500/55 bg-[#0d1219]/95 backdrop-blur-sm px-2 py-1 shadow-xl shadow-black/50 ${
               overlayRect ? "" : "bottom-8 left-1/2 -translate-x-1/2"
             }`}
           >
@@ -1600,6 +2316,23 @@ export function CandleChart({
                 ? ` · ${formatPercent(selection.change_pct, true, 1)}`
                 : ""}
             </span>
+            {zoneAnalysis?.related_news && zoneAnalysis.related_news.length > 0 && (
+              <button
+                type="button"
+                data-testid="zone-related-news-chip"
+                onClick={() => {
+                  const first = zoneAnalysis.related_news?.[0];
+                  if (first) {
+                    setActiveNewsPopup(newsItemToPopupData(first));
+                  }
+                }}
+                title={zoneAnalysis.related_news[0]?.title}
+                className="h-5 px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-[10px] font-medium text-amber-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Newspaper className="h-2.5 w-2.5 shrink-0" />
+                <span>{formatNewsCountRu(zoneAnalysis.related_news.length)}</span>
+              </button>
+            )}
             {onAnalyzeSelection && (
               <button
                 type="button"

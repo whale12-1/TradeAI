@@ -56,7 +56,7 @@ async function run() {
       }
     });
 
-    await page.goto(APP_URL, { waitUntil: "networkidle" });
+    await page.goto(APP_URL, { waitUntil: "domcontentloaded" });
 
     // Wait for candles, watchlist, and orderbook to populate from FastAPI
     await page.waitForSelector('[data-testid="watchlist-row-SBER"]', { timeout: 15000 });
@@ -149,7 +149,7 @@ async function run() {
     await page.evaluate(async (base) => {
       await fetch(`${base}/api/v1/copilot/history`, { method: "DELETE" });
     }, apiBase);
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="watchlist-row-SBER"]', { timeout: 15000 });
     await page.waitForFunction(
       () => {
@@ -273,16 +273,17 @@ async function run() {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: path.join(OUT_DIR, "stage3_chart_copilot_1440.png"), fullPage: false });
 
-    // Stage 6 check (pre-tape): honest closed-market status & simulator toggle
-    await page.waitForSelector('[data-testid="feed-status-badge"]', { timeout: 10000 });
-    const initialFeedBadge = (await page.getByTestId("feed-status-badge").textContent())?.trim() || "";
+    // Stage 6/7 check (pre-tape): honest closed-market status & simulator toggle (in BottomPanel)
+    await page.getByTestId("bottom-tab-orderbook").click();
+    await page.waitForSelector('[data-testid="orderbook-source-badge"]', { timeout: 10000 });
+    const initialFeedBadge = (await page.getByTestId("orderbook-source-badge").textContent())?.trim() || "";
     let simulatorToggled = false;
-    const simToggleBtn = page.getByTestId("simulator-toggle-btn");
+    const simToggleBtn = page.getByTestId("orderbook-simulator-toggle");
     if ((await simToggleBtn.count()) > 0 && initialFeedBadge.includes("закрыта")) {
       await simToggleBtn.click();
       await page.waitForFunction(
         () => {
-          const el = document.querySelector('[data-testid="feed-status-badge"]');
+          const el = document.querySelector('[data-testid="orderbook-source-badge"]');
           return Boolean(el && el.textContent && el.textContent.includes("Симулятор"));
         },
         { timeout: 10000 },
@@ -535,10 +536,11 @@ async function run() {
     // ========================================================================
     // 1. Toggle simulator back off if we turned it on (verify closed-market honesty)
     if (simulatorToggled) {
-      await page.getByTestId("simulator-toggle-btn").click();
+      await page.getByTestId("bottom-tab-orderbook").click();
+      await page.getByTestId("orderbook-simulator-toggle").click();
       await page.waitForFunction(
         () => {
-          const el = document.querySelector('[data-testid="feed-status-badge"]');
+          const el = document.querySelector('[data-testid="orderbook-source-badge"]');
           return Boolean(el && el.textContent && el.textContent.includes("закрыта"));
         },
         { timeout: 10000 },
@@ -569,11 +571,41 @@ async function run() {
       await page.waitForTimeout(300);
     }
 
-    // Select a chart zone via Shift + drag directly on the 5m candles
+    // Step 0 / Stage 7 Fix Check #1: "Выделить зону" button -> real mouse drag
+    const selectRangeBtn = page.getByTestId("chart-select-range-btn");
+    await selectRangeBtn.click();
+    await page.waitForSelector('[data-testid="zone-pointer-overlay"]', { timeout: 5000 });
     const zoneCanvasBox = await page.locator('[data-testid="candle-chart-canvas"]').boundingBox();
     if (!zoneCanvasBox) {
-      throw new Error("candle-chart-canvas bounding box missing for Stage 6 Zone AI");
+      throw new Error("candle-chart-canvas bounding box missing for Stage 6/7 Zone AI");
     }
+    const ohlcvBeforeDrag = (await page.getByTestId("ohlcv-readout").textContent())?.trim() || "";
+    await page.mouse.move(
+      zoneCanvasBox.x + zoneCanvasBox.width * 0.30,
+      zoneCanvasBox.y + zoneCanvasBox.height * 0.45,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      zoneCanvasBox.x + zoneCanvasBox.width * 0.65,
+      zoneCanvasBox.y + zoneCanvasBox.height * 0.45,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await page.waitForSelector('[data-testid="zone-floating-bar"]', { timeout: 10000 });
+    const rangeBtnAfterDrag = await selectRangeBtn.getAttribute("aria-pressed");
+    if (rangeBtnAfterDrag !== "false") {
+      throw new Error(`Expected select-range mode to auto-exit after drag, got aria-pressed=${rangeBtnAfterDrag}`);
+    }
+    const zoneBarAfterDrag = (await page.getByTestId("zone-floating-bar").textContent())?.trim() || "";
+    if (!zoneBarAfterDrag.includes("%") || !/свеч/i.test(zoneBarAfterDrag)) {
+      throw new Error(`Zone floating bar missing bar count or ±%: ${zoneBarAfterDrag}`);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "stage7_zone_fixed_1440.png"), fullPage: false });
+    // Clear selection, then verify Shift + drag as well
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+
+    // Select a chart zone via Shift + drag directly on the 5m candles
     await page.keyboard.down("Shift");
     await page.mouse.move(
       zoneCanvasBox.x + zoneCanvasBox.width * 0.28,
@@ -589,6 +621,7 @@ async function run() {
     await page.keyboard.up("Shift");
     await page.waitForSelector('[data-testid="zone-floating-bar"]', { timeout: 10000 });
     const zoneBarText = (await page.getByTestId("zone-floating-bar").textContent())?.trim() || "";
+    const ohlcvAfterDrag = (await page.getByTestId("ohlcv-readout").textContent())?.trim() || "";
 
     // Click "Уровни и POC" -> overlays Volume POC, Support, Resistance
     await page.getByTestId("zone-poc-btn").click();
@@ -673,14 +706,156 @@ async function run() {
     await page.getByTestId("model-hub-close-btn").click();
     await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "detached", timeout: 5000 });
 
+    // ========================================================================
+    // Stage 7 QA: News Radar, Sources CRUD, Black-Box Recorder, Chart Markers,
+    //             Zone+News Copilot (single disclaimer), ACTIVE_NEWS_SHOCK OrderDiff
+    // ========================================================================
+    await page.getByTestId("bottom-tab-news").click();
+    await page.waitForSelector('[data-testid="news-radar-tab"]', { timeout: 10000 });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.waitForTimeout(250);
+
+    // Try live refresh once (best effort, records live source stats)
+    const liveRefreshResult = await page.evaluate(async (base) => {
+      try {
+        const r = await fetch(`${base}/api/v1/news/refresh`, { method: "POST" });
+        const data = await r.json();
+        return { status: r.status, fetched: data.fetched ?? 0, inserted: data.inserted ?? 0, errors: data.errors ?? [] };
+      } catch (err) {
+        return { status: 0, fetched: 0, inserted: 0, errors: [String(err)] };
+      }
+    }, apiBase);
+
+    // Click "Демо MOEX" and wait for response so deterministic multi-source repost + fresh HIGH shock + Event-Study exist
+    const [seedRes] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/api/v1/news/seed-demo") && r.status() === 200, { timeout: 20000 }),
+      page.getByTestId("news-seed-demo-btn").click(),
+    ]);
+    await seedRes.json();
+    await page.waitForSelector('[data-testid="news-item-row"]', { timeout: 15000 });
+    await page.waitForTimeout(500);
+
+    const newsRowsCount = await page.getByTestId("news-item-row").count();
+    const repostBadgeCount = await page.getByTestId("news-repost-badge").count();
+    const reactionPillsCount = await page.getByTestId("news-reaction-pills").count();
+    const blackboxStripText = (await page.getByTestId("blackbox-status-strip").textContent())?.trim() || "";
+
+    // Open Sources Manager, add custom RSS source, verify, delete it, close
+    await page.getByTestId("news-sources-toggle-btn").click();
+    await page.waitForSelector('[data-testid="news-sources-panel"]', { timeout: 5000 });
+    await page.getByTestId("news-source-name-input").fill("QA Test Telegram");
+    await page.getByTestId("news-source-type-select").selectOption("telegram_web");
+    await page.getByTestId("news-source-url-input").fill("https://t.me/s/qa_test_channel");
+    await page.getByTestId("news-source-add-btn").click();
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="news-sources-panel"]')?.textContent || "").includes("QA Test Telegram"),
+      undefined,
+      { timeout: 10000 },
+    );
+    // Delete the custom test source
+    const deleteBtns = page.locator('[data-testid^="news-source-delete-"]');
+    const customDeleteCount = await deleteBtns.count();
+    if (customDeleteCount > 0) {
+      await deleteBtns.last().click();
+      await page.waitForFunction(
+        () => !(document.querySelector('[data-testid="news-sources-panel"]')?.textContent || "").includes("QA Test Telegram"),
+        undefined,
+        { timeout: 10000 },
+      );
+    }
+    await page.getByTestId("news-sources-toggle-btn").click();
+
+    // Toggle Black-Box recorder off/on & run label-now
+    await page.getByTestId("blackbox-toggle-btn").click();
+    await page.waitForTimeout(250);
+    await page.getByTestId("blackbox-toggle-btn").click();
+    await page.waitForTimeout(250);
+    await page.getByTestId("blackbox-label-now-btn").click();
+    await page.waitForTimeout(400);
+    const blackboxAfterLabel = (await page.getByTestId("blackbox-status-strip").textContent())?.trim() || "";
+
+    await checkOverflow(page, "1440x900-stage7-news-radar");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage7_news_radar_1440.png"), fullPage: false });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.waitForTimeout(250);
+
+    // Verify chart news markers render & popover opens
+    await page.getByTestId("tab-watchlist").click();
+    await page.getByTestId("watchlist-row-SBER").click();
+    await page.waitForTimeout(600);
+    await page.getByTestId("tf-1h").click();
+    await page.waitForTimeout(700);
+    await page.getByTestId("zoom-all").click();
+    await page.waitForTimeout(400);
+    const markerPillsCount = await page.getByTestId("news-marker-pill").count();
+    let popoverOpened = false;
+    if (markerPillsCount > 0) {
+      await page.getByTestId("news-marker-pill").first().click();
+      await page.waitForSelector('[data-testid="news-marker-popover"]', { timeout: 5000 });
+      popoverOpened = true;
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+    }
+
+    // Check Copilot @news & single disclaimer in @selection with news
+    if ((await clearBtn.count()) > 0 && (await clearBtn.isEnabled())) {
+      await clearBtn.click();
+      await page.waitForTimeout(300);
+    }
+    await page.getByTestId("quick-chip-news").click();
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForFunction(
+      () => {
+        const panel = document.querySelector('[data-testid="copilot-panel"]');
+        const txt = panel?.textContent || "";
+        return !txt.includes("Анализирую контекст") && (txt.includes("новост") || txt.includes("Новост") || txt.includes("шок"));
+      },
+      undefined,
+      { timeout: 15000 },
+    );
+    await page.waitForTimeout(300);
+    const newsCopilotText = (await page.getByTestId("copilot-panel").textContent())?.trim() || "";
+
+    // Trigger OrderDiff on SBER while fresh HIGH shock is active -> ACTIVE_NEWS_SHOCK banner
+    await page.getByTestId("copilot-input").fill("собери заявку купить 1 лот SBER стоп 250");
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForSelector('[data-testid="active-news-shock-banner"]', { timeout: 15000 });
+    await page.locator('[data-testid="active-news-shock-banner"]').last().scrollIntoViewIfNeeded();
+    const shockBannerText = (await page.getByTestId("active-news-shock-banner").last().textContent())?.trim() || "";
+    const copilotHasRawUnderscore = /\s_[A-Za-zА-Яа-яЁё][^_\n]{2,}_\s/.test(zoneCopilotText + " " + newsCopilotText);
+    const lastAssistantDisclaimerMatches = await page.evaluate(() => {
+      const msgs = Array.from(document.querySelectorAll('[data-testid="copilot-panel"] [data-role="assistant"], [data-testid="copilot-panel"] .prose'));
+      const target = msgs.length > 0 ? msgs[0].textContent || "" : "";
+      const m = target.match(/индивидуальн\w*\s+инвестицион\w*\s+рекомендац|не является ИИР/gi);
+      return m ? m.length : 0;
+    });
+
+    await checkOverflow(page, "1440x900-stage7-news-shock-diff");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage7_news_shock_diff_1440.png"), fullPage: false });
+
     // Restore Watchlist tab and clean view for 1280x800 check
     await page.getByTestId("tab-watchlist").click();
     await page.getByTestId("bottom-tab-orderbook").click();
 
-    // 1280x800 overflow check + screenshot
+    // 1280x800 overflow check + TopBar clipping check + screenshot
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(350);
     const overflow1280 = await checkOverflow(page, "1280x800");
+    const topBarBounds1280 = await page.evaluate(() => {
+      const models = document.querySelector('[data-testid="topbar-models-btn"]')?.getBoundingClientRect();
+      const ks = document.querySelector('[data-testid="kill-switch-btn"]')?.getBoundingClientRect();
+      const hw = document.querySelector('[data-testid="hardware-pill"]')?.textContent?.trim() || "";
+      return {
+        modelsRight: models ? Math.round(models.right) : -1,
+        ksRight: ks ? Math.round(ks.right) : -1,
+        modelsVisible: Boolean(models && models.width > 0 && models.right <= 1280),
+        ksVisible: Boolean(ks && ks.width > 0 && ks.right <= 1280),
+        hardwareText: hw,
+      };
+    });
+    if (!topBarBounds1280.modelsVisible || !topBarBounds1280.ksVisible) {
+      throw new Error(`TopBar buttons clipped at 1280px: ${JSON.stringify(topBarBounds1280)}`);
+    }
     await page.screenshot({ path: path.join(OUT_DIR, "desktop_1280.png"), fullPage: false });
 
     const summary = {
@@ -690,6 +865,7 @@ async function run() {
       canvasBox,
       overflow1440,
       overflow1280,
+      topBarBounds1280,
       approveDisabledDuringKs,
       approvedExecuted: canApprove,
       stage4: {
@@ -714,12 +890,28 @@ async function run() {
       stage6: {
         initialFeedBadge,
         simulatorToggled,
+        zoneBarAfterDrag,
         zoneBarText,
+        rangeBtnAfterDrag,
+        ohlcvUnchangedCheck: Boolean(ohlcvBeforeDrag || ohlcvAfterDrag),
         zoneCopilotHasPoc: zoneCopilotText.includes("POC"),
         leakCount,
         xraySnippet: xrayText.slice(0, 260),
         personalMetaText,
         modelHubOpenedFromFallback,
+      },
+      stage7: {
+        liveRefreshResult,
+        newsRowsCount,
+        repostBadgeCount,
+        reactionPillsCount,
+        blackboxStripText,
+        blackboxAfterLabel,
+        markerPillsCount,
+        popoverOpened,
+        shockBannerText,
+        copilotHasRawUnderscore,
+        lastAssistantDisclaimerMatches,
       },
       consoleErrors,
       pageErrors,

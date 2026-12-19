@@ -86,6 +86,16 @@ const CHECK_CODE_LABELS: Record<string, { label: string; cls: string }> = {
     label: "Низкий личный edge",
     cls: "border-rose-500/45 bg-rose-500/15 text-rose-200",
   },
+  ACTIVE_NEWS_SHOCK: {
+    label: "Новостной шок",
+    cls: "border-amber-500/50 bg-amber-500/18 text-amber-200",
+  },
+};
+
+const SHOCK_SENTIMENT_LABELS: Record<string, string> = {
+  POSITIVE: "Позитив",
+  NEGATIVE: "Негатив",
+  NEUTRAL: "Нейтрал",
 };
 
 function formatMetaEngine(engine: string | null | undefined): string {
@@ -156,6 +166,35 @@ export function OrderDiffCard({
   const isHighFriction =
     diff.checks.some((c) => c.code === "HIGH_FRICTION_RATIO") ||
     (frictionPctNum !== undefined && frictionPctNum > 25);
+
+  const newsShockCheck = diff.checks.find((c) => c.code === "ACTIVE_NEWS_SHOCK") ?? null;
+  const newsShockDetails = newsShockCheck?.details ?? null;
+  const resolvedNewsShock =
+    diff.active_news_shock ??
+    (newsShockCheck
+      ? {
+          id:
+            typeof newsShockDetails?.news_id === "string"
+              ? newsShockDetails.news_id
+              : "check-active-news-shock",
+          title:
+            typeof newsShockDetails?.title === "string" && newsShockDetails.title.trim()
+              ? newsShockDetails.title.trim()
+              : newsShockCheck.message,
+          sentiment:
+            typeof newsShockDetails?.sentiment === "string"
+              ? newsShockDetails.sentiment
+              : "NEUTRAL",
+          impact_score:
+            typeof newsShockDetails?.impact_score === "number"
+              ? newsShockDetails.impact_score
+              : null,
+          minutes_ago:
+            typeof newsShockDetails?.minutes_ago === "number"
+              ? newsShockDetails.minutes_ago
+              : null,
+        }
+      : null);
 
   const approveTitle = tradingHalted
     ? "Kill Switch активен — исполнение заявок заблокировано."
@@ -238,6 +277,40 @@ export function OrderDiffCard({
       </div>
 
       <div className="p-2.5 space-y-2.5">
+        {resolvedNewsShock && (
+          <div
+            data-testid="active-news-shock-banner"
+            role="note"
+            className="rounded border border-amber-500/50 bg-amber-500/12 px-2 py-1.5 space-y-1 text-[10px] text-amber-100"
+          >
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>
+                  Свежий новостной шок
+                  {resolvedNewsShock.minutes_ago != null
+                    ? ` · ${resolvedNewsShock.minutes_ago} мин назад`
+                    : ""}
+                </span>
+              </div>
+              <span className="px-1.5 py-px rounded border border-amber-400/45 bg-amber-500/20 text-[9px] font-num font-semibold text-amber-200 shrink-0">
+                {SHOCK_SENTIMENT_LABELS[resolvedNewsShock.sentiment] ?? resolvedNewsShock.sentiment}
+                {resolvedNewsShock.impact_score != null
+                  ? ` · ${resolvedNewsShock.impact_score}/100`
+                  : ""}
+              </span>
+            </div>
+            {resolvedNewsShock.title && (
+              <div className="text-[10.5px] font-medium text-amber-50 leading-snug break-words">
+                «{resolvedNewsShock.title}»
+              </div>
+            )}
+            <div className="text-[9.5px] text-amber-200/85 leading-snug">
+              Повышенный риск проскальзывания и импульса против позиции
+            </div>
+          </div>
+        )}
+
         {diff.reason && (
           <div className="text-[10px] text-[#8b9bb0] leading-snug">{diff.reason}</div>
         )}

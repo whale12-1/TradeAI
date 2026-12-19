@@ -256,6 +256,7 @@ export interface RiskCheckItem {
   code: string;
   severity: RiskCheckSeverity;
   message: string;
+  details?: Record<string, unknown> | null;
 }
 
 export interface OrderDiffSideSnapshot {
@@ -321,6 +322,7 @@ export interface OrderDiffView {
   commission_rate_pct?: string;
   is_short_entry?: boolean;
   personal_meta?: PersonalMetaPrediction | null;
+  active_news_shock?: ActiveNewsShock | null;
   checks: RiskCheckItem[];
   execution: OrderExecutionResult | null;
   reason: string | null;
@@ -1142,6 +1144,7 @@ export interface ZoneAnalysisResponse {
   move_in_atr: string | null;
   chart_annotations: ZoneAnnotation[];
   cnn_analogues_summary: string | null;
+  related_news?: NewsItemView[];
 }
 
 export interface PersonalMetaFactor {
@@ -1246,4 +1249,182 @@ export interface XraySummaryResponse {
   };
   model_status: XrayModelStatus;
   train_result?: Record<string, unknown>;
+}
+
+/* ============================================================================
+ * Stage 7 — News Radar + Black-Box Recorder (Event-Study)
+ * ========================================================================== */
+
+export type NewsSourceType =
+  | "moex_iss"
+  | "cbr_rss"
+  | "edisclosure_rss"
+  | "rss"
+  | "telegram_web";
+
+export type NewsShockLevel = "HIGH" | "MEDIUM" | "LOW";
+export type NewsSentiment = "POSITIVE" | "NEGATIVE" | "NEUTRAL";
+export type NewsCategory =
+  | "DIVIDENDS"
+  | "EARNINGS"
+  | "CBR_MACRO"
+  | "SANCTIONS_REG"
+  | "CORPORATE"
+  | "MARKET"
+  | string;
+
+export interface NewsSourceRef {
+  source: string;
+  url: string;
+  ts_published: string;
+}
+
+export interface NewsSourceView {
+  id: string;
+  name: string;
+  source_type: NewsSourceType | string;
+  url: string;
+  enabled: boolean;
+  is_builtin: boolean;
+  last_fetched_at: string | null;
+  last_error: string | null;
+  items_count: number;
+  created_at: string;
+}
+
+export interface NewsItemView {
+  id: string;
+  title: string;
+  summary: string;
+  url: string;
+  primary_source: string;
+  sources_list: NewsSourceRef[];
+  repost_count: number;
+  tickers: string[];
+  category: NewsCategory;
+  sentiment: NewsSentiment;
+  impact_score: number;
+  shock_level: NewsShockLevel;
+  trigger_phrases: string[];
+  classified_by: string;
+  ts_published_utc: string;
+  ts_received_utc: string;
+  price_t0?: string | null;
+  ret_5m_pct?: string | null;
+  ret_15m_pct?: string | null;
+  ret_60m_pct?: string | null;
+  vol_spike_15m?: string | null;
+  labeled_status?: "PENDING" | "LABELED" | string | null;
+}
+
+export interface ActiveNewsShock {
+  id: string;
+  title: string;
+  sentiment: NewsSentiment | string;
+  impact_score: number;
+  shock_level?: NewsShockLevel | string;
+  minutes_ago: number;
+  category: NewsCategory;
+  tickers?: string[];
+  primary_source?: string;
+  url?: string;
+  ts_published_utc?: string;
+}
+
+export interface NewsChartMarker {
+  id: string;
+  ts: string;
+  time_unix: number;
+  title: string;
+  category: NewsCategory;
+  sentiment: NewsSentiment;
+  impact_score: number;
+  shock_level: NewsShockLevel;
+  repost_count: number;
+  primary_source: string;
+  tickers: string[];
+  url: string;
+  ret_5m_pct?: string | null;
+  ret_15m_pct?: string | null;
+}
+
+export interface NewsListResponse {
+  items: NewsItemView[];
+  count: number;
+}
+
+export interface NewsChartMarkersResponse {
+  ticker: string;
+  markers: NewsChartMarker[];
+  count: number;
+}
+
+export interface NewsSourcesResponse {
+  sources: NewsSourceView[];
+  count: number;
+}
+
+export interface AddNewsSourcePayload {
+  name: string;
+  source_type: NewsSourceType | string;
+  url: string;
+  enabled?: boolean;
+}
+
+export interface NewsRefreshResponse {
+  fetched?: number;
+  inserted?: number;
+  deduplicated?: number;
+  errors?: Array<{ source?: string; error?: string; [key: string]: unknown }>;
+  recorded?: number;
+  labeling?: RecorderLabelResult | null;
+  [key: string]: unknown;
+}
+
+export interface NewsSeedDemoResponse {
+  inserted?: number;
+  deduplicated?: number;
+  recorded?: number;
+  items_count?: number;
+  labeling?: RecorderLabelResult | null;
+  stats?: RecorderStatusResponse | null;
+  [key: string]: unknown;
+}
+
+export interface RecorderCategorySummary {
+  category: NewsCategory;
+  count: number;
+  labeled_count: number;
+  avg_ret_5m_pct: string | null;
+  avg_ret_15m_pct: string | null;
+  avg_ret_60m_pct: string | null;
+}
+
+export interface RecorderLabelResult {
+  checked: number;
+  labeled: number;
+  still_pending: number;
+}
+
+export interface RecorderStatusResponse {
+  enabled: boolean;
+  market_snapshots_count: number;
+  news_events_count: number;
+  labeled_count: number;
+  pending_count: number;
+  disk_bytes: number;
+  disk_kb: number;
+  disk_mb: number;
+  max_days: number;
+  max_mb: number;
+  ml_ready: boolean;
+  ml_readiness_note_ru: string;
+  category_summary: RecorderCategorySummary[];
+  last_snapshot_at: string | null;
+  last_labeled_at: string | null;
+}
+
+export interface RecorderLabelNowResponse extends RecorderLabelResult {
+  result: RecorderLabelResult;
+  stats: RecorderStatusResponse;
 }

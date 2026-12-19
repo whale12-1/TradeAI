@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { fetchHardware, fetchModelHubStatus } from "../lib/api";
 import {
   decimalSign,
   formatDateShort,
@@ -135,10 +136,6 @@ export function TopBar({
   sessionStatus = null,
   onResetCooldown,
   onOpenCommandPalette,
-  feedStatus = null,
-  simulatorEnabled = false,
-  sessionIsOpen,
-  onToggleSimulator,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -147,6 +144,62 @@ export function TopBar({
   const [remainingSec, setRemainingSec] = useState(
     sessionStatus?.cooldown_remaining_seconds ?? 0,
   );
+  const [fallbackHardware, setFallbackHardware] = useState<HardwareTelemetry | null>(null);
+  const [telemetryFailed, setTelemetryFailed] = useState(false);
+
+  const effectiveHardware = hardware ?? fallbackHardware;
+
+  useEffect(() => {
+    if (hardware) {
+      setTelemetryFailed(false);
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const delays = [800, 2000, 4000, 6000];
+
+    const attemptFetch = async (attemptIdx: number) => {
+      if (cancelled) return;
+      try {
+        const res = await fetchHardware();
+        if (!cancelled && res?.hardware) {
+          setFallbackHardware(res.hardware);
+          setTelemetryFailed(false);
+          return;
+        }
+      } catch {
+        // Fallback to /api/v1/models/status which also returns hardware telemetry
+        try {
+          const status = await fetchModelHubStatus();
+          if (!cancelled && status?.hardware) {
+            setFallbackHardware(status.hardware);
+            setTelemetryFailed(false);
+            return;
+          }
+        } catch {
+          // Retry below if attempts remain
+        }
+      }
+      if (cancelled) return;
+      const nextAttempt = attemptIdx + 1;
+      if (nextAttempt < delays.length) {
+        timer = setTimeout(() => {
+          void attemptFetch(nextAttempt);
+        }, delays[nextAttempt]);
+      } else {
+        setTelemetryFailed(true);
+      }
+    };
+
+    timer = setTimeout(() => {
+      void attemptFetch(0);
+    }, delays[0]);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hardware]);
 
   useEffect(() => {
     setRemainingSec(sessionStatus?.cooldown_remaining_seconds ?? 0);
@@ -176,50 +229,13 @@ export function TopBar({
         ? "text-red-400"
         : "text-[#8b9bb0]";
 
-  const primaryGpu = hardware?.gpus[0] ?? null;
+  const primaryGpu = effectiveHardware?.gpus[0] ?? null;
   const gpuLabel = primaryGpu ? shortenGpuName(primaryGpu.name) : "CPU";
   const lastBarTitle = lastBarTs
     ? `Обновить свечи MOEX (последний бар: ${formatDateShort(lastBarTs)} ${formatTimeShort(lastBarTs)})`
     : "Обновить свечи MOEX";
 
   const sessionMeta = sessionStatus ? SESSION_BADGE_META[sessionStatus.session] : null;
-  const effectiveIsOpen = sessionIsOpen ?? sessionStatus?.is_open;
-  const isMarketClosed =
-    !simulatorEnabled &&
-    (feedStatus === "market_closed" ||
-      feedStatus === "moex_replay" ||
-      (feedStatus === null && effectiveIsOpen === false));
-  const isSimulatorActive = simulatorEnabled || feedStatus === "simulator";
-  const showSimulatorToggle = Boolean(
-    onToggleSimulator && (isMarketClosed || isSimulatorActive),
-  );
-  const feedBadge = !wsConnected
-    ? {
-        label: "SYNC",
-        dotCls: "bg-amber-400 animate-pulse",
-        cls: "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]",
-        title: "WebSocket переподключается",
-      }
-    : isSimulatorActive
-      ? {
-          label: "Симулятор",
-          dotCls: "bg-amber-400 shadow-[0_0_6px_#f59e0b]",
-          cls: "border-amber-500/45 bg-amber-500/12 text-amber-200",
-          title: "Включён локальный симулятор микро-тиков",
-        }
-      : isMarketClosed
-        ? {
-            label: "Биржа закрыта · пауза",
-            dotCls: "bg-[#5d6d82]",
-            cls: "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]",
-            title: "Торги MOEX закрыты — котировки и стакан на паузе",
-          }
-        : {
-            label: "LIVE",
-            dotCls: "bg-emerald-400 shadow-[0_0_6px_#10b981]",
-            cls: "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]",
-            title: "WebSocket /ws/market подключён (поток активен)",
-          };
   const trimmedReason = cooldownReason.trim();
   const canResetCooldown = Boolean(onResetCooldown && trimmedReason.length >= 3 && !cooldownBusy);
 
@@ -250,7 +266,7 @@ export function TopBar({
           <div className="h-6 w-6 rounded bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
             <Activity className="h-3.5 w-3.5" />
           </div>
-          <span className="text-[12.5px] font-semibold tracking-tight text-[#e6edf3] whitespace-nowrap hidden xl:inline">
+          <span className="text-[12.5px] font-semibold tracking-tight text-[#e6edf3] whitespace-nowrap hidden min-[1360px]:inline">
             TradeCursor
           </span>
         </div>
@@ -344,7 +360,17 @@ export function TopBar({
         )}
 
         {/* Right controls */}
-        <div className="ml-auto flex items-center gap-1 shrink-0">
+        <div className="ml-auto flex items-center gap-1 min-w-0 shrink-0">
+          {/* Compact WS connection indicator dot */}
+          <span
+            data-testid="ws-status-dot"
+            title={wsConnected ? "WebSocket подключён" : "WebSocket переподключается"}
+            aria-label={wsConnected ? "WebSocket подключён" : "WebSocket переподключается"}
+            className={`h-2 w-2 rounded-full shrink-0 mx-0.5 ${
+              wsConnected ? "bg-emerald-400 shadow-[0_0_5px_#10b981]" : "bg-amber-400 animate-pulse"
+            }`}
+          />
+
           {/* Command Palette hint button */}
           <button
             type="button"
@@ -352,10 +378,10 @@ export function TopBar({
             data-testid="open-command-palette"
             title="Палитра команд (Ctrl+P)"
             aria-label="Открыть палитру команд"
-            className="h-7 px-1.5 rounded border border-[#1e2937] bg-[#090c10] hover:bg-[#1a2430] hover:border-teal-500/40 text-[10.5px] font-mono text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            className="h-7 px-1.5 rounded border border-[#1e2937] bg-[#090c10] hover:bg-[#1a2430] hover:border-teal-500/40 text-[10.5px] font-mono text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Command className="h-3 w-3 text-teal-400 shrink-0" />
-            <span>Ctrl+P</span>
+            <span className="hidden min-[1360px]:inline">Ctrl+P</span>
           </button>
 
           {/* Refresh MOEX button */}
@@ -366,70 +392,41 @@ export function TopBar({
             title={lastBarTitle}
             aria-label="Обновить MOEX"
             data-testid="btn-refresh-moex"
-            className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:bg-[#1a2430] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-55 disabled:cursor-not-allowed"
+            className="h-7 px-1.5 min-[1360px]:px-2 rounded border border-[#1e2937] bg-[#141b24] hover:bg-[#1a2430] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-55 disabled:cursor-not-allowed"
           >
             <RefreshCw className={`h-3 w-3 text-teal-400 shrink-0 ${refreshingMarket ? "animate-spin" : ""}`} />
             <span className="hidden 2xl:inline">Обновить MOEX</span>
-            <span className="hidden xl:inline 2xl:hidden">MOEX</span>
+            <span className="hidden min-[1360px]:inline 2xl:hidden">MOEX</span>
           </button>
-
-          {/* Feed status indicator */}
-          <div
-            data-testid="feed-status-badge"
-            className={`flex items-center gap-1.5 px-1.5 h-7 rounded border text-[10px] font-medium whitespace-nowrap ${feedBadge.cls}`}
-            title={feedBadge.title}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${feedBadge.dotCls}`} />
-            <span>{feedBadge.label}</span>
-          </div>
-
-          {showSimulatorToggle && onToggleSimulator && (
-            <button
-              type="button"
-              data-testid="simulator-toggle-btn"
-              aria-pressed={isSimulatorActive}
-              onClick={() => void onToggleSimulator(!isSimulatorActive)}
-              title={
-                isSimulatorActive
-                  ? "Выключить симулятор и вернуть паузу"
-                  : "Включить симулятор микро-тиков для тренировки вне сессии"
-              }
-              className={`h-7 px-2 rounded border text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                isSimulatorActive
-                  ? "border-amber-500/55 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
-                  : "border-[#1e2937] bg-[#141b24] text-[#8b9bb0] hover:border-amber-500/40 hover:text-amber-200"
-              }`}
-            >
-              <span>Симулятор</span>
-            </button>
-          )}
 
           {/* RAM / GPU Pill & Model Hub Trigger */}
           <button
             type="button"
             onClick={handleModelHubClick}
-            className="h-7 px-1.5 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[10.5px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap max-w-[120px] xl:max-w-[155px] 2xl:max-w-[210px] overflow-hidden"
+            className="h-7 px-1.5 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[10.5px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap max-w-[138px] min-[1440px]:max-w-[185px] 2xl:max-w-[215px] min-w-0 shrink overflow-hidden"
             title={
-              hardware
-                ? `${hardware.cpu_model} · RAM ${formatGb(hardware.ram_used_gb)} / ${formatGb(hardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"} — открыть Model Hub`
-                : "Открыть Model Hub"
+              effectiveHardware
+                ? `${effectiveHardware.cpu_model} · RAM ${formatGb(effectiveHardware.ram_used_gb)} / ${formatGb(effectiveHardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"} — открыть Model Hub`
+                : telemetryFailed
+                  ? "Телеметрия оборудования недоступна — нажмите, чтобы открыть Model Hub"
+                  : "Открыть Model Hub"
             }
             data-testid="hardware-pill"
           >
             <Cpu className="h-3 w-3 text-teal-400 shrink-0" />
-            {hardware ? (
+            {effectiveHardware ? (
               <span className="truncate">
-                {formatGb(hardware.ram_used_gb).replace(/\u00A0ГБ$/, "")}/{formatGb(hardware.ram_total_gb)} · {gpuLabel}
+                {formatGb(effectiveHardware.ram_used_gb).replace(/\u00A0ГБ$/, "")}/{formatGb(effectiveHardware.ram_total_gb)} · {gpuLabel}
               </span>
             ) : (
-              <span>RAM — · GPU —</span>
+              <span className="truncate">{telemetryFailed ? "RAM н/д · GPU н/д" : "RAM — · GPU —"}</span>
             )}
           </button>
 
           <button
             type="button"
             onClick={handleModelHubClick}
-            className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] hidden 2xl:flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Открыть Model Hub (1 активный LLM-слот)"
             data-testid="topbar-models-btn"
           >
@@ -440,7 +437,7 @@ export function TopBar({
             <button
               type="button"
               onClick={handleCopilotOpen}
-              className="h-7 w-7 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+              className="h-7 w-7 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer shrink-0"
               title="Открыть AI Copilot (Ctrl+K)"
               aria-label="Открыть AI Copilot"
             >
@@ -455,7 +452,7 @@ export function TopBar({
             disabled={killSwitchBusy}
             aria-pressed={tradingHalted}
             data-testid="kill-switch-btn"
-            className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+            className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
               tradingHalted
                 ? "bg-red-600 border-red-400 text-white shadow-[0_0_12px_rgba(239,68,68,0.4)] hover:bg-red-500"
                 : "bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/25"
