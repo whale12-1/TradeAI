@@ -10,16 +10,20 @@ _TOKEN_PATTERNS = (
     re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
     re.compile(r"(X-Session-Token['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
     re.compile(r"(token=)[^&\s]+", re.IGNORECASE),
+    re.compile(r"\b(sk-[A-Za-z0-9_\-]{16,})"),
+    re.compile(r"(api[_-]?key['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
 )
 
 
 def redact_secrets(text: str) -> str:
-    """Mask T-Invest tokens, bearer headers, and session tokens inside free text."""
+    """Mask T-Invest tokens, LLM API keys, bearer headers, and session tokens in free text."""
     result = text
     result = _TOKEN_PATTERNS[0].sub("[REDACTED_TINVEST_TOKEN]", result)
     result = _TOKEN_PATTERNS[1].sub(r"\1[REDACTED]", result)
     result = _TOKEN_PATTERNS[2].sub(r"\1[REDACTED]", result)
     result = _TOKEN_PATTERNS[3].sub(r"\1[REDACTED]", result)
+    result = _TOKEN_PATTERNS[4].sub("[REDACTED_API_KEY]", result)
+    result = _TOKEN_PATTERNS[5].sub(r"\1[REDACTED]", result)
     return result
 
 

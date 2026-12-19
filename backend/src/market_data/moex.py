@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from src.core.tls import create_ssl_context
 from src.domain.models import Candle, Quote, TickerMeta, Timeframe, compute_change, q2, q4
 from src.domain.universe import DEFAULT_TICKER_META, IMOEX_TICKER
 
@@ -298,6 +299,7 @@ class MoexIssClient:
             self._owned_client = httpx.AsyncClient(
                 timeout=self.timeout,
                 headers={"User-Agent": "TradeCursor/0.1 (MOEX ISS client)"},
+                verify=create_ssl_context(),
             )
         return self
 
@@ -317,6 +319,7 @@ class MoexIssClient:
         async with httpx.AsyncClient(
             timeout=self.timeout,
             headers={"User-Agent": "TradeCursor/0.1 (MOEX ISS client)"},
+            verify=create_ssl_context(),
         ) as temp_client:
             return await self._request_with_retry(temp_client, url, params)
 

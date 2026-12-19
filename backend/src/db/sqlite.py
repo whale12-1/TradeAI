@@ -18,6 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import (
@@ -178,6 +179,21 @@ class RiskSetting(Base):
         nullable=False,
         default=Decimal("25.00"),
     )
+    max_position_weight_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("25.00"),
+    )
+    max_risk_per_trade_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("1.50"),
+    )
+    daily_loss_limit_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("3.00"),
+    )
     max_daily_loss_rub: Mapped[Decimal] = mapped_column(
         ExactDecimal,
         nullable=False,
@@ -190,6 +206,130 @@ class RiskSetting(Base):
         onupdate=utc_now,
     )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class OrderDiffRecord(Base):
+    """Persisted Order Diff draft/executed/rejected ticket with RiskEngine snapshot."""
+
+    __tablename__ = "order_diffs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    entry_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    stop_loss: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    take_profit: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    risk_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    risk_rub: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="DRAFT", index=True)
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False, default="OK")
+    before_after_json: Mapped[str] = mapped_column(Text, nullable=False)
+    checks_json: Mapped[str] = mapped_column(Text, nullable=False)
+    execution_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ModelProfile(Base):
+    """Registered local or downloaded GGUF model profile for Model Hub."""
+
+    __tablename__ = "model_profiles"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
+    file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lora_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    download_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    params_b: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    quantization: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    context_length: Mapped[int] = mapped_column(Integer, nullable=False, default=8192)
+    gpu_layers: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    supports_vision: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class LlmConfig(Base):
+    """Singleton Model Hub configuration. Stores DPAPI vault key reference only."""
+
+    __tablename__ = "llm_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    active_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="fallback")
+    active_model_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    llama_server_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ollama_url: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        default="http://127.0.0.1:11434",
+    )
+    ollama_model: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    cloud_base_url: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    cloud_model: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    cloud_api_key_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    battery_saver_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ctx_size: Mapped[int] = mapped_column(Integer, nullable=False, default=8192)
+    n_gpu_layers: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class CopilotMessage(Base):
+    """Persisted AI Copilot chat message with optional tool trace and OrderDiff link."""
+
+    __tablename__ = "copilot_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    mentions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tool_trace_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    order_diff_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("order_diffs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    attachment_meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
 
 
 class BrokerProfile(Base):
@@ -241,9 +381,28 @@ def create_sqlite_engine(db_path: Path) -> Engine:
     return engine
 
 
+def _migrate_existing_tables(engine: Engine) -> None:
+    """Safely add Stage 2 columns to pre-existing SQLite databases (idempotent)."""
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(risk_settings)")).fetchall()}
+        migrations: tuple[tuple[str, str], ...] = (
+            ("max_position_weight_pct", "VARCHAR(40) NOT NULL DEFAULT '25.00'"),
+            ("max_risk_per_trade_pct", "VARCHAR(40) NOT NULL DEFAULT '1.50'"),
+            ("daily_loss_limit_pct", "VARCHAR(40) NOT NULL DEFAULT '3.00'"),
+        )
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                conn.execute(text(f"ALTER TABLE risk_settings ADD COLUMN {col_name} {col_def}"))
+        if "max_position_pct" in cols and "max_position_weight_pct" not in cols:
+            conn.execute(
+                text("UPDATE risk_settings SET max_position_weight_pct = max_position_pct")
+            )
+
+
 def init_sqlite_db(engine: Engine) -> None:
-    """Create all operational SQLite tables if they do not exist."""
+    """Create all operational SQLite tables and apply idempotent column migrations."""
     Base.metadata.create_all(engine)
+    _migrate_existing_tables(engine)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

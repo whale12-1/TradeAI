@@ -35,6 +35,11 @@ def vault_key_for_mode(mode: BrokerMode) -> str:
     return f"broker:{mode.value}:token"
 
 
+def vault_key_for_llm_cloud() -> str:
+    """Return the stable keyring entry key for the BYOK OpenAI-compatible LLM key."""
+    return "llm:cloud:api_key"
+
+
 class KeyringVault:
     """Windows Credential Manager / DPAPI vault backed by ``keyring``."""
 

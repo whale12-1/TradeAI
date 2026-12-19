@@ -1,0 +1,143 @@
+"""FastAPI router for risk limits, Order Diff lifecycle, and executed trade journal."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, field_validator
+
+from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError
+from src.core.logging import redact_secrets
+from src.domain.models import DecimalModel
+from src.domain.risk_engine import (
+    OrderDiffRequest,
+    OrderDiffView,
+    RiskLimits,
+    TradeRecordView,
+    parse_strict_decimal,
+)
+from src.services.orders import (
+    OrderDiffBlockedError,
+    OrderDiffConflictError,
+    OrderDiffNotFoundError,
+    OrderDiffService,
+)
+
+
+class RiskSettingsUpdateRequest(DecimalModel):
+    """Partial update payload for RiskEngine limits."""
+
+    max_risk_per_trade_pct: Decimal | None = None
+    max_position_weight_pct: Decimal | None = None
+    daily_loss_limit_pct: Decimal | None = None
+    max_daily_loss_rub: Decimal | None = None
+
+    @field_validator(
+        "max_risk_per_trade_pct",
+        "max_position_weight_pct",
+        "daily_loss_limit_pct",
+        "max_daily_loss_rub",
+        mode="before",
+    )
+    @classmethod
+    def _validate_decimal_fields(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+
+class RejectDiffRequest(BaseModel):
+    """Optional rejection reason for a DRAFT Order Diff."""
+
+    reason: str | None = None
+
+
+def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
+    """Create FastAPI router exposing Stage 2 risk limits, Order Diffs, and trades."""
+    router = APIRouter()
+
+    @router.get("/api/v1/risk/settings", response_model=RiskLimits)
+    async def get_risk_settings() -> RiskLimits:
+        return order_service.get_risk_settings()
+
+    @router.put("/api/v1/risk/settings", response_model=RiskLimits)
+    async def update_risk_settings(body: RiskSettingsUpdateRequest) -> RiskLimits:
+        try:
+            return order_service.update_risk_settings(
+                max_risk_per_trade_pct=body.max_risk_per_trade_pct,
+                max_position_weight_pct=body.max_position_weight_pct,
+                daily_loss_limit_pct=body.daily_loss_limit_pct,
+                max_daily_loss_rub=body.max_daily_loss_rub,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/orders/diffs", response_model=OrderDiffView)
+    async def create_order_diff(body: OrderDiffRequest) -> OrderDiffView:
+        try:
+            return await order_service.create_diff(body)
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/api/v1/orders/diffs", response_model=list[OrderDiffView])
+    async def list_order_diffs(
+        status: Annotated[str | None, Query()] = None,
+        ticker: Annotated[str | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[OrderDiffView]:
+        return order_service.list_diffs(status=status, ticker=ticker, limit=limit)
+
+    @router.post(
+        "/api/v1/orders/diffs/{diff_id}/approve",
+        response_model=OrderDiffView,
+    )
+    async def approve_order_diff(diff_id: str) -> OrderDiffView | JSONResponse:
+        try:
+            return await order_service.approve_diff(diff_id)
+        except OrderDiffNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except OrderDiffBlockedError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": redact_secrets(str(exc)),
+                    "diff": exc.diff.model_dump(mode="json"),
+                },
+            )
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @router.post(
+        "/api/v1/orders/diffs/{diff_id}/reject",
+        response_model=OrderDiffView,
+    )
+    async def reject_order_diff(
+        diff_id: str,
+        body: RejectDiffRequest | None = None,
+    ) -> OrderDiffView:
+        try:
+            reason = body.reason if body is not None else None
+            return order_service.reject_diff(diff_id, reason=reason)
+        except OrderDiffNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/api/v1/trades", response_model=list[TradeRecordView])
+    async def list_trades(
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    ) -> list[TradeRecordView]:
+        return order_service.list_trades(limit=limit)
+
+    return router

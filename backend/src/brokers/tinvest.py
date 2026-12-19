@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import ssl
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,6 +20,7 @@ from src.brokers.base import (
     ReadOnlyBrokerError,
 )
 from src.core.logging import mask_token, redact_secrets
+from src.core.tls import create_ssl_context
 from src.domain.models import (
     ZERO,
     BrokerMode,
@@ -154,10 +156,12 @@ class TInvestAdapter:
             )
 
     def _make_client(self) -> httpx.AsyncClient:
+        verify: ssl.SSLContext | bool = create_ssl_context() if self._transport is None else True
         return httpx.AsyncClient(
             timeout=self._timeout,
             transport=self._transport,
             headers=_build_headers(self._token),
+            verify=verify,
         )
 
     async def _post_json(
@@ -215,10 +219,12 @@ class TInvestAdapter:
 
         async def _probe(base: str, endpoint: str) -> dict[str, Any]:
             url = f"{base.rstrip('/')}/{_SVC_PREFIX}{endpoint}"
+            verify: ssl.SSLContext | bool = create_ssl_context() if transport is None else True
             async with httpx.AsyncClient(
                 timeout=timeout,
                 transport=transport,
                 headers=headers,
+                verify=verify,
             ) as client:
                 response = await client.post(url, json={})
             if response.status_code in (401, 403):

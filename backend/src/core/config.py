@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     data_dir: Path = REPO_ROOT / "data"
     sqlite_path: Path | None = None
     market_dir: Path | None = None
+    models_dir: Path | None = None
+    bin_dir: Path | None = None
 
     # Broker defaults.
     default_broker_mode: str = "paper"
@@ -34,6 +36,8 @@ class Settings(BaseSettings):
     # Hardware budget policy (single active LLM slot on 32 GB DDR5 laptop).
     max_active_llm_slots: int = 1
     ml_device_policy: str = "cpu"
+    llama_server_path: Path | None = None
+    ollama_url: str = "http://127.0.0.1:11434"
 
     # External endpoints.
     moex_base_url: str = "https://iss.moex.com/iss"
@@ -54,6 +58,18 @@ class Settings(BaseSettings):
         if self.market_dir is not None:
             return self.market_dir
         return self.data_dir / "market"
+
+    @property
+    def resolved_models_dir(self) -> Path:
+        if self.models_dir is not None:
+            return self.models_dir
+        return self.data_dir / "models"
+
+    @property
+    def resolved_bin_dir(self) -> Path:
+        if self.bin_dir is not None:
+            return self.bin_dir
+        return self.data_dir / "bin"
 
 
 @lru_cache(maxsize=1)

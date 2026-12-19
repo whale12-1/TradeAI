@@ -1,0 +1,738 @@
+"""Pure Decimal risk engine, exact lot sizing, and Order Diff pre-trade checks."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any, Literal
+
+from pydantic import Field, field_validator
+
+from src.brokers.base import OrderResult
+from src.domain.models import (
+    HUNDRED,
+    ZERO,
+    BrokerMode,
+    DecimalModel,
+    OrderSide,
+    PortfolioSummary,
+    Position,
+    compute_commission,
+    q2,
+)
+from src.domain.universe import DEFAULT_TICKER_META
+
+RiskCheckSeverity = Literal["OK", "WARN", "BLOCK"]
+OrderDiffStatus = Literal["DRAFT", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
+
+DEFAULT_MAX_RISK_PER_TRADE_PCT = Decimal("1.50")
+DEFAULT_MAX_POSITION_WEIGHT_PCT = Decimal("25.00")
+DEFAULT_DAILY_LOSS_LIMIT_PCT = Decimal("3.00")
+DEFAULT_MAX_DAILY_LOSS_RUB = Decimal("50000.00")
+DEFAULT_COMMISSION_RATE_PCT = Decimal("0.05")
+
+
+def parse_strict_decimal(value: Any, *, field_name: str = "value") -> Decimal | None:
+    """Parse a finite ``Decimal`` from ``Decimal``, ``int``, or ``str``, rejecting ``float``."""
+    if value is None:
+        return None
+    if isinstance(value, bool | float):
+        raise ValueError(
+            f"{field_name}: float/bool не допускаются для денежных расчётов; "
+            "передайте str, int или Decimal."
+        )
+    if isinstance(value, Decimal):
+        dec = value
+    elif isinstance(value, int | str):
+        raw = str(value).strip()
+        if not raw:
+            raise ValueError(f"{field_name}: пустое числовое значение.")
+        try:
+            dec = Decimal(raw)
+        except InvalidOperation as exc:
+            raise ValueError(f"{field_name}: некорректное десятичное значение {value!r}.") from exc
+    else:
+        raise ValueError(
+            f"{field_name}: ожидается Decimal, int или str; получено {type(value).__name__}."
+        )
+    if not dec.is_finite():
+        raise ValueError(f"{field_name}: требуется конечное значение Decimal; получено {dec!r}.")
+    return dec
+
+
+class RiskLimits(DecimalModel):
+    """Active risk limits and Kill Switch state."""
+
+    trading_halted: bool = False
+    reason: str | None = None
+    max_risk_per_trade_pct: Decimal = DEFAULT_MAX_RISK_PER_TRADE_PCT
+    max_position_weight_pct: Decimal = DEFAULT_MAX_POSITION_WEIGHT_PCT
+    max_position_pct: Decimal = DEFAULT_MAX_POSITION_WEIGHT_PCT
+    daily_loss_limit_pct: Decimal = DEFAULT_DAILY_LOSS_LIMIT_PCT
+    max_daily_loss_rub: Decimal = DEFAULT_MAX_DAILY_LOSS_RUB
+    updated_at: datetime | None = None
+
+    @field_validator(
+        "max_risk_per_trade_pct",
+        "max_position_weight_pct",
+        "max_position_pct",
+        "daily_loss_limit_pct",
+        "max_daily_loss_rub",
+        mode="before",
+    )
+    @classmethod
+    def _validate_decimal(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+
+class RiskCheckItem(DecimalModel):
+    """Single pre-trade risk check verdict item."""
+
+    code: str
+    severity: RiskCheckSeverity
+    message: str
+
+
+class OrderDiffSideSnapshot(DecimalModel):
+    """Portfolio exposure snapshot before or after a proposed order."""
+
+    cash_rub: Decimal
+    position_lots: int
+    position_qty: int
+    position_value_rub: Decimal
+    ticker_weight_pct: Decimal
+    sector_weight_pct: Decimal
+
+
+class OrderDiffRequest(DecimalModel):
+    """Draft order request evaluated by the pure RiskEngine."""
+
+    ticker: str
+    side: OrderSide
+    entry_price: Decimal | None = None
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    risk_pct: Decimal | None = None
+    risk_rub: Decimal | None = None
+    notional_rub: Decimal | None = None
+    lots: int | None = None
+    source: str = "manual"
+    reason: str | None = None
+
+    @field_validator("ticker", mode="before")
+    @classmethod
+    def _normalize_ticker(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("ticker должен быть строкой.")
+        normalized = value.upper().strip()
+        if not normalized:
+            raise ValueError("ticker не может быть пустым.")
+        return normalized
+
+    @field_validator(
+        "entry_price",
+        "stop_loss",
+        "take_profit",
+        "risk_pct",
+        "risk_rub",
+        "notional_rub",
+        mode="before",
+    )
+    @classmethod
+    def _validate_decimal_fields(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+
+class OrderDiffEvaluation(DecimalModel):
+    """Pure pre-trade evaluation result before persistence."""
+
+    ticker: str
+    ticker_name: str
+    sector: str
+    side: OrderSide
+    lots: int
+    quantity: int
+    lot_size: int
+    entry_price: Decimal
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    stop_distance_pct: Decimal | None = None
+    take_distance_pct: Decimal | None = None
+    notional_rub: Decimal
+    commission_rub: Decimal
+    total_cash_impact_rub: Decimal
+    risk_rub: Decimal | None = None
+    risk_pct: Decimal | None = None
+    potential_profit_rub: Decimal | None = None
+    risk_reward_ratio: Decimal | None = None
+    before: OrderDiffSideSnapshot
+    after: OrderDiffSideSnapshot
+    checks: list[RiskCheckItem] = Field(default_factory=list)
+    verdict: RiskCheckSeverity
+
+
+class OrderDiffView(DecimalModel):
+    """Full persisted Order Diff view exposed over REST and AI Copilot."""
+
+    id: str
+    broker_mode: BrokerMode
+    source: str
+    status: OrderDiffStatus
+    verdict: RiskCheckSeverity
+    ticker: str
+    ticker_name: str
+    sector: str
+    side: OrderSide
+    lots: int
+    quantity: int
+    lot_size: int
+    entry_price: Decimal
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    stop_distance_pct: Decimal | None = None
+    take_distance_pct: Decimal | None = None
+    notional_rub: Decimal
+    commission_rub: Decimal
+    total_cash_impact_rub: Decimal
+    risk_rub: Decimal | None = None
+    risk_pct: Decimal | None = None
+    potential_profit_rub: Decimal | None = None
+    risk_reward_ratio: Decimal | None = None
+    before: OrderDiffSideSnapshot
+    after: OrderDiffSideSnapshot
+    checks: list[RiskCheckItem] = Field(default_factory=list)
+    execution: OrderResult | None = None
+    reason: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    executed_at: datetime | None = None
+
+
+class TradeRecordView(DecimalModel):
+    """Executed paper trade record with lot and notional metadata."""
+
+    id: int
+    account_id: str
+    ticker: str
+    ticker_name: str
+    side: OrderSide
+    lots: int
+    quantity: int
+    lot_size: int
+    price: Decimal
+    notional_rub: Decimal
+    commission_rub: Decimal
+    executed_at: datetime
+
+
+def _position_market_value(pos: Position) -> Decimal:
+    if pos.market_value is not None:
+        return q2(pos.market_value)
+    if pos.last_price is not None and pos.last_price > ZERO:
+        return q2(Decimal(pos.quantity) * pos.last_price)
+    return q2(Decimal(pos.quantity) * pos.avg_price)
+
+
+def _ticker_sector(ticker: str) -> str:
+    meta = DEFAULT_TICKER_META.get(ticker.upper())
+    return meta.sector if meta is not None else "MOEX"
+
+
+def _fmt_dec(value: Decimal) -> str:
+    return format(q2(value), "f")
+
+
+def _compute_verdict(checks: list[RiskCheckItem]) -> RiskCheckSeverity:
+    if any(item.severity == "BLOCK" for item in checks):
+        return "BLOCK"
+    if any(item.severity == "WARN" for item in checks):
+        return "WARN"
+    return "OK"
+
+
+def evaluate_order_diff(
+    request: OrderDiffRequest,
+    portfolio: PortfolioSummary,
+    limits: RiskLimits,
+    *,
+    resolved_entry_price: Decimal | None = None,
+    commission_rate_pct: Decimal | None = None,
+) -> OrderDiffEvaluation:
+    """Evaluate exact lot sizing, before/after portfolio exposure, and risk rules."""
+    checks: list[RiskCheckItem] = []
+    symbol = request.ticker.upper().strip()
+    meta = DEFAULT_TICKER_META.get(symbol)
+    ticker_name = meta.name if meta is not None else symbol
+    sector = meta.sector if meta is not None else "MOEX"
+    lot_size = meta.lot_size if meta is not None else 1
+    is_tradeable = meta is not None and not meta.is_index
+
+    existing_pos = next(
+        (p for p in portfolio.positions if p.ticker.upper() == symbol),
+        None,
+    )
+    current_qty = existing_pos.quantity if existing_pos is not None else 0
+    current_lots = existing_pos.lots if existing_pos is not None else 0
+    current_avg_price = q2(existing_pos.avg_price) if existing_pos is not None else ZERO
+    if meta is None and existing_pos is not None and existing_pos.lot_size > 0:
+        lot_size = existing_pos.lot_size
+
+    equity = q2(portfolio.total_equity_rub)
+    cash = q2(portfolio.cash_rub)
+    comm_rate = (
+        commission_rate_pct if commission_rate_pct is not None else portfolio.commission_rate_pct
+    )
+    if comm_rate < ZERO:
+        comm_rate = DEFAULT_COMMISSION_RATE_PCT
+
+    current_ticker_value = _position_market_value(existing_pos) if existing_pos else ZERO
+    current_sector_value = sum(
+        (
+            _position_market_value(p)
+            for p in portfolio.positions
+            if _ticker_sector(p.ticker) == sector
+        ),
+        ZERO,
+    )
+    before_ticker_weight_pct = (
+        q2(current_ticker_value / equity * HUNDRED) if equity > ZERO else ZERO
+    )
+    before_sector_weight_pct = (
+        q2(current_sector_value / equity * HUNDRED) if equity > ZERO else ZERO
+    )
+    before = OrderDiffSideSnapshot(
+        cash_rub=cash,
+        position_lots=current_lots,
+        position_qty=current_qty,
+        position_value_rub=q2(current_ticker_value),
+        ticker_weight_pct=before_ticker_weight_pct,
+        sector_weight_pct=before_sector_weight_pct,
+    )
+
+    sizing_errors: list[str] = []
+    if not is_tradeable:
+        sizing_errors.append(
+            f"Инструмент {symbol} недоступен для торговых заявок (индекс или вне вселенной MOEX)."
+        )
+
+    raw_entry = request.entry_price if request.entry_price is not None else resolved_entry_price
+    if raw_entry is None or raw_entry <= ZERO:
+        entry_price = ZERO
+        sizing_errors.append(f"Не указана корректная цена входа для {symbol}.")
+    else:
+        entry_price = q2(raw_entry)
+
+    stop_loss = q2(request.stop_loss) if request.stop_loss is not None else None
+    take_profit = q2(request.take_profit) if request.take_profit is not None else None
+
+    stop_valid = False
+    if stop_loss is not None:
+        if stop_loss <= ZERO:
+            sizing_errors.append("Стоп-лосс должен быть положительной ценой.")
+        elif entry_price > ZERO:
+            if request.side == OrderSide.BUY and stop_loss >= entry_price:
+                sizing_errors.append(
+                    f"Для покупки стоп-лосс ({_fmt_dec(stop_loss)} ₽) должен быть ниже "
+                    f"цены входа ({_fmt_dec(entry_price)} ₽)."
+                )
+            elif request.side == OrderSide.SELL and stop_loss <= entry_price:
+                sizing_errors.append(
+                    f"Для продажи стоп-лосс ({_fmt_dec(stop_loss)} ₽) должен быть выше "
+                    f"цены входа ({_fmt_dec(entry_price)} ₽)."
+                )
+            else:
+                stop_valid = True
+
+    take_valid = False
+    take_direction_warn: str | None = None
+    if take_profit is not None:
+        if take_profit <= ZERO:
+            sizing_errors.append("Тейк-профит должен быть положительной ценой.")
+        elif entry_price > ZERO:
+            if request.side == OrderSide.BUY and take_profit <= entry_price:
+                take_direction_warn = (
+                    f"Тейк-профит ({_fmt_dec(take_profit)} ₽) для покупки не выше "
+                    f"цены входа ({_fmt_dec(entry_price)} ₽)."
+                )
+            elif request.side == OrderSide.SELL and take_profit >= entry_price:
+                take_direction_warn = (
+                    f"Тейк-профит ({_fmt_dec(take_profit)} ₽) для продажи не ниже "
+                    f"цены входа ({_fmt_dec(entry_price)} ₽)."
+                )
+            else:
+                take_valid = True
+
+    # Lot sizing with strict Decimal ROUND_FLOOR to whole lots >= 0.
+    sized_lots = 0
+    if request.lots is not None:
+        if request.lots <= 0:
+            sizing_errors.append("Количество лотов должно быть положительным целым числом.")
+        else:
+            sized_lots = request.lots
+    elif request.risk_rub is not None or request.risk_pct is not None:
+        if stop_loss is None:
+            sizing_errors.append(
+                "Для расчёта размера позиции по риску необходимо указать стоп-лосс."
+            )
+        elif not stop_valid or entry_price <= ZERO:
+            # Stop direction or entry price error already added above.
+            pass
+        else:
+            risk_budget: Decimal | None = None
+            if request.risk_rub is not None:
+                if request.risk_rub <= ZERO:
+                    sizing_errors.append("Бюджет риска (risk_rub) должен быть больше нуля.")
+                else:
+                    risk_budget = request.risk_rub
+            elif request.risk_pct is not None:
+                if request.risk_pct <= ZERO:
+                    sizing_errors.append("Риск на сделку (risk_pct) должен быть больше нуля.")
+                elif equity <= ZERO:
+                    sizing_errors.append(
+                        "Капитал портфеля должен быть положительным для расчёта риска."
+                    )
+                else:
+                    risk_budget = equity * request.risk_pct / HUNDRED
+
+            if risk_budget is not None:
+                per_share_risk = abs(entry_price - stop_loss)
+                lot_risk = per_share_risk * Decimal(lot_size)
+                if lot_risk <= ZERO:
+                    sizing_errors.append("Риск на 1 лот равен нулю — проверьте стоп-лосс.")
+                else:
+                    computed_lots = int(
+                        (risk_budget / lot_risk).to_integral_value(rounding=ROUND_FLOOR)
+                    )
+                    if computed_lots <= 0:
+                        sizing_errors.append(
+                            f"Бюджет риска ({_fmt_dec(risk_budget)} ₽) недостаточен даже "
+                            f"для 1 лота (риск 1 лота: {_fmt_dec(lot_risk)} ₽)."
+                        )
+                    else:
+                        sized_lots = computed_lots
+    elif request.notional_rub is not None:
+        if request.notional_rub <= ZERO:
+            sizing_errors.append("Сумма заявки (notional_rub) должна быть больше нуля.")
+        elif entry_price <= ZERO:
+            pass
+        else:
+            lot_cost = entry_price * Decimal(lot_size)
+            computed_lots = int(
+                (request.notional_rub / lot_cost).to_integral_value(rounding=ROUND_FLOOR)
+            )
+            if computed_lots <= 0:
+                sizing_errors.append(
+                    f"Сумма заявки ({_fmt_dec(request.notional_rub)} ₽) недостаточна даже "
+                    f"для 1 лота (стоимость 1 лота: {_fmt_dec(lot_cost)} ₽)."
+                )
+            else:
+                sized_lots = computed_lots
+    else:
+        sizing_errors.append("Укажите количество лотов, сумму заявки либо риск со стоп-лоссом.")
+
+    safe_lots = max(sized_lots, 0)
+    quantity = safe_lots * lot_size
+    notional_rub = (
+        q2(entry_price * Decimal(quantity)) if entry_price > ZERO and quantity > 0 else ZERO
+    )
+    commission_rub = compute_commission(notional_rub, comm_rate)
+    if quantity > 0:
+        total_cash_impact_rub = (
+            q2(-(notional_rub + commission_rub))
+            if request.side == OrderSide.BUY
+            else q2(notional_rub - commission_rub)
+        )
+    else:
+        total_cash_impact_rub = ZERO
+
+    stop_distance_pct: Decimal | None = None
+    risk_rub: Decimal | None = None
+    risk_pct: Decimal | None = None
+    if stop_loss is not None and stop_valid and entry_price > ZERO:
+        per_share_risk = abs(entry_price - stop_loss)
+        stop_distance_pct = q2(per_share_risk / entry_price * HUNDRED)
+        if quantity > 0:
+            risk_rub = q2(per_share_risk * Decimal(quantity))
+            risk_pct = q2(risk_rub / equity * HUNDRED) if equity > ZERO else None
+
+    take_distance_pct: Decimal | None = None
+    potential_profit_rub: Decimal | None = None
+    risk_reward_ratio: Decimal | None = None
+    if take_profit is not None and take_valid and entry_price > ZERO:
+        per_share_reward = abs(take_profit - entry_price)
+        take_distance_pct = q2(per_share_reward / entry_price * HUNDRED)
+        if quantity > 0:
+            potential_profit_rub = q2(per_share_reward * Decimal(quantity))
+            if risk_rub is not None and risk_rub > ZERO:
+                risk_reward_ratio = q2(potential_profit_rub / risk_rub)
+
+    # After snapshot calculation.
+    after_cash = q2(cash + total_cash_impact_rub)
+    after_equity = q2(max(ZERO, equity - commission_rub))
+    if request.side == OrderSide.BUY:
+        after_qty = current_qty + quantity
+        after_lots = current_lots + safe_lots
+        after_pos_value = q2(current_ticker_value + notional_rub)
+        after_sector_value = q2(current_sector_value + notional_rub)
+    else:
+        after_qty = max(0, current_qty - quantity)
+        after_lots = max(0, current_lots - safe_lots)
+        reduced_value = min(notional_rub, current_ticker_value)
+        after_pos_value = q2(current_ticker_value - reduced_value)
+        after_sector_value = q2(max(ZERO, current_sector_value - reduced_value))
+
+    after_ticker_weight_pct = (
+        q2(after_pos_value / after_equity * HUNDRED) if after_equity > ZERO else ZERO
+    )
+    after_sector_weight_pct = (
+        q2(after_sector_value / after_equity * HUNDRED) if after_equity > ZERO else ZERO
+    )
+    after = OrderDiffSideSnapshot(
+        cash_rub=after_cash,
+        position_lots=after_lots,
+        position_qty=after_qty,
+        position_value_rub=after_pos_value,
+        ticker_weight_pct=after_ticker_weight_pct,
+        sector_weight_pct=after_sector_weight_pct,
+    )
+
+    # 1. Kill Switch
+    if limits.trading_halted or portfolio.trading_halted:
+        halted_reason = f" ({limits.reason})" if limits.reason else ""
+        checks.append(
+            RiskCheckItem(
+                code="KILL_SWITCH",
+                severity="BLOCK",
+                message=f"Торги остановлены: активен Kill Switch{halted_reason}.",
+            )
+        )
+    else:
+        checks.append(
+            RiskCheckItem(
+                code="KILL_SWITCH",
+                severity="OK",
+                message="Kill Switch выключен — торговля разрешена.",
+            )
+        )
+
+    # 2. Read-only broker gate
+    if portfolio.broker_mode == BrokerMode.TINVEST_READONLY:
+        checks.append(
+            RiskCheckItem(
+                code="READONLY_BROKER",
+                severity="BLOCK",
+                message="Режим T-Invest Read-Only: исполнение заявок физически заблокировано.",
+            )
+        )
+
+    # 3. Sizing / instrument / stop direction validation
+    for err_msg in sizing_errors:
+        checks.append(
+            RiskCheckItem(
+                code="SIZING_INVALID",
+                severity="BLOCK",
+                message=err_msg,
+            )
+        )
+
+    # 4. Daily loss limit
+    daily_loss_pct_hit = (
+        limits.daily_loss_limit_pct > ZERO
+        and portfolio.daily_pnl_pct <= -limits.daily_loss_limit_pct
+    )
+    daily_loss_rub_hit = (
+        limits.max_daily_loss_rub > ZERO and -portfolio.daily_pnl_rub >= limits.max_daily_loss_rub
+    )
+    if daily_loss_pct_hit or daily_loss_rub_hit:
+        checks.append(
+            RiskCheckItem(
+                code="DAILY_LOSS_LIMIT",
+                severity="BLOCK",
+                message=(
+                    f"Достигнут дневной лимит убытка: P&L {_fmt_dec(portfolio.daily_pnl_rub)} ₽ "
+                    f"({_fmt_dec(portfolio.daily_pnl_pct)}%), лимит "
+                    f"-{_fmt_dec(limits.daily_loss_limit_pct)}% / "
+                    f"-{_fmt_dec(limits.max_daily_loss_rub)} ₽."
+                ),
+            )
+        )
+    else:
+        checks.append(
+            RiskCheckItem(
+                code="DAILY_LOSS_LIMIT",
+                severity="OK",
+                message=(
+                    f"Дневной P&L ({_fmt_dec(portfolio.daily_pnl_pct)}%) в пределах лимита "
+                    f"-{_fmt_dec(limits.daily_loss_limit_pct)}%."
+                ),
+            )
+        )
+
+    # 5. Max risk per trade & missing stop warning
+    if stop_loss is None:
+        checks.append(
+            RiskCheckItem(
+                code="MISSING_STOP_LOSS",
+                severity="WARN",
+                message="Заявка без стоп-лосса: риск по сделке не ограничен.",
+            )
+        )
+    elif risk_pct is not None:
+        if risk_pct > limits.max_risk_per_trade_pct:
+            checks.append(
+                RiskCheckItem(
+                    code="MAX_RISK_PER_TRADE",
+                    severity="BLOCK",
+                    message=(
+                        f"Риск на сделку ({_fmt_dec(risk_pct)}%, {_fmt_dec(risk_rub or ZERO)} ₽) "
+                        f"превышает лимит {_fmt_dec(limits.max_risk_per_trade_pct)}%."
+                    ),
+                )
+            )
+        else:
+            checks.append(
+                RiskCheckItem(
+                    code="MAX_RISK_PER_TRADE",
+                    severity="OK",
+                    message=(
+                        f"Риск на сделку ({_fmt_dec(risk_pct)}%) в пределах лимита "
+                        f"{_fmt_dec(limits.max_risk_per_trade_pct)}%."
+                    ),
+                )
+            )
+
+    if take_direction_warn is not None:
+        checks.append(
+            RiskCheckItem(
+                code="TAKE_PROFIT_DIRECTION",
+                severity="WARN",
+                message=take_direction_warn,
+            )
+        )
+
+    # 6. Position weight limit
+    if request.side == OrderSide.BUY:
+        if after.ticker_weight_pct > limits.max_position_weight_pct:
+            checks.append(
+                RiskCheckItem(
+                    code="MAX_POSITION_WEIGHT",
+                    severity="BLOCK",
+                    message=(
+                        f"Вес позиции {symbol} после сделки ({_fmt_dec(after.ticker_weight_pct)}%) "
+                        f"превышает лимит {_fmt_dec(limits.max_position_weight_pct)}%."
+                    ),
+                )
+            )
+        else:
+            checks.append(
+                RiskCheckItem(
+                    code="MAX_POSITION_WEIGHT",
+                    severity="OK",
+                    message=(
+                        f"Вес позиции {symbol} ({_fmt_dec(after.ticker_weight_pct)}%) "
+                        f"в пределах лимита {_fmt_dec(limits.max_position_weight_pct)}%."
+                    ),
+                )
+            )
+    else:
+        checks.append(
+            RiskCheckItem(
+                code="MAX_POSITION_WEIGHT",
+                severity="OK",
+                message=(
+                    f"Продажа снижает вес позиции {symbol}: "
+                    f"{_fmt_dec(before.ticker_weight_pct)}% → {_fmt_dec(after.ticker_weight_pct)}%."
+                ),
+            )
+        )
+
+    # 7. Cash / position sufficiency
+    if request.side == OrderSide.BUY:
+        if after.cash_rub < ZERO:
+            checks.append(
+                RiskCheckItem(
+                    code="INSUFFICIENT_CASH",
+                    severity="BLOCK",
+                    message=(
+                        f"Недостаточно средств: остаток после сделки {_fmt_dec(after.cash_rub)} ₽ "
+                        f"(доступно {_fmt_dec(cash)} ₽, требуется "
+                        f"{_fmt_dec(abs(total_cash_impact_rub))} ₽ с учётом комиссии)."
+                    ),
+                )
+            )
+        else:
+            checks.append(
+                RiskCheckItem(
+                    code="CASH_CHECK",
+                    severity="OK",
+                    message=(
+                        f"Свободных средств достаточно: остаток после сделки "
+                        f"{_fmt_dec(after.cash_rub)} ₽."
+                    ),
+                )
+            )
+    else:
+        if quantity > current_qty:
+            checks.append(
+                RiskCheckItem(
+                    code="INSUFFICIENT_POSITION",
+                    severity="BLOCK",
+                    message=(
+                        f"Недостаточно бумаг {symbol}: к продаже {quantity} шт., "
+                        f"в наличии {current_qty} шт."
+                    ),
+                )
+            )
+        else:
+            checks.append(
+                RiskCheckItem(
+                    code="POSITION_CHECK",
+                    severity="OK",
+                    message=(f"Позиции достаточно: к продаже {quantity} шт. из {current_qty} шт."),
+                )
+            )
+
+    # 8. Anti-tilt: averaging down warning
+    if (
+        request.side == OrderSide.BUY
+        and current_qty > 0
+        and entry_price > ZERO
+        and current_avg_price > ZERO
+        and entry_price < current_avg_price
+    ):
+        checks.append(
+            RiskCheckItem(
+                code="AVERAGING_DOWN",
+                severity="WARN",
+                message=(
+                    f"Анти-тильт: усреднение вниз — цена входа ({_fmt_dec(entry_price)} ₽) "
+                    f"ниже средней цены позиции ({_fmt_dec(current_avg_price)} ₽)."
+                ),
+            )
+        )
+
+    return OrderDiffEvaluation(
+        ticker=symbol,
+        ticker_name=ticker_name,
+        sector=sector,
+        side=request.side,
+        lots=safe_lots,
+        quantity=quantity,
+        lot_size=lot_size,
+        entry_price=entry_price,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        stop_distance_pct=stop_distance_pct,
+        take_distance_pct=take_distance_pct,
+        notional_rub=notional_rub,
+        commission_rub=commission_rub,
+        total_cash_impact_rub=total_cash_impact_rub,
+        risk_rub=risk_rub,
+        risk_pct=risk_pct,
+        potential_profit_rub=potential_profit_rub,
+        risk_reward_ratio=risk_reward_ratio,
+        before=before,
+        after=after,
+        checks=checks,
+        verdict=_compute_verdict(checks),
+    )

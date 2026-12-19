@@ -1,0 +1,499 @@
+"""Application service for RiskSettings, Order Diff lifecycle, and trade journal."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, cast
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.brokers.base import OrderRequest, OrderResult
+from src.brokers.paper import FALLBACK_PRICES
+from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskSetting, utc_now
+from src.domain.models import HUNDRED, ZERO, BrokerMode, OrderSide, PortfolioSummary, q2
+from src.domain.risk_engine import (
+    DEFAULT_DAILY_LOSS_LIMIT_PCT,
+    DEFAULT_MAX_DAILY_LOSS_RUB,
+    DEFAULT_MAX_POSITION_WEIGHT_PCT,
+    DEFAULT_MAX_RISK_PER_TRADE_PCT,
+    OrderDiffEvaluation,
+    OrderDiffRequest,
+    OrderDiffSideSnapshot,
+    OrderDiffStatus,
+    OrderDiffView,
+    RiskCheckItem,
+    RiskCheckSeverity,
+    RiskLimits,
+    TradeRecordView,
+    evaluate_order_diff,
+)
+from src.domain.universe import DEFAULT_TICKER_META
+from src.services.market_hub import MarketHub
+
+
+class OrderDiffNotFoundError(Exception):
+    """Raised when an Order Diff record does not exist."""
+
+
+class OrderDiffConflictError(Exception):
+    """Raised when an Order Diff state transition is invalid."""
+
+
+class OrderDiffBlockedError(OrderDiffConflictError):
+    """Raised when live re-validation blocks execution of a DRAFT Order Diff."""
+
+    def __init__(self, message: str, diff: OrderDiffView) -> None:
+        super().__init__(message)
+        self.diff = diff
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _opt_dec_str(value: Decimal | None) -> str | None:
+    return format(value, "f") if value is not None else None
+
+
+def _parse_opt_dec(raw: Any) -> Decimal | None:
+    if raw is None or raw == "":
+        return None
+    return Decimal(str(raw))
+
+
+def _serialize_before_after(evaluation: OrderDiffEvaluation) -> str:
+    payload: dict[str, Any] = {
+        "before": evaluation.before.model_dump(mode="json"),
+        "after": evaluation.after.model_dump(mode="json"),
+        "metrics": {
+            "ticker_name": evaluation.ticker_name,
+            "sector": evaluation.sector,
+            "stop_distance_pct": _opt_dec_str(evaluation.stop_distance_pct),
+            "take_distance_pct": _opt_dec_str(evaluation.take_distance_pct),
+            "notional_rub": format(evaluation.notional_rub, "f"),
+            "commission_rub": format(evaluation.commission_rub, "f"),
+            "total_cash_impact_rub": format(evaluation.total_cash_impact_rub, "f"),
+            "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
+            "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _serialize_checks(checks: list[RiskCheckItem]) -> str:
+    return json.dumps([item.model_dump(mode="json") for item in checks], ensure_ascii=False)
+
+
+def _record_to_limits(row: RiskSetting) -> RiskLimits:
+    return RiskLimits(
+        trading_halted=bool(row.trading_halted),
+        reason=row.reason,
+        max_risk_per_trade_pct=q2(row.max_risk_per_trade_pct),
+        max_position_weight_pct=q2(row.max_position_weight_pct),
+        max_position_pct=q2(row.max_position_pct),
+        daily_loss_limit_pct=q2(row.daily_loss_limit_pct),
+        max_daily_loss_rub=q2(row.max_daily_loss_rub),
+        updated_at=_ensure_utc(row.updated_at),
+    )
+
+
+def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
+    meta = DEFAULT_TICKER_META.get(row.ticker.upper())
+    payload = json.loads(row.before_after_json)
+    before = OrderDiffSideSnapshot.model_validate(payload["before"])
+    after = OrderDiffSideSnapshot.model_validate(payload["after"])
+    metrics = payload.get("metrics", {})
+
+    raw_checks = json.loads(row.checks_json)
+    checks = [RiskCheckItem.model_validate(item) for item in raw_checks]
+
+    execution = OrderResult.model_validate_json(row.execution_json) if row.execution_json else None
+    notional_rub = _parse_opt_dec(metrics.get("notional_rub"))
+    if notional_rub is None:
+        notional_rub = q2(row.entry_price * Decimal(row.quantity))
+    commission_rub = _parse_opt_dec(metrics.get("commission_rub")) or ZERO
+    total_cash_impact = _parse_opt_dec(metrics.get("total_cash_impact_rub"))
+    if total_cash_impact is None:
+        total_cash_impact = (
+            q2(-(notional_rub + commission_rub))
+            if row.side == OrderSide.BUY.value
+            else q2(notional_rub - commission_rub)
+        )
+
+    ticker_name = str(metrics.get("ticker_name") or (meta.name if meta else row.ticker))
+    sector = str(metrics.get("sector") or (meta.sector if meta else "MOEX"))
+
+    return OrderDiffView(
+        id=row.id,
+        broker_mode=BrokerMode(row.broker_mode),
+        source=row.source,
+        status=cast(OrderDiffStatus, row.status),
+        verdict=cast(RiskCheckSeverity, row.verdict),
+        ticker=row.ticker,
+        ticker_name=ticker_name,
+        sector=sector,
+        side=OrderSide(row.side),
+        lots=row.lots,
+        quantity=row.quantity,
+        lot_size=row.lot_size,
+        entry_price=q2(row.entry_price),
+        stop_loss=q2(row.stop_loss) if row.stop_loss is not None else None,
+        take_profit=q2(row.take_profit) if row.take_profit is not None else None,
+        stop_distance_pct=_parse_opt_dec(metrics.get("stop_distance_pct")),
+        take_distance_pct=_parse_opt_dec(metrics.get("take_distance_pct")),
+        notional_rub=notional_rub,
+        commission_rub=commission_rub,
+        total_cash_impact_rub=total_cash_impact,
+        risk_rub=q2(row.risk_rub) if row.risk_rub is not None else None,
+        risk_pct=q2(row.risk_pct) if row.risk_pct is not None else None,
+        potential_profit_rub=_parse_opt_dec(metrics.get("potential_profit_rub")),
+        risk_reward_ratio=_parse_opt_dec(metrics.get("risk_reward_ratio")),
+        before=before,
+        after=after,
+        checks=checks,
+        execution=execution,
+        reason=row.reason,
+        created_at=_ensure_utc(row.created_at),
+        updated_at=_ensure_utc(row.updated_at),
+        executed_at=_ensure_utc(row.executed_at) if row.executed_at is not None else None,
+    )
+
+
+def _validate_pct(value: Decimal, *, field_name: str) -> Decimal:
+    if value <= ZERO or value > HUNDRED:
+        raise ValueError(f"{field_name} должен быть в диапазоне (0; 100].")
+    return q2(value)
+
+
+class OrderDiffService:
+    """Orchestrates risk settings, Order Diff creation/approval/rejection, and trade history."""
+
+    def __init__(
+        self,
+        hub: MarketHub,
+        session_factory: sessionmaker[Session],
+    ) -> None:
+        self._hub = hub
+        self._session_factory = session_factory
+
+    def _get_or_create_risk_row(self, session: Session) -> RiskSetting:
+        row = session.execute(select(RiskSetting).order_by(RiskSetting.id.asc())).scalars().first()
+        if row is None:
+            row = RiskSetting(
+                trading_halted=False,
+                max_position_pct=DEFAULT_MAX_POSITION_WEIGHT_PCT,
+                max_position_weight_pct=DEFAULT_MAX_POSITION_WEIGHT_PCT,
+                max_risk_per_trade_pct=DEFAULT_MAX_RISK_PER_TRADE_PCT,
+                daily_loss_limit_pct=DEFAULT_DAILY_LOSS_LIMIT_PCT,
+                max_daily_loss_rub=DEFAULT_MAX_DAILY_LOSS_RUB,
+                updated_at=utc_now(),
+                reason=None,
+            )
+            session.add(row)
+            session.flush()
+        return row
+
+    def get_risk_settings(self) -> RiskLimits:
+        """Return active risk limits and Kill Switch state from SQLite."""
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_row(session)
+            session.commit()
+            session.refresh(row)
+            return _record_to_limits(row)
+
+    def update_risk_settings(
+        self,
+        *,
+        max_risk_per_trade_pct: Decimal | None = None,
+        max_position_weight_pct: Decimal | None = None,
+        daily_loss_limit_pct: Decimal | None = None,
+        max_daily_loss_rub: Decimal | None = None,
+    ) -> RiskLimits:
+        """Validate and persist updated risk limits, keeping ``max_position_pct`` synced."""
+        validated_risk = (
+            _validate_pct(max_risk_per_trade_pct, field_name="max_risk_per_trade_pct")
+            if max_risk_per_trade_pct is not None
+            else None
+        )
+        validated_weight = (
+            _validate_pct(max_position_weight_pct, field_name="max_position_weight_pct")
+            if max_position_weight_pct is not None
+            else None
+        )
+        validated_daily_pct = (
+            _validate_pct(daily_loss_limit_pct, field_name="daily_loss_limit_pct")
+            if daily_loss_limit_pct is not None
+            else None
+        )
+        validated_daily_rub: Decimal | None = None
+        if max_daily_loss_rub is not None:
+            if max_daily_loss_rub <= ZERO:
+                raise ValueError("max_daily_loss_rub должен быть больше нуля.")
+            validated_daily_rub = q2(max_daily_loss_rub)
+
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_row(session)
+            if validated_risk is not None:
+                row.max_risk_per_trade_pct = validated_risk
+            if validated_weight is not None:
+                row.max_position_weight_pct = validated_weight
+                row.max_position_pct = validated_weight
+            if validated_daily_pct is not None:
+                row.daily_loss_limit_pct = validated_daily_pct
+            if validated_daily_rub is not None:
+                row.max_daily_loss_rub = validated_daily_rub
+            row.updated_at = utc_now()
+            session.commit()
+            session.refresh(row)
+            return _record_to_limits(row)
+
+    async def _resolve_entry_price(
+        self,
+        ticker: str,
+        portfolio: PortfolioSummary,
+    ) -> Decimal | None:
+        symbol = ticker.upper().strip()
+        quotes, _ = await self._hub.refresh_quotes()
+        for quote in quotes:
+            if (
+                quote.ticker.upper() == symbol
+                and quote.last_price is not None
+                and quote.last_price > ZERO
+            ):
+                return q2(quote.last_price)
+        for pos in portfolio.positions:
+            if (
+                pos.ticker.upper() == symbol
+                and pos.last_price is not None
+                and pos.last_price > ZERO
+            ):
+                return q2(pos.last_price)
+        fallback = FALLBACK_PRICES.get(symbol)
+        return q2(fallback) if fallback is not None and fallback > ZERO else None
+
+    async def create_diff(self, req: OrderDiffRequest | Mapping[str, Any]) -> OrderDiffView:
+        """Evaluate and persist a DRAFT Order Diff without executing any order."""
+        parsed = req if isinstance(req, OrderDiffRequest) else OrderDiffRequest.model_validate(req)
+        portfolio = await self._hub.get_portfolio()
+        limits = self.get_risk_settings()
+        portfolio.trading_halted = limits.trading_halted
+
+        resolved_price: Decimal | None = None
+        if parsed.entry_price is None:
+            resolved_price = await self._resolve_entry_price(parsed.ticker, portfolio)
+
+        evaluation = evaluate_order_diff(
+            parsed,
+            portfolio,
+            limits,
+            resolved_entry_price=resolved_price,
+        )
+
+        now = utc_now()
+        diff_id = f"diff-{uuid.uuid4().hex[:12]}"
+        record = OrderDiffRecord(
+            id=diff_id,
+            broker_mode=self._hub.active_mode.value,
+            source=(parsed.source or "manual").strip() or "manual",
+            ticker=evaluation.ticker,
+            side=evaluation.side.value,
+            lots=evaluation.lots,
+            quantity=evaluation.quantity,
+            lot_size=evaluation.lot_size,
+            entry_price=evaluation.entry_price,
+            stop_loss=evaluation.stop_loss,
+            take_profit=evaluation.take_profit,
+            risk_pct=evaluation.risk_pct,
+            risk_rub=evaluation.risk_rub,
+            status="DRAFT",
+            verdict=evaluation.verdict,
+            before_after_json=_serialize_before_after(evaluation),
+            checks_json=_serialize_checks(evaluation.checks),
+            execution_json=None,
+            reason=parsed.reason,
+            created_at=now,
+            updated_at=now,
+            executed_at=None,
+        )
+        with self._session_factory() as session:
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+            return _record_to_view(record)
+
+    def list_diffs(
+        self,
+        *,
+        status: str | None = None,
+        ticker: str | None = None,
+        limit: int = 50,
+    ) -> list[OrderDiffView]:
+        """List persisted Order Diffs newest first."""
+        clamped_limit = min(max(limit, 1), 200)
+        stmt = select(OrderDiffRecord)
+        if status and status.strip():
+            stmt = stmt.where(OrderDiffRecord.status == status.upper().strip())
+        if ticker and ticker.strip():
+            stmt = stmt.where(OrderDiffRecord.ticker == ticker.upper().strip())
+        stmt = stmt.order_by(OrderDiffRecord.created_at.desc(), OrderDiffRecord.id.desc()).limit(
+            clamped_limit
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+            return [_record_to_view(row) for row in rows]
+
+    def get_diff(self, diff_id: str) -> OrderDiffView | None:
+        """Fetch a single Order Diff by ID, or ``None`` if absent."""
+        with self._session_factory() as session:
+            row = session.get(OrderDiffRecord, diff_id)
+            if row is None:
+                return None
+            return _record_to_view(row)
+
+    async def approve_diff(self, diff_id: str) -> OrderDiffView:
+        """Re-validate a DRAFT Order Diff against live state and execute if not blocked."""
+        with self._session_factory() as session:
+            row = session.get(OrderDiffRecord, diff_id)
+            if row is None:
+                raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
+            if row.status != "DRAFT":
+                raise OrderDiffConflictError(
+                    f"Черновик {diff_id} уже обработан (статус: {row.status})."
+                )
+            recheck_req = OrderDiffRequest(
+                ticker=row.ticker,
+                side=OrderSide(row.side),
+                entry_price=row.entry_price if row.entry_price > ZERO else None,
+                stop_loss=row.stop_loss,
+                take_profit=row.take_profit,
+                lots=row.lots,
+                source=row.source,
+                reason=row.reason,
+            )
+
+        portfolio = await self._hub.get_portfolio()
+        limits = self.get_risk_settings()
+        portfolio.trading_halted = limits.trading_halted
+        active_mode = self._hub.active_mode
+        portfolio.broker_mode = active_mode
+
+        resolved_price: Decimal | None = None
+        if recheck_req.entry_price is None:
+            resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
+
+        evaluation = evaluate_order_diff(
+            recheck_req,
+            portfolio,
+            limits,
+            resolved_entry_price=resolved_price,
+        )
+
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.get(OrderDiffRecord, diff_id)
+            if row is None:
+                raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
+            if row.status != "DRAFT":
+                raise OrderDiffConflictError(
+                    f"Черновик {diff_id} уже обработан (статус: {row.status})."
+                )
+            row.broker_mode = active_mode.value
+            row.verdict = evaluation.verdict
+            row.risk_rub = evaluation.risk_rub
+            row.risk_pct = evaluation.risk_pct
+            row.before_after_json = _serialize_before_after(evaluation)
+            row.checks_json = _serialize_checks(evaluation.checks)
+            row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            updated_view = _record_to_view(row)
+
+        if evaluation.verdict == "BLOCK":
+            first_block = next(
+                (c.message for c in evaluation.checks if c.severity == "BLOCK"),
+                "Заявка заблокирована риск-контролем.",
+            )
+            raise OrderDiffBlockedError(first_block, updated_view)
+
+        order_result = await self._hub.active_broker.place_order(
+            OrderRequest(
+                ticker=evaluation.ticker,
+                side=evaluation.side,
+                lots=evaluation.lots,
+                price=evaluation.entry_price,
+            )
+        )
+
+        exec_now = utc_now()
+        with self._session_factory() as session:
+            row = session.get(OrderDiffRecord, diff_id)
+            if row is None:
+                raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
+            row.status = "APPROVED_EXECUTED"
+            row.execution_json = order_result.model_dump_json()
+            row.executed_at = _ensure_utc(order_result.executed_at)
+            row.updated_at = exec_now
+            session.commit()
+            session.refresh(row)
+            return _record_to_view(row)
+
+    def reject_diff(self, diff_id: str, reason: str | None = None) -> OrderDiffView:
+        """Mark a DRAFT Order Diff as REJECTED without executing."""
+        with self._session_factory() as session:
+            row = session.get(OrderDiffRecord, diff_id)
+            if row is None:
+                raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
+            if row.status != "DRAFT":
+                raise OrderDiffConflictError(
+                    f"Черновик {diff_id} уже обработан (статус: {row.status})."
+                )
+            row.status = "REJECTED"
+            if reason is not None and reason.strip():
+                row.reason = reason.strip()
+            row.updated_at = utc_now()
+            session.commit()
+            session.refresh(row)
+            return _record_to_view(row)
+
+    def list_trades(self, *, limit: int = 100) -> list[TradeRecordView]:
+        """Return executed paper trades newest first with lot and notional calculations."""
+        clamped_limit = min(max(limit, 1), 500)
+        stmt = (
+            select(PaperTrade)
+            .order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc())
+            .limit(clamped_limit)
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+            trades: list[TradeRecordView] = []
+            for row in rows:
+                symbol = row.ticker.upper()
+                meta = DEFAULT_TICKER_META.get(symbol)
+                lot_size = meta.lot_size if meta is not None else 1
+                lots = row.quantity // max(lot_size, 1)
+                price = q2(row.price)
+                notional_rub = q2(price * Decimal(row.quantity))
+                trades.append(
+                    TradeRecordView(
+                        id=row.id,
+                        account_id=row.account_id,
+                        ticker=symbol,
+                        ticker_name=meta.name if meta is not None else symbol,
+                        side=OrderSide(row.side),
+                        lots=lots,
+                        quantity=row.quantity,
+                        lot_size=lot_size,
+                        price=price,
+                        notional_rub=notional_rub,
+                        commission_rub=q2(row.commission_rub),
+                        executed_at=_ensure_utc(row.executed_at),
+                    )
+                )
+            return trades
