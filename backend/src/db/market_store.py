@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -125,6 +126,7 @@ class MarketStore:
             OrderedDict()
         )
         self._lazy_versions: dict[tuple[str, str], int] = {}
+        self._avail_tickers_cache: dict[str, tuple[tuple[int, int, int], set[str]]] = {}
         self._async_locks_guard = threading.Lock()
         self._async_locks_by_loop: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]
@@ -545,6 +547,60 @@ class MarketStore:
 
         new_bars = max(0, rows_after - rows_before)
         return len(deduped), new_bars
+
+    def get_available_tickers(self, timeframe: Timeframe | None = None) -> set[str]:
+        """Return uppercase tickers present in core Parquet or lazy cache (mtime-cached)."""
+        if timeframe is not None:
+            tfs: tuple[Timeframe, ...] = (
+                (Timeframe.M1,) if timeframe in _RESAMPLE_MINUTES else (timeframe,)
+            )
+            cache_key = tfs[0].value
+        else:
+            tfs = (Timeframe.D1, Timeframe.H1, Timeframe.M1)
+            cache_key = "all"
+
+        sig_parts: list[int] = []
+        for tf in tfs:
+            p = self.parquet_path(tf)
+            sig_parts.append(p.stat().st_mtime_ns if p.exists() else 0)
+        lazy_sig = sum(self._lazy_versions.values())
+        if self.lazy_cache_dir.exists():
+            with contextlib.suppress(OSError):
+                lazy_sig += self.lazy_cache_dir.stat().st_mtime_ns
+        sig = (
+            sig_parts[0] if sig_parts else 0,
+            sig_parts[1] if len(sig_parts) > 1 else 0,
+            lazy_sig + (sig_parts[2] if len(sig_parts) > 2 else 0),
+        )
+        with self._cache_lock:
+            cached = self._avail_tickers_cache.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                return set(cached[1])
+
+        found: set[str] = set()
+        with self._connect() as con:
+            for tf in tfs:
+                target = self.parquet_path(tf)
+                if target.exists():
+                    rows = con.execute(
+                        f"SELECT DISTINCT ticker FROM read_parquet({_sql_literal(target)})"
+                    ).fetchall()
+                    for row in rows:
+                        if row[0]:
+                            found.add(str(row[0]).upper())
+
+        if self.lazy_cache_dir.exists():
+            allowed_suffixes = {f"_{tf.value}.parquet" for tf in tfs}
+            for entry in self.lazy_cache_dir.iterdir():
+                name = entry.name
+                for suffix in allowed_suffixes:
+                    if name.endswith(suffix):
+                        found.add(name[: -len(suffix)].upper())
+                        break
+
+        with self._cache_lock:
+            self._avail_tickers_cache[cache_key] = (sig, set(found))
+        return found
 
     def get_last_timestamps(
         self,

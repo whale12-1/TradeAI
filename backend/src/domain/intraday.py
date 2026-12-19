@@ -474,6 +474,14 @@ def build_intraday_scanner(
     rows: list[IntradayScannerRow] = []
 
     if wide_instruments:
+        avail_fn = getattr(market_store, "get_available_tickers", None)
+        available_m1: set[str] | None = None
+        if callable(avail_fn):
+            try:
+                available_m1 = set(avail_fn(Timeframe.M1))
+            except Exception:  # noqa: BLE001
+                available_m1 = None
+
         for item in wide_instruments:
             item_class = str(getattr(item, "asset_class", "")).lower()
             if item_class not in ("stock", "futures"):
@@ -486,7 +494,10 @@ def build_intraday_scanner(
             name = str(getattr(item, "short_name", None) or item.name)
             turnover_rub: Decimal | None = getattr(item, "turnover_rub", None)
 
-            candles: list[Candle] = market_store.get_candles(ticker, Timeframe.M5, limit=1500)
+            if available_m1 is not None and ticker not in available_m1:
+                candles = []
+            else:
+                candles = market_store.get_candles(ticker, Timeframe.M5, limit=1500)
             quote = quotes_map.get(ticker)
             if quote is not None and quote.last_price is not None:
                 last_price: Decimal | None = quote.last_price

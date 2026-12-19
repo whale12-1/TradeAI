@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
+import time
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, Literal
@@ -119,6 +121,8 @@ class ScreenerService:
         self._plugin_badges_provider = plugin_badges_provider
         self._is_module_enabled = is_module_enabled
         self._wide_feed = wide_feed
+        self._rows_cache: tuple[float, bool, list[ScreenerRow], dict[str, int]] | None = None
+        self._rows_cache_ttl_sec = 15.0
 
     def _module_enabled(self, module_id: str) -> bool:
         if self._is_module_enabled is None:
@@ -226,140 +230,182 @@ class ScreenerService:
             logger.debug("Screener wide_feed lookup skipped: %s", redact_secrets(str(exc)))
             return []
 
-    async def _build_rows(self) -> tuple[list[ScreenerRow], dict[str, int]]:
+    def _lookup_available_tickers(self) -> set[str] | None:
+        if self._market_store is None:
+            return None
+        fn = getattr(self._market_store, "get_available_tickers", None)
+        if not callable(fn):
+            return None
+        try:
+            return set(fn())
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _build_wide_rows_sync(
+        self,
+        wide_items: list[Any],
+        bonds_enabled: bool,
+    ) -> tuple[list[ScreenerRow], dict[str, int]]:
         rows: list[ScreenerRow] = []
+        available_tickers = self._lookup_available_tickers()
+        has_wide_bonds = False
+        for item in wide_items:
+            item_class = str(getattr(item, "asset_class", "stock")).lower()
+            if item_class not in ("stock", "futures", "bond"):
+                continue
+            if item_class == "bond":
+                if not bonds_enabled:
+                    continue
+                has_wide_bonds = True
+            ticker = str(item.ticker).upper()
+            last_price: Decimal | None = getattr(item, "last_price", None)
+            if item_class == "bond" or (
+                available_tickers is not None and ticker not in available_tickers
+            ):
+                rvol, vwap_dist_pct, regime = None, None, None
+            else:
+                rvol, vwap_dist_pct, regime = self._lookup_store_metrics(ticker, last_price)
+            cls_lit: ScreenerAssetClass = (
+                "bond"
+                if item_class == "bond"
+                else ("futures" if item_class == "futures" else "stock")
+            )
+            rows.append(
+                ScreenerRow(
+                    ticker=ticker,
+                    name=str(getattr(item, "short_name", None) or item.name),
+                    asset_class=cls_lit,
+                    board=str(getattr(item, "board", "TQBR")),
+                    last_price=last_price,
+                    change_pct=getattr(item, "change_pct", None),
+                    turnover_rub=getattr(item, "turnover_rub", None),
+                    spread_bps=getattr(item, "spread_bps", None),
+                    rvol=rvol,
+                    vwap_dist_pct=vwap_dist_pct,
+                    regime=regime,
+                    active_news_shock=self._lookup_news_shock(ticker),
+                    ytm_pct=getattr(item, "ytm_pct", None),
+                )
+            )
+
+        if not has_wide_bonds and self._bonds_service is not None and bonds_enabled:
+            list_bonds = getattr(self._bonds_service, "list_bonds", None)
+            if callable(list_bonds):
+                try:
+                    bonds = list(list_bonds(sort_by="turnover_rub", sort_dir="desc"))
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Screener bonds skipped: %s", redact_secrets(str(exc)))
+                    bonds = []
+                for b in bonds:
+                    rows.append(
+                        ScreenerRow(
+                            ticker=str(b.secid).upper(),
+                            name=str(b.short_name or b.name),
+                            asset_class="bond",
+                            board=str(b.board),
+                            last_price=b.dirty_price_rub,
+                            change_pct=None,
+                            turnover_rub=b.turnover_rub,
+                            spread_bps=None,
+                            rvol=None,
+                            vwap_dist_pct=None,
+                            regime=b.bond_type.lower(),
+                            active_news_shock=self._lookup_news_shock(str(b.secid).upper()),
+                            ytm_pct=b.ytm_pct,
+                        )
+                    )
+
+        universe_counts = {
+            "stocks": sum(1 for r in rows if r.asset_class == "stock"),
+            "futures": sum(1 for r in rows if r.asset_class == "futures"),
+            "bonds": sum(1 for r in rows if r.asset_class == "bond"),
+        }
+        return rows, universe_counts
+
+    async def _build_rows(self) -> tuple[list[ScreenerRow], dict[str, int]]:
         bonds_enabled = self._module_enabled("bonds_yield")
         wide_items = self._load_wide_instruments()
 
         if wide_items:
-            has_wide_bonds = False
-            for item in wide_items:
-                item_class = str(getattr(item, "asset_class", "stock")).lower()
-                if item_class not in ("stock", "futures", "bond"):
-                    continue
-                if item_class == "bond":
-                    if not bonds_enabled:
-                        continue
-                    has_wide_bonds = True
-                ticker = str(item.ticker).upper()
-                last_price: Decimal | None = getattr(item, "last_price", None)
-                if item_class == "bond":
-                    rvol, vwap_dist_pct, regime = None, None, None
-                else:
-                    rvol, vwap_dist_pct, regime = self._lookup_store_metrics(ticker, last_price)
-                cls_lit: ScreenerAssetClass = (
-                    "bond"
-                    if item_class == "bond"
-                    else ("futures" if item_class == "futures" else "stock")
+            now_mono = time.monotonic()
+            if (
+                self._rows_cache is not None
+                and self._rows_cache[1] == bonds_enabled
+                and (now_mono - self._rows_cache[0]) < self._rows_cache_ttl_sec
+            ):
+                return [r.model_copy(deep=False) for r in self._rows_cache[2]], dict(
+                    self._rows_cache[3]
                 )
-                rows.append(
-                    ScreenerRow(
-                        ticker=ticker,
-                        name=str(getattr(item, "short_name", None) or item.name),
-                        asset_class=cls_lit,
-                        board=str(getattr(item, "board", "TQBR")),
-                        last_price=last_price,
-                        change_pct=getattr(item, "change_pct", None),
-                        turnover_rub=getattr(item, "turnover_rub", None),
-                        spread_bps=getattr(item, "spread_bps", None),
-                        rvol=rvol,
-                        vwap_dist_pct=vwap_dist_pct,
-                        regime=regime,
-                        active_news_shock=self._lookup_news_shock(ticker),
-                        ytm_pct=getattr(item, "ytm_pct", None),
-                    )
-                )
+            rows, universe_counts = await asyncio.to_thread(
+                self._build_wide_rows_sync, wide_items, bonds_enabled
+            )
+            self._rows_cache = (now_mono, bonds_enabled, rows, universe_counts)
+            return [r.model_copy(deep=False) for r in rows], dict(universe_counts)
 
-            if not has_wide_bonds and self._bonds_service is not None and bonds_enabled:
-                list_bonds = getattr(self._bonds_service, "list_bonds", None)
-                if callable(list_bonds):
-                    try:
-                        bonds = list(list_bonds(sort_by="turnover_rub", sort_dir="desc"))
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("Screener bonds skipped: %s", redact_secrets(str(exc)))
-                        bonds = []
-                    for b in bonds:
-                        rows.append(
-                            ScreenerRow(
-                                ticker=str(b.secid).upper(),
-                                name=str(b.short_name or b.name),
-                                asset_class="bond",
-                                board=str(b.board),
-                                last_price=b.dirty_price_rub,
-                                change_pct=None,
-                                turnover_rub=b.turnover_rub,
-                                spread_bps=None,
-                                rvol=None,
-                                vwap_dist_pct=None,
-                                regime=b.bond_type.lower(),
-                                active_news_shock=self._lookup_news_shock(str(b.secid).upper()),
-                                ytm_pct=b.ytm_pct,
-                            )
+        rows = []
+        get_tickers = getattr(self._market_hub, "get_tickers", None)
+        quotes = list(await _maybe_await(get_tickers())) if callable(get_tickers) else []
+
+        for q in quotes:
+            q_class = str(getattr(q, "asset_class", "stock")).lower()
+            if q_class not in ("stock", "futures"):
+                continue
+            ticker = str(q.ticker).upper()
+            last_price = q.last_price
+            vol: Decimal | None = getattr(q, "volume", None)
+            lot_size = int(getattr(q, "lot_size", 1) or 1)
+            turnover_rub: Decimal | None = None
+            if last_price is not None and vol is not None and vol >= ZERO:
+                turnover_rub = q2(last_price * vol * Decimal(lot_size))
+            rvol, vwap_dist_pct, regime = self._lookup_store_metrics(ticker, last_price)
+            spread_bps = await self._lookup_spread_bps(ticker, last_price)
+            shock = self._lookup_news_shock(ticker)
+            cls_lit: ScreenerAssetClass = "futures" if q_class == "futures" else "stock"
+
+            rows.append(
+                ScreenerRow(
+                    ticker=ticker,
+                    name=str(q.name),
+                    asset_class=cls_lit,
+                    board=str(getattr(q, "board", "RFUD" if cls_lit == "futures" else "TQBR")),
+                    last_price=last_price,
+                    change_pct=getattr(q, "change_pct", None),
+                    turnover_rub=turnover_rub,
+                    spread_bps=spread_bps,
+                    rvol=rvol,
+                    vwap_dist_pct=vwap_dist_pct,
+                    regime=regime,
+                    active_news_shock=shock,
+                    ytm_pct=None,
+                )
+            )
+
+        if self._bonds_service is not None and bonds_enabled:
+            list_bonds = getattr(self._bonds_service, "list_bonds", None)
+            if callable(list_bonds):
+                try:
+                    bonds = list(list_bonds(sort_by="turnover_rub", sort_dir="desc"))
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Screener bonds skipped: %s", redact_secrets(str(exc)))
+                    bonds = []
+                for b in bonds:
+                    rows.append(
+                        ScreenerRow(
+                            ticker=str(b.secid).upper(),
+                            name=str(b.short_name or b.name),
+                            asset_class="bond",
+                            board=str(b.board),
+                            last_price=b.dirty_price_rub,
+                            change_pct=None,
+                            turnover_rub=b.turnover_rub,
+                            spread_bps=None,
+                            rvol=None,
+                            vwap_dist_pct=None,
+                            regime=b.bond_type.lower(),
+                            active_news_shock=self._lookup_news_shock(str(b.secid).upper()),
+                            ytm_pct=b.ytm_pct,
                         )
-        else:
-            get_tickers = getattr(self._market_hub, "get_tickers", None)
-            quotes = list(await _maybe_await(get_tickers())) if callable(get_tickers) else []
-
-            for q in quotes:
-                q_class = str(getattr(q, "asset_class", "stock")).lower()
-                if q_class not in ("stock", "futures"):
-                    continue
-                ticker = str(q.ticker).upper()
-                last_price = q.last_price
-                vol: Decimal | None = getattr(q, "volume", None)
-                lot_size = int(getattr(q, "lot_size", 1) or 1)
-                turnover_rub: Decimal | None = None
-                if last_price is not None and vol is not None and vol >= ZERO:
-                    turnover_rub = q2(last_price * vol * Decimal(lot_size))
-                rvol, vwap_dist_pct, regime = self._lookup_store_metrics(ticker, last_price)
-                spread_bps = await self._lookup_spread_bps(ticker, last_price)
-                shock = self._lookup_news_shock(ticker)
-                cls_lit = "futures" if q_class == "futures" else "stock"
-
-                rows.append(
-                    ScreenerRow(
-                        ticker=ticker,
-                        name=str(q.name),
-                        asset_class=cls_lit,
-                        board=str(getattr(q, "board", "RFUD" if cls_lit == "futures" else "TQBR")),
-                        last_price=last_price,
-                        change_pct=getattr(q, "change_pct", None),
-                        turnover_rub=turnover_rub,
-                        spread_bps=spread_bps,
-                        rvol=rvol,
-                        vwap_dist_pct=vwap_dist_pct,
-                        regime=regime,
-                        active_news_shock=shock,
-                        ytm_pct=None,
                     )
-                )
-
-            if self._bonds_service is not None and bonds_enabled:
-                list_bonds = getattr(self._bonds_service, "list_bonds", None)
-                if callable(list_bonds):
-                    try:
-                        bonds = list(list_bonds(sort_by="turnover_rub", sort_dir="desc"))
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("Screener bonds skipped: %s", redact_secrets(str(exc)))
-                        bonds = []
-                    for b in bonds:
-                        rows.append(
-                            ScreenerRow(
-                                ticker=str(b.secid).upper(),
-                                name=str(b.short_name or b.name),
-                                asset_class="bond",
-                                board=str(b.board),
-                                last_price=b.dirty_price_rub,
-                                change_pct=None,
-                                turnover_rub=b.turnover_rub,
-                                spread_bps=None,
-                                rvol=None,
-                                vwap_dist_pct=None,
-                                regime=b.bond_type.lower(),
-                                active_news_shock=self._lookup_news_shock(str(b.secid).upper()),
-                                ytm_pct=b.ytm_pct,
-                            )
-                        )
 
         universe_counts = {
             "stocks": sum(1 for r in rows if r.asset_class == "stock"),
