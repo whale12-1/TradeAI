@@ -94,12 +94,12 @@ export function formatPrice(value: DecimalInput, maxDecimals = 4): string {
   return formatParsed(parsed, 2, maxDecimals);
 }
 
-export function formatRub(value: DecimalInput): string {
+export function formatRub(value: DecimalInput, decimals = 2): string {
   const parsed = parseDecimal(value);
   if (!parsed) {
     return "—";
   }
-  return `${formatParsed(parsed, 2, 2)}${NBSP}₽`;
+  return `${formatParsed(parsed, decimals, decimals)}${NBSP}₽`;
 }
 
 export function formatSignedRub(value: DecimalInput): string {

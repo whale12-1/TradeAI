@@ -1,10 +1,12 @@
-import { Activity, Cpu, Link2, PanelRightOpen, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Activity, Cpu, Link2, PanelRightOpen, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import {
   decimalSign,
+  formatDateShort,
   formatGb,
   formatPercent,
   formatRub,
   formatSignedRub,
+  formatTimeShort,
 } from "../lib/format";
 import type { BrokerMode, HardwareTelemetry, PortfolioSummary } from "../types/api";
 
@@ -26,6 +28,9 @@ interface TopBarProps {
   onFocusModelHub: () => void;
   onOpenModelHub?: () => void;
   onOpenCopilot?: () => void;
+  onRefreshMarket?: () => void;
+  refreshingMarket?: boolean;
+  lastBarTs?: string | null;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -65,6 +70,9 @@ export function TopBar({
   onFocusModelHub,
   onOpenModelHub,
   onOpenCopilot,
+  onRefreshMarket,
+  refreshingMarket = false,
+  lastBarTs = null,
 }: TopBarProps) {
   const handleModelHubClick = onOpenModelHub ?? onFocusModelHub;
   const handleCopilotOpen = onOpenCopilot ?? onFocusModelHub;
@@ -82,9 +90,12 @@ export function TopBar({
 
   const primaryGpu = hardware?.gpus[0] ?? null;
   const gpuLabel = primaryGpu ? shortenGpuName(primaryGpu.name) : "CPU";
+  const lastBarTitle = lastBarTs
+    ? `Обновить свечи MOEX (последний бар: ${formatDateShort(lastBarTs)} ${formatTimeShort(lastBarTs)})`
+    : "Обновить свечи MOEX";
 
   return (
-    <header className="h-[44px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-3 flex items-center gap-2.5 overflow-hidden select-none">
+    <header className="h-[44px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-2.5 flex items-center gap-2 overflow-hidden select-none">
       {/* Brand */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="h-6 w-6 rounded bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
@@ -136,7 +147,21 @@ export function TopBar({
       </div>
 
       {/* Right controls */}
-      <div className="ml-auto flex items-center gap-2 shrink-0">
+      <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        {/* Refresh MOEX button */}
+        <button
+          type="button"
+          onClick={onRefreshMarket}
+          disabled={refreshingMarket || !onRefreshMarket}
+          title={lastBarTitle}
+          aria-label="Обновить MOEX"
+          data-testid="btn-refresh-moex"
+          className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:bg-[#1a2430] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-55 disabled:cursor-not-allowed"
+        >
+          <RefreshCw className={`h-3 w-3 text-teal-400 shrink-0 ${refreshingMarket ? "animate-spin" : ""}`} />
+          <span>Обновить MOEX</span>
+        </button>
+
         {/* WebSocket dot */}
         <div
           className="flex items-center gap-1.5 px-2 h-7 rounded border border-[#1e2937] bg-[#090c10] text-[10px] font-medium text-[#8b9bb0] whitespace-nowrap"
@@ -154,7 +179,7 @@ export function TopBar({
         <button
           type="button"
           onClick={handleModelHubClick}
-          className="h-7 px-2 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[11px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap max-w-[215px] overflow-hidden"
+          className="h-7 px-2 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[11px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap max-w-[165px] 2xl:max-w-[215px] overflow-hidden"
           title={
             hardware
               ? `${hardware.cpu_model} · RAM ${formatGb(hardware.ram_used_gb)} / ${formatGb(hardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"} — открыть Model Hub`
@@ -175,7 +200,7 @@ export function TopBar({
         <button
           type="button"
           onClick={handleModelHubClick}
-          className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] hidden xl:flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+          className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] hidden 2xl:flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
           title="Открыть Model Hub (1 активный LLM-слот)"
           data-testid="topbar-models-btn"
         >

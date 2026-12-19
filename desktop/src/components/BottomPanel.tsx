@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, ChevronUp, ScrollText, Shield } from "lucide-react";
+import { ChevronDown, ChevronUp, ScrollText, Shield, XCircle } from "lucide-react";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
+import { TradeJournalView } from "./TradeJournalView";
 import {
   formatPercent,
   formatPrice,
@@ -11,6 +12,7 @@ import {
   toChartNumber,
 } from "../lib/format";
 import type {
+  ActiveOrder,
   BacktestTrade,
   ChartAnnotation,
   HardwareTelemetry,
@@ -24,10 +26,11 @@ import type {
   RiskCheckSeverity,
   RiskLimits,
   RiskLimitsUpdatePayload,
+  TapePrint,
   TradeRecordView,
 } from "../types/api";
 
-type BottomTab = "orderbook" | "ml" | "backtest" | "journal";
+type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "journal";
 type JournalSubTab = "trades" | "diffs" | "events";
 
 export interface SessionEvent {
@@ -40,6 +43,12 @@ export interface SessionEvent {
 interface BottomPanelProps {
   ticker: string;
   orderbook: Orderbook | null;
+  tape?: TapePrint[];
+  activeOrders?: ActiveOrder[];
+  onCancelOrder?: (orderId: string) => Promise<void> | void;
+  onCancelAllOrders?: () => Promise<void> | void;
+  onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+  height?: number;
   hardware: HardwareTelemetry | null;
   mlStatus: MlDiagnosticsStatus | null;
   marketStats: MarketStats | undefined;
@@ -131,6 +140,12 @@ function normalizeDecimalField(raw: string): string | null {
 export function BottomPanel({
   ticker,
   orderbook,
+  tape = [],
+  activeOrders = [],
+  onCancelOrder,
+  onCancelAllOrders,
+  onJournalEvent,
+  height,
   hardware,
   mlStatus,
   marketStats,
@@ -155,6 +170,8 @@ export function BottomPanel({
   const [journalSubTab, setJournalSubTab] = useState<JournalSubTab>("trades");
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [cancellingAllOrders, setCancellingAllOrders] = useState(false);
 
   const [perTradeInput, setPerTradeInput] = useState(() =>
     toRuDecimalInput(riskLimits?.max_risk_per_trade_pct),
@@ -250,47 +267,93 @@ export function BottomPanel({
     }
   };
 
+  const handleCancelOneOrder = async (orderId: string) => {
+    if (!onCancelOrder) {
+      return;
+    }
+    setCancellingOrderId(orderId);
+    try {
+      await onCancelOrder(orderId);
+    } finally {
+      setCancellingOrderId(null);
+    }
+  };
+
+  const handleCancelAll = async () => {
+    if (!onCancelAllOrders) {
+      return;
+    }
+    setCancellingAllOrders(true);
+    try {
+      await onCancelAllOrders();
+    } finally {
+      setCancellingAllOrders(false);
+    }
+  };
+
+  const panelHeightClass =
+    height !== undefined
+      ? ""
+      : `${expanded ? "h-[390px]" : "h-[232px]"} transition-[height] duration-150`;
+  const panelStyle =
+    height !== undefined ? { height: expanded ? Math.max(height, 390) : height } : undefined;
+
   return (
     <section
-      className={`${
-        expanded ? "h-[390px]" : "h-[232px]"
-      } shrink-0 border-t border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden transition-[height] duration-150`}
+      style={panelStyle}
+      className={`${panelHeightClass} shrink-0 border-t border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden`}
     >
       {/* Header tabs */}
-      <div className="h-[34px] shrink-0 border-b border-[#1e2937] px-2 flex items-center justify-between gap-2">
-        <div className="flex items-center h-full gap-1 text-[12px]">
+      <div className="h-[34px] shrink-0 border-b border-[#1e2937] px-2 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="flex items-center h-full gap-0.5 text-[11px] xl:text-[11.5px] min-w-0 overflow-hidden">
           {(
             [
-              ["orderbook", "Стакан"],
-              ["ml", "ML-диагностика"],
-              ["backtest", "Бэктест"],
-              ["journal", "Журнал и Лимиты"],
-            ] as [BottomTab, string][]
-          ).map(([id, label]) => (
+              ["orderbook", "Стакан и Лента", "bottom-tab-orderbook"],
+              ["orders", "Заявки", "tab-orders"],
+              ["ml", "ML-диагностика", "bottom-tab-ml"],
+              ["backtest", "Бэктест", "bottom-tab-backtest"],
+              ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
+            ] as [BottomTab, string, string][]
+          ).map(([id, label, testId]) => (
             <button
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              data-testid={`bottom-tab-${id}`}
-              className={`h-full px-2.5 border-b-2 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              data-testid={testId}
+              title={label}
+              className={`h-full px-1.5 xl:px-2 border-b-2 font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 ${
                 tab === id
                   ? "border-emerald-500 text-[#e6edf3]"
                   : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
               }`}
             >
-              {label}
+              {id === "journal" ? (
+                <span>
+                  Журнал<span className="hidden 2xl:inline"> и Лимиты</span>
+                </span>
+              ) : (
+                <span>{label}</span>
+              )}
+              {id === "orders" && activeOrders.length > 0 && (
+                <span
+                  data-testid="orders-count-badge"
+                  className="px-1.5 py-px rounded-full bg-sky-500/20 border border-sky-500/45 text-[9.5px] font-num font-semibold text-sky-300 leading-tight"
+                >
+                  {activeOrders.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
 
         {/* Spread & source */}
-        <div className="flex items-center gap-2 text-[11px] shrink-0">
-          <span className="text-[#5d6d82]">
-            {ticker} · Спред:{" "}
+        <div className="flex items-center gap-1.5 xl:gap-2 text-[10.5px] xl:text-[11px] shrink-0">
+          <span className="text-[#5d6d82] whitespace-nowrap">
+            <span className="hidden xl:inline">{ticker} · Спред: </span>
             <span className="font-num text-[#e6edf3]">
               {formatPrice(orderbook?.spread_abs)} ₽
             </span>{" "}
-            <span className="font-num text-[#8b9bb0]">
+            <span className="hidden 2xl:inline font-num text-[#8b9bb0]">
               ({formatPercent(orderbook?.spread_pct, false, 4)})
             </span>
           </span>
@@ -315,71 +378,215 @@ export function BottomPanel({
 
       {/* Tab Body */}
       {tab === "orderbook" && (
-        <div className="flex-1 min-h-0 grid grid-cols-2 divide-x divide-[#1e2937] overflow-hidden" data-testid="orderbook-panel">
-          {/* Bids */}
-          <div className="flex flex-col min-h-0 overflow-hidden">
-            <div className="h-[24px] shrink-0 grid grid-cols-3 px-2.5 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
-              <span>Сумма ₽</span>
-              <span className="text-right">Объём</span>
-              <span className="text-right text-emerald-400/80">Bid</span>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto">
-              {bids.length === 0 ? (
-                <div className="p-3 text-[11px] text-[#5d6d82] text-center">
-                  Ожидание стакана…
-                </div>
-              ) : (
-                bids.map((lvl, idx) => (
-                  <div
-                    key={`b-${idx}-${lvl.price}`}
-                    className="relative h-[20px] grid grid-cols-3 px-2.5 items-center text-[11px] font-num hover:bg-[#141b24]/70"
-                  >
-                    <div
-                      className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
-                      style={{ width: barWidthPct(lvl, maxTotal) }}
-                    />
-                    <span className="relative text-[#8b9bb0] truncate">{formatRub(lvl.total_rub)}</span>
-                    <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
-                    <span className="relative text-right font-medium text-emerald-400">
-                      {formatPrice(lvl.price)}
-                    </span>
+        <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[#1e2937] overflow-hidden">
+          {/* Left: Dense Bid/Ask Orderbook */}
+          <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[#1e2937]/70 overflow-hidden" data-testid="orderbook-panel">
+            {/* Bids */}
+            <div className="flex flex-col min-h-0 overflow-hidden">
+              <div className="h-[24px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+                <span className="truncate">Сумма</span>
+                <span className="text-right">Лоты</span>
+                <span className="text-right text-emerald-400/80">Bid</span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {bids.length === 0 ? (
+                  <div className="p-3 text-[11px] text-[#5d6d82] text-center">
+                    Ожидание стакана…
                   </div>
-                ))
-              )}
+                ) : (
+                  bids.map((lvl, idx) => (
+                    <div
+                      key={`b-${idx}-${lvl.price}`}
+                      className="relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70"
+                    >
+                      <div
+                        className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
+                        style={{ width: barWidthPct(lvl, maxTotal) }}
+                      />
+                      <span className="relative text-[#8b9bb0] truncate">{formatRub(lvl.total_rub, 0)}</span>
+                      <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
+                      <span className="relative text-right font-medium text-emerald-400 truncate">
+                        {formatPrice(lvl.price)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Asks */}
+            <div className="flex flex-col min-h-0 overflow-hidden">
+              <div className="h-[24px] shrink-0 grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+                <span className="text-red-400/80">Ask</span>
+                <span className="text-right">Лоты</span>
+                <span className="text-right truncate">Сумма</span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {asks.length === 0 ? (
+                  <div className="p-3 text-[11px] text-[#5d6d82] text-center">
+                    Ожидание стакана…
+                  </div>
+                ) : (
+                  asks.map((lvl, idx) => (
+                    <div
+                      key={`a-${idx}-${lvl.price}`}
+                      className="relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70"
+                    >
+                      <div
+                        className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
+                        style={{ width: barWidthPct(lvl, maxTotal) }}
+                      />
+                      <span className="relative font-medium text-red-400 truncate">
+                        {formatPrice(lvl.price)}
+                      </span>
+                      <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
+                      <span className="relative text-right text-[#8b9bb0] truncate">{formatRub(lvl.total_rub, 0)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Asks */}
-          <div className="flex flex-col min-h-0 overflow-hidden">
-            <div className="h-[24px] shrink-0 grid grid-cols-3 px-2.5 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
-              <span className="text-red-400/80">Ask</span>
-              <span className="text-right">Объём</span>
-              <span className="text-right">Сумма ₽</span>
+          {/* Right: Live Tape (Лента сделок) */}
+          <div className="flex flex-col min-w-0 min-h-0 overflow-hidden" data-testid="tape-panel">
+            <div className="h-[24px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+              <span>Время</span>
+              <span className="text-right">Цена</span>
+              <span className="text-right">Лоты</span>
+              <span className="text-center">Стор.</span>
+              <span className="text-right truncate">Сумма ₽</span>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
-              {asks.length === 0 ? (
+              {tape.length === 0 ? (
                 <div className="p-3 text-[11px] text-[#5d6d82] text-center">
-                  Ожидание стакана…
+                  Ожидание ленты сделок…
                 </div>
               ) : (
-                asks.map((lvl, idx) => (
-                  <div
-                    key={`a-${idx}-${lvl.price}`}
-                    className="relative h-[20px] grid grid-cols-3 px-2.5 items-center text-[11px] font-num hover:bg-[#141b24]/70"
-                  >
+                tape.map((item, idx) => {
+                  const isBuy = item.side === "BUY";
+                  return (
                     <div
-                      className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
-                      style={{ width: barWidthPct(lvl, maxTotal) }}
-                    />
-                    <span className="relative font-medium text-red-400">
-                      {formatPrice(lvl.price)}
-                    </span>
-                    <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
-                    <span className="relative text-right text-[#8b9bb0] truncate">{formatRub(lvl.total_rub)}</span>
-                  </div>
-                ))
+                      key={`${item.ts}-${item.price}-${idx}`}
+                      data-testid="tape-row"
+                      className="h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 border-b border-[#1e2937]/25"
+                    >
+                      <span className="text-[#5d6d82] truncate">{formatTimeShort(item.ts)}</span>
+                      <span
+                        className={`text-right font-medium truncate ${
+                          isBuy ? "text-emerald-400" : "text-red-400"
+                        }`}
+                      >
+                        {formatPrice(item.price)}
+                      </span>
+                      <span className="text-right text-[#e6edf3]">{formatVolume(item.lots)}</span>
+                      <span
+                        className={`text-center text-[9.5px] font-mono font-semibold ${
+                          isBuy ? "text-emerald-400" : "text-red-400"
+                        }`}
+                      >
+                        {item.side}
+                      </span>
+                      <span className="text-right text-[#8b9bb0] truncate">
+                        {formatRub(item.notional_rub, 0)}
+                      </span>
+                    </div>
+                  );
+                })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "orders" && (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="orders-panel">
+          <div className="h-[30px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] text-[#8b9bb0]">
+              <span>Активные лимитные заявки:</span>
+              <span className="font-num font-semibold text-[#e6edf3]">{activeOrders.length}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCancelAll()}
+              disabled={activeOrders.length === 0 || !onCancelAllOrders || cancellingAllOrders}
+              data-testid="btn-cancel-all-orders"
+              className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
+            >
+              <XCircle className="h-3 w-3 shrink-0" />
+              <span>{cancellingAllOrders ? "Отмена…" : "Отменить все"}</span>
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {activeOrders.length === 0 ? (
+              <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]" data-testid="orders-empty-state">
+                Нет активных лимитных заявок
+              </div>
+            ) : (
+              <table className="w-full text-[11px] border-collapse" data-testid="active-orders-table">
+                <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                  <tr>
+                    <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
+                    <th className="py-1 px-2 text-left font-medium">Сторона</th>
+                    <th className="py-1 px-2 text-right font-medium">Цена лимита</th>
+                    <th className="py-1 px-2 text-right font-medium">Лоты</th>
+                    <th className="py-1 px-2 text-right font-medium">Резерв</th>
+                    <th className="py-1 px-2 text-center font-medium">Статус</th>
+                    <th className="py-1 px-2.5 text-right font-medium">Действие</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e2937]/40 font-num">
+                  {activeOrders.map((order) => {
+                    const isBuy = order.side === "buy";
+                    const isBusy = cancellingOrderId === order.id || cancellingAllOrders;
+                    return (
+                      <tr key={order.id} className="hover:bg-[#141b24]/70" data-testid={`active-order-row-${order.id}`}>
+                        <td className="py-1 px-2.5 font-sans font-semibold text-[#e6edf3]">
+                          {order.ticker}
+                        </td>
+                        <td
+                          className={`py-1 px-2 font-sans font-medium ${
+                            isBuy ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {isBuy ? "Покупка" : "Продажа"}
+                        </td>
+                        <td className="py-1 px-2 text-right text-sky-300 font-medium">
+                          {formatPrice(order.limit_price)} ₽
+                        </td>
+                        <td
+                          className="py-1 px-2 text-right text-[#e6edf3]"
+                          title={`${order.quantity} шт.`}
+                        >
+                          {order.lots}
+                        </td>
+                        <td className="py-1 px-2 text-right text-[#8b9bb0]">
+                          {isBuy
+                            ? formatRub(order.reserved_cash_rub)
+                            : `${formatVolume(order.reserved_shares)} шт.`}
+                        </td>
+                        <td className="py-1 px-2 text-center">
+                          <span className="inline-block px-1.5 py-px rounded border border-sky-500/40 bg-sky-500/10 text-[9px] font-mono text-sky-300">
+                            {order.status}
+                          </span>
+                        </td>
+                        <td className="py-1 px-2.5 text-right">
+                          <button
+                            type="button"
+                            disabled={!onCancelOrder || isBusy}
+                            onClick={() => void handleCancelOneOrder(order.id)}
+                            data-testid={`btn-cancel-order-${order.id}`}
+                            className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                          >
+                            {cancellingOrderId === order.id ? "…" : "Отменить"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}
@@ -439,53 +646,12 @@ export function BottomPanel({
             </div>
 
             {journalSubTab === "trades" && (
-              <div className="flex-1 min-h-0 overflow-y-auto">
-                {trades.length === 0 ? (
-                  <div className="px-3 py-3 text-[11px] text-[#5d6d82]">Сделок пока нет</div>
-                ) : (
-                  <table className="w-full text-[11px] border-collapse">
-                    <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
-                      <tr>
-                        <th className="py-1 px-2 text-left font-medium">Время</th>
-                        <th className="py-1 px-2 text-left font-medium">Тикер</th>
-                        <th className="py-1 px-2 text-left font-medium">Сторона</th>
-                        <th className="py-1 px-2 text-right font-medium">Лоты</th>
-                        <th className="py-1 px-2 text-right font-medium">Цена</th>
-                        <th className="py-1 px-2 text-right font-medium">Сумма ₽</th>
-                        <th className="py-1 px-1.5 text-right font-medium">Комис. ₽</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1e2937]/40 font-num">
-                      {trades.map((tr) => (
-                        <tr key={tr.id} className="hover:bg-[#141b24]/70">
-                          <td className="py-1 px-2 text-[#5d6d82] whitespace-nowrap">
-                            {formatTimeShort(tr.executed_at)}
-                          </td>
-                          <td className="py-1 px-2 font-sans font-medium text-[#e6edf3]">
-                            {tr.ticker}
-                          </td>
-                          <td
-                            className={`py-1 px-2 font-sans ${
-                              tr.side === "buy" ? "text-emerald-400" : "text-rose-400"
-                            }`}
-                          >
-                            {tr.side === "buy" ? "Покупка" : "Продажа"}
-                          </td>
-                          <td className="py-1 px-2 text-right text-[#e6edf3]">{tr.lots}</td>
-                          <td className="py-1 px-2 text-right text-[#e6edf3]">
-                            {formatPrice(tr.price)}
-                          </td>
-                          <td className="py-1 px-2 text-right text-[#e6edf3]">
-                            {formatRub(tr.notional_rub)}
-                          </td>
-                          <td className="py-1 px-2 text-right text-[#8b9bb0]">
-                            {formatRub(tr.commission_rub)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+              <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                <TradeJournalView
+                  trades={trades}
+                  refreshToken={trades.length}
+                  onEvent={onJournalEvent}
+                />
               </div>
             )}
 

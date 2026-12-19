@@ -151,6 +151,7 @@ export function CandleChart({
   const isDiffActive = Boolean(
     activeOrderDiff && activeOrderDiff.ticker === ticker && activeOrderDiff.status === "DRAFT",
   );
+  const isDiffLimit = Boolean(isDiffActive && activeOrderDiff?.order_type === "LIMIT");
 
   const normalizedCandles = useMemo<IndexedCandle[]>(() => {
     const deduped = new Map<number, Candle>();
@@ -489,16 +490,20 @@ export function CandleChart({
     ) {
       const created: IPriceLine[] = [];
 
-      const entryNum = toChartNumber(activeOrderDiff.entry_price);
+      const isLimit = activeOrderDiff.order_type === "LIMIT";
+      const entryPriceStr = isLimit
+        ? (activeOrderDiff.limit_price ?? activeOrderDiff.entry_price)
+        : activeOrderDiff.entry_price;
+      const entryNum = toChartNumber(entryPriceStr);
       if (entryNum !== undefined) {
         created.push(
           candleSeries.createPriceLine({
             price: entryNum,
             color: "#38bdf8",
             lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
+            lineStyle: isLimit ? LineStyle.Solid : LineStyle.Dashed,
             axisLabelVisible: true,
-            title: `Вход · ${formatPrice(activeOrderDiff.entry_price)}`,
+            title: `${isLimit ? "LIMIT" : "MARKET"} · ${formatPrice(entryPriceStr)}`,
           }),
         );
       }
@@ -732,7 +737,7 @@ export function CandleChart({
         : "text-[#8b9bb0]";
 
   return (
-    <section className="flex-1 min-h-[260px] flex flex-col bg-[#090c10] overflow-hidden">
+    <section className="flex-1 min-h-[200px] min-w-0 flex flex-col bg-[#090c10] overflow-hidden">
       {/* Header Bar */}
       <div className="h-[38px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-2.5 flex items-center gap-2 overflow-hidden">
         {/* Ticker & Quote */}
@@ -823,10 +828,14 @@ export function CandleChart({
           <span
             data-testid="chart-diff-badge"
             className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden xl:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-            title="На графике показаны уровни черновика Order Diff"
+            title={
+              isDiffLimit
+                ? "На графике показан лимитный черновик Order Diff"
+                : "На графике показаны уровни черновика Order Diff"
+            }
           >
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            DRAFT
+            {isDiffLimit ? "LIMIT" : "MARKET"}
           </span>
         )}
 

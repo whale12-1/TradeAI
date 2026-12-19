@@ -181,6 +181,9 @@ export interface WsMarketSnapshot {
   ticker?: string;
   quotes?: Quote[];
   orderbook?: Orderbook | null;
+  tape?: TapePrint[];
+  order_update?: OrderUpdateEvent | null;
+  order_updates?: OrderUpdateEvent[];
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   source?: string;
@@ -200,6 +203,8 @@ export type WsMessage = WsMarketSnapshot | WsErrorMessage;
  * ========================================================================== */
 
 export type OrderSide = "buy" | "sell";
+export type OrderType = "MARKET" | "LIMIT";
+export type ActiveOrderStatus = "ACTIVE" | "FILLED" | "CANCELLED";
 export type RiskCheckSeverity = "OK" | "WARN" | "BLOCK";
 export type OrderDiffStatus = "DRAFT" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
 
@@ -240,6 +245,8 @@ export interface OrderExecutionResult {
   order_id: string;
   ticker: string;
   side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
   lots: number;
   quantity: number;
   price: string;
@@ -258,6 +265,8 @@ export interface OrderDiffView {
   ticker_name: string;
   sector: string;
   side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
   lots: number;
   quantity: number;
   lot_size: number;
@@ -290,6 +299,8 @@ export interface OrderDiffView {
 export interface OrderDiffCreatePayload {
   ticker: string;
   side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
   entry_price?: string | null;
   stop_loss?: string | null;
   take_profit?: string | null;
@@ -724,4 +735,166 @@ export interface ChartAnnotation {
   label: string;
   kind: "level" | "noise_bound" | "target" | "stop_suggestion";
   color: string;
+}
+
+/* ============================================================================
+ * Stage 4 — LIMIT Orders, Live Tape, Market Refresh, AI Journal & LoRA Dataset
+ * ========================================================================== */
+
+export interface TapePrint {
+  ts: string;
+  price: string;
+  lots: number;
+  side: "BUY" | "SELL";
+  notional_rub: string;
+}
+
+export interface ActiveOrder {
+  id: string;
+  ticker: string;
+  ticker_name: string;
+  side: OrderSide;
+  order_type: OrderType;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  limit_price: string;
+  reserved_cash_rub: string;
+  reserved_shares: number;
+  status: ActiveOrderStatus;
+  created_at: string;
+  updated_at: string;
+  filled_at: string | null;
+  cancelled_at: string | null;
+  diff_id: string | null;
+}
+
+export interface OrderUpdateEvent {
+  event: "PLACED" | "FILLED" | "CANCELLED";
+  order_id: string;
+  ticker: string;
+  side: OrderSide;
+  order_type: OrderType;
+  lots: number;
+  quantity: number;
+  price: string;
+  status: ActiveOrderStatus;
+  ts: string;
+  message: string | null;
+}
+
+export interface CancelAllOrdersResponse {
+  cancelled_count: number;
+}
+
+export interface MarketRefreshResponse {
+  updated_tickers: string[];
+  new_bars_1d: number;
+  new_bars_1h: number;
+  last_bar_ts: string | null;
+  errors: Record<string, string>;
+}
+
+export interface ReindexStatus {
+  running: boolean;
+  status: string;
+  progress_pct?: number;
+  epoch?: number;
+  total_epochs?: number;
+  message?: string | null;
+  error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ReviewFactor {
+  key: string;
+  label: string;
+  delta: number;
+  status: "ok" | "warn" | "bad" | "info";
+  detail: string;
+}
+
+export interface JournalTradeView {
+  trade_id: number;
+  account_id: string;
+  ticker: string;
+  ticker_name: string;
+  side: OrderSide;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  price: string;
+  notional_rub: string;
+  commission_rub: string;
+  executed_at: string;
+  order_diff_id: string | null;
+  stop_loss: string | null;
+  take_profit: string | null;
+  risk_pct: string | null;
+  risk_rub: string | null;
+  risk_reward_ratio: string | null;
+  tags: string[];
+  note: string;
+  ai_review_markdown: string | null;
+  discipline_score: number | null;
+  journal_updated_at: string | null;
+}
+
+export interface JournalEntryUpsertPayload {
+  tags: string[];
+  note: string;
+  order_diff_id?: string | null;
+}
+
+export interface JournalAiReviewResponse {
+  trade_id: number;
+  discipline_score: number;
+  ai_review_markdown: string;
+  provider: string;
+  factors: ReviewFactor[];
+  updated_at: string;
+}
+
+export interface CopilotFeedbackPayload {
+  rating: "good" | "bad";
+  corrected_answer?: string | null;
+  note?: string | null;
+}
+
+export interface CopilotFeedbackView {
+  id: number;
+  message_id: string;
+  rating: "good" | "bad";
+  corrected_answer: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMLSample {
+  messages: Array<Record<string, unknown>>;
+  tools: Array<Record<string, unknown>>;
+  meta: Record<string, unknown>;
+}
+
+export interface DatasetStats {
+  total: number;
+  by_category: Record<string, number>;
+}
+
+export interface DatasetPreviewResponse {
+  total: number;
+  limit: number;
+  by_category: Record<string, number>;
+  samples: ChatMLSample[];
+}
+
+export interface DatasetExportResponse {
+  path: string;
+  filename: string;
+  size_bytes: number;
+  sample_count: number;
+  by_category: Record<string, number>;
 }

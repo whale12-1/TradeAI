@@ -271,12 +271,158 @@ async function run() {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: path.join(OUT_DIR, "stage3_chart_copilot_1440.png"), fullPage: false });
 
-    // Open Model Hub modal & switch tabs
+    // Stage 4: Check live Tape next to orderbook over WS
+    await page.getByTestId("bottom-tab-orderbook").click();
+    await page.waitForSelector('[data-testid="tape-panel"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="tape-row"]', { timeout: 15000 });
+    const tapeRowsCount = await page.getByTestId("tape-row").count();
+    if (tapeRowsCount < 1) {
+      throw new Error(`Expected live tape rows, got ${tapeRowsCount}`);
+    }
+
+    // Stage 4: Measure ML warm HTTP latency via FastAPI
+    const mlLatencyMs = await page.evaluate(async (base) => {
+      await fetch(`${base}/api/v1/ml/SBER/diagnostics`);
+      const samples = [];
+      for (let i = 0; i < 5; i += 1) {
+        const t0 = performance.now();
+        const r = await fetch(`${base}/api/v1/ml/SBER/diagnostics`);
+        await r.json();
+        samples.push(performance.now() - t0);
+      }
+      samples.sort((a, b) => a - b);
+      return Number(samples[Math.floor(samples.length / 2)].toFixed(2));
+    }, apiBase);
+
+    // Stage 4: Draggable splitter check (CopilotPanel width changes)
+    const copilotPanel = page.getByTestId("copilot-panel");
+    const widthBefore = (await copilotPanel.boundingBox())?.width ?? 0;
+    const splitterBox = await page.getByTestId("splitter-copilot").boundingBox();
+    if (!splitterBox) {
+      throw new Error("Missing splitter-copilot handle");
+    }
+    await page.mouse.move(splitterBox.x + splitterBox.width / 2, splitterBox.y + splitterBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(splitterBox.x - 60, splitterBox.y + splitterBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    const widthAfter = (await copilotPanel.boundingBox())?.width ?? 0;
+    if (Math.abs(widthAfter - widthBefore) < 20) {
+      throw new Error(`Splitter drag did not resize CopilotPanel: ${widthBefore} -> ${widthAfter}`);
+    }
+    // Double-click splitter to reset default width
+    await page.getByTestId("splitter-copilot").dblclick();
+    await page.waitForTimeout(150);
+
+    // Stage 4: Passive LIMIT order flow on GAZP (avoids existing SBER 25% weight cap)
+    // Copilot -> OrderDiff LIMIT -> Approve -> Active Orders -> Cancel
+    const limitTicker = "GAZP";
+    const curPrice = await page.evaluate(async ({ base, ticker }) => {
+      const r = await fetch(`${base}/api/v1/market/tickers`);
+      const list = await r.json();
+      const q = list.find((item) => item.ticker === ticker);
+      return Number(q?.last_price || 100);
+    }, { base: apiBase, ticker: limitTicker });
+    const passiveLimitPrice = Math.max(20, Math.floor(curPrice * 0.88));
+    await page.getByTestId("copilot-input").fill(
+      `@${limitTicker} купи лимиткой по ${passiveLimitPrice} с риском 0.5% и стопом ${Math.floor(passiveLimitPrice * 0.9)} и тейком ${Math.floor(passiveLimitPrice * 1.15)}`,
+    );
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForFunction(
+      (ticker) => {
+        const cards = Array.from(document.querySelectorAll('[data-testid^="order-diff-card-"]'));
+        return cards.some((el) => {
+          const t = el.textContent || "";
+          return t.includes(ticker) && t.includes("LIMIT");
+        });
+      },
+      limitTicker,
+      { timeout: 15000 },
+    );
+    const limitDiffCard = page
+      .locator('[data-testid^="order-diff-card-"]')
+      .filter({ hasText: limitTicker })
+      .filter({ hasText: "LIMIT" })
+      .first();
+    await limitDiffCard.waitFor({ state: "visible", timeout: 10000 });
+    const limitCanApprove = !(await limitDiffCard.getByTestId("diff-approve-btn").isDisabled());
+    let limitOrderCancelled = false;
+    if (limitCanApprove) {
+      await limitDiffCard.getByTestId("diff-approve-btn").click();
+      await page.getByTestId("tab-orders").click();
+      await page.waitForSelector('[data-testid="active-orders-table"]', { timeout: 10000 });
+      await page.screenshot({ path: path.join(OUT_DIR, "stage4_tape_orders_1440.png"), fullPage: false });
+      const firstCancelBtn = page.locator('[data-testid^="btn-cancel-order-"]').first();
+      await firstCancelBtn.click();
+      await page.waitForFunction(
+        () => {
+          const table = document.querySelector('[data-testid="active-orders-table"]');
+          return !table;
+        },
+        { timeout: 10000 },
+      );
+      limitOrderCancelled = true;
+    } else {
+      await page.screenshot({ path: path.join(OUT_DIR, "stage4_tape_orders_1440.png"), fullPage: false });
+    }
+
+    // Switch back to Стакан и Лента briefly to verify layout, then Stage 4 AI Trade Journal
+    await page.getByTestId("bottom-tab-orderbook").click();
+    await page.waitForSelector('[data-testid="tape-panel"]', { timeout: 5000 });
+
+    // Open Журнал и Лимиты tab -> expand first trade -> tag + note + AI review
+    await page.getByTestId("bottom-tab-journal").click();
+    await page.waitForSelector('[data-testid="trade-journal-view"]', { timeout: 10000 });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    const firstTradeRow = page.locator('[data-testid^="journal-trade-row-"]').first();
+    let journalReviewed = false;
+    if ((await firstTradeRow.count()) > 0) {
+      const rowTestId = await firstTradeRow.getAttribute("data-testid");
+      const tradeId = rowTestId?.replace("journal-trade-row-", "");
+      await firstTradeRow.click();
+      await page.waitForSelector(`[data-testid="journal-review-card-${tradeId}"]`, { timeout: 5000 });
+      await page.getByTestId(`journal-tag-${tradeId}-по плану`).click();
+      await page.getByTestId(`journal-note-${tradeId}`).fill("Проверка QA Этапа 4: вход по плану.");
+      await page.getByTestId(`journal-save-${tradeId}`).click();
+      await page.getByTestId(`journal-ai-review-${tradeId}`).click();
+      await page.waitForSelector(`[data-testid="journal-ai-review-text-${tradeId}"]`, { timeout: 15000 });
+      journalReviewed = true;
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "stage4_journal_1440.png"), fullPage: false });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+
+    // Stage 4: Copilot thumbs-up feedback
+    const firstGoodBtn = page.locator('[data-testid^="feedback-good-"]').first();
+    await firstGoodBtn.waitFor({ state: "visible", timeout: 10000 });
+    await firstGoodBtn.click();
+    await page.waitForTimeout(400);
+
+    // Open Model Hub modal & verify LoRA Dataset Studio tab
     await page.getByTestId("hardware-pill").click();
     await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "visible", timeout: 10000 });
     await page.waitForSelector('[data-testid="model-slot-status"]', { timeout: 10000 });
     await page.getByText("Оптимально (Vulkan/DDR5)").first().waitFor({ state: "visible", timeout: 15000 });
     await page.screenshot({ path: path.join(OUT_DIR, "stage2_modelhub.png"), fullPage: false });
+    await page.getByTestId("tab-lora-dataset").click();
+    await page.waitForSelector('[data-testid="lora-dataset-studio"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="pii-scrubber-badge"]', { timeout: 5000 });
+    await page.getByTestId("btn-export-dataset").click();
+    await page.waitForSelector('[data-testid="dataset-export-result"]', { timeout: 10000 });
+    const exportText = (await page.getByTestId("dataset-export-result").textContent()) || "";
+    const loraStatsText = (await page.getByTestId("lora-stats-grid").textContent()) || "";
+    if (!exportText.includes(".jsonl")) {
+      throw new Error(`Expected exported .jsonl path in UI, got: ${exportText}`);
+    }
+    // Verify exported file on disk contains no secret tokens / Windows paths
+    const exportedJsonl = await page.evaluate(async (base) => {
+      const r = await fetch(`${base}/api/v1/dataset/preview?limit=10`);
+      return await r.json();
+    }, apiBase);
+    const previewStr = JSON.stringify(exportedJsonl);
+    if (/C:\\Users\\|sk-[A-Za-z0-9_-]{8,}|\bt\.[A-Za-z0-9_.-]{8,}/.test(previewStr)) {
+      throw new Error("PII/secret leak detected in dataset preview!");
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "stage4_lora_studio.png"), fullPage: false });
     await page.getByTestId("model-tab-local").click();
     await page.waitForSelector('[data-testid="register-local-form"]', { timeout: 5000 });
     await page.getByTestId("model-tab-cloud").click();
@@ -299,6 +445,16 @@ async function run() {
       overflow1280,
       approveDisabledDuringKs,
       approvedExecuted: canApprove,
+      stage4: {
+        mlWarmHttpMedianMs: mlLatencyMs,
+        tapeRowsCount,
+        splitterResize: { widthBefore: Math.round(widthBefore), widthAfter: Math.round(widthAfter) },
+        limitCanApprove,
+        limitOrderCancelled,
+        journalReviewed,
+        loraStatsSummary: loraStatsText.trim().slice(0, 120),
+        loraExportSummary: exportText.trim().slice(0, 160),
+      },
       consoleErrors,
       pageErrors,
       failedRequests,

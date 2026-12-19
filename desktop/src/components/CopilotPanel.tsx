@@ -22,17 +22,20 @@ import {
   Scissors,
   SendHorizontal,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Wrench,
   X,
   XCircle,
 } from "lucide-react";
-import { captureActiveScreen } from "../lib/api";
+import { captureActiveScreen, submitCopilotFeedback } from "../lib/api";
 import { formatGb, formatPercent, formatTimeShort } from "../lib/format";
 import type {
   AttachmentMeta,
   ChartAnnotation,
   ChartContext,
+  CopilotFeedbackView,
   CopilotMessageView,
   HardwareTelemetry,
   MlDiagnosticsStatus,
@@ -77,6 +80,7 @@ export interface CopilotPanelProps {
   chartContext?: ChartContext | null;
   onClearSelection?: () => void;
   onShowAnnotations?: (annotations: ChartAnnotation[]) => void;
+  onFeedbackSaved?: (feedback: CopilotFeedbackView) => void;
 }
 
 interface MentionCandidate {
@@ -319,6 +323,7 @@ export function CopilotPanel({
   chartContext = null,
   onClearSelection,
   onShowAnnotations,
+  onFeedbackSaved,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -333,6 +338,12 @@ export function CopilotPanel({
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [localClearing, setLocalClearing] = useState(false);
+  const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, CopilotFeedbackView>>({});
+  const [feedbackBusyId, setFeedbackBusyId] = useState<string | null>(null);
+  const [feedbackErrorByMsg, setFeedbackErrorByMsg] = useState<Record<string, string>>({});
+  const [badEditorMsgId, setBadEditorMsgId] = useState<string | null>(null);
+  const [badCorrectionDraft, setBadCorrectionDraft] = useState("");
+  const [badNoteDraft, setBadNoteDraft] = useState("");
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeMode: ModelHubMode = modelHubStatus?.active_mode ?? "fallback";
@@ -533,6 +544,85 @@ export function CopilotPanel({
       setSendError(err instanceof Error ? err.message : "Не удалось очистить историю");
     } finally {
       setLocalClearing(false);
+    }
+  };
+
+  const handleFeedbackGood = async (msgId: string) => {
+    setFeedbackBusyId(msgId);
+    setFeedbackErrorByMsg((prev) => {
+      if (!prev[msgId]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
+    });
+    try {
+      const saved = await submitCopilotFeedback(msgId, { rating: "good" });
+      setFeedbackByMsg((prev) => ({ ...prev, [msgId]: saved }));
+      if (badEditorMsgId === msgId) {
+        setBadEditorMsgId(null);
+        setBadCorrectionDraft("");
+        setBadNoteDraft("");
+      }
+      onFeedbackSaved?.(saved);
+    } catch (err) {
+      setFeedbackErrorByMsg((prev) => ({
+        ...prev,
+        [msgId]: err instanceof Error ? err.message : "Не удалось сохранить оценку",
+      }));
+    } finally {
+      setFeedbackBusyId(null);
+    }
+  };
+
+  const handleOpenBadEditor = (msgId: string) => {
+    if (badEditorMsgId === msgId) {
+      setBadEditorMsgId(null);
+      return;
+    }
+    const existing = feedbackByMsg[msgId];
+    setBadEditorMsgId(msgId);
+    setBadCorrectionDraft(existing?.corrected_answer ?? "");
+    setBadNoteDraft(existing?.note ?? "");
+    setFeedbackErrorByMsg((prev) => {
+      if (!prev[msgId]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
+    });
+  };
+
+  const handleSaveBadFeedback = async (msgId: string) => {
+    setFeedbackBusyId(msgId);
+    setFeedbackErrorByMsg((prev) => {
+      if (!prev[msgId]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
+    });
+    try {
+      const saved = await submitCopilotFeedback(msgId, {
+        rating: "bad",
+        corrected_answer: badCorrectionDraft.trim() || null,
+        note: badNoteDraft.trim() || null,
+      });
+      setFeedbackByMsg((prev) => ({ ...prev, [msgId]: saved }));
+      setBadEditorMsgId(null);
+      setBadCorrectionDraft("");
+      setBadNoteDraft("");
+      onFeedbackSaved?.(saved);
+    } catch (err) {
+      setFeedbackErrorByMsg((prev) => ({
+        ...prev,
+        [msgId]: err instanceof Error ? err.message : "Не удалось сохранить исправление",
+      }));
+    } finally {
+      setFeedbackBusyId(null);
     }
   };
 
@@ -818,8 +908,96 @@ export function CopilotPanel({
                   <span className="font-mono truncate">
                     {msg.provider ?? "fallback_deterministic"}
                   </span>
-                  <span className="font-num shrink-0">{formatTimeShort(msg.created_at)}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {msg.role === "assistant" && (
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleFeedbackGood(msg.id)}
+                          disabled={feedbackBusyId === msg.id}
+                          data-testid={`feedback-good-${msg.id}`}
+                          aria-label="Полезный ответ"
+                          aria-pressed={feedbackByMsg[msg.id]?.rating === "good"}
+                          title="Полезный ответ (в датасет LoRA)"
+                          className={`h-5 w-5 rounded flex items-center justify-center border transition-colors cursor-pointer disabled:opacity-50 ${
+                            feedbackByMsg[msg.id]?.rating === "good"
+                              ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                              : "border-transparent text-[#5d6d82] hover:text-emerald-300 hover:bg-[#090c10]"
+                          }`}
+                        >
+                          <ThumbsUp className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenBadEditor(msg.id)}
+                          disabled={feedbackBusyId === msg.id}
+                          data-testid={`feedback-bad-${msg.id}`}
+                          aria-label="Нужно улучшить"
+                          aria-pressed={feedbackByMsg[msg.id]?.rating === "bad"}
+                          title="Нужно улучшить (исправление для LoRA)"
+                          className={`h-5 w-5 rounded flex items-center justify-center border transition-colors cursor-pointer disabled:opacity-50 ${
+                            feedbackByMsg[msg.id]?.rating === "bad"
+                              ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+                              : "border-transparent text-[#5d6d82] hover:text-rose-300 hover:bg-[#090c10]"
+                          }`}
+                        >
+                          <ThumbsDown className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    )}
+                    <span className="font-num shrink-0">{formatTimeShort(msg.created_at)}</span>
+                  </div>
                 </div>
+
+                {msg.role === "assistant" && feedbackErrorByMsg[msg.id] && (
+                  <div className="text-[10px] text-rose-300">{feedbackErrorByMsg[msg.id]}</div>
+                )}
+
+                {msg.role === "assistant" && badEditorMsgId === msg.id && (
+                  <div
+                    data-testid={`feedback-editor-${msg.id}`}
+                    className="rounded border border-[#1e2937] bg-[#090c10] p-2 space-y-1.5"
+                  >
+                    <textarea
+                      rows={2}
+                      value={badCorrectionDraft}
+                      onChange={(e) => setBadCorrectionDraft(e.target.value)}
+                      placeholder="Как было бы лучше ответить? (для LoRA)"
+                      data-testid={`feedback-correction-${msg.id}`}
+                      className="w-full resize-none rounded border border-[#1e2937] bg-[#10151d] px-2 py-1 text-[10.5px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none leading-snug"
+                    />
+                    <input
+                      type="text"
+                      value={badNoteDraft}
+                      onChange={(e) => setBadNoteDraft(e.target.value)}
+                      placeholder="Короткий комментарий (необязательно)"
+                      data-testid={`feedback-note-${msg.id}`}
+                      className="w-full h-6 rounded border border-[#1e2937] bg-[#10151d] px-2 text-[10px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBadEditorMsgId(null);
+                          setBadCorrectionDraft("");
+                          setBadNoteDraft("");
+                        }}
+                        className="h-6 px-2 rounded border border-[#1e2937] bg-[#141b24] text-[10px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveBadFeedback(msg.id)}
+                        disabled={feedbackBusyId === msg.id}
+                        data-testid={`feedback-save-${msg.id}`}
+                        className="h-6 px-2.5 rounded border border-teal-500/45 bg-teal-500/15 hover:bg-teal-500/25 text-[10px] font-medium text-teal-200 cursor-pointer disabled:opacity-50"
+                      >
+                        {feedbackBusyId === msg.id ? "…" : "Сохранить"}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           );

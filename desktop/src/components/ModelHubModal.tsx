@@ -3,18 +3,24 @@ import {
   BatteryCharging,
   Cloud,
   Cpu,
+  Database,
   Download,
+  FileJson,
   FolderOpen,
   HardDrive,
   KeyRound,
   Loader2,
   Play,
   RefreshCw,
+  ShieldCheck,
   Square,
   X,
 } from "lucide-react";
 import {
   cancelModelDownload,
+  exportDatasetJsonl,
+  fetchDatasetPreview,
+  fetchDatasetStats,
   fetchModelCatalog,
   fetchModelHubStatus,
   loadModel,
@@ -27,6 +33,10 @@ import {
 } from "../lib/api";
 import { formatGb, formatPercent } from "../lib/format";
 import type {
+  ChatMLSample,
+  DatasetExportResponse,
+  DatasetPreviewResponse,
+  DatasetStats,
   HardwareTelemetry,
   ModelCatalogItem,
   ModelCompatibilityCode,
@@ -41,7 +51,52 @@ export interface ModelHubModalProps {
   onStatusChange?: (status: ModelHubStatus) => void;
 }
 
-type HubTab = "local" | "catalog" | "cloud";
+type HubTab = "local" | "catalog" | "cloud" | "lora";
+
+function truncatePreviewText(raw: string, maxLen = 180): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) {
+    return clean;
+  }
+  return `${clean.slice(0, maxLen)}…`;
+}
+
+function formatMessagePreviewContent(message: Record<string, unknown>): string {
+  const content = message.content;
+  if (typeof content === "string" && content.trim()) {
+    return truncatePreviewText(content);
+  }
+  const toolCalls = message.tool_calls;
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+    return truncatePreviewText(`tool_calls: ${JSON.stringify(toolCalls)}`);
+  }
+  return "—";
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} Б`;
+  }
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb.toFixed(1).replace(".", ",")} КБ`;
+  }
+  return `${(kb / 1024).toFixed(2).replace(".", ",")} МБ`;
+}
+
+function sampleCategoryLabel(sample: ChatMLSample): string {
+  const cat = sample.meta?.category;
+  if (cat === "order_diff_tool_chain") {
+    return "tool_calling / OrderDiff";
+  }
+  if (cat === "copilot_feedback") {
+    return "диалог Copilot";
+  }
+  if (cat === "journal_review") {
+    return "AI-журнал";
+  }
+  return typeof cat === "string" ? cat : "sample";
+}
 
 const MODE_LABELS: Record<ModelHubMode, { label: string; cls: string }> = {
   fallback: {
@@ -105,6 +160,12 @@ export function ModelHubModal({
   const [cloudApiKey, setCloudApiKey] = useState("");
   const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
 
+  // LoRA Dataset Studio state
+  const [datasetStats, setDatasetStats] = useState<DatasetStats | null>(null);
+  const [datasetPreview, setDatasetPreview] = useState<DatasetPreviewResponse | null>(null);
+  const [datasetLoading, setDatasetLoading] = useState(false);
+  const [datasetExportResult, setDatasetExportResult] = useState<DatasetExportResponse | null>(null);
+
   const applyStatus = useCallback(
     (next: ModelHubStatus) => {
       setStatus(next);
@@ -138,6 +199,28 @@ export function ModelHubModal({
     setLoading(false);
   }, [applyStatus]);
 
+  const refreshDataset = useCallback(async () => {
+    setDatasetLoading(true);
+    setError(null);
+    const [statsRes, prevRes] = await Promise.allSettled([
+      fetchDatasetStats(),
+      fetchDatasetPreview(10),
+    ]);
+    if (statsRes.status === "fulfilled") {
+      setDatasetStats(statsRes.value);
+    } else {
+      setError(
+        statsRes.reason instanceof Error
+          ? statsRes.reason.message
+          : "Не удалось загрузить статистику датасета LoRA.",
+      );
+    }
+    if (prevRes.status === "fulfilled") {
+      setDatasetPreview(prevRes.value);
+    }
+    setDatasetLoading(false);
+  }, []);
+
   useEffect(() => {
     if (!open) {
       return;
@@ -146,6 +229,13 @@ export function ModelHubModal({
     setError(null);
     void refreshAll();
   }, [open, refreshAll]);
+
+  useEffect(() => {
+    if (!open || tab !== "lora") {
+      return;
+    }
+    void refreshDataset();
+  }, [open, tab, refreshDataset]);
 
   useEffect(() => {
     if (!open) {
@@ -383,6 +473,21 @@ export function ModelHubModal({
     }
   };
 
+  const handleExportDataset = async () => {
+    setBusyId("export-dataset");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await exportDatasetJsonl();
+      setDatasetExportResult(result);
+      setNotice(`Экспортирован JSONL: ${result.filename} (${result.sample_count} примеров).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось экспортировать датасет LoRA.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4"
@@ -473,12 +578,13 @@ export function ModelHubModal({
         </div>
 
         {/* Tabs */}
-        <div className="px-4 h-[36px] border-b border-[#1e2937] flex items-center gap-1 text-[12px] shrink-0">
+        <div className="px-4 h-[36px] border-b border-[#1e2937] flex items-center gap-1 text-[12px] shrink-0 overflow-x-auto">
           {(
             [
               ["catalog", "Каталог (32 ГБ DDR5)", "model-tab-catalog"],
               ["local", "Локальные модели", "model-tab-local"],
               ["cloud", "Cloud BYOK / Батарея", "model-tab-cloud"],
+              ["lora", "Датасет LoRA", "tab-lora-dataset"],
             ] as [HubTab, string, string][]
           ).map(([id, label, testId]) => (
             <button
@@ -894,6 +1000,189 @@ export function ModelHubModal({
                   </div>
                 </div>
               </form>
+            </div>
+          )}
+
+          {tab === "lora" && (
+            <div className="space-y-3" data-testid="lora-dataset-studio">
+              {/* Header strip: PII Scrubber badge + Export button */}
+              <div className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <Database className="h-4 w-4 text-teal-400 shrink-0" />
+                  <span className="text-[12px] font-semibold text-[#e6edf3]">
+                    LoRA Studio (ChatML JSONL)
+                  </span>
+                  <span
+                    data-testid="pii-scrubber-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/12 text-[10px] font-medium text-emerald-300"
+                  >
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    Секреты и пути очищены (PII Scrubber)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void refreshDataset()}
+                    disabled={datasetLoading}
+                    className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Обновить датасет"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${datasetLoading ? "animate-spin" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportDataset()}
+                    disabled={busyId === "export-dataset"}
+                    data-testid="btn-export-dataset"
+                    className="h-7 px-3 rounded border border-teal-500/50 bg-teal-600 hover:bg-teal-500 text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {busyId === "export-dataset" ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FileJson className="h-3 w-3" />
+                    )}
+                    <span>Экспортировать JSONL</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact stat cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="lora-stats-grid">
+                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
+                  <div className="text-[10px] text-[#8b9bb0]">Всего</div>
+                  <div className="text-[16px] font-semibold font-num text-[#e6edf3]">
+                    {datasetStats?.total ?? 0}
+                  </div>
+                </div>
+                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
+                  <div className="text-[10px] text-[#8b9bb0]">tool_calling / OrderDiff</div>
+                  <div className="text-[16px] font-semibold font-num text-teal-300">
+                    {datasetStats?.by_category?.order_diff_tool_chain ?? 0}
+                  </div>
+                </div>
+                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
+                  <div className="text-[10px] text-[#8b9bb0]">Размеченные диалоги</div>
+                  <div className="text-[16px] font-semibold font-num text-emerald-300">
+                    {datasetStats?.by_category?.copilot_feedback ?? 0}
+                  </div>
+                </div>
+                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
+                  <div className="text-[10px] text-[#8b9bb0]">AI-журнал</div>
+                  <div className="text-[16px] font-semibold font-num text-sky-300">
+                    {datasetStats?.by_category?.journal_review ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {/* Export result summary */}
+              {datasetExportResult && (
+                <div
+                  data-testid="dataset-export-result"
+                  className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-[11px] space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-emerald-200 font-medium">
+                    <span>Файл: {datasetExportResult.filename}</span>
+                    <span className="font-num text-[10.5px]">
+                      {datasetExportResult.sample_count} прим. ·{" "}
+                      {formatFileSize(datasetExportResult.size_bytes)}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[10px] text-emerald-300/90 break-all">
+                    {datasetExportResult.path}
+                  </div>
+                </div>
+              )}
+
+              {/* Preview list */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[#e6edf3]">
+                  Предпросмотр очищенных ChatML-примеров (до 10)
+                </div>
+                {datasetLoading && !datasetPreview ? (
+                  <div className="text-[11px] text-[#5d6d82] py-4 text-center">
+                    Загрузка примеров…
+                  </div>
+                ) : datasetPreview && datasetPreview.samples.length > 0 ? (
+                  <div className="space-y-2" data-testid="lora-preview-list">
+                    {datasetPreview.samples.map((sample, idx) => (
+                      <div
+                        key={`sample-${idx}`}
+                        className="rounded-md border border-[#1e2937] bg-[#090c10] p-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                          <span className="font-mono text-[#5d6d82]">#{idx + 1}</span>
+                          <span className="px-1.5 py-px rounded border border-[#1e2937] bg-[#141b24] text-[#d7e0ea]">
+                            {sampleCategoryLabel(sample)}
+                          </span>
+                          {sample.tools.length > 0 && (
+                            <span className="px-1.5 py-px rounded border border-teal-500/40 bg-teal-500/12 font-mono text-teal-300">
+                              tools: {sample.tools.length}
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          {sample.messages.map((msg, mIdx) => {
+                            const role = typeof msg.role === "string" ? msg.role : "msg";
+                            const roleCls =
+                              role === "assistant"
+                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                                : role === "user"
+                                  ? "border-sky-500/35 bg-sky-500/10 text-sky-300"
+                                  : role === "tool"
+                                    ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                                    : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]";
+                            return (
+                              <div
+                                key={`m-${idx}-${mIdx}`}
+                                className="flex items-start gap-2 text-[10.5px]"
+                              >
+                                <span
+                                  className={`px-1 py-px rounded border font-mono text-[9px] shrink-0 uppercase ${roleCls}`}
+                                >
+                                  {role}
+                                </span>
+                                <span className="text-[#c9d4e0] leading-snug break-words min-w-0">
+                                  {formatMessagePreviewContent(msg)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded border border-[#1e2937] bg-[#090c10] px-3 py-4 text-[11px] text-[#5d6d82] text-center">
+                    Примеров пока нет. Поставьте 👍/👎 ответам Copilot, выполните AI-разбор сделки
+                    или подтвердите заявку OrderDiff.
+                  </div>
+                )}
+              </div>
+
+              {/* Training tip box */}
+              <div className="rounded-md border border-teal-500/30 bg-teal-500/8 p-3 text-[10.5px] text-[#c9d4e0] space-y-1">
+                <div className="font-semibold text-teal-200">
+                  Обучение QLoRA (Unsloth / PEFT)
+                </div>
+                <p className="leading-relaxed">
+                  Используйте готовый шаблон{" "}
+                  <code className="px-1 rounded bg-[#090c10] border border-[#1e2937] font-mono text-[10px] text-teal-300">
+                    backend/scripts/train_lora_template.py
+                  </code>{" "}
+                  для дообучения Qwen 3 8B / 14B на экспортированном JSONL, затем конвертируйте
+                  адаптер в формат <code className="font-mono text-teal-300">.gguf</code> и
+                  подключите его во вкладке{" "}
+                  <button
+                    type="button"
+                    onClick={() => setTab("local")}
+                    className="text-teal-300 underline hover:text-teal-200 cursor-pointer"
+                  >
+                    Локальные модели
+                  </button>
+                  .
+                </p>
+              </div>
             </div>
           )}
         </div>

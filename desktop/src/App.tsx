@@ -4,13 +4,17 @@ import {
   ApiError,
   approveOrderDiff,
   buildMarketWsUrl,
+  cancelActiveOrder,
+  cancelAllActiveOrders,
   clearCopilotHistory,
   connectBroker,
+  fetchActiveOrders,
   fetchBrokerStatus,
   fetchCandles,
   fetchCopilotHistory,
   fetchHardware,
   fetchHealth,
+  fetchMarketTape,
   fetchMlRegimes,
   fetchModelHubStatus,
   fetchOrderbook,
@@ -20,6 +24,7 @@ import {
   fetchRiskStatus,
   fetchTickers,
   fetchTrades,
+  refreshMarketData,
   rejectOrderDiff,
   resetPaperAccount,
   sendCopilotChat,
@@ -27,6 +32,7 @@ import {
   switchBrokerMode,
   updateRiskSettings,
 } from "./lib/api";
+import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart } from "./components/CandleChart";
@@ -38,6 +44,7 @@ import {
 import { ConnectBrokerModal } from "./components/ConnectBrokerModal";
 import { ModelHubModal } from "./components/ModelHubModal";
 import type {
+  ActiveOrder,
   AttachmentMeta,
   BacktestTrade,
   BrokerConnectionInfo,
@@ -55,10 +62,12 @@ import type {
   ModelHubStatus,
   Orderbook,
   OrderDiffView,
+  OrderUpdateEvent,
   PortfolioSummary,
   Quote,
   RiskLimits,
   RiskLimitsUpdatePayload,
+  TapePrint,
   Timeframe,
   TradeRecordView,
   UserChartLevel,
@@ -117,12 +126,21 @@ export function App() {
     trades: BacktestTrade[];
   } | null>(null);
 
+  // Stage 4 state — Panel Layout, Tape, Active LIMIT Orders & MOEX Refresh
+  const layout = usePanelLayout();
+  const [tape, setTape] = useState<TapePrint[]>([]);
+  const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
+  const [refreshingMarket, setRefreshingMarket] = useState(false);
+  const [lastBarTs, setLastBarTs] = useState<string | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
+  const timeframeRef = useRef(timeframe);
   const copilotInputRef = useRef<HTMLTextAreaElement | null>(null);
   const eventIdRef = useRef(1);
 
   activeTickerRef.current = activeTicker;
+  timeframeRef.current = timeframe;
 
   const pushEvent = useCallback((level: SessionEvent["level"], text: string) => {
     const id = eventIdRef.current++;
@@ -147,11 +165,12 @@ export function App() {
   }, []);
 
   const refreshTradingData = useCallback(async () => {
-    const [pRes, diffsRes, tradesRes, rLimRes] = await Promise.allSettled([
+    const [pRes, diffsRes, tradesRes, rLimRes, ordersRes] = await Promise.allSettled([
       fetchPortfolio(),
       fetchOrderDiffs({ limit: 50 }),
       fetchTrades(100),
       fetchRiskSettings(),
+      fetchActiveOrders(),
     ]);
     if (pRes.status === "fulfilled") {
       setPortfolio(pRes.value);
@@ -170,27 +189,44 @@ export function App() {
       setRiskLimits(rLimRes.value);
       setTradingHalted(rLimRes.value.trading_halted);
     }
+    if (ordersRes.status === "fulfilled") {
+      setActiveOrders(ordersRes.value);
+    }
   }, []);
 
   // Initial REST bootstrap
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
-      const [hRes, hwRes, bRes, pRes, tRes, rRes, rlRes, diffsRes, tradesRes, histRes, mhRes, regRes] =
-        await Promise.allSettled([
-          fetchHealth(),
-          fetchHardware(),
-          fetchBrokerStatus(),
-          fetchPortfolio(),
-          fetchTickers(),
-          fetchRiskStatus(),
-          fetchRiskSettings(),
-          fetchOrderDiffs({ limit: 50 }),
-          fetchTrades(100),
-          fetchCopilotHistory(100),
-          fetchModelHubStatus(),
-          fetchMlRegimes(),
-        ]);
+      const [
+        hRes,
+        hwRes,
+        bRes,
+        pRes,
+        tRes,
+        rRes,
+        rlRes,
+        diffsRes,
+        tradesRes,
+        histRes,
+        mhRes,
+        regRes,
+        ordersRes,
+      ] = await Promise.allSettled([
+        fetchHealth(),
+        fetchHardware(),
+        fetchBrokerStatus(),
+        fetchPortfolio(),
+        fetchTickers(),
+        fetchRiskStatus(),
+        fetchRiskSettings(),
+        fetchOrderDiffs({ limit: 50 }),
+        fetchTrades(100),
+        fetchCopilotHistory(100),
+        fetchModelHubStatus(),
+        fetchMlRegimes(),
+        fetchActiveOrders(),
+      ]);
 
       if (cancelled) {
         return;
@@ -200,6 +236,12 @@ export function App() {
         setHealth(hRes.value);
         setTradingHalted(hRes.value.trading_halted);
         setBackendError(null);
+        const stats = hRes.value.market_stats;
+        const latest =
+          stats?.latest_ts ?? stats?.latest_ts_1h ?? stats?.latest_ts_1d ?? null;
+        if (typeof latest === "string" && latest) {
+          setLastBarTs(latest);
+        }
       } else {
         setBackendError("Локальный сервис FastAPI недоступен. Проверьте порт 8765.");
       }
@@ -242,6 +284,9 @@ export function App() {
         }
         setRegimesMap(nextMap);
       }
+      if (ordersRes.status === "fulfilled") {
+        setActiveOrders(ordersRes.value);
+      }
       pushEvent("ok", "Терминал инициализирован");
     }
 
@@ -251,7 +296,7 @@ export function App() {
     };
   }, [pushEvent]);
 
-  // Load candles & fallback orderbook when ticker/timeframe changes
+  // Load candles, fallback orderbook & live tape when ticker/timeframe changes
   useEffect(() => {
     let cancelled = false;
     setCandlesLoading(true);
@@ -260,7 +305,8 @@ export function App() {
     Promise.allSettled([
       fetchCandles(activeTicker, timeframe, 500),
       fetchOrderbook(activeTicker, 10),
-    ]).then(([cRes, obRes]) => {
+      fetchMarketTape(activeTicker, 30),
+    ]).then(([cRes, obRes, tapeRes]) => {
       if (cancelled) {
         return;
       }
@@ -274,6 +320,9 @@ export function App() {
       }
       if (obRes.status === "fulfilled") {
         setOrderbook(obRes.value);
+      }
+      if (tapeRes.status === "fulfilled") {
+        setTape(tapeRes.value);
       }
       setCandlesLoading(false);
     });
@@ -331,11 +380,44 @@ export function App() {
           if (msg.orderbook && (!msg.ticker || msg.ticker === activeTickerRef.current)) {
             setOrderbook(msg.orderbook);
           }
+          if (
+            msg.tape &&
+            Array.isArray(msg.tape) &&
+            (!msg.ticker || msg.ticker === activeTickerRef.current)
+          ) {
+            setTape(msg.tape);
+          }
           if (msg.portfolio_summary) {
             setPortfolio(msg.portfolio_summary);
           }
           if (typeof msg.trading_halted === "boolean") {
             setTradingHalted(msg.trading_halted);
+          }
+          const updates: OrderUpdateEvent[] = [];
+          if (msg.order_update) {
+            updates.push(msg.order_update);
+          }
+          if (Array.isArray(msg.order_updates)) {
+            updates.push(...msg.order_updates);
+          }
+          if (updates.length > 0) {
+            for (const upd of updates) {
+              const sideLabel = upd.side === "buy" ? "Покупка" : "Продажа";
+              const level: SessionEvent["level"] =
+                upd.event === "FILLED"
+                  ? "ok"
+                  : upd.event === "CANCELLED"
+                    ? "warn"
+                    : "info";
+              const text =
+                upd.event === "FILLED"
+                  ? `LIMIT исполнена: ${sideLabel} ${upd.ticker} · ${upd.lots} лот. @ ${upd.price}`
+                  : upd.event === "CANCELLED"
+                    ? `LIMIT отменена: ${sideLabel} ${upd.ticker} · ${upd.lots} лот.`
+                    : `LIMIT выставлена: ${sideLabel} ${upd.ticker} · ${upd.lots} лот. @ ${upd.price}`;
+              pushEvent(level, upd.message ? `${text} (${upd.message})` : text);
+            }
+            void refreshTradingData();
           }
         } catch {
           // Ignore malformed frame safely.
@@ -369,7 +451,7 @@ export function App() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [pushEvent]);
+  }, [pushEvent, refreshTradingData]);
 
   // Global Ctrl+K shortcut for AI Copilot
   useEffect(() => {
@@ -476,9 +558,13 @@ export function App() {
         patchOrderDiffInState(executed);
         setActiveOrderDiff((prev) => (prev?.id === diffId ? null : prev));
         await refreshTradingData();
+        const isLimitPlaced =
+          executed.order_type === "LIMIT" && executed.execution?.status === "ACTIVE";
         pushEvent(
-          "ok",
-          `Заявка исполнена: ${executed.side === "buy" ? "Покупка" : "Продажа"} ${executed.ticker} · ${executed.lots} лот.`,
+          isLimitPlaced ? "info" : "ok",
+          isLimitPlaced
+            ? `LIMIT заявка выставлена: ${executed.side === "buy" ? "Покупка" : "Продажа"} ${executed.ticker} · ${executed.lots} лот.`
+            : `Заявка исполнена: ${executed.side === "buy" ? "Покупка" : "Продажа"} ${executed.ticker} · ${executed.lots} лот.`,
         );
       } catch (err) {
         if (err instanceof ApiError && err.data && typeof err.data === "object") {
@@ -664,6 +750,69 @@ export function App() {
     pushEvent("info", "История диалога Copilot очищена");
   }, [pushEvent]);
 
+  const handleRefreshMarket = useCallback(async () => {
+    setRefreshingMarket(true);
+    try {
+      const res = await refreshMarketData();
+      if (res.last_bar_ts) {
+        setLastBarTs(res.last_bar_ts);
+      }
+      const [cRes, tRes] = await Promise.allSettled([
+        fetchCandles(activeTickerRef.current, timeframeRef.current, 500),
+        fetchTickers(),
+      ]);
+      if (cRes.status === "fulfilled") {
+        setCandles(cRes.value);
+      }
+      if (tRes.status === "fulfilled") {
+        setQuotes(tRes.value);
+      }
+      const errCount = Object.keys(res.errors ?? {}).length;
+      pushEvent(
+        errCount > 0 ? "warn" : "ok",
+        `MOEX обновлён: ${res.updated_tickers.length} тик., +${res.new_bars_1d} (1D) / +${res.new_bars_1h} (1H)${
+          errCount > 0 ? `, ошибок: ${errCount}` : ""
+        }`,
+      );
+    } catch (err) {
+      pushEvent(
+        "warn",
+        err instanceof Error ? err.message : "Не удалось обновить свечи MOEX",
+      );
+    } finally {
+      setRefreshingMarket(false);
+    }
+  }, [pushEvent]);
+
+  const handleCancelOrder = useCallback(
+    async (orderId: string) => {
+      try {
+        const cancelled = await cancelActiveOrder(orderId);
+        await refreshTradingData();
+        pushEvent("warn", `Заявка отменена: ${cancelled.ticker} · ${cancelled.lots} лот.`);
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось отменить заявку",
+        );
+      }
+    },
+    [pushEvent, refreshTradingData],
+  );
+
+  const handleCancelAllOrders = useCallback(async () => {
+    try {
+      const res = await cancelAllActiveOrders();
+      await refreshTradingData();
+      pushEvent("warn", `Отменено активных лимитных заявок: ${res.cancelled_count}`);
+    } catch (err) {
+      pushEvent(
+        "warn",
+        err instanceof Error ? err.message : "Не удалось отменить все заявки",
+      );
+    }
+  }, [pushEvent, refreshTradingData]);
+
   const activeQuote = useMemo(
     () => quotes.find((q) => q.ticker === activeTicker) ?? null,
     [quotes, activeTicker],
@@ -691,6 +840,9 @@ export function App() {
           setCopilotOpen(true);
           requestAnimationFrame(() => copilotInputRef.current?.focus());
         }}
+        onRefreshMarket={() => void handleRefreshMarket()}
+        refreshingMarket={refreshingMarket}
+        lastBarTs={lastBarTs}
       />
 
       {backendError && (
@@ -710,17 +862,40 @@ export function App() {
         </div>
       )}
 
-      {/* Main 3-pane workspace */}
+      {/* Main 3-pane workspace with draggable splitters */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
-        <LeftSidebar
-          quotes={quotes}
-          portfolio={portfolio}
-          brokerMode={activeBrokerMode}
-          activeTicker={activeTicker}
-          resetBusy={resetBusy}
-          regimes={regimesMap}
-          onSelectTicker={setActiveTicker}
-          onResetPaper={() => void handleResetPaper()}
+        <div
+          className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
+          style={{ width: layout.leftWidth }}
+        >
+          <LeftSidebar
+            quotes={quotes}
+            portfolio={portfolio}
+            brokerMode={activeBrokerMode}
+            activeTicker={activeTicker}
+            resetBusy={resetBusy}
+            regimes={regimesMap}
+            onSelectTicker={setActiveTicker}
+            onResetPaper={() => void handleResetPaper()}
+          />
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину левой панели"
+          aria-valuenow={layout.leftWidth}
+          aria-valuemin={PANEL_BOUNDS.leftWidth.min}
+          aria-valuemax={PANEL_BOUNDS.leftWidth.max}
+          data-testid="splitter-left"
+          onPointerDown={(e) => layout.startDrag("left", e)}
+          onDoubleClick={() => layout.resetPanel("left")}
+          title="Перетащите для изменения ширины · двойной клик — сброс"
+          className={`w-[4px] shrink-0 cursor-col-resize transition-colors border-r border-[#1e2937]/60 ${
+            layout.draggingPanel === "left"
+              ? "bg-teal-500/80"
+              : "bg-transparent hover:bg-teal-500/50"
+          }`}
         />
 
         <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
@@ -744,9 +919,34 @@ export function App() {
             onClearAiAnnotations={() => setAiAnnotationsState(null)}
             onClearBacktestTrades={() => setBacktestOverlay(null)}
           />
+
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Изменить высоту нижней панели"
+            aria-valuenow={layout.bottomHeight}
+            aria-valuemin={PANEL_BOUNDS.bottomHeight.min}
+            aria-valuemax={PANEL_BOUNDS.bottomHeight.max}
+            data-testid="splitter-bottom"
+            onPointerDown={(e) => layout.startDrag("bottom", e)}
+            onDoubleClick={() => layout.resetPanel("bottom")}
+            title="Перетащите для изменения высоты · двойной клик — сброс"
+            className={`h-[4px] shrink-0 cursor-row-resize transition-colors border-t border-[#1e2937]/60 ${
+              layout.draggingPanel === "bottom"
+                ? "bg-teal-500/80"
+                : "bg-transparent hover:bg-teal-500/50"
+            }`}
+          />
+
           <BottomPanel
             ticker={activeTicker}
             orderbook={orderbook}
+            tape={tape}
+            activeOrders={activeOrders}
+            onCancelOrder={handleCancelOrder}
+            onCancelAllOrders={handleCancelAllOrders}
+            onJournalEvent={pushEvent}
+            height={layout.bottomHeight}
             hardware={hardware}
             mlStatus={mlStatus}
             marketStats={health?.market_stats}
@@ -768,33 +968,59 @@ export function App() {
           />
         </div>
 
-        <CopilotPanel
-          open={copilotOpen}
-          activeTicker={activeTicker}
-          timeframe={timeframe}
-          hardware={hardware}
-          mlStatus={mlStatus}
-          inputRef={copilotInputRef}
-          onClose={() => setCopilotOpen(false)}
-          tickers={quotes}
-          messages={copilotMessages}
-          loading={copilotLoading}
-          tradingHalted={tradingHalted}
-          modelHubStatus={modelHubStatus}
-          pendingAttachment={pendingAttachment}
-          onClearAttachment={() => setPendingAttachment(null)}
-          onAttachScreenshot={setPendingAttachment}
-          onSendMessage={handleSendCopilotMessage}
-          onClearHistory={handleClearCopilotHistory}
-          onOpenModelHub={() => setModelHubOpen(true)}
-          onShowDiffOnChart={handleShowDiffOnChart}
-          onApproveDiff={handleApproveOrderDiff}
-          onRejectDiff={handleRejectOrderDiff}
-          diffBusyId={diffBusyId}
-          chartContext={chartContext}
-          onClearSelection={() => setChartSelection(null)}
-          onShowAnnotations={handleShowAnnotations}
-        />
+        {copilotOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Изменить ширину AI Copilot"
+              aria-valuenow={layout.copilotWidth}
+              aria-valuemin={PANEL_BOUNDS.copilotWidth.min}
+              aria-valuemax={PANEL_BOUNDS.copilotWidth.max}
+              data-testid="splitter-copilot"
+              onPointerDown={(e) => layout.startDrag("copilot", e)}
+              onDoubleClick={() => layout.resetPanel("copilot")}
+              title="Перетащите для изменения ширины · двойной клик — сброс"
+              className={`w-[4px] shrink-0 cursor-col-resize transition-colors border-l border-[#1e2937]/60 ${
+                layout.draggingPanel === "copilot"
+                  ? "bg-teal-500/80"
+                  : "bg-transparent hover:bg-teal-500/50"
+              }`}
+            />
+            <div
+              className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
+              style={{ width: layout.copilotWidth }}
+            >
+              <CopilotPanel
+                open={copilotOpen}
+                activeTicker={activeTicker}
+                timeframe={timeframe}
+                hardware={hardware}
+                mlStatus={mlStatus}
+                inputRef={copilotInputRef}
+                onClose={() => setCopilotOpen(false)}
+                tickers={quotes}
+                messages={copilotMessages}
+                loading={copilotLoading}
+                tradingHalted={tradingHalted}
+                modelHubStatus={modelHubStatus}
+                pendingAttachment={pendingAttachment}
+                onClearAttachment={() => setPendingAttachment(null)}
+                onAttachScreenshot={setPendingAttachment}
+                onSendMessage={handleSendCopilotMessage}
+                onClearHistory={handleClearCopilotHistory}
+                onOpenModelHub={() => setModelHubOpen(true)}
+                onShowDiffOnChart={handleShowDiffOnChart}
+                onApproveDiff={handleApproveOrderDiff}
+                onRejectDiff={handleRejectOrderDiff}
+                diffBusyId={diffBusyId}
+                chartContext={chartContext}
+                onClearSelection={() => setChartSelection(null)}
+                onShowAnnotations={handleShowAnnotations}
+              />
+            </div>
+          </>
+        )}
       </main>
 
       <ConnectBrokerModal

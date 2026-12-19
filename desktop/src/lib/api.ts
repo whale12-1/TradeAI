@@ -1,4 +1,5 @@
 import type {
+  ActiveOrder,
   BacktestRequest,
   BacktestResult,
   BacktestStrategyMeta,
@@ -6,14 +7,24 @@ import type {
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
+  CancelAllOrdersResponse,
   Candle,
   CloudConfigUpdatePayload,
   CopilotChatRequest,
   CopilotChatResponse,
+  CopilotFeedbackPayload,
+  CopilotFeedbackView,
   CopilotMessageView,
+  DatasetExportResponse,
+  DatasetPreviewResponse,
+  DatasetStats,
   DownloadJobView,
   HardwareTelemetry,
   HealthResponse,
+  JournalAiReviewResponse,
+  JournalEntryUpsertPayload,
+  JournalTradeView,
+  MarketRefreshResponse,
   MarketRegimeView,
   MlDiagnosticsStatus,
   ModelCatalogItem,
@@ -26,11 +37,13 @@ import type {
   Quote,
   RegisteredModelView,
   RegisterLocalModelPayload,
+  ReindexStatus,
   RiskLimits,
   RiskLimitsUpdatePayload,
   RiskStatus,
   ScreenCaptureResult,
   StartModelDownloadPayload,
+  TapePrint,
   TickerDiagnosticsResponse,
   Timeframe,
   TradeRecordView,
@@ -509,5 +522,102 @@ export async function runBacktest(payload: BacktestRequest): Promise<BacktestRes
   return requestJson<BacktestResult>("/api/v1/backtest/run", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+/* ============================================================================
+ * Stage 4 — Market Refresh, Active LIMIT Orders, Tape, AI Journal & LoRA Dataset
+ * ========================================================================== */
+
+export async function refreshMarketData(tickers?: string[]): Promise<MarketRefreshResponse> {
+  return requestJson<MarketRefreshResponse>("/api/v1/market/refresh", {
+    method: "POST",
+    body: JSON.stringify(tickers ? { tickers } : {}),
+  });
+}
+
+export async function startMlReindex(payload?: {
+  epochs?: number;
+  stride?: number;
+}): Promise<ReindexStatus> {
+  return requestJson<ReindexStatus>("/api/v1/ml/reindex", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function fetchMlReindexStatus(): Promise<ReindexStatus> {
+  return requestJson<ReindexStatus>("/api/v1/ml/reindex/status");
+}
+
+export async function fetchActiveOrders(): Promise<ActiveOrder[]> {
+  return requestJson<ActiveOrder[]>("/api/v1/orders/active");
+}
+
+export async function cancelActiveOrder(orderId: string): Promise<ActiveOrder> {
+  return requestJson<ActiveOrder>(`/api/v1/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function cancelAllActiveOrders(): Promise<CancelAllOrdersResponse> {
+  return requestJson<CancelAllOrdersResponse>("/api/v1/orders/cancel-all", {
+    method: "POST",
+  });
+}
+
+export async function fetchMarketTape(ticker: string, limit = 30): Promise<TapePrint[]> {
+  return requestJson<TapePrint[]>(
+    `/api/v1/market/${encodeURIComponent(ticker)}/tape?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export async function fetchJournal(limit = 100): Promise<JournalTradeView[]> {
+  return requestJson<JournalTradeView[]>(`/api/v1/journal?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export async function upsertJournalEntry(
+  tradeId: number,
+  payload: JournalEntryUpsertPayload,
+): Promise<JournalTradeView> {
+  return requestJson<JournalTradeView>(`/api/v1/journal/${encodeURIComponent(String(tradeId))}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateJournalAiReview(tradeId: number): Promise<JournalAiReviewResponse> {
+  return requestJson<JournalAiReviewResponse>(
+    `/api/v1/journal/${encodeURIComponent(String(tradeId))}/ai-review`,
+    { method: "POST" },
+  );
+}
+
+export async function submitCopilotFeedback(
+  messageId: string,
+  payload: CopilotFeedbackPayload,
+): Promise<CopilotFeedbackView> {
+  return requestJson<CopilotFeedbackView>(
+    `/api/v1/copilot/messages/${encodeURIComponent(messageId)}/feedback`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function fetchDatasetStats(): Promise<DatasetStats> {
+  return requestJson<DatasetStats>("/api/v1/dataset/stats");
+}
+
+export async function fetchDatasetPreview(limit = 10): Promise<DatasetPreviewResponse> {
+  return requestJson<DatasetPreviewResponse>(
+    `/api/v1/dataset/preview?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export async function exportDatasetJsonl(): Promise<DatasetExportResponse> {
+  return requestJson<DatasetExportResponse>("/api/v1/dataset/export", {
+    method: "POST",
   });
 }

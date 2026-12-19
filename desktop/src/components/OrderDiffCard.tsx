@@ -91,6 +91,8 @@ export function OrderDiffCard({
   onReject,
 }: OrderDiffCardProps) {
   const isBuy = diff.side === "buy";
+  const orderType = diff.order_type ?? "MARKET";
+  const isLimitOrder = orderType === "LIMIT";
   const statusMeta = STATUS_META[diff.status];
   const verdictMeta = VERDICT_META[diff.verdict];
   const isDraft = diff.status === "DRAFT";
@@ -134,6 +136,18 @@ export function OrderDiffCard({
             }`}
           >
             {isBuy ? "ПОКУПКА" : "ПРОДАЖА"}
+          </span>
+          <span
+            data-testid="order-type-badge"
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono tracking-wide whitespace-nowrap ${
+              isLimitOrder
+                ? "border-sky-500/45 bg-sky-500/15 text-sky-300"
+                : "border-[#334155] bg-[#141b24] text-[#8b9bb0]"
+            }`}
+          >
+            {isLimitOrder
+              ? `LIMIT · ${formatPrice(diff.limit_price ?? diff.entry_price)} ₽`
+              : "MARKET"}
           </span>
         </div>
 
