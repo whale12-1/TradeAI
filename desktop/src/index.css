@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --color-tc-bg: #090c10;
+  --color-tc-surface: #10151d;
+  --color-tc-surface-2: #141b24;
+  --color-tc-border: #1e2937;
+  --color-tc-text: #e6edf3;
+  --color-tc-muted: #8b9bb0;
+  --color-tc-dim: #5d6d82;
+  --color-tc-emerald: #10b981;
+  --color-tc-teal: #14b8a6;
+  --color-tc-red: #ef4444;
+  --color-tc-amber: #f59e0b;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--color-tc-bg);
+    color: var(--color-tc-text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--color-tc-border);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle terminal scrollbars */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #1e2937;
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #2f4054;
+}

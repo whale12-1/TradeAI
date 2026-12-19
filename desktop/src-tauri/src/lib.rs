@@ -4,6 +4,7 @@ pub mod commands;
 use std::sync::Mutex;
 
 use backend::BackendSupervisor;
+use tauri::Manager;
 
 pub struct AppState {
     pub backend: Mutex<BackendSupervisor>,
