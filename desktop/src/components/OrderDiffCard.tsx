@@ -1,0 +1,376 @@
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  LineChart,
+  Loader2,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+  XCircle,
+} from "lucide-react";
+import { formatPercent, formatPrice, formatRub, formatTimeShort } from "../lib/format";
+import type { OrderDiffStatus, OrderDiffView, RiskCheckSeverity } from "../types/api";
+
+export interface OrderDiffCardProps {
+  diff: OrderDiffView;
+  tradingHalted?: boolean;
+  busy?: boolean;
+  onShowOnChart?: (diff: OrderDiffView) => void;
+  onApprove?: (diffId: string) => Promise<void> | void;
+  onReject?: (diffId: string) => Promise<void> | void;
+}
+
+const STATUS_META: Record<
+  OrderDiffStatus,
+  { label: string; className: string }
+> = {
+  DRAFT: {
+    label: "DRAFT",
+    className: "border-teal-500/40 bg-teal-500/10 text-teal-300",
+  },
+  APPROVED_EXECUTED: {
+    label: "ИСПОЛНЕНА",
+    className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+  },
+  REJECTED: {
+    label: "ОТКЛОНЕНА",
+    className: "border-[#334155] bg-[#141b24] text-[#8b9bb0]",
+  },
+  EXPIRED: {
+    label: "ИСТЁК",
+    className: "border-amber-500/35 bg-amber-500/10 text-amber-300",
+  },
+};
+
+const VERDICT_META: Record<
+  RiskCheckSeverity,
+  { label: string; className: string }
+> = {
+  OK: {
+    label: "OK",
+    className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+  },
+  WARN: {
+    label: "WARN",
+    className: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  },
+  BLOCK: {
+    label: "BLOCK",
+    className: "border-rose-500/50 bg-rose-500/15 text-rose-300",
+  },
+};
+
+function formatRatio(value: string | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "—";
+  }
+  return `${formatPrice(trimmed, 2)}R`;
+}
+
+function CheckIcon({ severity }: { severity: RiskCheckSeverity }) {
+  if (severity === "OK") {
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />;
+  }
+  if (severity === "WARN") {
+    return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />;
+  }
+  return <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />;
+}
+
+export function OrderDiffCard({
+  diff,
+  tradingHalted = false,
+  busy = false,
+  onShowOnChart,
+  onApprove,
+  onReject,
+}: OrderDiffCardProps) {
+  const isBuy = diff.side === "buy";
+  const statusMeta = STATUS_META[diff.status];
+  const verdictMeta = VERDICT_META[diff.verdict];
+  const isDraft = diff.status === "DRAFT";
+  const isBlocked = diff.verdict === "BLOCK";
+  const approveDisabled = isBlocked || tradingHalted || busy;
+
+  const approveTitle = tradingHalted
+    ? "Kill Switch активен — исполнение заявок заблокировано."
+    : isBlocked
+      ? "Заявка заблокирована RiskEngine (BLOCK). Скорректируйте параметры."
+      : busy
+        ? "Выполняется отправка заявки…"
+        : "Подтвердить и исполнить заявку в активном режиме брокера";
+
+  const borderTone = isBlocked
+    ? "border-rose-500/45"
+    : diff.verdict === "WARN"
+      ? "border-amber-500/35"
+      : "border-[#1e2937]";
+
+  return (
+    <div
+      className={`rounded-md border ${borderTone} bg-[#090c10] overflow-hidden text-[11px]`}
+      data-testid={`order-diff-card-${diff.id}`}
+      data-diff-status={diff.status}
+    >
+      {/* Header */}
+      <div className="px-2.5 py-2 bg-[#141b24]/90 border-b border-[#1e2937] flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="text-[12px] font-semibold text-[#e6edf3] font-mono tracking-tight"
+            title={diff.ticker_name}
+          >
+            {diff.ticker}
+          </span>
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold tracking-wide ${
+              isBuy
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-rose-500/40 bg-rose-500/15 text-rose-300"
+            }`}
+          >
+            {isBuy ? "ПОКУПКА" : "ПРОДАЖА"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono ${statusMeta.className}`}
+          >
+            {statusMeta.label}
+          </span>
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono flex items-center gap-1 ${verdictMeta.className}`}
+          >
+            {diff.verdict === "BLOCK" ? (
+              <ShieldAlert className="h-2.5 w-2.5" />
+            ) : (
+              <ShieldCheck className="h-2.5 w-2.5" />
+            )}
+            {verdictMeta.label}
+          </span>
+        </div>
+      </div>
+
+      <div className="p-2.5 space-y-2.5">
+        {diff.reason && (
+          <div className="text-[10px] text-[#8b9bb0] leading-snug">{diff.reason}</div>
+        )}
+
+        {/* Before -> After Table */}
+        <div className="rounded border border-[#1e2937] bg-[#10151d] overflow-hidden">
+          <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-2 px-2 py-1 border-b border-[#1e2937] bg-[#141b24]/60 text-[9px] uppercase tracking-wider text-[#5d6d82]">
+            <span>Параметр</span>
+            <span className="text-right">Было</span>
+            <span className="w-3" />
+            <span className="text-right">Станет</span>
+          </div>
+          <div className="divide-y divide-[#1e2937]/70 text-[10px]">
+            <DiffRow
+              label="Свободный кэш"
+              before={formatRub(diff.before.cash_rub)}
+              after={formatRub(diff.after.cash_rub)}
+            />
+            <DiffRow
+              label="Позиция"
+              before={`${diff.before.position_lots} лот.`}
+              after={`${diff.after.position_lots} лот.`}
+            />
+            <DiffRow
+              label="Доля тикера"
+              before={formatPercent(diff.before.ticker_weight_pct)}
+              after={formatPercent(diff.after.ticker_weight_pct)}
+            />
+            <DiffRow
+              label="Доля сектора"
+              before={formatPercent(diff.before.sector_weight_pct)}
+              after={formatPercent(diff.after.sector_weight_pct)}
+            />
+          </div>
+        </div>
+
+        {/* Key Metrics */}
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] rounded border border-[#1e2937]/80 bg-[#10151d]/60 px-2 py-1.5">
+          <MetricItem label="Лоты / акции" value={`${diff.lots} лот. / ${diff.quantity} шт.`} />
+          <MetricItem label="Сумма" value={formatRub(diff.notional_rub)} />
+          <MetricItem label="Комиссия" value={formatRub(diff.commission_rub)} />
+          <MetricItem label="Вход" value={formatPrice(diff.entry_price)} />
+          <MetricItem
+            label="Стоп"
+            value={
+              diff.stop_loss
+                ? `${formatPrice(diff.stop_loss)}${
+                    diff.stop_distance_pct
+                      ? ` (${formatPercent(diff.stop_distance_pct, true)})`
+                      : ""
+                  }`
+                : "—"
+            }
+            valueClass={diff.stop_loss ? "text-rose-300" : undefined}
+          />
+          <MetricItem
+            label="Тейк"
+            value={
+              diff.take_profit
+                ? `${formatPrice(diff.take_profit)}${
+                    diff.take_distance_pct
+                      ? ` (${formatPercent(diff.take_distance_pct, true)})`
+                      : ""
+                  }`
+                : "—"
+            }
+            valueClass={diff.take_profit ? "text-emerald-300" : undefined}
+          />
+          <MetricItem
+            label="Риск"
+            value={
+              diff.risk_rub
+                ? `${formatRub(diff.risk_rub)}${
+                    diff.risk_pct ? ` (${formatPercent(diff.risk_pct)})` : ""
+                  }`
+                : "—"
+            }
+          />
+          <MetricItem label="R/R" value={formatRatio(diff.risk_reward_ratio)} />
+        </div>
+
+        {/* RiskEngine Checks */}
+        {diff.checks.length > 0 && (
+          <div className="space-y-1">
+            {diff.checks.map((check, idx) => {
+              const tone =
+                check.severity === "OK"
+                  ? "border-emerald-500/25 bg-emerald-500/8 text-emerald-200"
+                  : check.severity === "WARN"
+                    ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                    : "border-rose-500/35 bg-rose-500/12 text-rose-200";
+              return (
+                <div
+                  key={`${check.code}-${idx}`}
+                  className={`flex items-start gap-1.5 px-2 py-1 rounded border text-[10px] leading-snug ${tone}`}
+                >
+                  <CheckIcon severity={check.severity} />
+                  <span>{check.message}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Execution Summary */}
+        {diff.status === "APPROVED_EXECUTED" && diff.execution && (
+          <div className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1.5 text-[10px] text-emerald-200 space-y-0.5">
+            <div className="flex items-center justify-between gap-2 font-semibold">
+              <span>Исполнено</span>
+              <span className="font-num text-[#e6edf3]">
+                {formatTimeShort(diff.execution.executed_at)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-emerald-300/80">Цена / комиссия</span>
+              <span className="font-num">
+                {formatPrice(diff.execution.price)} · {formatRub(diff.execution.commission_rub)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-emerald-300/80">Order ID</span>
+              <span className="font-mono text-[9px] truncate max-w-[165px]" title={diff.execution.order_id}>
+                {diff.execution.order_id}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Draft Actions */}
+        {isDraft && (
+          <div className="space-y-1.5 pt-0.5">
+            {onShowOnChart && (
+              <button
+                type="button"
+                onClick={() => onShowOnChart(diff)}
+                data-testid="diff-show-chart-btn"
+                className="w-full h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/50 hover:text-teal-200 text-[#e6edf3] text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <LineChart className="h-3.5 w-3.5 text-teal-400" />
+                Показать на графике
+              </button>
+            )}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={approveDisabled}
+                title={approveTitle}
+                onClick={() => {
+                  if (!approveDisabled) {
+                    void onApprove?.(diff.id);
+                  }
+                }}
+                data-testid="diff-approve-btn"
+                className={`flex-1 h-7 px-2 rounded border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                  approveDisabled
+                    ? "border-[#1e2937] bg-[#141b24] text-[#5d6d82] cursor-not-allowed"
+                    : isBuy
+                      ? "border-emerald-500/60 bg-emerald-600/85 hover:bg-emerald-500 text-white cursor-pointer"
+                      : "border-rose-500/60 bg-rose-600/85 hover:bg-rose-500 text-white cursor-pointer"
+                }`}
+              >
+                {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>Подтвердить и исполнить</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onReject?.(diff.id)}
+                data-testid="diff-reject-btn"
+                className="h-7 px-2.5 rounded border border-[#1e2937] bg-[#10151d] hover:border-rose-500/40 hover:text-rose-300 text-[#8b9bb0] text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <X className="h-3 w-3" />
+                <span>Отклонить</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DiffRow({
+  label,
+  before,
+  after,
+}: {
+  label: string;
+  before: string;
+  after: string;
+}) {
+  return (
+    <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-2 items-center px-2 py-1">
+      <span className="text-[#8b9bb0] truncate">{label}</span>
+      <span className="font-num text-[#8b9bb0] text-right">{before}</span>
+      <ArrowRight className="h-2.5 w-2.5 text-[#5d6d82]" />
+      <span className="font-num text-[#e6edf3] font-medium text-right">{after}</span>
+    </div>
+  );
+}
+
+function MetricItem({
+  label,
+  value,
+  valueClass = "text-[#e6edf3]",
+}: {
+  label: string;
+  value: string;
+  valueClass?: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <span className="text-[#5d6d82] shrink-0">{label}</span>
+      <span className={`font-num truncate text-right ${valueClass}`}>{value}</span>
+    </div>
+  );
+}

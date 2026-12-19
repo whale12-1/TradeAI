@@ -24,6 +24,8 @@ interface TopBarProps {
   onOpenConnectModal: () => void;
   onToggleKillSwitch: () => void;
   onFocusModelHub: () => void;
+  onOpenModelHub?: () => void;
+  onOpenCopilot?: () => void;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -61,7 +63,11 @@ export function TopBar({
   onOpenConnectModal,
   onToggleKillSwitch,
   onFocusModelHub,
+  onOpenModelHub,
+  onOpenCopilot,
 }: TopBarProps) {
+  const handleModelHubClick = onOpenModelHub ?? onFocusModelHub;
+  const handleCopilotOpen = onOpenCopilot ?? onFocusModelHub;
   const equity = liveSummary?.total_equity_rub ?? portfolio?.total_equity_rub ?? null;
   const dailyPnl = liveSummary?.daily_pnl_rub ?? portfolio?.daily_pnl_rub ?? null;
   const dailyPct = liveSummary?.daily_pnl_pct ?? portfolio?.daily_pnl_pct ?? null;
@@ -144,15 +150,15 @@ export function TopBar({
           <span>{wsConnected ? "LIVE" : "SYNC"}</span>
         </div>
 
-        {/* RAM / GPU Pill */}
+        {/* RAM / GPU Pill & Model Hub Trigger */}
         <button
           type="button"
-          onClick={onFocusModelHub}
-          className="h-7 px-2 rounded border border-[#1e2937] bg-[#090c10] hover:border-[#2f4054] text-[11px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap max-w-[230px] overflow-hidden"
+          onClick={handleModelHubClick}
+          className="h-7 px-2 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[11px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap max-w-[215px] overflow-hidden"
           title={
             hardware
-              ? `${hardware.cpu_model} · RAM ${formatGb(hardware.ram_used_gb)} / ${formatGb(hardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"}`
-              : "Телеметрия оборудования"
+              ? `${hardware.cpu_model} · RAM ${formatGb(hardware.ram_used_gb)} / ${formatGb(hardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"} — открыть Model Hub`
+              : "Открыть Model Hub"
           }
           data-testid="hardware-pill"
         >
@@ -166,10 +172,20 @@ export function TopBar({
           )}
         </button>
 
+        <button
+          type="button"
+          onClick={handleModelHubClick}
+          className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] hidden xl:flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+          title="Открыть Model Hub (1 активный LLM-слот)"
+          data-testid="topbar-models-btn"
+        >
+          Модели
+        </button>
+
         {!copilotOpen && (
           <button
             type="button"
-            onClick={onFocusModelHub}
+            onClick={handleCopilotOpen}
             className="h-7 w-7 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
             title="Открыть AI Copilot (Ctrl+K)"
             aria-label="Открыть AI Copilot"

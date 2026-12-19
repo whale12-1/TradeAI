@@ -144,6 +144,78 @@ async function run() {
       { timeout: 10000 },
     );
 
+    // Stage 2: Reset copilot history for clean deterministic QA
+    const apiBase = new URL(APP_URL).origin;
+    await page.evaluate(async (base) => {
+      await fetch(`${base}/api/v1/copilot/history`, { method: "DELETE" });
+    }, apiBase);
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="watchlist-row-SBER"]', { timeout: 15000 });
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="ohlcv-readout"]');
+        return el && el.textContent && !el.textContent.includes("OHLCV —");
+      },
+      { timeout: 15000 },
+    );
+
+    // Stage 2: Send Copilot order draft command
+    const input = page.getByTestId("copilot-input");
+    await input.fill("@SBER купи с риском 1% и стопом 240 и тейком 340");
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForSelector('[data-testid="tool-trace-toggle"]', { timeout: 15000 });
+    const diffCard = page.locator('[data-testid^="order-diff-card-"]').first();
+    await diffCard.waitFor({ state: "visible", timeout: 15000 });
+
+    // Check chart price-line badge appears on SBER
+    await page.waitForSelector('[data-testid="chart-diff-badge"]', { timeout: 10000 });
+    await page.screenshot({ path: path.join(OUT_DIR, "stage2_copilot_diff_1440.png"), fullPage: false });
+
+    // Verify Kill Switch disables Approve button on draft
+    await page.getByTestId("kill-switch-btn").click();
+    await page.waitForSelector('[data-testid="halted-banner"]', { timeout: 10000 });
+    const approveDisabledDuringKs = await diffCard.getByTestId("diff-approve-btn").isDisabled();
+    if (!approveDisabledDuringKs) {
+      throw new Error("Approve button must be disabled when Kill Switch is active");
+    }
+    await page.getByTestId("kill-switch-btn").click();
+    await page.waitForSelector('[data-testid="halted-banner"]', { state: "detached", timeout: 10000 });
+
+    // Chart capture button attaches screenshot preview
+    await page.getByTestId("chart-capture-btn").click();
+    await page.waitForSelector('[data-testid="copilot-attachment-preview"]', { timeout: 10000 });
+
+    // Approve & execute draft if RiskEngine verdict permits
+    const canApprove = !(await diffCard.getByTestId("diff-approve-btn").isDisabled());
+    if (canApprove) {
+      await diffCard.getByTestId("diff-approve-btn").click();
+      await page.waitForFunction(
+        () => {
+          const card = document.querySelector('[data-testid^="order-diff-card-"]');
+          return card && card.getAttribute("data-diff-status") === "APPROVED_EXECUTED";
+        },
+        { timeout: 15000 },
+      );
+    }
+
+    // Open Журнал и Лимиты tab
+    await page.getByTestId("bottom-tab-journal").click();
+    await page.waitForSelector('[data-testid="risk-limits-save-btn"]', { timeout: 10000 });
+    await page.screenshot({ path: path.join(OUT_DIR, "stage2_journal_1440.png"), fullPage: false });
+
+    // Open Model Hub modal & switch tabs
+    await page.getByTestId("hardware-pill").click();
+    await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "visible", timeout: 10000 });
+    await page.waitForSelector('[data-testid="model-slot-status"]', { timeout: 10000 });
+    await page.getByText("Оптимально (Vulkan/DDR5)").first().waitFor({ state: "visible", timeout: 15000 });
+    await page.screenshot({ path: path.join(OUT_DIR, "stage2_modelhub.png"), fullPage: false });
+    await page.getByTestId("model-tab-local").click();
+    await page.waitForSelector('[data-testid="register-local-form"]', { timeout: 5000 });
+    await page.getByTestId("model-tab-cloud").click();
+    await page.waitForSelector('[data-testid="cloud-api-key-input"]', { timeout: 5000 });
+    await page.getByTestId("model-hub-close-btn").click();
+    await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "detached", timeout: 5000 });
+
     // 1280x800 overflow check + screenshot
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(350);
@@ -157,6 +229,8 @@ async function run() {
       canvasBox,
       overflow1440,
       overflow1280,
+      approveDisabledDuringKs,
+      approvedExecuted: canApprove,
       consoleErrors,
       pageErrors,
       failedRequests,

@@ -1,38 +1,60 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import {
+  ApiError,
+  approveOrderDiff,
   buildMarketWsUrl,
+  clearCopilotHistory,
   connectBroker,
   fetchBrokerStatus,
   fetchCandles,
+  fetchCopilotHistory,
   fetchHardware,
   fetchHealth,
+  fetchModelHubStatus,
   fetchOrderbook,
+  fetchOrderDiffs,
   fetchPortfolio,
+  fetchRiskSettings,
   fetchRiskStatus,
   fetchTickers,
+  fetchTrades,
+  rejectOrderDiff,
   resetPaperAccount,
+  sendCopilotChat,
   setKillSwitch,
   switchBrokerMode,
+  updateRiskSettings,
 } from "./lib/api";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
-import { CopilotPanel } from "./components/CopilotPanel";
+import {
+  CopilotPanel,
+  type CopilotPendingAttachment,
+} from "./components/CopilotPanel";
 import { ConnectBrokerModal } from "./components/ConnectBrokerModal";
+import { ModelHubModal } from "./components/ModelHubModal";
 import type {
+  AttachmentMeta,
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
   Candle,
+  CopilotMessageView,
   HardwareTelemetry,
   HealthResponse,
   MlDiagnosticsStatus,
+  ModelHubStatus,
   Orderbook,
+  OrderDiffView,
   PortfolioSummary,
   Quote,
+  RiskLimits,
+  RiskLimitsUpdatePayload,
   Timeframe,
+  TradeRecordView,
   WsMessage,
 } from "./types/api";
 
@@ -58,7 +80,20 @@ export function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [modelHubOpen, setModelHubOpen] = useState(false);
   const [events, setEvents] = useState<SessionEvent[]>([]);
+
+  // Stage 2 state
+  const [riskLimits, setRiskLimits] = useState<RiskLimits | null>(null);
+  const [orderDiffs, setOrderDiffs] = useState<OrderDiffView[]>([]);
+  const [trades, setTrades] = useState<TradeRecordView[]>([]);
+  const [activeOrderDiff, setActiveOrderDiff] = useState<OrderDiffView | null>(null);
+  const [copilotMessages, setCopilotMessages] = useState<CopilotMessageView[]>([]);
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
+  const [modelHubStatus, setModelHubStatus] = useState<ModelHubStatus | null>(null);
+  const [pendingAttachment, setPendingAttachment] =
+    useState<CopilotPendingAttachment | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
@@ -89,18 +124,50 @@ export function App() {
     }
   }, []);
 
+  const refreshTradingData = useCallback(async () => {
+    const [pRes, diffsRes, tradesRes, rLimRes] = await Promise.allSettled([
+      fetchPortfolio(),
+      fetchOrderDiffs({ limit: 50 }),
+      fetchTrades(100),
+      fetchRiskSettings(),
+    ]);
+    if (pRes.status === "fulfilled") {
+      setPortfolio(pRes.value);
+    }
+    if (diffsRes.status === "fulfilled") {
+      setOrderDiffs(diffsRes.value);
+      setActiveOrderDiff((prev) => {
+        if (!prev) return prev;
+        return diffsRes.value.find((d) => d.id === prev.id) ?? prev;
+      });
+    }
+    if (tradesRes.status === "fulfilled") {
+      setTrades(tradesRes.value);
+    }
+    if (rLimRes.status === "fulfilled") {
+      setRiskLimits(rLimRes.value);
+      setTradingHalted(rLimRes.value.trading_halted);
+    }
+  }, []);
+
   // Initial REST bootstrap
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
-      const [hRes, hwRes, bRes, pRes, tRes, rRes] = await Promise.allSettled([
-        fetchHealth(),
-        fetchHardware(),
-        fetchBrokerStatus(),
-        fetchPortfolio(),
-        fetchTickers(),
-        fetchRiskStatus(),
-      ]);
+      const [hRes, hwRes, bRes, pRes, tRes, rRes, rlRes, diffsRes, tradesRes, histRes, mhRes] =
+        await Promise.allSettled([
+          fetchHealth(),
+          fetchHardware(),
+          fetchBrokerStatus(),
+          fetchPortfolio(),
+          fetchTickers(),
+          fetchRiskStatus(),
+          fetchRiskSettings(),
+          fetchOrderDiffs({ limit: 50 }),
+          fetchTrades(100),
+          fetchCopilotHistory(100),
+          fetchModelHubStatus(),
+        ]);
 
       if (cancelled) {
         return;
@@ -129,6 +196,21 @@ export function App() {
       }
       if (rRes.status === "fulfilled") {
         setTradingHalted(rRes.value.trading_halted);
+      }
+      if (rlRes.status === "fulfilled") {
+        setRiskLimits(rlRes.value);
+      }
+      if (diffsRes.status === "fulfilled") {
+        setOrderDiffs(diffsRes.value);
+      }
+      if (tradesRes.status === "fulfilled") {
+        setTrades(tradesRes.value);
+      }
+      if (histRes.status === "fulfilled") {
+        setCopilotMessages(histRes.value);
+      }
+      if (mhRes.status === "fulfilled") {
+        setModelHubStatus(mhRes.value);
       }
       pushEvent("ok", "Терминал инициализирован");
     }
@@ -336,6 +418,146 @@ export function App() {
     [pushEvent, refreshPortfolioAndBroker],
   );
 
+  const patchOrderDiffInState = useCallback((updated: OrderDiffView) => {
+    setOrderDiffs((prev) => {
+      const exists = prev.some((d) => d.id === updated.id);
+      return exists ? prev.map((d) => (d.id === updated.id ? updated : d)) : [updated, ...prev];
+    });
+    setCopilotMessages((prev) =>
+      prev.map((m) => (m.order_diff?.id === updated.id ? { ...m, order_diff: updated } : m)),
+    );
+    setActiveOrderDiff((prev) => (prev?.id === updated.id ? updated : prev));
+  }, []);
+
+  const handleShowDiffOnChart = useCallback(
+    (diff: OrderDiffView) => {
+      setActiveTicker(diff.ticker);
+      setActiveOrderDiff(diff);
+      pushEvent("info", `Уровни Order Diff показаны на графике ${diff.ticker}`);
+    },
+    [pushEvent],
+  );
+
+  const handleApproveOrderDiff = useCallback(
+    async (diffId: string) => {
+      setDiffBusyId(diffId);
+      try {
+        const executed = await approveOrderDiff(diffId);
+        patchOrderDiffInState(executed);
+        setActiveOrderDiff((prev) => (prev?.id === diffId ? null : prev));
+        await refreshTradingData();
+        pushEvent(
+          "ok",
+          `Заявка исполнена: ${executed.side === "buy" ? "Покупка" : "Продажа"} ${executed.ticker} · ${executed.lots} лот.`,
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.data && typeof err.data === "object") {
+          const maybeDiff = (err.data as { diff?: OrderDiffView }).diff;
+          if (maybeDiff && typeof maybeDiff.id === "string") {
+            patchOrderDiffInState(maybeDiff);
+          }
+        }
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Исполнение заявки заблокировано RiskEngine",
+        );
+        await refreshTradingData();
+      } finally {
+        setDiffBusyId(null);
+      }
+    },
+    [patchOrderDiffInState, pushEvent, refreshTradingData],
+  );
+
+  const handleRejectOrderDiff = useCallback(
+    async (diffId: string) => {
+      setDiffBusyId(diffId);
+      try {
+        const rejected = await rejectOrderDiff(diffId, "Отклонено пользователем");
+        patchOrderDiffInState(rejected);
+        setActiveOrderDiff((prev) => (prev?.id === diffId ? null : prev));
+        pushEvent("info", `Черновик Order Diff отклонён (${rejected.ticker})`);
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось отклонить Order Diff",
+        );
+      } finally {
+        setDiffBusyId(null);
+      }
+    },
+    [patchOrderDiffInState, pushEvent],
+  );
+
+  const handleSaveRiskLimits = useCallback(
+    async (payload: RiskLimitsUpdatePayload) => {
+      const updated = await updateRiskSettings(payload);
+      setRiskLimits(updated);
+      pushEvent("ok", "Лимиты RiskEngine сохранены");
+    },
+    [pushEvent],
+  );
+
+  const handleCaptureChart = useCallback(
+    (dataBase64: string, meta: AttachmentMeta) => {
+      setCopilotOpen(true);
+      setPendingAttachment({
+        base64: dataBase64,
+        mimeType: meta.mime_type || "image/png",
+        meta,
+      });
+      requestAnimationFrame(() => copilotInputRef.current?.focus());
+      pushEvent("info", `Снимок графика ${meta.ticker ?? activeTicker} прикреплён к Copilot`);
+    },
+    [activeTicker, pushEvent],
+  );
+
+  const handleSendCopilotMessage = useCallback(
+    async (text: string, mentions: string[]) => {
+      setCopilotLoading(true);
+      try {
+        const response = await sendCopilotChat({
+          message: text,
+          active_ticker: activeTicker,
+          timeframe,
+          mentions,
+          screenshot_base64: pendingAttachment?.base64 ?? null,
+          attachment_meta: pendingAttachment?.meta ?? null,
+        });
+        setPendingAttachment(null);
+        setCopilotMessages((prev) => [
+          ...prev,
+          response.user_message,
+          response.assistant_message,
+        ]);
+        const createdDiff = response.assistant_message.order_diff;
+        if (createdDiff) {
+          setOrderDiffs((prev) => [
+            createdDiff,
+            ...prev.filter((d) => d.id !== createdDiff.id),
+          ]);
+          setActiveOrderDiff(createdDiff);
+          if (createdDiff.ticker !== activeTicker) {
+            setActiveTicker(createdDiff.ticker);
+          }
+          pushEvent(
+            "info",
+            `Copilot подготовил DRAFT Order Diff: ${createdDiff.ticker} (${createdDiff.verdict})`,
+          );
+        }
+      } finally {
+        setCopilotLoading(false);
+      }
+    },
+    [activeTicker, pendingAttachment, pushEvent, timeframe],
+  );
+
+  const handleClearCopilotHistory = useCallback(async () => {
+    await clearCopilotHistory();
+    setCopilotMessages([]);
+    pushEvent("info", "История диалога Copilot очищена");
+  }, [pushEvent]);
+
   const activeQuote = useMemo(
     () => quotes.find((q) => q.ticker === activeTicker) ?? null,
     [quotes, activeTicker],
@@ -357,7 +579,9 @@ export function App() {
         copilotOpen={copilotOpen}
         onOpenConnectModal={() => setModalOpen(true)}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
-        onFocusModelHub={() => {
+        onFocusModelHub={() => setModelHubOpen(true)}
+        onOpenModelHub={() => setModelHubOpen(true)}
+        onOpenCopilot={() => {
           setCopilotOpen(true);
           requestAnimationFrame(() => copilotInputRef.current?.focus());
         }}
@@ -401,6 +625,8 @@ export function App() {
             loading={candlesLoading}
             error={candlesError}
             onChangeTimeframe={setTimeframe}
+            activeOrderDiff={activeOrderDiff}
+            onCaptureChart={handleCaptureChart}
           />
           <BottomPanel
             ticker={activeTicker}
@@ -409,6 +635,14 @@ export function App() {
             mlStatus={mlStatus}
             marketStats={health?.market_stats}
             events={events}
+            trades={trades}
+            orderDiffs={orderDiffs}
+            riskLimits={riskLimits}
+            onSaveRiskLimits={handleSaveRiskLimits}
+            onSelectOrderDiff={handleShowDiffOnChart}
+            onApproveOrderDiff={handleApproveOrderDiff}
+            onRejectOrderDiff={handleRejectOrderDiff}
+            tradingHalted={tradingHalted}
           />
         </div>
 
@@ -420,6 +654,21 @@ export function App() {
           mlStatus={mlStatus}
           inputRef={copilotInputRef}
           onClose={() => setCopilotOpen(false)}
+          tickers={quotes}
+          messages={copilotMessages}
+          loading={copilotLoading}
+          tradingHalted={tradingHalted}
+          modelHubStatus={modelHubStatus}
+          pendingAttachment={pendingAttachment}
+          onClearAttachment={() => setPendingAttachment(null)}
+          onAttachScreenshot={setPendingAttachment}
+          onSendMessage={handleSendCopilotMessage}
+          onClearHistory={handleClearCopilotHistory}
+          onOpenModelHub={() => setModelHubOpen(true)}
+          onShowDiffOnChart={handleShowDiffOnChart}
+          onApproveDiff={handleApproveOrderDiff}
+          onRejectDiff={handleRejectOrderDiff}
+          diffBusyId={diffBusyId}
         />
       </main>
 
@@ -429,6 +678,13 @@ export function App() {
         onClose={() => setModalOpen(false)}
         onConnect={handleConnectBroker}
         onSwitchMode={handleSwitchMode}
+      />
+
+      <ModelHubModal
+        open={modelHubOpen}
+        onClose={() => setModelHubOpen(false)}
+        hardware={hardware}
+        onStatusChange={setModelHubStatus}
       />
     </div>
   );

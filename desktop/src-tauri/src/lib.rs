@@ -23,7 +23,10 @@ pub fn run() {
             commands::get_system_hardware,
             commands::get_backend_status,
             commands::get_session_token,
+            commands::capture_active_screen,
+            commands::capture_screen_region,
             commands::capture_window_snapshot,
+            commands::pick_local_model_file,
         ])
         .setup(|app| {
             let state = app.state::<AppState>();

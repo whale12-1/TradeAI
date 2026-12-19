@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Camera } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
+  LineStyle,
   createChart,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LineData,
   type UTCTimestamp,
@@ -18,7 +21,7 @@ import {
   formatVolume,
   toChartNumber,
 } from "../lib/format";
-import type { Candle, Quote, Timeframe } from "../types/api";
+import type { AttachmentMeta, Candle, OrderDiffView, Quote, Timeframe } from "../types/api";
 
 interface CandleChartProps {
   ticker: string;
@@ -28,6 +31,8 @@ interface CandleChartProps {
   loading: boolean;
   error: string | null;
   onChangeTimeframe: (tf: Timeframe) => void;
+  activeOrderDiff?: OrderDiffView | null;
+  onCaptureChart?: (dataBase64: string, meta: AttachmentMeta) => void;
 }
 
 function toChartTimestamp(ts: string, timeframe: Timeframe): UTCTimestamp | null {
@@ -60,6 +65,8 @@ export function CandleChart({
   loading,
   error,
   onChangeTimeframe,
+  activeOrderDiff = null,
+  onCaptureChart,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -68,10 +75,15 @@ export function CandleChart({
   const ema20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const candleMapRef = useRef<Map<number, Candle>>(new Map());
+  const priceLinesRef = useRef<IPriceLine[]>([]);
 
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
+
+  const isDiffActive = Boolean(
+    activeOrderDiff && activeOrderDiff.ticker === ticker && activeOrderDiff.status === "DRAFT",
+  );
 
   const normalizedCandles = useMemo<IndexedCandle[]>(() => {
     const deduped = new Map<number, Candle>();
@@ -201,6 +213,7 @@ export function CandleChart({
 
     return () => {
       observer?.disconnect();
+      priceLinesRef.current = [];
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -286,6 +299,151 @@ export function CandleChart({
     ema50SeriesRef.current?.applyOptions({ visible: showEma50 });
   }, [showEma50]);
 
+  // Render Order Diff horizontal price lines (Entry / SL / TP) for active DRAFT on current ticker
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+
+    const clearLines = () => {
+      for (const line of priceLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore if chart/series was already disposed
+        }
+      }
+      priceLinesRef.current = [];
+    };
+
+    clearLines();
+
+    if (
+      activeOrderDiff &&
+      activeOrderDiff.ticker === ticker &&
+      activeOrderDiff.status === "DRAFT"
+    ) {
+      const created: IPriceLine[] = [];
+
+      const entryNum = toChartNumber(activeOrderDiff.entry_price);
+      if (entryNum !== undefined) {
+        created.push(
+          candleSeries.createPriceLine({
+            price: entryNum,
+            color: "#38bdf8",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `Вход · ${formatPrice(activeOrderDiff.entry_price)}`,
+          }),
+        );
+      }
+
+      if (activeOrderDiff.stop_loss) {
+        const slNum = toChartNumber(activeOrderDiff.stop_loss);
+        if (slNum !== undefined) {
+          const slDist = activeOrderDiff.stop_distance_pct
+            ? ` (${formatPercent(activeOrderDiff.stop_distance_pct)})`
+            : "";
+          created.push(
+            candleSeries.createPriceLine({
+              price: slNum,
+              color: "#f43f5e",
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `SL · ${formatPrice(activeOrderDiff.stop_loss)}${slDist}`,
+            }),
+          );
+        }
+      }
+
+      if (activeOrderDiff.take_profit) {
+        const tpNum = toChartNumber(activeOrderDiff.take_profit);
+        if (tpNum !== undefined) {
+          const tpDist = activeOrderDiff.take_distance_pct
+            ? ` (${formatPercent(activeOrderDiff.take_distance_pct)})`
+            : "";
+          created.push(
+            candleSeries.createPriceLine({
+              price: tpNum,
+              color: "#10b981",
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `TP · ${formatPrice(activeOrderDiff.take_profit)}${tpDist}`,
+            }),
+          );
+        }
+      }
+
+      priceLinesRef.current = created;
+    }
+
+    return clearLines;
+  }, [activeOrderDiff, ticker]);
+
+  const handleCaptureChart = () => {
+    if (!onCaptureChart) {
+      return;
+    }
+
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = chartRef.current?.takeScreenshot() ?? null;
+    } catch {
+      canvas = null;
+    }
+    if (!canvas && containerRef.current) {
+      canvas = containerRef.current.querySelector("canvas");
+    }
+    if (!canvas) {
+      return;
+    }
+
+    let dataUrl = "";
+    try {
+      dataUrl = canvas.toDataURL("image/png");
+    } catch {
+      return;
+    }
+
+    const prefix = "data:image/png;base64,";
+    const base64 = dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : dataUrl;
+    if (!base64) {
+      return;
+    }
+
+    let visibleRange: string | null = null;
+    if (normalizedCandles.length > 0) {
+      const logicalRange = chartRef.current?.timeScale().getVisibleLogicalRange();
+      const maxIdx = normalizedCandles.length - 1;
+      const fromIdx = logicalRange
+        ? Math.max(0, Math.min(maxIdx, Math.floor(logicalRange.from)))
+        : 0;
+      const toIdx = logicalRange
+        ? Math.max(0, Math.min(maxIdx, Math.ceil(logicalRange.to)))
+        : maxIdx;
+      const firstCandle = normalizedCandles[Math.min(fromIdx, toIdx)]?.candle;
+      const lastCandle = normalizedCandles[Math.max(fromIdx, toIdx)]?.candle;
+      if (firstCandle && lastCandle) {
+        visibleRange = `${formatDateShort(firstCandle.ts)} — ${formatDateShort(lastCandle.ts)}`;
+      }
+    }
+
+    onCaptureChart(base64, {
+      ticker,
+      timeframe,
+      visible_range: visibleRange,
+      source: "chart",
+      has_screenshot: true,
+      mime_type: "image/png",
+      width: canvas.width,
+      height: canvas.height,
+    });
+  };
+
   const quoteSign = decimalSign(quote?.change_pct);
   const quoteColor =
     quoteSign === 1
@@ -342,13 +500,24 @@ export function CandleChart({
 
         <div className="h-4 w-px bg-[#1e2937] shrink-0" />
 
-        {/* EMA Toggles */}
+        {isDiffActive && (
+          <span
+            data-testid="chart-diff-badge"
+            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            title="На графике показаны уровни черновика Order Diff"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+            Order Diff · DRAFT
+          </span>
+        )}
+
+        {/* EMA Toggles & Chart Capture */}
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowEma20((v) => !v)}
             aria-pressed={showEma20}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 ${
+            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
               showEma20
                 ? "border-teal-500/40 bg-teal-500/10 text-teal-300"
                 : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
@@ -361,7 +530,7 @@ export function CandleChart({
             type="button"
             onClick={() => setShowEma50((v) => !v)}
             aria-pressed={showEma50}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 ${
+            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
               showEma50
                 ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
                 : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
@@ -369,6 +538,17 @@ export function CandleChart({
           >
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
             EMA 50
+          </button>
+          <button
+            type="button"
+            onClick={handleCaptureChart}
+            disabled={!onCaptureChart}
+            data-testid="chart-capture-btn"
+            title="Отправить снимок графика в AI Copilot"
+            className="h-6 px-2 rounded text-[10px] font-medium border border-[#1e2937] bg-[#141b24] text-[#e6edf3] hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Camera className="h-3 w-3 text-teal-400" />
+            В Copilot
           </button>
         </div>
       </div>

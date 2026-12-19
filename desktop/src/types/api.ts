@@ -194,3 +194,316 @@ export interface WsErrorMessage {
 }
 
 export type WsMessage = WsMarketSnapshot | WsErrorMessage;
+
+/* ============================================================================
+ * Stage 2 — RiskEngine, Order Diff, Trades Journal
+ * ========================================================================== */
+
+export type OrderSide = "buy" | "sell";
+export type RiskCheckSeverity = "OK" | "WARN" | "BLOCK";
+export type OrderDiffStatus = "DRAFT" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
+
+export interface RiskLimits {
+  trading_halted: boolean;
+  reason?: string | null;
+  max_risk_per_trade_pct: string;
+  max_position_weight_pct: string;
+  max_position_pct: string;
+  daily_loss_limit_pct: string;
+  max_daily_loss_rub: string;
+  updated_at?: string | null;
+}
+
+export interface RiskLimitsUpdatePayload {
+  max_risk_per_trade_pct?: string;
+  max_position_weight_pct?: string;
+  daily_loss_limit_pct?: string;
+  max_daily_loss_rub?: string;
+}
+
+export interface RiskCheckItem {
+  code: string;
+  severity: RiskCheckSeverity;
+  message: string;
+}
+
+export interface OrderDiffSideSnapshot {
+  cash_rub: string;
+  position_lots: number;
+  position_qty: number;
+  position_value_rub: string;
+  ticker_weight_pct: string;
+  sector_weight_pct: string;
+}
+
+export interface OrderExecutionResult {
+  order_id: string;
+  ticker: string;
+  side: OrderSide;
+  lots: number;
+  quantity: number;
+  price: string;
+  commission_rub: string;
+  status: string;
+  executed_at: string;
+}
+
+export interface OrderDiffView {
+  id: string;
+  broker_mode: BrokerMode;
+  source: string;
+  status: OrderDiffStatus;
+  verdict: RiskCheckSeverity;
+  ticker: string;
+  ticker_name: string;
+  sector: string;
+  side: OrderSide;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  entry_price: string;
+  stop_loss: string | null;
+  take_profit: string | null;
+  stop_distance_pct: string | null;
+  take_distance_pct: string | null;
+  notional_rub: string;
+  commission_rub: string;
+  total_cash_impact_rub: string;
+  risk_rub: string | null;
+  risk_pct: string | null;
+  potential_profit_rub: string | null;
+  risk_reward_ratio: string | null;
+  before: OrderDiffSideSnapshot;
+  after: OrderDiffSideSnapshot;
+  checks: RiskCheckItem[];
+  execution: OrderExecutionResult | null;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+  executed_at: string | null;
+}
+
+export interface OrderDiffCreatePayload {
+  ticker: string;
+  side: OrderSide;
+  entry_price?: string | null;
+  stop_loss?: string | null;
+  take_profit?: string | null;
+  risk_pct?: string | null;
+  risk_rub?: string | null;
+  notional_rub?: string | null;
+  lots?: number | null;
+  source?: string;
+  reason?: string | null;
+}
+
+export interface TradeRecordView {
+  id: number;
+  account_id: string;
+  ticker: string;
+  side: OrderSide;
+  quantity: number;
+  lots: number;
+  lot_size: number;
+  price: string;
+  notional_rub: string;
+  commission_rub: string;
+  executed_at: string;
+}
+
+/* ============================================================================
+ * Stage 2 — Model Hub
+ * ========================================================================== */
+
+export type ModelHubMode = "fallback" | "local_gguf" | "ollama" | "cloud_byok";
+export type ModelCompatibilityCode =
+  | "optimal"
+  | "heavy"
+  | "vision"
+  | "cpu_only"
+  | "insufficient";
+
+export interface ModelCatalogItem {
+  id: string;
+  name: string;
+  params_b: string;
+  quantization: string;
+  size_gb: string;
+  context_length: number;
+  supports_vision: boolean;
+  download_url: string;
+  sha256: string | null;
+  compatibility: ModelCompatibilityCode;
+  compatibility_label: string;
+  estimated_ram_gb: string;
+  recommended_gpu_layers: number;
+  note: string;
+  installed: boolean;
+  installed_model_id: string | null;
+}
+
+export interface RegisteredModelView {
+  id: string;
+  name: string;
+  source: string;
+  file_path: string | null;
+  lora_path: string | null;
+  download_url: string | null;
+  sha256: string | null;
+  size_bytes: number | null;
+  params_b: string | null;
+  quantization: string | null;
+  context_length: number;
+  gpu_layers: number;
+  supports_vision: boolean;
+  is_active: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type DownloadJobStatus =
+  | "queued"
+  | "downloading"
+  | "verifying"
+  | "completed"
+  | "cancelled"
+  | "failed";
+
+export interface DownloadJobView {
+  job_id: string;
+  name: string;
+  url: string;
+  target_path: string;
+  status: DownloadJobStatus;
+  bytes_downloaded: number;
+  total_bytes: number | null;
+  progress_pct: string;
+  speed_mbps: string;
+  sha256_expected: string | null;
+  sha256_actual: string | null;
+  error: string | null;
+  model_id: string | null;
+}
+
+export interface ModelHubStatus {
+  active_mode: ModelHubMode;
+  active_model_id: string | null;
+  active_model_name: string | null;
+  server_running: boolean;
+  server_pid: number | null;
+  server_url: string | null;
+  server_port: number | null;
+  llama_server_path: string | null;
+  llama_server_found: boolean;
+  ollama_url: string;
+  ollama_running: boolean;
+  ollama_models: string[];
+  ollama_model: string | null;
+  cloud_base_url: string | null;
+  cloud_model: string | null;
+  cloud_key_configured: boolean;
+  cloud_key_masked: string;
+  battery_saver_enabled: boolean;
+  ctx_size: number;
+  n_gpu_layers: number;
+  max_active_slots: number;
+  hardware: HardwareTelemetry;
+  registered_models: RegisteredModelView[];
+  download_jobs: DownloadJobView[];
+}
+
+export interface RegisterLocalModelPayload {
+  name: string;
+  file_path: string;
+  lora_path?: string | null;
+  context_length?: number;
+  gpu_layers?: number;
+  supports_vision?: boolean;
+  notes?: string | null;
+}
+
+export interface StartModelDownloadPayload {
+  catalog_id?: string | null;
+  name: string;
+  url: string;
+  sha256?: string | null;
+  supports_vision?: boolean;
+  params_b?: string | null;
+  quantization?: string | null;
+  context_length?: number;
+  gpu_layers?: number;
+}
+
+export interface CloudConfigUpdatePayload {
+  enabled?: boolean;
+  battery_saver_enabled?: boolean;
+  base_url?: string | null;
+  model?: string | null;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  ollama_url?: string | null;
+  ollama_model?: string | null;
+  llama_server_path?: string | null;
+  ctx_size?: number;
+  n_gpu_layers?: number;
+}
+
+/* ============================================================================
+ * Stage 2 — AI Copilot & Snip-to-Copilot
+ * ========================================================================== */
+
+export interface AttachmentMeta {
+  ticker?: string | null;
+  timeframe?: string | null;
+  visible_range?: string | null;
+  source?: "chart" | "screen_snip";
+  has_screenshot?: boolean;
+  mime_type?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface ToolTraceEntry {
+  tool: string;
+  label: string;
+  status: "ok" | "error" | "blocked";
+  args: Record<string, unknown>;
+  summary: string;
+}
+
+export interface CopilotMessageView {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  mentions: string[];
+  tool_trace: ToolTraceEntry[];
+  order_diff: OrderDiffView | null;
+  attachment_meta: AttachmentMeta | null;
+  provider: string | null;
+  created_at: string;
+}
+
+export interface CopilotChatRequest {
+  message: string;
+  active_ticker: string;
+  timeframe: Timeframe;
+  mentions?: string[];
+  screenshot_base64?: string | null;
+  attachment_meta?: AttachmentMeta | null;
+}
+
+export interface CopilotChatResponse {
+  user_message: CopilotMessageView;
+  assistant_message: CopilotMessageView;
+}
+
+export interface ScreenCaptureResult {
+  supported: boolean;
+  data_base64: string | null;
+  mime_type: string;
+  width: number;
+  height: number;
+  byte_size: number;
+  message: string;
+}

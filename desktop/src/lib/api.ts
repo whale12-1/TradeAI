@@ -4,14 +4,30 @@ import type {
   BrokerMode,
   BrokerStatus,
   Candle,
+  CloudConfigUpdatePayload,
+  CopilotChatRequest,
+  CopilotChatResponse,
+  CopilotMessageView,
+  DownloadJobView,
   HardwareTelemetry,
   HealthResponse,
   MlDiagnosticsStatus,
+  ModelCatalogItem,
+  ModelHubStatus,
   Orderbook,
+  OrderDiffCreatePayload,
+  OrderDiffView,
   PortfolioSummary,
   Quote,
+  RegisteredModelView,
+  RegisterLocalModelPayload,
+  RiskLimits,
+  RiskLimitsUpdatePayload,
   RiskStatus,
+  ScreenCaptureResult,
+  StartModelDownloadPayload,
   Timeframe,
+  TradeRecordView,
 } from "../types/api";
 
 interface TauriBackendStatus {
@@ -37,13 +53,16 @@ export function isTauriRuntime(): boolean {
 let cachedSessionToken: string | null | undefined;
 let cachedApiBase: string | undefined;
 
-async function tauriInvoke<T>(command: string): Promise<T | null> {
+async function tauriInvoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T | null> {
   if (!isTauriRuntime()) {
     return null;
   }
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke<T>(command);
+    return await invoke<T>(command, args);
   } catch {
     return null;
   }
@@ -104,11 +123,13 @@ export async function buildMarketWsUrl(ticker: string): Promise<string> {
 
 export class ApiError extends Error {
   status: number;
+  data?: unknown;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -127,8 +148,14 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     let detail = `Ошибка сервера (${response.status})`;
+    let errData: unknown;
     try {
-      const errBody = (await response.json()) as { detail?: string; message?: string };
+      const errBody = (await response.json()) as {
+        detail?: string;
+        message?: string;
+        [key: string]: unknown;
+      };
+      errData = errBody;
       if (typeof errBody.detail === "string" && errBody.detail.trim()) {
         detail = errBody.detail;
       } else if (typeof errBody.message === "string" && errBody.message.trim()) {
@@ -137,7 +164,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep default Russian error message.
     }
-    throw new ApiError(response.status, detail);
+    throw new ApiError(response.status, detail, errData);
   }
   return (await response.json()) as T;
 }
@@ -245,5 +272,187 @@ export async function setKillSwitch(active: boolean, reason?: string): Promise<R
   return requestJson<RiskStatus>("/api/v1/risk/kill-switch", {
     method: "POST",
     body: JSON.stringify({ active, reason }),
+  });
+}
+
+/* ============================================================================
+ * Stage 2 — Risk Limits, Order Diff & Trades Journal
+ * ========================================================================== */
+
+export async function fetchRiskSettings(): Promise<RiskLimits> {
+  return requestJson<RiskLimits>("/api/v1/risk/settings");
+}
+
+export async function updateRiskSettings(
+  payload: RiskLimitsUpdatePayload,
+): Promise<RiskLimits> {
+  return requestJson<RiskLimits>("/api/v1/risk/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createOrderDiff(payload: OrderDiffCreatePayload): Promise<OrderDiffView> {
+  return requestJson<OrderDiffView>("/api/v1/orders/diffs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchOrderDiffs(params?: {
+  status?: string;
+  ticker?: string;
+  limit?: number;
+}): Promise<OrderDiffView[]> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.ticker) qs.set("ticker", params.ticker);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<OrderDiffView[]>(`/api/v1/orders/diffs${suffix}`);
+}
+
+export async function approveOrderDiff(diffId: string): Promise<OrderDiffView> {
+  return requestJson<OrderDiffView>(
+    `/api/v1/orders/diffs/${encodeURIComponent(diffId)}/approve`,
+    { method: "POST" },
+  );
+}
+
+export async function rejectOrderDiff(diffId: string, reason?: string): Promise<OrderDiffView> {
+  return requestJson<OrderDiffView>(
+    `/api/v1/orders/diffs/${encodeURIComponent(diffId)}/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason: reason ?? null }),
+    },
+  );
+}
+
+export async function fetchTrades(limit = 100): Promise<TradeRecordView[]> {
+  return requestJson<TradeRecordView[]>(`/api/v1/trades?limit=${encodeURIComponent(String(limit))}`);
+}
+
+/* ============================================================================
+ * Stage 2 — Model Hub
+ * ========================================================================== */
+
+export async function fetchModelHubStatus(): Promise<ModelHubStatus> {
+  return requestJson<ModelHubStatus>("/api/v1/models/status");
+}
+
+export async function fetchModelCatalog(): Promise<ModelCatalogItem[]> {
+  return requestJson<ModelCatalogItem[]>("/api/v1/models/catalog");
+}
+
+export async function registerLocalModel(
+  payload: RegisterLocalModelPayload,
+): Promise<RegisteredModelView> {
+  return requestJson<RegisteredModelView>("/api/v1/models/register-local", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function startModelDownload(
+  payload: StartModelDownloadPayload,
+): Promise<DownloadJobView> {
+  return requestJson<DownloadJobView>("/api/v1/models/download", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchDownloadJob(jobId: string): Promise<DownloadJobView> {
+  return requestJson<DownloadJobView>(
+    `/api/v1/models/downloads/${encodeURIComponent(jobId)}`,
+  );
+}
+
+export async function cancelModelDownload(jobId: string): Promise<DownloadJobView> {
+  return requestJson<DownloadJobView>(
+    `/api/v1/models/downloads/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export async function loadModel(modelId: string): Promise<ModelHubStatus> {
+  return requestJson<ModelHubStatus>(`/api/v1/models/${encodeURIComponent(modelId)}/load`, {
+    method: "POST",
+  });
+}
+
+export async function unloadModel(): Promise<ModelHubStatus> {
+  return requestJson<ModelHubStatus>("/api/v1/models/unload", {
+    method: "POST",
+  });
+}
+
+export async function updateCloudConfig(
+  payload: CloudConfigUpdatePayload,
+): Promise<ModelHubStatus> {
+  return requestJson<ModelHubStatus>("/api/v1/models/cloud-config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function selectOllamaModel(
+  model: string,
+  ollamaUrl?: string,
+): Promise<ModelHubStatus> {
+  return requestJson<ModelHubStatus>("/api/v1/models/ollama/select", {
+    method: "POST",
+    body: JSON.stringify({ model, ollama_url: ollamaUrl ?? null }),
+  });
+}
+
+/* ============================================================================
+ * Stage 2 — AI Copilot
+ * ========================================================================== */
+
+export async function sendCopilotChat(payload: CopilotChatRequest): Promise<CopilotChatResponse> {
+  return requestJson<CopilotChatResponse>("/api/v1/copilot/chat", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchCopilotHistory(limit = 100): Promise<CopilotMessageView[]> {
+  return requestJson<CopilotMessageView[]>(
+    `/api/v1/copilot/history?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export async function clearCopilotHistory(): Promise<{ deleted: number }> {
+  return requestJson<{ deleted: number }>("/api/v1/copilot/history", {
+    method: "DELETE",
+  });
+}
+
+/* ============================================================================
+ * Stage 2 — Native Tauri IPC helpers
+ * ========================================================================== */
+
+export async function captureActiveScreen(): Promise<ScreenCaptureResult | null> {
+  return tauriInvoke<ScreenCaptureResult>("capture_active_screen");
+}
+
+export async function captureScreenRegion(params?: {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}): Promise<ScreenCaptureResult | null> {
+  return tauriInvoke<ScreenCaptureResult>("capture_screen_region", params);
+}
+
+export async function pickLocalModelFile(
+  title?: string,
+  extensions?: string[],
+): Promise<string | null> {
+  return tauriInvoke<string | null>("pick_local_model_file", {
+    title: title ?? null,
+    extensions: extensions ?? ["gguf"],
   });
 }
