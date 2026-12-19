@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
-from datetime import UTC, datetime
+from collections import deque
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal, Protocol
 
 import httpx
 from sqlalchemy import select
@@ -24,6 +26,7 @@ from src.brokers.paper import (
     DEFAULT_PAPER_ACCOUNT_NAME,
     FALLBACK_PRICES,
     PaperBrokerAdapter,
+    _price_tick_size,
     build_simulated_orderbook,
 )
 from src.brokers.tinvest import TInvestAdapter
@@ -34,11 +37,14 @@ from src.db.market_store import MarketStore
 from src.db.sqlite import BrokerProfile, RiskSetting, utc_now
 from src.domain.models import (
     ZERO,
+    ActiveOrder,
     BrokerMode,
     Candle,
     Orderbook,
+    OrderUpdateEvent,
     PortfolioSummary,
     Quote,
+    TapePrint,
     Timeframe,
     compute_change,
     q2,
@@ -68,6 +74,230 @@ _MICRO_TICK_OFFSETS_BPS: tuple[Decimal, ...] = (
 )
 _TEN_THOUSAND = Decimal("10000")
 _LIVE_QUOTE_TTL_SEC = 15.0
+_TAPE_MAX_LEN = 30
+
+
+class MarketStreamProvider(Protocol):
+    """Unified streaming/polling provider for orderbook, tape, last prices, and active orders."""
+
+    async def fetch_orderbook(self, ticker: str, depth: int = 10) -> Orderbook: ...
+
+    async def fetch_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]: ...
+
+    async def fetch_active_orders(self) -> list[ActiveOrder]: ...
+
+    async def fetch_last_prices(self, tickers: list[str]) -> dict[str, Decimal]: ...
+
+
+def _make_simulated_print(
+    ticker: str,
+    base_price: Decimal,
+    lot_size: int,
+    seed: int,
+    ts: datetime,
+) -> TapePrint:
+    """Create a deterministic, realistic anonymized micro-print around ``base_price``."""
+    safe_base = base_price if base_price > ZERO else Decimal("100.00")
+    tick = _price_tick_size(safe_base)
+    digest = hashlib.blake2b(f"{ticker}:tape:{seed}".encode(), digest_size=6).digest()
+    raw_dir = digest[0]
+    raw_offset = (digest[1] % 5) - 2  # -2 .. +2 ticks
+    raw_lots_bucket = int.from_bytes(digest[2:4], "big") % 100
+    raw_lots_extra = int.from_bytes(digest[4:6], "big")
+
+    side: Literal["BUY", "SELL"] = "BUY" if (raw_dir % 2 == 0) else "SELL"
+    price = q2(safe_base + tick * Decimal(raw_offset))
+    if price <= ZERO:
+        price = safe_base
+
+    if raw_lots_bucket < 65:
+        lots = 1 + (raw_lots_extra % 12)
+    elif raw_lots_bucket < 90:
+        lots = 15 + (raw_lots_extra % 60)
+    else:
+        lots = 80 + (raw_lots_extra % 250)
+
+    notional = q2(price * Decimal(lots * max(lot_size, 1)))
+    return TapePrint(
+        ts=ts,
+        price=price,
+        lots=lots,
+        side=side,
+        notional_rub=notional,
+    )
+
+
+class PaperMarketStreamProvider:
+    """Paper-mode stream provider generating realistic MOEX micro-prints and orderbooks."""
+
+    def __init__(self, paper: PaperBrokerAdapter) -> None:
+        self._paper = paper
+        self._tapes: dict[str, deque[TapePrint]] = {}
+        self._tape_seq: int = 0
+
+    def _ensure_seeded_tape(
+        self,
+        ticker: str,
+        ref_price: Decimal,
+        lot_size: int,
+    ) -> deque[TapePrint]:
+        symbol = ticker.upper().strip()
+        buf = self._tapes.get(symbol)
+        if buf is None:
+            buf = deque(maxlen=_TAPE_MAX_LEN)
+            now = datetime.now(tz=UTC)
+            for idx in range(20):
+                self._tape_seq += 1
+                ts = now - timedelta(seconds=(20 - idx) * 2)
+                buf.appendleft(
+                    _make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts)
+                )
+            self._tapes[symbol] = buf
+        return buf
+
+    def record_tick_prints(
+        self,
+        ticker: str,
+        ref_price: Decimal,
+        *,
+        count: int = 2,
+    ) -> list[TapePrint]:
+        """Append ``count`` realistic micro-prints around ``ref_price`` and return latest 30."""
+        symbol = ticker.upper().strip()
+        meta = DEFAULT_TICKER_META.get(symbol)
+        lot_size = meta.lot_size if meta else 1
+        buf = self._ensure_seeded_tape(symbol, ref_price, lot_size)
+        now = datetime.now(tz=UTC)
+        for i in range(max(count, 1)):
+            self._tape_seq += 1
+            ts = now + timedelta(milliseconds=i * 150)
+            buf.appendleft(_make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts))
+        return list(buf)
+
+    async def fetch_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
+        return await self._paper.get_orderbook(ticker, depth=depth)
+
+    async def fetch_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
+        symbol = ticker.upper().strip()
+        meta = DEFAULT_TICKER_META.get(symbol)
+        lot_size = meta.lot_size if meta else 1
+        last_prices, _ = self._paper._load_price_map([symbol])
+        ref_price = last_prices.get(symbol, FALLBACK_PRICES.get(symbol, Decimal("100.00")))
+        buf = self._ensure_seeded_tape(symbol, ref_price, lot_size)
+        return list(buf)[: min(max(limit, 1), _TAPE_MAX_LEN)]
+
+    async def fetch_active_orders(self) -> list[ActiveOrder]:
+        return await self._paper.get_active_orders()
+
+    async def fetch_last_prices(self, tickers: list[str]) -> dict[str, Decimal]:
+        last_prices, _ = self._paper._load_price_map(tickers)
+        return last_prices
+
+
+class TInvestAdaptiveStreamProvider:
+    """Adaptive low-latency HTTP/2 REST poller for T-Invest without protobuf/BoringSSL."""
+
+    def __init__(
+        self,
+        adapter: TInvestAdapter,
+        *,
+        min_interval_sec: float = 0.5,
+        max_interval_sec: float = 5.0,
+    ) -> None:
+        self._adapter = adapter
+        self._min_interval_sec = min_interval_sec
+        self._max_interval_sec = max_interval_sec
+        self._current_interval_sec = min_interval_sec
+        self._tape_cache: dict[str, tuple[float, list[TapePrint]]] = {}
+        self._orderbook_cache: dict[str, tuple[float, Orderbook]] = {}
+        self._orders_cache: tuple[float, list[ActiveOrder]] | None = None
+        self._prices_cache: tuple[float, dict[str, Decimal]] | None = None
+
+    @property
+    def current_interval_sec(self) -> float:
+        return self._current_interval_sec
+
+    def _on_success(self) -> None:
+        self._current_interval_sec = self._min_interval_sec
+
+    def _on_error(self) -> None:
+        self._current_interval_sec = min(self._max_interval_sec, self._current_interval_sec * 2.0)
+
+    async def fetch_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
+        symbol = ticker.upper().strip()
+        now = time.monotonic()
+        cached = self._orderbook_cache.get(symbol)
+        if cached is not None and (now - cached[0]) < self._current_interval_sec:
+            return cached[1]
+        try:
+            ob = await self._adapter.get_orderbook(symbol, depth=depth)
+            self._orderbook_cache[symbol] = (now, ob)
+            self._on_success()
+            return ob
+        except (BrokerError, BrokerAuthError):
+            self._on_error()
+            if cached is not None:
+                return cached[1]
+            raise
+
+    async def fetch_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
+        symbol = ticker.upper().strip()
+        now = time.monotonic()
+        cached = self._tape_cache.get(symbol)
+        if cached is not None and (now - cached[0]) < self._current_interval_sec:
+            return cached[1][:limit]
+        try:
+            prints = await self._adapter.get_last_trades(symbol, limit=max(limit, _TAPE_MAX_LEN))
+            self._tape_cache[symbol] = (now, prints)
+            self._on_success()
+            return prints[:limit]
+        except (BrokerError, BrokerAuthError) as exc:
+            self._on_error()
+            logger.debug(
+                "T-Invest GetLastTrades unavailable for %s (%s); backoff=%.2fs",
+                symbol,
+                redact_secrets(str(exc)),
+                self._current_interval_sec,
+            )
+            if cached is not None:
+                return cached[1][:limit]
+            return []
+
+    async def fetch_active_orders(self) -> list[ActiveOrder]:
+        now = time.monotonic()
+        if (
+            self._orders_cache is not None
+            and (now - self._orders_cache[0]) < self._current_interval_sec
+        ):
+            return self._orders_cache[1]
+        try:
+            orders = await self._adapter.get_active_orders()
+            self._orders_cache = (now, orders)
+            self._on_success()
+            return orders
+        except (BrokerError, BrokerAuthError):
+            self._on_error()
+            if self._orders_cache is not None:
+                return self._orders_cache[1]
+            return []
+
+    async def fetch_last_prices(self, tickers: list[str]) -> dict[str, Decimal]:
+        now = time.monotonic()
+        if (
+            self._prices_cache is not None
+            and (now - self._prices_cache[0]) < self._current_interval_sec
+        ):
+            return self._prices_cache[1]
+        try:
+            prices = await self._adapter.get_last_prices(tickers)
+            self._prices_cache = (now, prices)
+            self._on_success()
+            return prices
+        except (BrokerError, BrokerAuthError):
+            self._on_error()
+            if self._prices_cache is not None:
+                return self._prices_cache[1]
+            return {}
 
 
 class MarketHub:
@@ -93,7 +323,10 @@ class MarketHub:
         self._allow_live_moex = allow_live_moex
 
         self._paper = PaperBrokerAdapter(session_factory, market_store)
+        self._paper_stream = PaperMarketStreamProvider(self._paper)
         self._tinvest_adapters: dict[BrokerMode, TInvestAdapter] = {}
+        self._tinvest_streams: dict[BrokerMode, TInvestAdaptiveStreamProvider] = {}
+        self._pending_order_updates: deque[OrderUpdateEvent] = deque(maxlen=64)
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
@@ -116,6 +349,89 @@ class MarketHub:
     @property
     def paper_broker(self) -> PaperBrokerAdapter:
         return self._paper
+
+    @property
+    def stream_provider(self) -> MarketStreamProvider:
+        if self._active_mode == BrokerMode.PAPER:
+            return self._paper_stream
+        broker = self.active_broker
+        if isinstance(broker, TInvestAdapter):
+            provider = self._tinvest_streams.get(self._active_mode)
+            if provider is None or provider._adapter is not broker:
+                provider = TInvestAdaptiveStreamProvider(broker)
+                self._tinvest_streams[self._active_mode] = provider
+            return provider
+        return self._paper_stream
+
+    def push_order_update(self, event: OrderUpdateEvent) -> None:
+        """Queue an order lifecycle event for the next /ws/market broadcast."""
+        self._pending_order_updates.append(event)
+
+    def _drain_order_updates(self) -> list[OrderUpdateEvent]:
+        drained: list[OrderUpdateEvent] = []
+        while self._pending_order_updates:
+            drained.append(self._pending_order_updates.popleft())
+        return drained
+
+    async def get_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
+        """Return recent anonymized trade prints (up to 30) for ``ticker``."""
+        symbol = ticker.upper().strip() or "SBER"
+        clamped = min(max(limit, 1), 100)
+        if self._active_mode != BrokerMode.PAPER:
+            prints = await self.stream_provider.fetch_tape(symbol, limit=clamped)
+            if prints:
+                return prints
+        return await self._paper_stream.fetch_tape(symbol, limit=clamped)
+
+    async def get_active_orders(self) -> list[ActiveOrder]:
+        """Return active resting LIMIT orders from the currently active broker."""
+        return await self.active_broker.get_active_orders()
+
+    async def cancel_order(self, order_id: str) -> ActiveOrder | None:
+        """Cancel a single active order and queue a CANCELLED WebSocket event."""
+        cancelled = await self.active_broker.cancel_order(order_id)
+        if cancelled is not None:
+            now = datetime.now(tz=UTC)
+            self.push_order_update(
+                OrderUpdateEvent(
+                    event="CANCELLED",
+                    order_id=cancelled.id,
+                    ticker=cancelled.ticker,
+                    side=cancelled.side,
+                    order_type=cancelled.order_type,
+                    lots=cancelled.lots,
+                    quantity=cancelled.quantity,
+                    price=cancelled.limit_price,
+                    status="CANCELLED",
+                    ts=cancelled.cancelled_at or now,
+                    message=f"Заявка {cancelled.id} ({cancelled.ticker}) отменена.",
+                )
+            )
+        return cancelled
+
+    async def cancel_all_orders(self) -> int:
+        """Cancel all active orders on the active broker and queue CANCELLED events."""
+        existing = await self.active_broker.get_active_orders()
+        count = await self.active_broker.cancel_all_orders()
+        if count > 0:
+            now = datetime.now(tz=UTC)
+            for item in existing:
+                self.push_order_update(
+                    OrderUpdateEvent(
+                        event="CANCELLED",
+                        order_id=item.id,
+                        ticker=item.ticker,
+                        side=item.side,
+                        order_type=item.order_type,
+                        lots=item.lots,
+                        quantity=item.quantity,
+                        price=item.limit_price,
+                        status="CANCELLED",
+                        ts=now,
+                        message=f"Заявка {item.id} ({item.ticker}) отменена (cancel-all).",
+                    )
+                )
+        return count
 
     @property
     def active_broker(self) -> BrokerAdapter:
@@ -625,7 +941,15 @@ class MarketHub:
         if self._active_mode != BrokerMode.PAPER:
             orderbook = await self.get_orderbook(symbol, depth=10)
             ob_source = orderbook.source
+            tape = await self.get_tape(symbol, limit=_TAPE_MAX_LEN)
+            fill_events: list[OrderUpdateEvent] = []
         else:
+            fill_events = []
+            for quote in quotes:
+                if quote.last_price is not None and quote.last_price > ZERO:
+                    fill_events.extend(
+                        self._paper.check_and_fill_limit_orders(quote.ticker, quote.last_price)
+                    )
             active_quote = quote_map.get(symbol)
             mid_price = (
                 active_quote.last_price
@@ -644,6 +968,14 @@ class MarketHub:
                 source=source,
             )
             ob_source = source
+            if msg_type == "tick":
+                tape = self._paper_stream.record_tick_prints(symbol, mid_price, count=2)
+            else:
+                tape = await self._paper_stream.fetch_tape(symbol, limit=_TAPE_MAX_LEN)
+
+        queued_events = self._drain_order_updates()
+        all_order_events = [*queued_events, *fill_events]
+        serialized_events = [ev.model_dump(mode="json") for ev in all_order_events]
 
         halted = self.is_trading_halted()
         if self._active_mode == BrokerMode.PAPER:
@@ -670,6 +1002,9 @@ class MarketHub:
             "source": ob_source,
             "quotes": [q.model_dump(mode="json") for q in quotes],
             "orderbook": orderbook.model_dump(mode="json"),
+            "tape": [p.model_dump(mode="json") for p in tape[:_TAPE_MAX_LEN]],
+            "order_update": serialized_events[-1] if serialized_events else None,
+            "order_updates": serialized_events,
             "portfolio_summary": portfolio.model_dump(mode="json"),
             "trading_halted": halted,
         }

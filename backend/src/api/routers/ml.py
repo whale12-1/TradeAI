@@ -1,4 +1,4 @@
-"""FastAPI router for Stage 3 CPU-first ML diagnostics endpoints."""
+"""FastAPI router for Stage 3/4 CPU-first ML diagnostics and incremental MOEX sync."""
 
 from __future__ import annotations
 
@@ -6,17 +6,46 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
+from src.core.config import get_settings
 from src.core.logging import redact_secrets
-from src.domain.models import ZERO
+from src.db.market_store import MarketStore
+from src.domain.models import ZERO, DecimalModel
 from src.domain.risk_engine import parse_strict_decimal
+from src.market_data.moex import MoexIssClient, refresh_market_candles
 from src.ml.diagnostics import (
     MlDiagnosticsService,
+    ReindexStatus,
     TickerDiagnosticsResponse,
 )
+from src.ml.encoder import DEFAULT_EPOCHS
 from src.ml.portfolio_diag import PortfolioDiagnosticsView
 from src.ml.regimes import MarketRegimeView
 from src.services.market_hub import MarketHub
+
+
+class MarketRefreshRequest(BaseModel):
+    """Optional ticker subset for incremental MOEX candle refresh."""
+
+    tickers: list[str] | None = None
+
+
+class MarketRefreshResponse(DecimalModel):
+    """Summary of an incremental MOEX candle refresh."""
+
+    updated_tickers: list[str]
+    new_bars_1d: int
+    new_bars_1h: int
+    last_bar_ts: str | None = None
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+class ReindexRequest(BaseModel):
+    """Optional training overrides for background ML reindexing."""
+
+    epochs: int = Field(default=DEFAULT_EPOCHS, ge=1, le=200)
+    stride: int = Field(default=1, ge=1, le=10)
 
 
 def _parse_optional_query_decimal(value: str | None, *, field_name: str) -> Decimal | None:
@@ -31,11 +60,56 @@ def _parse_optional_query_decimal(value: str | None, *, field_name: str) -> Deci
 def create_ml_router(
     ml_service: MlDiagnosticsService,
     hub: MarketHub,
+    moex_client: MoexIssClient | None = None,
+    *,
+    market_store: MarketStore | None = None,
+    moex_base_url: str | None = None,
 ) -> APIRouter:
-    """Create APIRouter exposing Stage 3 ML regimes, portfolio and ticker diagnostics."""
+    """Create APIRouter exposing ML diagnostics, incremental MOEX refresh, and reindexing."""
     router = APIRouter()
 
     # Register static routes BEFORE /{ticker}/diagnostics so FastAPI matches them cleanly.
+    @router.post("/api/v1/market/refresh", response_model=MarketRefreshResponse)
+    async def refresh_market(
+        body: MarketRefreshRequest | None = None,
+    ) -> MarketRefreshResponse:
+        store = market_store if market_store is not None else ml_service.market_store
+        base_url = moex_base_url if moex_base_url is not None else get_settings().moex_base_url
+        req_tickers = body.tickers if body is not None else None
+        try:
+            result = await refresh_market_candles(
+                store,
+                tickers=req_tickers,
+                moex_client=moex_client,
+                base_url=base_url,
+            )
+            ml_service.invalidate_ml_cache()
+            return MarketRefreshResponse(
+                updated_tickers=result.updated_tickers,
+                new_bars_1d=result.new_bars_1d,
+                new_bars_1h=result.new_bars_1h,
+                last_bar_ts=result.last_bar_ts,
+                errors=result.errors,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/ml/reindex", response_model=ReindexStatus, status_code=202)
+    async def start_ml_reindex(
+        body: ReindexRequest | None = None,
+    ) -> ReindexStatus:
+        req = body if body is not None else ReindexRequest()
+        try:
+            return ml_service.start_reindex(epochs=req.epochs, stride=req.stride)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/api/v1/ml/reindex/status", response_model=ReindexStatus)
+    async def ml_reindex_status() -> ReindexStatus:
+        return ml_service.get_reindex_status()
+
     @router.get("/api/v1/ml/regimes", response_model=list[MarketRegimeView])
     async def ml_regimes() -> list[MarketRegimeView]:
         try:

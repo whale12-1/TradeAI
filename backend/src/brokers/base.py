@@ -7,10 +7,12 @@ from decimal import Decimal
 from typing import Protocol
 
 from src.domain.models import (
+    ActiveOrder,
     BrokerMode,
     DecimalModel,
     Orderbook,
     OrderSide,
+    OrderType,
     PortfolioSummary,
 )
 
@@ -46,7 +48,10 @@ class OrderRequest(DecimalModel):
     ticker: str
     side: OrderSide
     lots: int
+    order_type: OrderType = "MARKET"
+    limit_price: Decimal | None = None
     price: Decimal | None = None
+    diff_id: str | None = None
 
 
 class OrderResult(DecimalModel):
@@ -72,6 +77,10 @@ class BrokerAdapter(Protocol):
     async def get_portfolio(self) -> PortfolioSummary: ...
 
     async def get_orderbook(self, ticker: str, depth: int = 10) -> Orderbook: ...
+
+    async def get_active_orders(self) -> list[ActiveOrder]: ...
+
+    async def cancel_order(self, order_id: str) -> ActiveOrder | None: ...
 
     async def cancel_all_orders(self) -> int: ...
 

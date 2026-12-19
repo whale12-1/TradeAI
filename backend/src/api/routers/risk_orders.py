@@ -11,7 +11,7 @@ from pydantic import BaseModel, field_validator
 
 from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError
 from src.core.logging import redact_secrets
-from src.domain.models import DecimalModel
+from src.domain.models import ActiveOrder, DecimalModel, TapePrint
 from src.domain.risk_engine import (
     OrderDiffRequest,
     OrderDiffView,
@@ -139,5 +139,52 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
     ) -> list[TradeRecordView]:
         return order_service.list_trades(limit=limit)
+
+    @router.get("/api/v1/orders/active", response_model=list[ActiveOrder])
+    async def get_active_orders() -> list[ActiveOrder]:
+        try:
+            return await order_service.get_active_orders()
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/orders/cancel-all")
+    async def cancel_all_orders() -> dict[str, int]:
+        try:
+            cancelled_count = await order_service.cancel_all_orders()
+            return {"cancelled_count": cancelled_count}
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/orders/{order_id}/cancel", response_model=ActiveOrder)
+    async def cancel_order(order_id: str) -> ActiveOrder:
+        try:
+            cancelled = await order_service.cancel_order(order_id)
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        if cancelled is None:
+            raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
+        return cancelled
+
+    @router.get("/api/v1/market/{ticker}/tape", response_model=list[TapePrint])
+    async def get_market_tape(
+        ticker: str,
+        limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    ) -> list[TapePrint]:
+        try:
+            return await order_service.get_tape(ticker, limit=limit)
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
 
     return router

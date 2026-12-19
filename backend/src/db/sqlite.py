@@ -110,6 +110,10 @@ class PaperAccount(Base):
         back_populates="account",
         cascade="all, delete-orphan",
     )
+    active_orders: Mapped[list[PaperActiveOrder]] = relationship(
+        back_populates="account",
+        cascade="all, delete-orphan",
+    )
 
 
 class PaperPosition(Base):
@@ -167,6 +171,50 @@ class PaperTrade(Base):
     account: Mapped[PaperAccount] = relationship(back_populates="trades")
 
 
+class PaperActiveOrder(Base):
+    """Passive resting LIMIT order inside a paper account with reserved cash or shares."""
+
+    __tablename__ = "paper_active_orders"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("paper_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    order_type: Mapped[str] = mapped_column(String(16), nullable=False, default="LIMIT")
+    lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    limit_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    reserved_cash_rub: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("0"),
+    )
+    reserved_shares: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ACTIVE", index=True)
+    diff_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+    filled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    account: Mapped[PaperAccount] = relationship(back_populates="active_orders")
+
+
 class RiskSetting(Base):
     """Global risk limits and kill-switch state."""
 
@@ -218,6 +266,8 @@ class OrderDiffRecord(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
+    order_type: Mapped[str] = mapped_column(String(16), nullable=False, default="MARKET")
+    limit_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     lots: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     lot_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -398,9 +448,23 @@ def _migrate_existing_tables(engine: Engine) -> None:
                 text("UPDATE risk_settings SET max_position_weight_pct = max_position_pct")
             )
 
+        diff_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(order_diffs)")).fetchall()
+        }
+        diff_migrations: tuple[tuple[str, str], ...] = (
+            ("order_type", "VARCHAR(16) NOT NULL DEFAULT 'MARKET'"),
+            ("limit_price", "VARCHAR(40)"),
+        )
+        for col_name, col_def in diff_migrations:
+            if col_name not in diff_cols:
+                conn.execute(text(f"ALTER TABLE order_diffs ADD COLUMN {col_name} {col_def}"))
+
 
 def init_sqlite_db(engine: Engine) -> None:
     """Create all operational SQLite tables and apply idempotent column migrations."""
+    # Ensure Stage 4 journal & Copilot feedback models are registered on Base.metadata.
+    from src.db import journal_models as _journal_models  # noqa: F401
+
     Base.metadata.create_all(engine)
     _migrate_existing_tables(engine)
 

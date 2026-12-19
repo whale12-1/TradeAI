@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, field_serializer
 
@@ -29,6 +29,10 @@ class Timeframe(StrEnum):
 class OrderSide(StrEnum):
     BUY = "buy"
     SELL = "sell"
+
+
+OrderType = Literal["MARKET", "LIMIT"]
+ActiveOrderStatus = Literal["ACTIVE", "FILLED", "CANCELLED"]
 
 
 def _serialize_decimals_plain(value: Any) -> Any:
@@ -117,6 +121,54 @@ class Orderbook(DecimalModel):
     spread_pct: Decimal | None = None
     updated_at: datetime
     source: str = "simulated"
+
+
+class TapePrint(DecimalModel):
+    """Single anonymized print from the live trade tape (Time & Sales)."""
+
+    ts: datetime
+    price: Decimal
+    lots: int
+    side: Literal["BUY", "SELL"]
+    notional_rub: Decimal
+
+
+class ActiveOrder(DecimalModel):
+    """Resting passive LIMIT order tracked by Paper or T-Invest broker."""
+
+    id: str
+    ticker: str
+    ticker_name: str
+    side: OrderSide
+    order_type: OrderType = "LIMIT"
+    lots: int
+    quantity: int
+    lot_size: int
+    limit_price: Decimal
+    reserved_cash_rub: Decimal = ZERO
+    reserved_shares: int = 0
+    status: ActiveOrderStatus = "ACTIVE"
+    created_at: datetime
+    updated_at: datetime
+    filled_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    diff_id: str | None = None
+
+
+class OrderUpdateEvent(DecimalModel):
+    """Real-time order lifecycle event broadcast over /ws/market."""
+
+    event: Literal["PLACED", "FILLED", "CANCELLED"]
+    order_id: str
+    ticker: str
+    side: OrderSide
+    order_type: OrderType = "LIMIT"
+    lots: int
+    quantity: int
+    price: Decimal
+    status: ActiveOrderStatus
+    ts: datetime
+    message: str | None = None
 
 
 class Position(DecimalModel):

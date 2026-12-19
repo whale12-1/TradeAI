@@ -105,8 +105,17 @@ class MarketStore:
 
     def upsert_candles(self, timeframe: Timeframe, candles: list[Candle]) -> int:
         """Dedupe by (ticker, ts), merge with existing Parquet, and swap atomically."""
+        upserted, _new_bars = self.upsert_candles_incremental(timeframe, candles)
+        return upserted
+
+    def upsert_candles_incremental(
+        self,
+        timeframe: Timeframe,
+        candles: list[Candle],
+    ) -> tuple[int, int]:
+        """Dedupe by (ticker, ts), merge with existing Parquet, and return (upserted, new_bars)."""
         if not candles:
-            return 0
+            return 0, 0
 
         deduped_map: dict[tuple[str, datetime], Candle] = {}
         for candle in candles:
@@ -148,10 +157,18 @@ class MarketStore:
             tmp_sql = _sql_path(tmp_path).replace("'", "''")
 
             con = self._connect()
+            rows_before = 0
+            rows_after = len(deduped)
             try:
                 con.register("incoming_candles", incoming_table)
                 if target.exists():
                     existing_lit = _sql_literal(target)
+                    before_row = con.execute(
+                        f"SELECT COUNT(*) FROM read_parquet({existing_lit})"
+                    ).fetchone()
+                    rows_before = (
+                        int(before_row[0]) if before_row and before_row[0] is not None else 0
+                    )
                     con.execute(
                         f"""
                         COPY (
@@ -179,6 +196,12 @@ class MarketStore:
                         ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
                         """
                     )
+                    after_row = con.execute(
+                        f"SELECT COUNT(*) FROM read_parquet({_sql_literal(tmp_path)})"
+                    ).fetchone()
+                    rows_after = (
+                        int(after_row[0]) if after_row and after_row[0] is not None else rows_before
+                    )
                 else:
                     con.execute(
                         f"""
@@ -201,7 +224,93 @@ class MarketStore:
                 tmp_path.unlink(missing_ok=True)
                 raise
 
-        return len(deduped)
+        new_bars = max(0, rows_after - rows_before)
+        return len(deduped), new_bars
+
+    def get_last_timestamps(
+        self,
+        timeframe: Timeframe,
+        tickers: list[str] | None = None,
+    ) -> dict[str, datetime]:
+        """Return latest stored UTC timestamp per ticker for ``timeframe``."""
+        target = self.parquet_path(timeframe)
+        if not target.exists():
+            return {}
+
+        params: list[Any] = []
+        filter_sql = ""
+        if tickers is not None:
+            norm_tickers = [t.upper().strip() for t in tickers if t.strip()]
+            if not norm_tickers:
+                return {}
+            placeholders = ", ".join("?" for _ in norm_tickers)
+            filter_sql = f"WHERE ticker IN ({placeholders})"
+            params.extend(norm_tickers)
+
+        query = f"""
+            SELECT ticker, MAX(ts)
+            FROM read_parquet({_sql_literal(target)})
+            {filter_sql}
+            GROUP BY ticker
+        """
+        with self._connect() as con:
+            rows = con.execute(query, params).fetchall()
+
+        result: dict[str, datetime] = {}
+        for ticker_raw, ts_raw in rows:
+            if ts_raw is not None:
+                result[str(ticker_raw).upper()] = _ensure_utc(ts_raw)
+        return result
+
+    def get_all_candles(
+        self,
+        timeframe: Timeframe,
+        *,
+        include_ema: bool = True,
+    ) -> dict[str, list[Candle]]:
+        """Read all chronological candles for all tickers in a single Parquet scan."""
+        target = self.parquet_path(timeframe)
+        if not target.exists():
+            return {}
+
+        query = f"""
+            SELECT ticker, timeframe, ts, open, high, low, close, volume
+            FROM read_parquet({_sql_literal(target)})
+            ORDER BY ticker ASC, ts ASC
+        """
+        with self._connect() as con:
+            rows = con.execute(query).fetchall()
+
+        if not rows:
+            return {}
+
+        grouped_rows: dict[str, list[tuple[Any, ...]]] = {}
+        for row in rows:
+            grouped_rows.setdefault(str(row[0]).upper(), []).append(row)
+
+        by_ticker: dict[str, list[Candle]] = {}
+        for ticker_str, ticker_rows in grouped_rows.items():
+            closes = [_format_price_decimal(r[6]) for r in ticker_rows]
+            ema20_series = compute_ema_series(closes, 20) if include_ema else [None] * len(closes)
+            ema50_series = compute_ema_series(closes, 50) if include_ema else [None] * len(closes)
+            candles: list[Candle] = []
+            for idx, r in enumerate(ticker_rows):
+                candles.append(
+                    Candle(
+                        ticker=ticker_str,
+                        timeframe=Timeframe(str(r[1])),
+                        ts=_ensure_utc(r[2]),
+                        open=_format_price_decimal(r[3]),
+                        high=_format_price_decimal(r[4]),
+                        low=_format_price_decimal(r[5]),
+                        close=closes[idx],
+                        volume=_format_volume_decimal(r[7]),
+                        ema20=ema20_series[idx],
+                        ema50=ema50_series[idx],
+                    )
+                )
+            by_ticker[ticker_str] = candles
+        return by_ticker
 
     def get_candles(
         self,

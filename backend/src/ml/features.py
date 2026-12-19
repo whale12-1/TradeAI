@@ -204,16 +204,19 @@ def align_imoex_returns(
     dates: Sequence[str],
     imoex_candles: Sequence[Candle] | None,
     lookback: int = 5,
+    *,
+    imoex_arrays: CandleArrays | None = None,
 ) -> np.ndarray:
     """Align causal IMOEX returns to ``dates`` without any forward-looking lookup.
 
-    If ``imoex_candles`` is missing or a date precedes all IMOEX history, returns ``0.0``.
+    If ``imoex_candles`` (and ``imoex_arrays``) is missing or a date precedes all IMOEX
+    history, returns ``0.0``.
     """
     n = len(dates)
-    if n == 0 or not imoex_candles:
+    if n == 0 or (imoex_arrays is None and not imoex_candles):
         return np.zeros(n, dtype=np.float64)
 
-    imoex_arr = candles_to_arrays(imoex_candles)
+    imoex_arr = imoex_arrays if imoex_arrays is not None else candles_to_arrays(imoex_candles or ())
     imoex_n = len(imoex_arr.dates)
     if imoex_n <= lookback:
         return np.zeros(n, dtype=np.float64)
@@ -235,6 +238,8 @@ def align_imoex_returns(
 def compute_causal_indicators(
     arrays: CandleArrays,
     imoex_candles: Sequence[Candle] | None = None,
+    *,
+    imoex_arrays: CandleArrays | None = None,
 ) -> CausalIndicators:
     """Compute all strictly causal indicators for a ticker's daily series."""
     closes = arrays.closes
@@ -246,7 +251,12 @@ def compute_causal_indicators(
     rsi_14 = compute_causal_rsi(closes, period=14)
     ema_20 = compute_causal_ema(closes, period=20)
     ema_50 = compute_causal_ema(closes, period=50)
-    imoex_ret_5d = align_imoex_returns(arrays.dates, imoex_candles, lookback=5)
+    imoex_ret_5d = align_imoex_returns(
+        arrays.dates,
+        imoex_candles,
+        lookback=5,
+        imoex_arrays=imoex_arrays,
+    )
     rs_imoex_5d = ret_5d - imoex_ret_5d
 
     return CausalIndicators(

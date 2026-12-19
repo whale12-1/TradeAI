@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from src.core.logging import redact_secrets
 from src.core.tls import create_ssl_context
 from src.domain.models import Candle, Quote, TickerMeta, Timeframe, compute_change, q2, q4
-from src.domain.universe import DEFAULT_TICKER_META, IMOEX_TICKER
+from src.domain.universe import ALL_UNIVERSE_TICKERS, DEFAULT_TICKER_META, IMOEX_TICKER
+
+if TYPE_CHECKING:
+    from src.db.market_store import MarketStore
 
 logger = logging.getLogger(__name__)
 
@@ -363,6 +368,8 @@ class MoexIssClient:
         end_date: date,
     ) -> list[Candle]:
         """Fetch paginated OHLCV candles from MOEX ISS between start_date and end_date."""
+        if start_date > end_date:
+            return []
         norm_ticker = ticker.upper()
         interval = MOEX_INTERVALS[timeframe]
         endpoint = f"{_board_path(norm_ticker)}/securities/{norm_ticker}/candles.json"
@@ -496,3 +503,117 @@ class MoexIssClient:
                 logger.warning("MOEX metadata fetch failed for %s: %s", ",".join(group), exc)
 
         return result
+
+
+@dataclass(frozen=True)
+class IncrementalRefreshResult:
+    """Summary returned by an incremental MOEX candle refresh."""
+
+    updated_tickers: list[str]
+    new_bars_1d: int
+    new_bars_1h: int
+    last_bar_ts: str | None
+    errors: dict[str, str] = field(default_factory=dict)
+
+
+def _compute_incremental_start(
+    last_ts: datetime | None,
+    end_date: date,
+    fallback_days: int,
+    overlap_days: int,
+) -> date:
+    if last_ts is None:
+        return end_date - timedelta(days=max(1, fallback_days))
+    base_date = last_ts.astimezone(UTC).date()
+    start_date = base_date - timedelta(days=max(0, overlap_days))
+    return min(start_date, end_date)
+
+
+async def refresh_market_candles(
+    market_store: MarketStore,
+    tickers: list[str] | None = None,
+    *,
+    moex_client: MoexIssClient | None = None,
+    base_url: str = "https://iss.moex.com/iss",
+    concurrency: int = 4,
+    fallback_days_1d: int = 365 * 3,
+    fallback_days_1h: int = 60,
+    overlap_days_1d: int = 0,
+    overlap_days_1h: int = 0,
+    end_date: date | None = None,
+) -> IncrementalRefreshResult:
+    """Fetch only new 1d/1h candles since each ticker's last stored timestamp and upsert them."""
+    source_tickers = tickers if tickers is not None else list(ALL_UNIVERSE_TICKERS)
+    norm_tickers = list(dict.fromkeys(t.upper().strip() for t in source_tickers if t.strip()))
+    if not norm_tickers:
+        return IncrementalRefreshResult(
+            updated_tickers=[],
+            new_bars_1d=0,
+            new_bars_1h=0,
+            last_bar_ts=None,
+            errors={},
+        )
+
+    eff_end = end_date if end_date is not None else datetime.now(UTC).date()
+    last_ts_1d = market_store.get_last_timestamps(Timeframe.D1, norm_tickers)
+    last_ts_1h = market_store.get_last_timestamps(Timeframe.H1, norm_tickers)
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def _fetch_one(
+        client: MoexIssClient,
+        ticker: str,
+    ) -> tuple[str, list[Candle], list[Candle], str | None]:
+        start_1d = _compute_incremental_start(
+            last_ts_1d.get(ticker), eff_end, fallback_days_1d, overlap_days_1d
+        )
+        start_1h = _compute_incremental_start(
+            last_ts_1h.get(ticker), eff_end, fallback_days_1h, overlap_days_1h
+        )
+        async with sem:
+            try:
+                candles_1d, candles_1h = await asyncio.gather(
+                    client.fetch_candles(ticker, Timeframe.D1, start_1d, eff_end),
+                    client.fetch_candles(ticker, Timeframe.H1, start_1h, eff_end),
+                )
+                return ticker, candles_1d, candles_1h, None
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = redact_secrets(str(exc))
+                logger.warning("Incremental MOEX refresh failed for %s: %s", ticker, safe_msg)
+                return ticker, [], [], safe_msg
+
+    if moex_client is not None:
+        fetched = await asyncio.gather(*(_fetch_one(moex_client, t) for t in norm_tickers))
+    else:
+        async with MoexIssClient(base_url=base_url) as client:
+            fetched = await asyncio.gather(*(_fetch_one(client, t) for t in norm_tickers))
+
+    all_1d: list[Candle] = []
+    all_1h: list[Candle] = []
+    updated_tickers: list[str] = []
+    errors: dict[str, str] = {}
+
+    for ticker, c_1d, c_1h, err in fetched:
+        if err is not None:
+            errors[ticker] = err
+            continue
+        if c_1d or c_1h:
+            updated_tickers.append(ticker)
+        all_1d.extend(c_1d)
+        all_1h.extend(c_1h)
+
+    _upserted_1d, new_bars_1d = market_store.upsert_candles_incremental(Timeframe.D1, all_1d)
+    _upserted_1h, new_bars_1h = market_store.upsert_candles_incremental(Timeframe.H1, all_1h)
+
+    after_1d = market_store.get_last_timestamps(Timeframe.D1, norm_tickers)
+    after_1h = market_store.get_last_timestamps(Timeframe.H1, norm_tickers)
+    all_after = [*after_1d.values(), *after_1h.values()]
+    last_bar_ts = max(all_after).astimezone(UTC).isoformat() if all_after else None
+
+    return IncrementalRefreshResult(
+        updated_tickers=sorted(updated_tickers),
+        new_bars_1d=new_bars_1d,
+        new_bars_1h=new_bars_1h,
+        last_bar_ts=last_bar_ts,
+        errors=errors,
+    )

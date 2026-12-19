@@ -17,10 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src.ai.copilot import CopilotService
+from src.ai.dataset import LoRADatasetBuilder
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.copilot import create_copilot_router
+from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.risk_orders import create_risk_orders_router
@@ -36,6 +38,7 @@ from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Q
 from src.market_data.moex import MoexIssClient
 from src.ml.diagnostics import MlDiagnosticsService
 from src.services.backtest import BacktestService
+from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.orders import OrderDiffService
 
@@ -117,6 +120,12 @@ def create_app(
         ml_service=ml_service,
         backtest_service=backtest_service,
     )
+    journal_service = JournalService(
+        session_factory=session_factory,
+        model_hub=model_hub,
+        ml_service=ml_service,
+    )
+    dataset_builder = LoRADatasetBuilder(session_factory=session_factory, settings=cfg)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -142,12 +151,22 @@ def create_app(
     application.state.order_service = order_service
     application.state.model_hub = model_hub
     application.state.copilot_service = copilot_service
+    application.state.journal_service = journal_service
+    application.state.dataset_builder = dataset_builder
 
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
-    application.include_router(create_ml_router(ml_service, hub))
+    application.include_router(
+        create_ml_router(
+            ml_service,
+            hub,
+            moex_client=resolved_moex,
+            market_store=resolved_store,
+        )
+    )
     application.include_router(create_backtest_router(backtest_service))
+    application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
 
     application.add_middleware(
         SessionAuthMiddleware,

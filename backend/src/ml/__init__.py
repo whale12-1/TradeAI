@@ -4,8 +4,10 @@ from src.ml.analogues import AnalogueHorizonStats, AnalogueMatchView, AnaloguesR
 from src.ml.diagnostics import (
     MlDiagnosticsService,
     MlDiagnosticsStatus,
+    ReindexStatus,
     TickerDiagnosticsResponse,
     get_ml_status,
+    invalidate_ml_cache,
 )
 from src.ml.portfolio_diag import PortfolioDiagnosticsView, SectorConcentrationItem
 from src.ml.regimes import MarketRegimeView, RegimeId
@@ -20,8 +22,10 @@ __all__ = [
     "MlDiagnosticsStatus",
     "PortfolioDiagnosticsView",
     "RegimeId",
+    "ReindexStatus",
     "SectorConcentrationItem",
     "StopNoiseView",
     "TickerDiagnosticsResponse",
     "get_ml_status",
+    "invalidate_ml_cache",
 ]

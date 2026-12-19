@@ -15,6 +15,7 @@ import numpy as np
 from src.domain.models import Candle, DecimalModel
 from src.ml.features import (
     EPS,
+    CandleArrays,
     candles_to_arrays,
     compute_causal_atr,
     compute_causal_ema,
@@ -163,30 +164,38 @@ def _classify_single_bar(
     return "choppy_range", round(confidence, 1)
 
 
-def compute_regime_history(candles: Sequence[Candle]) -> list[tuple[str, RegimeId]]:
+def compute_regime_history(
+    candles: Sequence[Candle],
+    *,
+    arrays: CandleArrays | None = None,
+) -> list[tuple[str, RegimeId]]:
     """Return strictly causal ``(YYYY-MM-DD, regime)`` sequence for all bars."""
-    arrays = candles_to_arrays(candles)
-    n = len(arrays.closes)
+    resolved = arrays if arrays is not None else candles_to_arrays(candles)
+    n = len(resolved.closes)
     if n == 0:
         return []
 
     atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20 = _compute_causal_metrics(
-        arrays.closes, arrays.highs, arrays.lows
+        resolved.closes, resolved.highs, resolved.lows
     )
     history: list[tuple[str, RegimeId]] = []
     for idx in range(n):
         regime, _ = _classify_single_bar(
-            idx, arrays.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
+            idx, resolved.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
         )
-        history.append((arrays.dates[idx], regime))
+        history.append((resolved.dates[idx], regime))
     return history
 
 
-def get_stress_dates(candles: Sequence[Candle]) -> set[str]:
+def get_stress_dates(
+    candles: Sequence[Candle],
+    *,
+    arrays: CandleArrays | None = None,
+) -> set[str]:
     """Return ISO dates classified as ``high_vol_stress`` strictly causally."""
     return {
         date_str
-        for date_str, regime in compute_regime_history(candles)
+        for date_str, regime in compute_regime_history(candles, arrays=arrays)
         if regime == "high_vol_stress"
     }
 
@@ -194,29 +203,31 @@ def get_stress_dates(candles: Sequence[Candle]) -> set[str]:
 def classify_ticker_regime(
     ticker: str,
     candles: Sequence[Candle],
+    *,
+    arrays: CandleArrays | None = None,
 ) -> MarketRegimeView | None:
     """Classify the latest bar of ``ticker`` with causal history for ``changed_at``."""
-    arrays = candles_to_arrays(candles)
-    n = len(arrays.closes)
+    resolved = arrays if arrays is not None else candles_to_arrays(candles)
+    n = len(resolved.closes)
     if n < 2:
         return None
 
     atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20 = _compute_causal_metrics(
-        arrays.closes, arrays.highs, arrays.lows
+        resolved.closes, resolved.highs, resolved.lows
     )
 
     last_idx = n - 1
     current_regime, confidence = _classify_single_bar(
-        last_idx, arrays.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
+        last_idx, resolved.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
     )
 
-    changed_at = arrays.dates[last_idx]
+    changed_at = resolved.dates[last_idx]
     for idx in range(last_idx - 1, -1, -1):
         prev_regime, _ = _classify_single_bar(
-            idx, arrays.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
+            idx, resolved.closes, atr_pct, vol_ann_pct, slope_pct, eff_ratio, ema20
         )
         if prev_regime == current_regime:
-            changed_at = arrays.dates[idx]
+            changed_at = resolved.dates[idx]
         else:
             break
 

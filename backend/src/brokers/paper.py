@@ -6,20 +6,31 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import BrokerError, OrderRequest, OrderResult
-from src.db.sqlite import PaperAccount, PaperPosition, PaperTrade, RiskSetting, utc_now
+from src.db.sqlite import (
+    PaperAccount,
+    PaperActiveOrder,
+    PaperPosition,
+    PaperTrade,
+    RiskSetting,
+    utc_now,
+)
 from src.domain.models import (
     HUNDRED,
     ZERO,
+    ActiveOrder,
+    ActiveOrderStatus,
     BrokerMode,
     Orderbook,
     OrderbookLevel,
     OrderSide,
+    OrderType,
+    OrderUpdateEvent,
     PortfolioSummary,
     Position,
     compute_commission,
@@ -229,6 +240,9 @@ class PaperBrokerAdapter:
                 delete(PaperPosition).where(PaperPosition.account_id == self._account_id)
             )
             session.execute(delete(PaperTrade).where(PaperTrade.account_id == self._account_id))
+            session.execute(
+                delete(PaperActiveOrder).where(PaperActiveOrder.account_id == self._account_id)
+            )
             account.name = DEFAULT_PAPER_ACCOUNT_NAME
             account.cash_rub = self._initial_cash_rub
             account.initial_cash_rub = self._initial_cash_rub
@@ -408,10 +422,283 @@ class PaperBrokerAdapter:
             source=source,
         )
 
+    @staticmethod
+    def _ensure_utc(dt: datetime) -> datetime:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+
+    @classmethod
+    def _active_order_to_model(cls, row: PaperActiveOrder) -> ActiveOrder:
+        symbol = row.ticker.upper()
+        meta = DEFAULT_TICKER_META.get(symbol)
+        return ActiveOrder(
+            id=row.id,
+            ticker=symbol,
+            ticker_name=meta.name if meta else symbol,
+            side=OrderSide(row.side),
+            order_type=cast(OrderType, row.order_type),
+            lots=row.lots,
+            quantity=row.quantity,
+            lot_size=row.lot_size,
+            limit_price=q2(row.limit_price),
+            reserved_cash_rub=q2(row.reserved_cash_rub),
+            reserved_shares=row.reserved_shares,
+            status=cast(ActiveOrderStatus, row.status),
+            created_at=cls._ensure_utc(row.created_at),
+            updated_at=cls._ensure_utc(row.updated_at),
+            filled_at=cls._ensure_utc(row.filled_at) if row.filled_at is not None else None,
+            cancelled_at=(
+                cls._ensure_utc(row.cancelled_at) if row.cancelled_at is not None else None
+            ),
+            diff_id=row.diff_id,
+        )
+
+    def _reserved_sell_shares(self, session: Session, ticker: str) -> int:
+        rows = (
+            session.execute(
+                select(PaperActiveOrder.reserved_shares).where(
+                    PaperActiveOrder.account_id == self._account_id,
+                    PaperActiveOrder.ticker == ticker.upper(),
+                    PaperActiveOrder.side == OrderSide.SELL.value,
+                    PaperActiveOrder.status == "ACTIVE",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return sum(int(qty) for qty in rows)
+
+    def get_available_shares(self, ticker: str) -> int:
+        """Return unreserved share quantity available for new SELL orders."""
+        symbol = ticker.upper().strip()
+        with self._session_factory() as session:
+            pos = session.execute(
+                select(PaperPosition).where(
+                    PaperPosition.account_id == self._account_id,
+                    PaperPosition.ticker == symbol,
+                )
+            ).scalar_one_or_none()
+            if pos is None:
+                return 0
+            reserved = self._reserved_sell_shares(session, symbol)
+            return max(0, pos.quantity - reserved)
+
+    async def get_active_orders(self) -> list[ActiveOrder]:
+        with self._session_factory() as session:
+            rows = (
+                session.execute(
+                    select(PaperActiveOrder)
+                    .where(
+                        PaperActiveOrder.account_id == self._account_id,
+                        PaperActiveOrder.status == "ACTIVE",
+                    )
+                    .order_by(PaperActiveOrder.created_at.desc(), PaperActiveOrder.id.desc())
+                )
+                .scalars()
+                .all()
+            )
+            return [self._active_order_to_model(r) for r in rows]
+
+    async def cancel_order(self, order_id: str) -> ActiveOrder | None:
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.execute(
+                select(PaperActiveOrder).where(
+                    PaperActiveOrder.id == order_id,
+                    PaperActiveOrder.account_id == self._account_id,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            if row.status != "ACTIVE":
+                raise BrokerError(
+                    f"Заявка {order_id} не может быть отменена (статус: {row.status})."
+                )
+            account = session.get(PaperAccount, self._account_id)
+            if account is not None and row.side == OrderSide.BUY.value:
+                account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
+                account.updated_at = now
+            row.status = "CANCELLED"
+            row.cancelled_at = now
+            row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return self._active_order_to_model(row)
+
     async def cancel_all_orders(self) -> int:
-        count = len(self._pending_orders)
+        now = utc_now()
+        cancelled_db = 0
+        with self._session_factory() as session:
+            rows = (
+                session.execute(
+                    select(PaperActiveOrder).where(
+                        PaperActiveOrder.account_id == self._account_id,
+                        PaperActiveOrder.status == "ACTIVE",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            account = session.get(PaperAccount, self._account_id)
+            for row in rows:
+                if account is not None and row.side == OrderSide.BUY.value:
+                    account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
+                row.status = "CANCELLED"
+                row.cancelled_at = now
+                row.updated_at = now
+                cancelled_db += 1
+            if account is not None and cancelled_db > 0:
+                account.updated_at = now
+            session.commit()
+
+        count = cancelled_db + len(self._pending_orders)
         self._pending_orders.clear()
         return count
+
+    def check_and_fill_limit_orders(self, ticker: str, price: Decimal) -> list[OrderUpdateEvent]:
+        """Auto-fill any ACTIVE paper limit orders for ``ticker`` touched/crossed by ``price``."""
+        symbol = ticker.upper().strip()
+        if not symbol or price <= ZERO:
+            return []
+        tick_price = q2(price)
+        now = utc_now()
+        events: list[OrderUpdateEvent] = []
+
+        with self._session_factory() as session:
+            if self._is_trading_halted(session):
+                return []
+
+            rows = (
+                session.execute(
+                    select(PaperActiveOrder)
+                    .where(
+                        PaperActiveOrder.account_id == self._account_id,
+                        PaperActiveOrder.ticker == symbol,
+                        PaperActiveOrder.status == "ACTIVE",
+                    )
+                    .order_by(PaperActiveOrder.created_at.asc(), PaperActiveOrder.id.asc())
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                return []
+
+            account = session.get(PaperAccount, self._account_id)
+            if account is None:
+                return []
+
+            for row in rows:
+                side = OrderSide(row.side)
+                limit_px = q2(row.limit_price)
+                triggered = (side == OrderSide.BUY and tick_price <= limit_px) or (
+                    side == OrderSide.SELL and tick_price >= limit_px
+                )
+                if not triggered:
+                    continue
+
+                fill_price = limit_px
+                notional = q2(fill_price * Decimal(row.quantity))
+                commission = compute_commission(notional, account.commission_rate_pct)
+
+                pos = session.execute(
+                    select(PaperPosition).where(
+                        PaperPosition.account_id == self._account_id,
+                        PaperPosition.ticker == symbol,
+                    )
+                ).scalar_one_or_none()
+
+                if side == OrderSide.BUY:
+                    actual_debit = q2(notional + commission)
+                    cash_diff = q2(row.reserved_cash_rub - actual_debit)
+                    if cash_diff != ZERO:
+                        account.cash_rub = q2(account.cash_rub + cash_diff)
+                    if pos is None:
+                        session.add(
+                            PaperPosition(
+                                account_id=self._account_id,
+                                ticker=symbol,
+                                quantity=row.quantity,
+                                lot_size=row.lot_size,
+                                avg_price=fill_price,
+                                updated_at=now,
+                            )
+                        )
+                    else:
+                        new_qty = pos.quantity + row.quantity
+                        total_cost = Decimal(pos.quantity) * pos.avg_price + notional
+                        pos.quantity = new_qty
+                        pos.avg_price = q2(total_cost / Decimal(new_qty))
+                        pos.updated_at = now
+                else:
+                    if pos is None or pos.quantity < row.quantity:
+                        row.status = "CANCELLED"
+                        row.cancelled_at = now
+                        row.updated_at = now
+                        events.append(
+                            OrderUpdateEvent(
+                                event="CANCELLED",
+                                order_id=row.id,
+                                ticker=symbol,
+                                side=side,
+                                order_type="LIMIT",
+                                lots=row.lots,
+                                quantity=row.quantity,
+                                price=fill_price,
+                                status="CANCELLED",
+                                ts=now,
+                                message=(
+                                    f"Лимитная продажа {symbol} отменена: недостаточно бумаг."
+                                ),
+                            )
+                        )
+                        continue
+                    account.cash_rub = q2(account.cash_rub + notional - commission)
+                    remaining_qty = pos.quantity - row.quantity
+                    if remaining_qty == 0:
+                        session.delete(pos)
+                    else:
+                        pos.quantity = remaining_qty
+                        pos.updated_at = now
+
+                row.status = "FILLED"
+                row.filled_at = now
+                row.updated_at = now
+                account.updated_at = now
+                session.add(
+                    PaperTrade(
+                        account_id=self._account_id,
+                        ticker=symbol,
+                        side=side.value,
+                        quantity=row.quantity,
+                        price=fill_price,
+                        commission_rub=commission,
+                        executed_at=now,
+                    )
+                )
+                events.append(
+                    OrderUpdateEvent(
+                        event="FILLED",
+                        order_id=row.id,
+                        ticker=symbol,
+                        side=side,
+                        order_type="LIMIT",
+                        lots=row.lots,
+                        quantity=row.quantity,
+                        price=fill_price,
+                        status="FILLED",
+                        ts=now,
+                        message=(
+                            f"Исполнена лимитная заявка {side.value.upper()} {symbol} "
+                            f"({row.lots} лот. по {fill_price} ₽)."
+                        ),
+                    )
+                )
+
+            if events:
+                session.commit()
+        return events
 
     async def place_order(self, order: OrderRequest) -> OrderResult:
         symbol = order.ticker.upper().strip()
@@ -422,14 +709,112 @@ class PaperBrokerAdapter:
             raise BrokerError("Количество лотов должно быть положительным.")
 
         last_prices, _ = self._load_price_map([symbol])
-        exec_price = order.price if order.price is not None else last_prices.get(symbol)
-        if exec_price is None or exec_price <= ZERO:
-            raise BrokerError(f"Не удалось определить цену для {symbol}.")
-        exec_price = q2(exec_price)
-
+        market_price = last_prices.get(symbol)
         quantity = order.lots * meta.lot_size
-        notional = q2(exec_price * Decimal(quantity))
         now = utc_now()
+
+        is_limit = order.order_type == "LIMIT"
+        limit_px: Decimal | None = None
+        if is_limit:
+            raw_limit = order.limit_price if order.limit_price is not None else order.price
+            if raw_limit is None or raw_limit <= ZERO:
+                raise BrokerError(
+                    "Для лимитной заявки (LIMIT) необходимо указать положительную цену limit_price."
+                )
+            limit_px = q2(raw_limit)
+            # Determine if crossing the spread vs passive resting order.
+            is_crossing = bool(
+                market_price is not None
+                and market_price > ZERO
+                and (
+                    (order.side == OrderSide.BUY and limit_px >= market_price)
+                    or (order.side == OrderSide.SELL and limit_px <= market_price)
+                )
+            )
+
+            if not is_crossing:
+                notional = q2(limit_px * Decimal(quantity))
+                with self._session_factory() as session:
+                    if self._is_trading_halted(session):
+                        raise BrokerError("Торги остановлены (Kill Switch активен).")
+
+                    account = session.get(PaperAccount, self._account_id)
+                    if account is None:
+                        account = self._seed_account_locked(session)
+
+                    commission = compute_commission(notional, account.commission_rate_pct)
+                    reserved_cash = ZERO
+                    reserved_shares = 0
+
+                    if order.side == OrderSide.BUY:
+                        reserved_cash = q2(notional + commission)
+                        if account.cash_rub < reserved_cash:
+                            raise BrokerError(
+                                f"Недостаточно средств для резерва лимитной заявки: нужно "
+                                f"{reserved_cash} ₽, доступно {account.cash_rub} ₽."
+                            )
+                        account.cash_rub = q2(account.cash_rub - reserved_cash)
+                    else:
+                        pos = session.execute(
+                            select(PaperPosition).where(
+                                PaperPosition.account_id == self._account_id,
+                                PaperPosition.ticker == symbol,
+                            )
+                        ).scalar_one_or_none()
+                        already_reserved = self._reserved_sell_shares(session, symbol)
+                        owned_qty = pos.quantity if pos is not None else 0
+                        available = max(0, owned_qty - already_reserved)
+                        if available < quantity:
+                            raise BrokerError(
+                                f"Недостаточно свободных бумаг {symbol} для лимитной продажи: "
+                                f"нужно {quantity}, доступно {available}."
+                            )
+                        reserved_shares = quantity
+
+                    order_id = f"paper-lmt-{uuid.uuid4().hex[:10]}"
+                    account.updated_at = now
+                    session.add(
+                        PaperActiveOrder(
+                            id=order_id,
+                            account_id=self._account_id,
+                            ticker=symbol,
+                            side=order.side.value,
+                            order_type="LIMIT",
+                            lots=order.lots,
+                            quantity=quantity,
+                            lot_size=meta.lot_size,
+                            limit_price=limit_px,
+                            reserved_cash_rub=reserved_cash,
+                            reserved_shares=reserved_shares,
+                            status="ACTIVE",
+                            diff_id=order.diff_id,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    session.commit()
+
+                return OrderResult(
+                    order_id=order_id,
+                    ticker=symbol,
+                    side=order.side,
+                    lots=order.lots,
+                    quantity=quantity,
+                    price=limit_px,
+                    commission_rub=commission,
+                    status="ACTIVE",
+                    executed_at=now,
+                )
+
+            # Crossing LIMIT executes immediately at current market price (price improvement).
+            exec_price = q2(market_price) if market_price is not None else limit_px
+        else:
+            raw_exec = order.price if order.price is not None else market_price
+            if raw_exec is None or raw_exec <= ZERO:
+                raise BrokerError(f"Не удалось определить цену для {symbol}.")
+            exec_price = q2(raw_exec)
+
+        notional = q2(exec_price * Decimal(quantity))
 
         with self._session_factory() as session:
             if self._is_trading_halted(session):
@@ -473,10 +858,11 @@ class PaperBrokerAdapter:
                     pos.avg_price = q2(total_cost / Decimal(new_qty))
                     pos.updated_at = now
             else:
-                if pos is None or pos.quantity < quantity:
-                    available = pos.quantity if pos is not None else 0
+                already_reserved = self._reserved_sell_shares(session, symbol)
+                available = max(0, (pos.quantity if pos is not None else 0) - already_reserved)
+                if pos is None or available < quantity:
                     raise BrokerError(
-                        f"Недостаточно бумаг {symbol}: нужно {quantity}, в наличии {available}."
+                        f"Недостаточно бумаг {symbol}: нужно {quantity}, доступно {available}."
                     )
                 account.cash_rub = q2(account.cash_rub + notional - commission)
                 remaining_qty = pos.quantity - quantity

@@ -15,6 +15,7 @@ from src.domain.models import (
     BrokerMode,
     DecimalModel,
     OrderSide,
+    OrderType,
     PortfolioSummary,
     Position,
     compute_commission,
@@ -109,6 +110,8 @@ class OrderDiffRequest(DecimalModel):
 
     ticker: str
     side: OrderSide
+    order_type: OrderType = "MARKET"
+    limit_price: Decimal | None = None
     entry_price: Decimal | None = None
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
@@ -118,6 +121,18 @@ class OrderDiffRequest(DecimalModel):
     lots: int | None = None
     source: str = "manual"
     reason: str | None = None
+
+    @field_validator("order_type", mode="before")
+    @classmethod
+    def _normalize_order_type(cls, value: Any) -> str:
+        if value is None:
+            return "MARKET"
+        if not isinstance(value, str):
+            raise ValueError("order_type должен быть строкой ('MARKET' или 'LIMIT').")
+        normalized = value.upper().strip()
+        if normalized not in ("MARKET", "LIMIT"):
+            raise ValueError(f"Неподдерживаемый тип заявки order_type={value!r}.")
+        return normalized
 
     @field_validator("ticker", mode="before")
     @classmethod
@@ -130,6 +145,7 @@ class OrderDiffRequest(DecimalModel):
         return normalized
 
     @field_validator(
+        "limit_price",
         "entry_price",
         "stop_loss",
         "take_profit",
@@ -150,6 +166,8 @@ class OrderDiffEvaluation(DecimalModel):
     ticker_name: str
     sector: str
     side: OrderSide
+    order_type: OrderType = "MARKET"
+    limit_price: Decimal | None = None
     lots: int
     quantity: int
     lot_size: int
@@ -183,6 +201,8 @@ class OrderDiffView(DecimalModel):
     ticker_name: str
     sector: str
     side: OrderSide
+    order_type: OrderType = "MARKET"
+    limit_price: Decimal | None = None
     lots: int
     quantity: int
     lot_size: int
@@ -319,10 +339,26 @@ def evaluate_order_diff(
             f"Инструмент {symbol} недоступен для торговых заявок (индекс или вне вселенной MOEX)."
         )
 
-    raw_entry = request.entry_price if request.entry_price is not None else resolved_entry_price
+    order_type: OrderType = request.order_type
+    limit_price: Decimal | None = None
+    if order_type == "LIMIT":
+        if request.limit_price is None or request.limit_price <= ZERO:
+            sizing_errors.append(
+                "Для лимитной заявки (LIMIT) требуется положительная цена (limit_price > 0)."
+            )
+            raw_entry = (
+                request.entry_price if request.entry_price is not None else resolved_entry_price
+            )
+        else:
+            limit_price = q2(request.limit_price)
+            raw_entry = limit_price
+    else:
+        raw_entry = request.entry_price if request.entry_price is not None else resolved_entry_price
+
     if raw_entry is None or raw_entry <= ZERO:
         entry_price = ZERO
-        sizing_errors.append(f"Не указана корректная цена входа для {symbol}.")
+        if order_type != "LIMIT" or limit_price is not None:
+            sizing_errors.append(f"Не указана корректная цена входа для {symbol}.")
     else:
         entry_price = q2(raw_entry)
 
@@ -722,6 +758,8 @@ def evaluate_order_diff(
         ticker_name=ticker_name,
         sector=sector,
         side=request.side,
+        order_type=order_type,
+        limit_price=limit_price,
         lots=safe_lots,
         quantity=quantity,
         lot_size=lot_size,

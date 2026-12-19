@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import ssl
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -23,12 +24,14 @@ from src.core.logging import mask_token, redact_secrets
 from src.core.tls import create_ssl_context
 from src.domain.models import (
     ZERO,
+    ActiveOrder,
     BrokerMode,
     Orderbook,
     OrderbookLevel,
     OrderSide,
     PortfolioSummary,
     Position,
+    TapePrint,
     compute_spread,
     q2,
 )
@@ -41,6 +44,19 @@ _SVC_PREFIX = "tinkoff.public.invest.api.contract.v1."
 
 DEFAULT_SANDBOX_URL = "https://sandbox-invest-public-api.tinkoff.ru/rest"
 DEFAULT_PROD_URL = "https://invest-public-api.tinkoff.ru/rest"
+
+
+_H2_AVAILABLE = importlib.util.find_spec("h2") is not None
+
+
+def _parse_iso_ts(raw: Any) -> datetime:
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    return datetime.now(tz=UTC)
 
 
 def parse_quotation(q: dict[str, Any] | None) -> Decimal | None:
@@ -157,11 +173,13 @@ class TInvestAdapter:
 
     def _make_client(self) -> httpx.AsyncClient:
         verify: ssl.SSLContext | bool = create_ssl_context() if self._transport is None else True
+        use_http2 = _H2_AVAILABLE and self._transport is None
         return httpx.AsyncClient(
             timeout=self._timeout,
             transport=self._transport,
             headers=_build_headers(self._token),
             verify=verify,
+            http2=use_http2,
         )
 
     async def _post_json(
@@ -520,6 +538,177 @@ class TInvestAdapter:
             source="tinvest_live",
         )
 
+    async def get_last_prices(self, tickers: list[str]) -> dict[str, Decimal]:
+        """Fetch latest prices for MOEX tickers via MarketDataService/GetLastPrices."""
+        uid_to_ticker: dict[str, str] = {}
+        instrument_ids: list[str] = []
+        for raw in tickers:
+            sym = raw.upper().strip()
+            if not sym:
+                continue
+            try:
+                inst_id, _ = await self.find_instrument(sym)
+            except BrokerError:
+                continue
+            uid_to_ticker[inst_id] = sym
+            instrument_ids.append(inst_id)
+
+        if not instrument_ids:
+            return {}
+
+        data = await self._post_json(
+            "MarketDataService/GetLastPrices",
+            {"instrumentId": instrument_ids},
+        )
+        raw_prices = data.get("lastPrices")
+        entries = raw_prices if isinstance(raw_prices, list) else []
+        prices: dict[str, Decimal] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            inst_uid = str(entry.get("instrumentUid") or entry.get("figi") or "")
+            mapped_sym = uid_to_ticker.get(inst_uid)
+            if not mapped_sym:
+                continue
+            px = parse_quotation(entry.get("price"))
+            if px is not None and px > ZERO:
+                prices[mapped_sym] = q2(px)
+        return prices
+
+    async def get_last_trades(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
+        """Fetch recent anonymized tape prints via MarketDataService/GetLastTrades."""
+        symbol = ticker.upper().strip()
+        instrument_id, lot_size = await self.find_instrument(symbol)
+        now = datetime.now(tz=UTC)
+        from_ts = now - timedelta(minutes=15)
+        data = await self._post_json(
+            "MarketDataService/GetLastTrades",
+            {
+                "instrumentId": instrument_id,
+                "from": from_ts.isoformat().replace("+00:00", "Z"),
+                "to": now.isoformat().replace("+00:00", "Z"),
+            },
+        )
+        raw_trades = data.get("trades")
+        entries = raw_trades if isinstance(raw_trades, list) else []
+        prints: list[TapePrint] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            price = parse_quotation(item.get("price"))
+            if price is None or price <= ZERO:
+                continue
+            raw_qty = item.get("quantity", 0)
+            try:
+                lots = int(raw_qty)
+            except (TypeError, ValueError):
+                lots = 0
+            if lots <= 0:
+                continue
+            raw_dir = str(item.get("direction") or "").upper()
+            side: Literal["BUY", "SELL"] = "SELL" if "SELL" in raw_dir else "BUY"
+            px = q2(price)
+            notional = q2(px * Decimal(lots * max(lot_size, 1)))
+            prints.append(
+                TapePrint(
+                    ts=_parse_iso_ts(item.get("time")),
+                    price=px,
+                    lots=lots,
+                    side=side,
+                    notional_rub=notional,
+                )
+            )
+        prints.sort(key=lambda p: p.ts, reverse=True)
+        return prints[: min(max(limit, 1), 100)]
+
+    async def get_active_orders(self) -> list[ActiveOrder]:
+        """Fetch active resting orders from SandboxService or OrdersService."""
+        account_id, _ = await self._ensure_account()
+        endpoint = (
+            "SandboxService/GetSandboxOrders"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/GetOrders"
+        )
+        data = await self._post_json(endpoint, {"accountId": account_id})
+        raw_orders = data.get("orders")
+        entries = raw_orders if isinstance(raw_orders, list) else []
+        now = datetime.now(tz=UTC)
+        result: list[ActiveOrder] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            order_id = str(item.get("orderId") or "")
+            if not order_id:
+                continue
+            ticker = str(item.get("ticker") or item.get("figi") or "").upper()
+            meta = DEFAULT_TICKER_META.get(ticker)
+            lot_size = meta.lot_size if meta else 1
+            raw_lots = item.get("lotsRequested", 0)
+            try:
+                lots = int(raw_lots)
+            except (TypeError, ValueError):
+                lots = 0
+            if lots <= 0:
+                lots = 1
+            raw_dir = str(item.get("direction") or "").upper()
+            side = OrderSide.SELL if "SELL" in raw_dir else OrderSide.BUY
+            limit_px = (
+                parse_quotation(item.get("initialSecurityPrice"))
+                or parse_quotation(item.get("averagePositionPrice"))
+                or ZERO
+            )
+            created_at = _parse_iso_ts(item.get("orderDate"))
+            raw_type = str(item.get("orderType") or "").upper()
+            order_type: Literal["MARKET", "LIMIT"] = "MARKET" if "MARKET" in raw_type else "LIMIT"
+            result.append(
+                ActiveOrder(
+                    id=order_id,
+                    ticker=ticker or "UNKNOWN",
+                    ticker_name=meta.name if meta else (ticker or "UNKNOWN"),
+                    side=side,
+                    order_type=order_type,
+                    lots=lots,
+                    quantity=lots * lot_size,
+                    lot_size=lot_size,
+                    limit_price=q2(limit_px),
+                    reserved_cash_rub=ZERO,
+                    reserved_shares=0,
+                    status="ACTIVE",
+                    created_at=created_at,
+                    updated_at=now,
+                )
+            )
+        return result
+
+    async def cancel_order(self, order_id: str) -> ActiveOrder | None:
+        # Must raise BEFORE any HTTP request when in read-only mode.
+        self._assert_writable()
+        clean_id = order_id.strip()
+        if not clean_id:
+            raise BrokerError("Не указан идентификатор заявки для отмены.")
+        account_id, _ = await self._ensure_account()
+        await self._post_json(
+            "SandboxService/CancelSandboxOrder",
+            {"accountId": account_id, "orderId": clean_id},
+            mutating=True,
+        )
+        now = datetime.now(tz=UTC)
+        return ActiveOrder(
+            id=clean_id,
+            ticker="UNKNOWN",
+            ticker_name="UNKNOWN",
+            side=OrderSide.BUY,
+            order_type="LIMIT",
+            lots=1,
+            quantity=1,
+            lot_size=1,
+            limit_price=ZERO,
+            status="CANCELLED",
+            created_at=now,
+            updated_at=now,
+            cancelled_at=now,
+        )
+
     async def cancel_all_orders(self) -> int:
         # Must raise BEFORE any HTTP request when in read-only mode.
         self._assert_writable()
@@ -550,6 +739,12 @@ class TInvestAdapter:
         self._assert_writable()
         if order.lots <= 0:
             raise BrokerError("Количество лотов должно быть положительным.")
+        limit_px = order.limit_price if order.limit_price is not None else order.price
+        is_limit = order.order_type == "LIMIT" or order.limit_price is not None
+        if order.order_type == "LIMIT" and (limit_px is None or limit_px <= ZERO):
+            raise BrokerError(
+                "Для лимитной заявки (LIMIT) необходимо указать положительную цену limit_price."
+            )
         account_id, _ = await self._ensure_account()
         instrument_id, lot_size = await self.find_instrument(order.ticker)
 
@@ -561,11 +756,13 @@ class TInvestAdapter:
                 "ORDER_DIRECTION_BUY" if order.side == OrderSide.BUY else "ORDER_DIRECTION_SELL"
             ),
             "accountId": account_id,
-            "orderType": ("ORDER_TYPE_LIMIT" if order.price is not None else "ORDER_TYPE_MARKET"),
+            "orderType": (
+                "ORDER_TYPE_LIMIT" if (is_limit or limit_px is not None) else "ORDER_TYPE_MARKET"
+            ),
             "orderId": order_uid,
         }
-        if order.price is not None:
-            payload["price"] = _decimal_to_quotation(order.price)
+        if limit_px is not None and (is_limit or order.price is not None):
+            payload["price"] = _decimal_to_quotation(limit_px)
 
         resp = await self._post_json(
             "SandboxService/PostSandboxOrder",
@@ -575,7 +772,7 @@ class TInvestAdapter:
         exec_price = (
             parse_quotation(resp.get("executedOrderPrice"))
             or parse_quotation(resp.get("initialSecurityPrice"))
-            or order.price
+            or limit_px
             or ZERO
         )
         commission = parse_quotation(resp.get("executedCommission")) or ZERO

@@ -17,7 +17,18 @@ from src.brokers.base import OrderRequest, OrderResult
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskSetting, utc_now
-from src.domain.models import HUNDRED, ZERO, BrokerMode, OrderSide, PortfolioSummary, q2
+from src.domain.models import (
+    HUNDRED,
+    ZERO,
+    ActiveOrder,
+    BrokerMode,
+    OrderSide,
+    OrderType,
+    OrderUpdateEvent,
+    PortfolioSummary,
+    TapePrint,
+    q2,
+)
 from src.domain.risk_engine import (
     DEFAULT_DAILY_LOSS_LIMIT_PCT,
     DEFAULT_MAX_DAILY_LOSS_RUB,
@@ -156,6 +167,8 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
     sector = str(metrics.get("sector") or (meta.sector if meta else "MOEX"))
 
     entry_price = q2(row.entry_price)
+    limit_price = q2(row.limit_price) if row.limit_price is not None else None
+    order_type = cast(OrderType, (row.order_type or "MARKET").upper())
     stop_loss = q2(row.stop_loss) if row.stop_loss is not None else None
     take_profit = q2(row.take_profit) if row.take_profit is not None else None
     side = OrderSide(row.side)
@@ -182,6 +195,8 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         ticker_name=ticker_name,
         sector=sector,
         side=side,
+        order_type=order_type,
+        limit_price=limit_price,
         lots=row.lots,
         quantity=row.quantity,
         lot_size=row.lot_size,
@@ -389,7 +404,7 @@ class OrderDiffService:
         portfolio.trading_halted = limits.trading_halted
 
         resolved_price: Decimal | None = None
-        if parsed.entry_price is None:
+        if parsed.entry_price is None and parsed.limit_price is None:
             resolved_price = await self._resolve_entry_price(parsed.ticker, portfolio)
 
         evaluation = evaluate_order_diff(
@@ -408,6 +423,8 @@ class OrderDiffService:
             source=(parsed.source or "manual").strip() or "manual",
             ticker=evaluation.ticker,
             side=evaluation.side.value,
+            order_type=evaluation.order_type,
+            limit_price=evaluation.limit_price,
             lots=evaluation.lots,
             quantity=evaluation.quantity,
             lot_size=evaluation.lot_size,
@@ -477,6 +494,8 @@ class OrderDiffService:
             recheck_req = OrderDiffRequest(
                 ticker=row.ticker,
                 side=OrderSide(row.side),
+                order_type=cast(OrderType, (row.order_type or "MARKET").upper()),
+                limit_price=row.limit_price,
                 entry_price=row.entry_price if row.entry_price > ZERO else None,
                 stop_loss=row.stop_loss,
                 take_profit=row.take_profit,
@@ -538,9 +557,36 @@ class OrderDiffService:
                 ticker=evaluation.ticker,
                 side=evaluation.side,
                 lots=evaluation.lots,
-                price=evaluation.entry_price,
+                order_type=evaluation.order_type,
+                limit_price=evaluation.limit_price,
+                price=(
+                    evaluation.limit_price
+                    if evaluation.order_type == "LIMIT"
+                    else evaluation.entry_price
+                ),
+                diff_id=diff_id,
             )
         )
+        if order_result.status == "ACTIVE":
+            self._hub.push_order_update(
+                OrderUpdateEvent(
+                    event="PLACED",
+                    order_id=order_result.order_id,
+                    ticker=order_result.ticker,
+                    side=order_result.side,
+                    order_type=evaluation.order_type,
+                    lots=order_result.lots,
+                    quantity=order_result.quantity,
+                    price=order_result.price,
+                    status="ACTIVE",
+                    ts=_ensure_utc(order_result.executed_at),
+                    message=(
+                        f"Выставлена лимитная заявка {order_result.side.value.upper()} "
+                        f"{order_result.ticker} ({order_result.lots} лот., "
+                        f"{order_result.price} ₽)."
+                    ),
+                )
+            )
 
         exec_now = utc_now()
         with self._session_factory() as session:
@@ -608,3 +654,19 @@ class OrderDiffService:
                     )
                 )
             return trades
+
+    async def get_active_orders(self) -> list[ActiveOrder]:
+        """Return active resting LIMIT orders from the active broker."""
+        return await self._hub.get_active_orders()
+
+    async def cancel_order(self, order_id: str) -> ActiveOrder | None:
+        """Cancel a single active LIMIT order and release reserved funds/shares."""
+        return await self._hub.cancel_order(order_id)
+
+    async def cancel_all_orders(self) -> int:
+        """Cancel all active orders on the active broker."""
+        return await self._hub.cancel_all_orders()
+
+    async def get_tape(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
+        """Return recent anonymized trade prints (Time & Sales) for ``ticker``."""
+        return await self._hub.get_tape(ticker, limit=limit)

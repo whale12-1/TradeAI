@@ -258,6 +258,19 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "enum": ["buy", "sell"],
                         "description": "Направление сделки: buy (покупка) или sell (продажа).",
                     },
+                    "order_type": {
+                        "type": "string",
+                        "enum": ["MARKET", "LIMIT"],
+                        "description": (
+                            "Тип заявки: MARKET (рыночная, по умолчанию) или LIMIT (лимитная)."
+                        ),
+                    },
+                    "limit_price": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Лимитная цена в рублях (обязательна при order_type='LIMIT')."
+                        ),
+                    },
                     "entry_price": {
                         "type": ["string", "null"],
                         "description": "Цена входа в рублях (десятичная строка). null — по рынку.",
@@ -649,6 +662,8 @@ def _build_order_diff_request(
     *,
     ticker: str,
     side: OrderSide,
+    order_type: Literal["MARKET", "LIMIT"] = "MARKET",
+    limit_price: Decimal | None = None,
     entry_price: Decimal | None,
     stop_loss: Decimal | None,
     take_profit: Decimal | None,
@@ -661,6 +676,8 @@ def _build_order_diff_request(
     payload: dict[str, Any] = {
         "ticker": ticker,
         "side": side,
+        "order_type": order_type,
+        "limit_price": limit_price,
         "entry_price": entry_price,
         "stop_loss": stop_loss,
         "take_profit": take_profit,
@@ -935,7 +952,19 @@ class ToolExecutor:
             )
         side = OrderSide(raw_side)
 
+        raw_order_type = str(args.get("order_type") or "MARKET").strip().upper()
+        if raw_order_type not in {"MARKET", "LIMIT"}:
+            raise ValueError(
+                f"Некорректный тип заявки order_type={raw_order_type!r}; "
+                "ожидается MARKET или LIMIT."
+            )
+        order_type: Literal["MARKET", "LIMIT"] = "LIMIT" if raw_order_type == "LIMIT" else "MARKET"
+        limit_price = _parse_optional_decimal(args.get("limit_price"), "limit_price")
         entry_price = _parse_optional_decimal(args.get("entry_price"), "entry_price")
+        if order_type == "LIMIT" and limit_price is None and entry_price is not None:
+            limit_price = entry_price
+        elif limit_price is not None and order_type == "MARKET":
+            order_type = "LIMIT"
         stop_loss = _parse_optional_decimal(args.get("stop_loss"), "stop_loss")
         take_profit = _parse_optional_decimal(args.get("take_profit"), "take_profit")
         risk_pct = _parse_optional_decimal(args.get("risk_pct"), "risk_pct")
@@ -953,6 +982,8 @@ class ToolExecutor:
         req = _build_order_diff_request(
             ticker=raw_ticker,
             side=side,
+            order_type=order_type,
+            limit_price=limit_price,
             entry_price=entry_price,
             stop_loss=stop_loss,
             take_profit=take_profit,
@@ -971,8 +1002,9 @@ class ToolExecutor:
             computed_lots = diff_dict.get("lots", 0)
         entry_disp = format_rub_ru(diff_dict.get("entry_price"))
         side_label = "Покупка" if side == OrderSide.BUY else "Продажа"
+        type_suffix = " (LIMIT)" if order_type == "LIMIT" else ""
         summary = (
-            f"Создан DRAFT {diff_id or '—'}: {side_label} {raw_ticker}, "
+            f"Создан DRAFT {diff_id or '—'}: {side_label}{type_suffix} {raw_ticker}, "
             f"{computed_lots} лот., вход {entry_disp}, вердикт {verdict}."
         )
         clean_args = {
@@ -980,6 +1012,8 @@ class ToolExecutor:
             for k, v in {
                 "ticker": raw_ticker,
                 "side": side.value,
+                "order_type": order_type,
+                "limit_price": format(limit_price, "f") if limit_price is not None else None,
                 "entry_price": format(entry_price, "f") if entry_price is not None else None,
                 "stop_loss": format(stop_loss, "f") if stop_loss is not None else None,
                 "take_profit": format(take_profit, "f") if take_profit is not None else None,

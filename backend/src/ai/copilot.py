@@ -303,10 +303,16 @@ def _extract_order_intent(
         low,
         rf"(?:тейк\w*|take|tp|цель\w*)\s*(?:на\s+|по\s+|:|=)?\s*({_NUMBER_RE})",
     )
+    limit_kw = bool(re.search(r"\b(лимит\w*|limit)\b", low))
     entry_price = _extract_first_decimal(
         low,
-        rf"(?:по\s+цене|цена\s+входа|вход\w*|лимит\w*|entry)\s*(?::|=)?\s*({_NUMBER_RE})",
+        rf"(?:по\s+цене|цена\s+входа|вход\w*|лимит\w*\s*(?:по\s+цене|по|на)?|entry)\s*(?::|=)?\s*({_NUMBER_RE})",
     )
+    if limit_kw and entry_price is None:
+        entry_price = _extract_first_decimal(
+            low,
+            rf"\b(?:по|at)\s+({_NUMBER_RE})(?!\s*(?:%|лот|акц|шт))",
+        )
     notional_rub = _extract_first_decimal(
         low,
         rf"\bна\s+(?:сумму\s+)?({_NUMBER_RE})\s*(?:₽|руб\w*)?(?!\s*(?:%|лот|акц|шт))",
@@ -333,7 +339,11 @@ def _extract_order_intent(
         "side": side,
         "reason": f"Черновик по запросу пользователя: {message.strip()[:120]}",
     }
-    if entry_price is not None:
+    if limit_kw and entry_price is not None:
+        args["order_type"] = "LIMIT"
+        args["limit_price"] = format(entry_price, "f")
+        args["entry_price"] = format(entry_price, "f")
+    elif entry_price is not None:
         args["entry_price"] = format(entry_price, "f")
     if stop_loss is not None:
         args["stop_loss"] = format(stop_loss, "f")
@@ -352,6 +362,8 @@ def _extract_order_intent(
 
 def _format_order_diff_summary(diff: dict[str, Any]) -> str:
     side_ru = "Покупка" if diff.get("side") == "buy" else "Продажа"
+    order_type = str(diff.get("order_type") or "MARKET").upper()
+    type_tag = f" · LIMIT {format_rub_ru(diff.get('limit_price'))}" if order_type == "LIMIT" else ""
     ticker = diff.get("ticker", "—")
     lots = diff.get("lots", 0)
     qty = diff.get("quantity", 0)
@@ -362,8 +374,12 @@ def _format_order_diff_summary(diff: dict[str, Any]) -> str:
         if diff.get("risk_rub") is not None
         else ""
     )
+    header = (
+        f"Подготовлен черновик **DRAFT** `{diff.get('id', '—')}` "
+        f"({side_ru} **{ticker}**{type_tag}):"
+    )
     lines = [
-        f"Подготовлен черновик **DRAFT** `{diff.get('id', '—')}` ({side_ru} **{ticker}**):",
+        header,
         f"- Объём: **{lots} лот.** ({qty} шт.), сумма **{notional_str}**",
         f"- Вход: {format_rub_ru(diff.get('entry_price'))}"
         + (f" · Стоп: {format_rub_ru(diff.get('stop_loss'))}" if diff.get("stop_loss") else "")

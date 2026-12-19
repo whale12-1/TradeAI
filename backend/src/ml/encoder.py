@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -124,6 +124,20 @@ class MlIndexBundle:
     vol_atr_pct: np.ndarray
     meta: dict[str, Any]
     artifact_mtime_ns: int
+    date_ordinals: np.ndarray | None = None
+
+
+def compute_date_ordinals(dates: Sequence[str] | np.ndarray) -> np.ndarray:
+    """Parse ISO ``YYYY-MM-DD`` dates into int32 ordinal array once for fast filtering."""
+    n = len(dates)
+    out = np.zeros(n, dtype=np.int32)
+    for idx in range(n):
+        raw = str(dates[idx])
+        try:
+            out[idx] = date.fromisoformat(raw[:10]).toordinal()
+        except ValueError:
+            out[idx] = 0
+    return out
 
 
 @dataclass(frozen=True)
@@ -172,6 +186,7 @@ def train_encoder(
     seed: int = DEFAULT_SEED,
     embedding_dim: int = DEFAULT_EMBEDDING_DIM,
     num_threads: int = 4,
+    epoch_callback: Callable[[int, int, float], None] | None = None,
 ) -> tuple[WindowAutoencoder, float]:
     """Train ``WindowAutoencoder`` deterministically on CPU using MSE loss."""
     if len(tensors) == 0:
@@ -206,7 +221,8 @@ def train_encoder(
     criterion = nn.MSELoss()
 
     final_loss = 0.0
-    for _epoch in range(max(1, epochs)):
+    total_epochs = max(1, epochs)
+    for epoch_idx in range(total_epochs):
         total_loss = 0.0
         total_items = 0
         for (batch_x,) in loader:
@@ -220,6 +236,8 @@ def train_encoder(
             total_loss += float(loss.item()) * bs
             total_items += bs
         final_loss = total_loss / float(max(1, total_items))
+        if epoch_callback is not None:
+            epoch_callback(epoch_idx + 1, total_epochs, final_loss)
 
     model.eval()
     return model, final_loss
@@ -341,6 +359,12 @@ def load_ml_index(models_dir: Path) -> MlIndexBundle | None:
         if embeddings.shape[1] != embedding_dim:
             return None
 
+        # Pre-normalize embeddings row-wise as C-contiguous float32 for fast cosine matmul.
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        safe_norms = np.where(norms > 1e-8, norms, 1.0)
+        embeddings = np.ascontiguousarray(embeddings / safe_norms, dtype=np.float32)
+        date_ordinals = compute_date_ordinals(dates)
+
         return MlIndexBundle(
             model=model,
             tickers=tickers,
@@ -351,6 +375,7 @@ def load_ml_index(models_dir: Path) -> MlIndexBundle | None:
             vol_atr_pct=vol_atr_pct,
             meta=meta,
             artifact_mtime_ns=mtime_ns,
+            date_ordinals=date_ordinals,
         )
     except Exception:  # noqa: BLE001
         return None
@@ -358,6 +383,11 @@ def load_ml_index(models_dir: Path) -> MlIndexBundle | None:
 
 def collect_store_candles(market_store: MarketStore) -> dict[str, list[Candle]]:
     """Fetch full daily candle history for all tickers present in ``MarketStore``."""
+    get_all = getattr(market_store, "get_all_candles", None)
+    if callable(get_all):
+        loaded: dict[str, list[Candle]] = get_all(Timeframe.D1, include_ema=False)
+        return {ticker.upper(): series for ticker, series in loaded.items() if series}
+
     quotes = market_store.get_latest_quotes_from_store()
     candles_by_ticker: dict[str, list[Candle]] = {}
     for ticker in sorted(quotes.keys()):
@@ -378,9 +408,12 @@ def train_and_build_index(
     embedding_dim: int = DEFAULT_EMBEDDING_DIM,
     num_threads: int = 4,
     stride: int = 1,
+    progress_callback: Callable[[str, int, str], None] | None = None,
 ) -> MlTrainingReport:
     """Train the CPU 1D-CNN autoencoder over MOEX 1D candles and save the index."""
     t0 = time.perf_counter()
+    if progress_callback is not None:
+        progress_callback("extracting", 5, "Загрузка дневных свечей и расчёт окон признаков...")
     candles_by_ticker = collect_store_candles(market_store)
     imoex_candles = candles_by_ticker.get(IMOEX_TICKER)
 
@@ -418,6 +451,17 @@ def train_and_build_index(
     bar_indices_np = np.concatenate(all_bar_indices, axis=0)
     vols_np = np.concatenate(all_vols, axis=0)
 
+    def _on_epoch(done: int, total: int, loss: float) -> None:
+        if progress_callback is not None:
+            pct = 15 + int((done / float(max(1, total))) * 60)
+            progress_callback(
+                "training",
+                pct,
+                f"Обучение CPU 1D-CNN: эпоха {done}/{total} (loss={loss:.5f})",
+            )
+
+    if progress_callback is not None:
+        progress_callback("training", 15, f"Обучение CPU 1D-CNN ({len(tensors_np)} окон)...")
     model, final_loss = train_encoder(
         tensors_np,
         epochs=epochs,
@@ -426,7 +470,10 @@ def train_and_build_index(
         seed=seed,
         embedding_dim=embedding_dim,
         num_threads=num_threads,
+        epoch_callback=_on_epoch,
     )
+    if progress_callback is not None:
+        progress_callback("encoding", 80, "Кодирование эмбеддингов и построение индекса...")
     embeddings_np = encode_tensors_cpu(model, tensors_np, batch_size=max(batch_size, 512))
 
     elapsed = time.perf_counter() - t0
@@ -447,6 +494,8 @@ def train_and_build_index(
         "trained_at": datetime.now(UTC).isoformat(),
     }
 
+    if progress_callback is not None:
+        progress_callback("saving", 92, "Атомарное сохранение encoder.pt и index.npz...")
     save_ml_index(
         models_dir,
         model=model,
@@ -458,6 +507,12 @@ def train_and_build_index(
         vol_atr_pct=vols_np,
         meta=meta,
     )
+    if progress_callback is not None:
+        progress_callback(
+            "completed",
+            100,
+            f"Индекс обновлён: {len(tensors_np)} окон, {used_tickers} тикеров ({elapsed:.1f} с).",
+        )
 
     return MlTrainingReport(
         models_dir=models_dir,

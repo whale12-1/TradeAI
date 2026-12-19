@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 
 from src.domain.models import Candle, DecimalModel, q2
-from src.ml.features import EPS, candles_to_arrays, compute_causal_atr
+from src.ml.features import EPS, CandleArrays, candles_to_arrays, compute_causal_atr
 
 Side = Literal["buy", "sell"]
 _MAX_LOOKBACK_BARS = 250
@@ -83,20 +83,21 @@ def analyze_stop_noise(
     *,
     entry_price: Decimal | None = None,
     side: Side = "buy",
+    arrays: CandleArrays | None = None,
 ) -> StopNoiseView:
     """Estimate empirical probability that normal noise triggers ``stop_loss``."""
-    arrays = candles_to_arrays(candles)
-    if len(arrays.closes) < 2:
+    resolved = arrays if arrays is not None else candles_to_arrays(candles)
+    if len(resolved.closes) < 2:
         raise ValueError(f"Insufficient daily candles for stop-noise analysis: {ticker}")
 
-    if len(arrays.closes) > _MAX_LOOKBACK_BARS:
-        closes = arrays.closes[-_MAX_LOOKBACK_BARS:]
-        highs = arrays.highs[-_MAX_LOOKBACK_BARS:]
-        lows = arrays.lows[-_MAX_LOOKBACK_BARS:]
+    if len(resolved.closes) > _MAX_LOOKBACK_BARS:
+        closes = resolved.closes[-_MAX_LOOKBACK_BARS:]
+        highs = resolved.highs[-_MAX_LOOKBACK_BARS:]
+        lows = resolved.lows[-_MAX_LOOKBACK_BARS:]
     else:
-        closes = arrays.closes
-        highs = arrays.highs
-        lows = arrays.lows
+        closes = resolved.closes
+        highs = resolved.highs
+        lows = resolved.lows
 
     entry_dec = q2(entry_price) if entry_price is not None else q2(Decimal(str(closes[-1])))
     stop_dec = q2(stop_loss)

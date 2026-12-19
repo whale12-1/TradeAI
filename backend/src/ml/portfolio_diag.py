@@ -8,7 +8,7 @@ import numpy as np
 
 from src.domain.models import Candle, DecimalModel
 from src.domain.universe import DEFAULT_TICKER_META
-from src.ml.features import EPS, candles_to_arrays
+from src.ml.features import EPS, CandleArrays, candles_to_arrays
 
 _HIGH_CORR_THRESHOLD = 0.75
 
@@ -76,6 +76,7 @@ def analyze_portfolio_correlations(
     *,
     weights_by_ticker: Mapping[str, float] | None = None,
     window_days: int = 60,
+    arrays_by_ticker: Mapping[str, CandleArrays] | None = None,
 ) -> PortfolioDiagnosticsView:
     """Compute trailing return correlation matrix and sector concentration."""
     norm_tickers: list[str] = []
@@ -113,8 +114,12 @@ def analyze_portfolio_correlations(
 
     returns_by_ticker: dict[str, dict[str, float]] = {}
     for ticker in norm_tickers:
-        series = candles_by_ticker.get(ticker, ())
-        arrays = candles_to_arrays(series)
+        cached_arr = arrays_by_ticker.get(ticker) if arrays_by_ticker is not None else None
+        arrays = (
+            cached_arr
+            if cached_arr is not None
+            else candles_to_arrays(candles_by_ticker.get(ticker, ()))
+        )
         ret_map: dict[str, float] = {}
         for idx in range(1, len(arrays.closes)):
             prev = arrays.closes[idx - 1]
