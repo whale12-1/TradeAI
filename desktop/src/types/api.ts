@@ -990,6 +990,7 @@ export interface IntradayScannerRow {
   board: string;
   last_price: string | null;
   change_pct: string | null;
+  turnover_rub?: string | null;
   vwap: string | null;
   vwap_deviation_pct: string | null;
   orh: string | null;
@@ -1596,9 +1597,81 @@ export interface ScreenerRow {
   plugin_signals: Record<string, ScreenerPluginSignal>;
 }
 
+export interface UniverseCounts {
+  stocks: number;
+  futures: number;
+  bonds: number;
+}
+
+export interface WideInstrument {
+  ticker: string;
+  name: string;
+  short_name: string;
+  asset_class: "stock" | "futures" | "bond" | "index" | string;
+  board: string;
+  engine: string;
+  market: string;
+  last_price: string | null;
+  prev_close: string | null;
+  change_pct: string | null;
+  turnover_rub: string | null;
+  bid: string | null;
+  ask: string | null;
+  spread_bps: number | null;
+  numtrades: number | null;
+  lot_size: number;
+  open_interest: number | null;
+  ytm_pct: string | null;
+  updated_at: string;
+}
+
+export interface MarketSearchResponse {
+  items: WideInstrument[];
+  count: number;
+  universe_counts: UniverseCounts;
+}
+
+export interface BootstrapResponse {
+  health: HealthResponse | null;
+  modules_status: ModulesStatusResponse | null;
+  workspaces: WorkspacesListResponse;
+  portfolio: PortfolioSummary | null;
+  broker_status: BrokerStatus | null;
+  risk_status: { trading_halted: boolean; [key: string]: unknown } | null;
+  risk_limits: RiskLimits | null;
+  session_status: SessionGuardStatus | null;
+  feed_status: {
+    simulator_enabled: boolean;
+    feed_status: string;
+    session: MoexSessionCode;
+    label_ru: string;
+    is_open: boolean;
+  } | null;
+  hardware: {
+    hardware: HardwareTelemetry;
+    ml_status: MlDiagnosticsStatus;
+  } | null;
+  models_status: ModelHubStatus | null;
+  tickers_summary: {
+    watchlist: Quote[];
+    universe_counts: UniverseCounts;
+  };
+  storage_summary: StorageUsageResponse | null;
+  news_badge_count: number;
+  active_orders: ActiveOrder[];
+  copilot_history: CopilotMessageView[];
+  ml_regimes: MarketRegimeView[];
+  order_diffs: OrderDiffView[];
+  trades: TradeRecordView[];
+}
+
 export interface ScreenerResponse {
   rows: ScreenerRow[];
   count: number;
+  total_count?: number;
+  limit?: number;
+  offset?: number;
+  universe_counts?: UniverseCounts;
   asset_class: string;
   preset: string;
   sort_by: string;

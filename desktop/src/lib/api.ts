@@ -6,6 +6,7 @@ import type {
   BacktestStrategyMeta,
   BondPurchaseCalc,
   BondsListResponse,
+  BootstrapResponse,
   BrokerConnectPayload,
   BrokerConnectionInfo,
   BrokerMode,
@@ -37,6 +38,7 @@ import type {
   JournalTradeView,
   MarketRefreshResponse,
   MarketRegimeView,
+  MarketSearchResponse,
   MicrostructureSnapshot,
   MlDiagnosticsStatus,
   ModelCatalogItem,
@@ -952,6 +954,9 @@ export async function fetchQuikScreener(params?: {
   sort_by?: string;
   sort_dir?: "asc" | "desc";
   search?: string;
+  min_turnover_rub?: string;
+  limit?: number;
+  offset?: number;
 }): Promise<ScreenerResponse> {
   const qs = new URLSearchParams();
   if (params?.asset_class) qs.set("asset_class", params.asset_class);
@@ -959,8 +964,31 @@ export async function fetchQuikScreener(params?: {
   if (params?.sort_by) qs.set("sort_by", params.sort_by);
   if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
   if (params?.search) qs.set("search", params.search);
+  if (params?.min_turnover_rub) qs.set("min_turnover_rub", params.min_turnover_rub);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
   const query = qs.toString();
   return requestJson<ScreenerResponse>(`/api/v1/quik/screener${query ? `?${query}` : ""}`);
+}
+
+// ============================================================================
+// Stage 9: Fast Bootstrap & Full MOEX Search
+// ============================================================================
+
+export async function fetchBootstrap(): Promise<BootstrapResponse> {
+  return requestJson<BootstrapResponse>("/api/v1/bootstrap");
+}
+
+export async function searchMarketInstruments(
+  q: string,
+  assetClass: "all" | "stock" | "futures" | "bond" = "all",
+  limit = 30,
+): Promise<MarketSearchResponse> {
+  const qs = new URLSearchParams();
+  if (q.trim()) qs.set("q", q.trim());
+  if (assetClass && assetClass !== "all") qs.set("asset_class", assetClass);
+  qs.set("limit", String(limit));
+  return requestJson<MarketSearchResponse>(`/api/v1/market/search?${qs.toString()}`);
 }
 
 export async function fetchBonds(params?: {
