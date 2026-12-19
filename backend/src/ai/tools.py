@@ -11,7 +11,7 @@ from __future__ import annotations
 import inspect
 import logging
 from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Protocol
 
@@ -64,6 +64,8 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "get_microstructure_snapshot",
         "get_session_guard_status",
         "get_account_xray_audit",
+        "get_news_radar",
+        "get_blackbox_status",
     }
 )
 
@@ -111,6 +113,8 @@ _TOOL_LABELS: dict[str, str] = {
     "get_microstructure_snapshot": "Микроструктура и VWAP",
     "get_session_guard_status": "Статус сессии и анти-тильта",
     "get_account_xray_audit": "Рентген счёта и поведенческие утечки",
+    "get_news_radar": "Радар новостей MOEX",
+    "get_blackbox_status": "Статус чёрного ящика и Event-Study",
 }
 
 
@@ -654,6 +658,61 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_news_radar",
+            "description": (
+                "Получить свежие новости MOEX, ЦБ РФ и e-disclosure из News Radar "
+                "(@news / @новости) с фильтрацией по тикеру, уровню шока и периоду. "
+                "Только чтение, без инвестиционных рекомендаций."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Тикер бумаги MOEX (например SBER, PLZL) или null для рынка."
+                        ),
+                    },
+                    "shock_level": {
+                        "type": ["string", "null"],
+                        "enum": ["HIGH", "MEDIUM", "LOW", None],
+                        "description": "Фильтр по уровню новостного шока (опционально).",
+                    },
+                    "hours": {
+                        "type": ["integer", "null"],
+                        "minimum": 1,
+                        "maximum": 720,
+                        "description": "Глубина выборки в часах (опционально).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "Максимальное количество новостей (по умолчанию 15).",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_blackbox_status",
+            "description": (
+                "Получить статус чёрного ящика (@recorder / @архив): число снимков рынка, "
+                "размеченных Event-Study новостей, объём на диске и готовность датасета к ML."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -784,6 +843,25 @@ def _is_forbidden_tool(tool_name: str) -> bool:
     return lowered in FORBIDDEN_TOOL_NAMES or any(sub in lowered for sub in _FORBIDDEN_SUBSTRINGS)
 
 
+def _parse_iso_utc(value: str | None, *, is_end: bool = False) -> datetime | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        if len(text) == 10 and text[4] == "-" and text[7] == "-":
+            suffix = "T23:59:59.999999+00:00" if is_end else "T00:00:00+00:00"
+            return datetime.fromisoformat(text + suffix)
+        normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
@@ -856,6 +934,8 @@ class ToolExecutor:
         backtest_service: BacktestServiceProtocol | None = None,
         market_store: Any | None = None,
         xray_service: XrayServiceProtocol | None = None,
+        news_radar: Any | None = None,
+        recorder: Any | None = None,
     ) -> None:
         self._market_hub = market_hub
         self._order_service = order_service
@@ -863,6 +943,8 @@ class ToolExecutor:
         self._backtest_service = backtest_service
         self._market_store = market_store
         self._xray_service = xray_service
+        self._news_radar = news_radar
+        self._recorder = recorder
 
     async def execute(
         self,
@@ -938,6 +1020,10 @@ class ToolExecutor:
                 return await self._get_session_guard_status(label)
             if clean_name == "get_account_xray_audit":
                 return self._get_account_xray_audit(label)
+            if clean_name == "get_news_radar":
+                return self._exec_get_news_radar(label, safe_args)
+            if clean_name == "get_blackbox_status":
+                return self._exec_get_blackbox_status(label)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -1650,6 +1736,30 @@ class ToolExecutor:
         zone_dict: dict[str, Any] | None = None
         eff_from_ts = from_ts or (selected_bars[0].ts.isoformat() if selected_bars else None)
         eff_to_ts = to_ts or (selected_bars[-1].ts.isoformat() if selected_bars else None)
+        related_news: list[dict[str, Any]] = []
+        if self._news_radar is not None and eff_from_ts and eff_to_ts:
+            from_dt = _parse_iso_utc(eff_from_ts, is_end=False)
+            to_dt = _parse_iso_utc(eff_to_ts, is_end=True)
+            if from_dt is not None and to_dt is not None:
+                if from_dt > to_dt:
+                    from_dt, to_dt = to_dt, from_dt
+                get_in_range = getattr(self._news_radar, "get_news_in_range", None)
+                if callable(get_in_range):
+                    try:
+                        raw_news = get_in_range(
+                            raw_ticker,
+                            from_dt - timedelta(minutes=15),
+                            to_dt,
+                            include_macro=True,
+                            limit=10,
+                        )
+                        related_news = [_to_json_dict(item) for item in list(raw_news or [])]
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            "Selection news lookup skipped for %s: %s",
+                            raw_ticker,
+                            redact_secrets(str(exc)),
+                        )
         if eff_from_ts and eff_to_ts:
             try:
                 from src.domain.zone_analyzer import analyze_zone
@@ -1662,6 +1772,7 @@ class ToolExecutor:
                     market_store=store,
                     candles=candles or None,
                     ml_service=self._ml_service,
+                    related_news=related_news,
                 )
                 zone_dict = _to_json_dict(zone_obj)
             except ImportError:
@@ -1797,6 +1908,7 @@ class ToolExecutor:
                 "move_in_atr": None,
                 "chart_annotations": [],
                 "cnn_analogues_summary": None,
+                "related_news": related_news,
             }
 
         # Sync top-level backwards-compatible metrics from zone_dict when present
@@ -1923,6 +2035,7 @@ class ToolExecutor:
             "avg_volume": format(z_avg_vol, "f") if z_avg_vol is not None else None,
             "nearest_user_levels": nearest_levels,
             "analogues": analogues_payload,
+            "related_news": related_news,
             "zone_analysis": zone_dict,
         }
         range_text = f"{start_date}…{end_date}" if start_date and end_date else "последние бары"
@@ -2263,4 +2376,134 @@ class ToolExecutor:
                 summary=summary,
             ),
             payload=payload,
+        )
+
+    def _exec_get_news_radar(self, label: str, args: dict[str, Any]) -> ToolExecutionResult:
+        if self._news_radar is None:
+            msg = "Модуль News Radar недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_news_radar",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        raw_ticker = str(args.get("ticker") or "").strip().upper().lstrip("@")
+        ticker: str | None = raw_ticker or None
+        raw_shock = str(args.get("shock_level") or "").strip().upper()
+        shock_level: str | None = raw_shock if raw_shock in {"HIGH", "MEDIUM", "LOW"} else None
+        raw_hours = _parse_optional_int(args.get("hours"), "hours")
+        hours: int | None = min(max(raw_hours, 1), 720) if raw_hours is not None else None
+        raw_limit = _parse_optional_int(args.get("limit"), "limit")
+        limit = 15 if raw_limit is None else min(max(raw_limit, 1), 100)
+
+        raw_items = list(
+            self._news_radar.list_news(
+                ticker=ticker,
+                shock_level=shock_level,
+                hours=hours,
+                limit=limit,
+            )
+        )
+        labels_map: dict[str, dict[str, Any]] = {}
+        if self._recorder is not None:
+            get_labels = getattr(self._recorder, "get_labels_map", None)
+            if callable(get_labels):
+                raw_map = get_labels()
+                if isinstance(raw_map, dict):
+                    labels_map = {
+                        str(k): _to_json_dict(v) for k, v in raw_map.items() if isinstance(v, dict)
+                    }
+
+        items: list[dict[str, Any]] = []
+        for entry in raw_items:
+            data = _to_json_dict(entry)
+            item_id = str(data.get("id") or "")
+            lbl = labels_map.get(item_id)
+            if lbl:
+                for key in (
+                    "price_t0",
+                    "ret_5m_pct",
+                    "ret_15m_pct",
+                    "ret_60m_pct",
+                    "vol_spike_15m",
+                    "labeled_status",
+                ):
+                    if key in lbl:
+                        data[key] = lbl[key]
+            items.append(data)
+
+        active_shock_dict: dict[str, Any] | None = None
+        if ticker is not None:
+            get_shock = getattr(self._news_radar, "get_active_shock", None)
+            if callable(get_shock):
+                raw_shock_obj = get_shock(ticker, window_minutes=30)
+                if raw_shock_obj is not None:
+                    active_shock_dict = _to_json_dict(raw_shock_obj)
+
+        high_count = sum(1 for i in items if str(i.get("shock_level") or "").upper() == "HIGH")
+        scope = ticker or "MOEX"
+        summary = f"{scope}: найдено новостей — {len(items)}" + (
+            f" (HIGH-шоков: {high_count})." if high_count else "."
+        )
+        clean_args = {
+            k: v
+            for k, v in {
+                "ticker": ticker,
+                "shock_level": shock_level,
+                "hours": hours,
+                "limit": limit,
+            }.items()
+            if v is not None
+        }
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_news_radar",
+                label=f"{label} · {scope}" if ticker else label,
+                status="ok",
+                args=clean_args,
+                summary=summary,
+            ),
+            payload={
+                "count": len(items),
+                "items": items,
+                "active_shock": active_shock_dict,
+                "filters": clean_args,
+            },
+        )
+
+    def _exec_get_blackbox_status(self, label: str) -> ToolExecutionResult:
+        if self._recorder is None:
+            msg = "Модуль Black-Box Recorder недоступен в текущей конфигурации."
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="get_blackbox_status",
+                    label=label,
+                    status="error",
+                    args={},
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+        stats = _to_json_dict(self._recorder.get_stats())
+        snaps = stats.get("market_snapshots_count", 0)
+        events = stats.get("news_events_count", 0)
+        labeled = stats.get("labeled_count", 0)
+        disk_mb = format_decimal_ru(stats.get("disk_mb", 0), decimals=2)
+        summary = (
+            f"Снимков: {snaps}, новостей: {events} (размечено Event-Study: {labeled}), "
+            f"диск: {disk_mb} МБ."
+        )
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="get_blackbox_status",
+                label=label,
+                status="ok",
+                args={},
+                summary=summary,
+            ),
+            payload=stats,
         )

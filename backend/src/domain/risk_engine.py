@@ -205,6 +205,7 @@ class RiskCheckItem(DecimalModel):
     code: str
     severity: RiskCheckSeverity
     message: str
+    details: dict[str, Any] | None = None
 
 
 class OrderDiffSideSnapshot(DecimalModel):
@@ -305,6 +306,7 @@ class OrderDiffEvaluation(DecimalModel):
     before: OrderDiffSideSnapshot
     after: OrderDiffSideSnapshot
     checks: list[RiskCheckItem] = Field(default_factory=list)
+    active_news_shock: dict[str, Any] | None = None
     verdict: RiskCheckSeverity
 
 
@@ -351,6 +353,7 @@ class OrderDiffView(DecimalModel):
     after: OrderDiffSideSnapshot
     checks: list[RiskCheckItem] = Field(default_factory=list)
     personal_meta: dict[str, Any] | None = None
+    active_news_shock: dict[str, Any] | None = None
     execution: OrderResult | None = None
     reason: str | None = None
     created_at: datetime
@@ -411,6 +414,7 @@ def evaluate_order_diff(
     trades_today_count: int = 0,
     spread_abs: Decimal | None = None,
     short_allowed: bool | None = None,
+    active_news_shock: dict[str, Any] | None = None,
 ) -> OrderDiffEvaluation:
     """Evaluate exact lot sizing, before/after portfolio exposure, friction, and risk rules."""
     checks: list[RiskCheckItem] = []
@@ -1030,6 +1034,42 @@ def evaluate_order_diff(
                 )
             )
 
+    # 13. Active news shock warning (high-impact event within recent window)
+    normalized_shock: dict[str, Any] | None = None
+    if active_news_shock:
+        mins = active_news_shock.get("minutes_ago")
+        mins_display = 0 if mins is None else mins
+        title = str(active_news_shock.get("title") or "").strip()
+        sentiment = active_news_shock.get("sentiment")
+        impact_score = active_news_shock.get("impact_score")
+        category = active_news_shock.get("category")
+        news_id = active_news_shock.get("id")
+        normalized_shock = {
+            "id": news_id,
+            "title": title,
+            "sentiment": sentiment,
+            "impact_score": impact_score,
+            "minutes_ago": mins_display,
+            "category": category,
+        }
+        checks.append(
+            RiskCheckItem(
+                code="ACTIVE_NEWS_SHOCK",
+                severity="WARN",
+                message=(
+                    f"Свежий новостной шок {mins_display} мин назад: «{title}» — "
+                    "повышенный риск проскальзывания и импульса против позиции"
+                ),
+                details={
+                    "id": news_id,
+                    "sentiment": sentiment,
+                    "impact_score": impact_score,
+                    "minutes_ago": mins_display,
+                    "category": category,
+                },
+            )
+        )
+
     return OrderDiffEvaluation(
         ticker=symbol,
         ticker_name=ticker_name,
@@ -1061,5 +1101,6 @@ def evaluate_order_diff(
         before=before,
         after=after,
         checks=checks,
+        active_news_shock=normalized_shock,
         verdict=_compute_verdict(checks),
     )

@@ -492,6 +492,61 @@ class MetaModelRunRecord(Base):
     )
 
 
+class NewsSourceRecord(Base):
+    """Configured news source for the MOEX News Radar engine."""
+
+    __tablename__ = "news_sources"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    items_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+
+class NewsItemRecord(Base):
+    """Deduplicated and classified financial news item."""
+
+    __tablename__ = "news_items"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dedup_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    primary_source: Mapped[str] = mapped_column(String(160), nullable=False)
+    sources_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    repost_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    tickers_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    sentiment: Mapped[str] = mapped_column(String(16), nullable=False)
+    impact_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    shock_level: Mapped[str] = mapped_column(String(16), nullable=False)
+    trigger_phrases_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    classified_by: Mapped[str] = mapped_column(String(32), nullable=False, default="rules")
+    ts_published_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    ts_received_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"

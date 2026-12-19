@@ -120,6 +120,7 @@ def _serialize_before_after(
     *,
     stop_noise_metrics: Mapping[str, str | None] | None = None,
     personal_meta: Mapping[str, Any] | None = None,
+    active_news_shock: Mapping[str, Any] | None = None,
 ) -> str:
     metrics: dict[str, Any] = {
         "ticker_name": evaluation.ticker_name,
@@ -142,6 +143,11 @@ def _serialize_before_after(
         metrics.update(stop_noise_metrics)
     if personal_meta is not None:
         metrics["personal_meta"] = dict(personal_meta)
+    effective_shock = (
+        active_news_shock if active_news_shock is not None else evaluation.active_news_shock
+    )
+    if effective_shock is not None:
+        metrics["active_news_shock"] = dict(effective_shock)
     payload: dict[str, Any] = {
         "before": evaluation.before.model_dump(mode="json"),
         "after": evaluation.after.model_dump(mode="json"),
@@ -225,6 +231,9 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
     raw_personal_meta = metrics.get("personal_meta")
     personal_meta = dict(raw_personal_meta) if isinstance(raw_personal_meta, dict) else None
 
+    raw_news_shock = metrics.get("active_news_shock")
+    active_news_shock = dict(raw_news_shock) if isinstance(raw_news_shock, dict) else None
+
     return OrderDiffView(
         id=row.id,
         broker_mode=BrokerMode(row.broker_mode),
@@ -267,6 +276,7 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         after=after,
         checks=checks,
         personal_meta=personal_meta,
+        active_news_shock=active_news_shock,
         execution=execution,
         reason=row.reason,
         created_at=_ensure_utc(row.created_at),
@@ -291,11 +301,52 @@ class OrderDiffService:
         *,
         ml_service: StopNoiseAnalyzerProtocol | None = None,
         meta_model: PersonalMetaModelProtocol | None = None,
+        news_radar: Any | None = None,
     ) -> None:
         self._hub = hub
         self._session_factory = session_factory
         self._ml_service = ml_service
         self._meta_model = meta_model
+        self._news_radar = news_radar
+
+    def _lookup_active_news_shock(self, ticker: str) -> dict[str, Any] | None:
+        if self._news_radar is None:
+            return None
+        get_shock = getattr(self._news_radar, "get_active_shock", None)
+        if not callable(get_shock):
+            return None
+        try:
+            shock = get_shock(ticker.upper().strip(), window_minutes=30)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Active news shock lookup skipped for %s: %s",
+                ticker,
+                redact_secrets(str(exc)),
+            )
+            return None
+        if shock is None:
+            return None
+        if isinstance(shock, dict):
+            raw = shock
+        elif hasattr(shock, "model_dump"):
+            raw = shock.model_dump(mode="json")
+        else:
+            raw = {
+                "id": getattr(shock, "id", None),
+                "title": getattr(shock, "title", None),
+                "sentiment": getattr(shock, "sentiment", None),
+                "impact_score": getattr(shock, "impact_score", None),
+                "minutes_ago": getattr(shock, "minutes_ago", None),
+                "category": getattr(shock, "category", None),
+            }
+        return {
+            "id": raw.get("id"),
+            "title": raw.get("title"),
+            "sentiment": raw.get("sentiment"),
+            "impact_score": raw.get("impact_score"),
+            "minutes_ago": raw.get("minutes_ago"),
+            "category": raw.get("category"),
+        }
 
     def _apply_stop_noise(
         self,
@@ -784,6 +835,7 @@ class OrderDiffService:
 
         effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
         spread_abs = await self._resolve_spread_abs(parsed.ticker)
+        active_news_shock = self._lookup_active_news_shock(parsed.ticker)
         meta = DEFAULT_TICKER_META.get(parsed.ticker.upper())
         with self._session_factory() as session:
             trades_today = self._count_trades_today_msk(session, effective_now)
@@ -797,6 +849,7 @@ class OrderDiffService:
             trades_today_count=trades_today,
             spread_abs=spread_abs,
             short_allowed=meta.short_allowed if meta is not None else False,
+            active_news_shock=active_news_shock,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
         with self._session_factory() as session:
@@ -832,6 +885,7 @@ class OrderDiffService:
                 evaluation,
                 stop_noise_metrics=noise_metrics,
                 personal_meta=personal_meta,
+                active_news_shock=evaluation.active_news_shock,
             ),
             checks_json=_serialize_checks(checks),
             execution_json=None,
@@ -915,6 +969,7 @@ class OrderDiffService:
 
         effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
         spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
+        active_news_shock = self._lookup_active_news_shock(recheck_req.ticker)
         meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
         with self._session_factory() as session:
             trades_today = self._count_trades_today_msk(session, effective_now)
@@ -928,6 +983,7 @@ class OrderDiffService:
             trades_today_count=trades_today,
             spread_abs=spread_abs,
             short_allowed=meta.short_allowed if meta is not None else False,
+            active_news_shock=active_news_shock,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
@@ -955,6 +1011,7 @@ class OrderDiffService:
                 evaluation,
                 stop_noise_metrics=noise_metrics,
                 personal_meta=personal_meta,
+                active_news_shock=evaluation.active_news_shock,
             )
             row.checks_json = _serialize_checks(checks)
             row.updated_at = now

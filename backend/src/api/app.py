@@ -26,6 +26,7 @@ from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
+from src.api.routers.news import create_news_router
 from src.api.routers.risk_orders import create_risk_orders_router
 from src.api.routers.xray import create_xray_router
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
@@ -34,6 +35,7 @@ from src.core.hardware import collect_hardware_telemetry
 from src.core.logging import configure_logging, redact_secrets
 from src.core.tls import configure_windows_truststore
 from src.core.vault import KeyringVault, TokenVault, VaultError
+from src.db.blackbox_store import BlackBoxStore
 from src.db.market_store import MarketStore
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
@@ -43,7 +45,9 @@ from src.ml.meta_model import PersonalMetaModel
 from src.services.backtest import BacktestService
 from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
+from src.services.news_radar import NewsRadarService
 from src.services.orders import OrderDiffService
+from src.services.recorder import BlackBoxRecorder
 from src.services.xray import XrayService
 
 logger = logging.getLogger(__name__)
@@ -118,11 +122,24 @@ def create_app(
         market_store=resolved_store,
         ml_service=ml_service,
     )
+    news_radar = NewsRadarService(
+        session_factory=session_factory,
+        market_store=resolved_store,
+        moex_base_url=cfg.moex_base_url,
+    )
+    blackbox_store = BlackBoxStore(cfg.resolved_blackbox_dir)
+    recorder = BlackBoxRecorder(
+        store=blackbox_store,
+        market_store=resolved_store,
+        market_hub=hub,
+        news_radar=news_radar,
+    )
     order_service = OrderDiffService(
         hub,
         session_factory,
         ml_service=ml_service,
         meta_model=meta_model,
+        news_radar=news_radar,
     )
     model_hub = ModelHub(
         settings=cfg,
@@ -138,6 +155,8 @@ def create_app(
         backtest_service=backtest_service,
         market_store=resolved_store,
         xray_service=xray_service,
+        news_radar=news_radar,
+        recorder=recorder,
     )
     journal_service = JournalService(
         session_factory=session_factory,
@@ -153,10 +172,18 @@ def create_app(
                 "TRADECURSOR_SESSION_TOKEN is unset (dev mode): "
                 "API and WebSocket are restricted to loopback hosts only."
             )
-        yield
-        model_hub.shutdown()
-        await resolved_moex.aclose()
-        engine.dispose()
+        news_radar.ensure_builtin_sources()
+        if allow_live_moex:
+            await news_radar.start()
+            await recorder.start()
+        try:
+            yield
+        finally:
+            await recorder.stop()
+            await news_radar.stop()
+            model_hub.shutdown()
+            await resolved_moex.aclose()
+            engine.dispose()
 
     application = FastAPI(
         title="TradeCursor API",
@@ -174,6 +201,9 @@ def create_app(
     application.state.copilot_service = copilot_service
     application.state.journal_service = journal_service
     application.state.dataset_builder = dataset_builder
+    application.state.news_radar = news_radar
+    application.state.blackbox_store = blackbox_store
+    application.state.recorder = recorder
 
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_models_router(model_hub))
@@ -191,6 +221,7 @@ def create_app(
         create_intraday_router(hub, resolved_store, order_service, ml_service=ml_service)
     )
     application.include_router(create_xray_router(xray_service))
+    application.include_router(create_news_router(news_radar, recorder))
     application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
 
     application.add_middleware(

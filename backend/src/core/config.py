@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     market_dir: Path | None = None
     models_dir: Path | None = None
     bin_dir: Path | None = None
+    blackbox_dir: Path | None = None
 
     # Broker defaults.
     default_broker_mode: str = "paper"
@@ -70,6 +71,12 @@ class Settings(BaseSettings):
         if self.bin_dir is not None:
             return self.bin_dir
         return self.data_dir / "bin"
+
+    @property
+    def resolved_blackbox_dir(self) -> Path:
+        if self.blackbox_dir is not None:
+            return self.blackbox_dir
+        return self.data_dir / "blackbox"
 
 
 @lru_cache(maxsize=1)

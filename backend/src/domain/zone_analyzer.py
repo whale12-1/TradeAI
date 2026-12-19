@@ -117,9 +117,10 @@ class ZoneAnalysis(DecimalModel):
     atr14: Decimal | None = None
     move_in_atr: Decimal | None = None
 
-    # Overlay annotations & optional CNN summary
+    # Overlay annotations, optional CNN summary & related news context
     chart_annotations: list[ZoneAnnotation] = Field(default_factory=list)
     cnn_analogues_summary: str | None = None
+    related_news: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -490,6 +491,7 @@ def analyze_zone(
     market_store: Any | None = None,
     candles: list[Candle] | None = None,
     ml_service: Any | None = None,
+    related_news: list[dict[str, Any]] | None = None,
 ) -> ZoneAnalysis:
     """Analyze a chart zone [from_ts, to_ts] using strict Decimal calculations."""
     symbol = ticker.upper().strip().lstrip("@")
@@ -534,6 +536,7 @@ def analyze_zone(
             volume_trend_label_ru="Нет данных",
             ema_context_ru="Недостаточно истории для EMA.",
             chart_annotations=[],
+            related_news=list(related_news) if related_news else [],
         )
 
     start_idx = matched_indices[0]
@@ -701,4 +704,5 @@ def analyze_zone(
         move_in_atr=move_in_atr,
         chart_annotations=chart_annotations,
         cnn_analogues_summary=cnn_summary,
+        related_news=list(related_news) if related_news else [],
     )

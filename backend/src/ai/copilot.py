@@ -98,6 +98,13 @@ _SYSTEM_ALIAS_MAP: dict[str, str] = {
     "утечки": "xray",
     "audit": "xray",
     "рентген": "xray",
+    "news": "news",
+    "новости": "news",
+    "новость": "news",
+    "recorder": "recorder",
+    "архив": "recorder",
+    "blackbox": "recorder",
+    "рекордер": "recorder",
 }
 
 _NUMBER_RE = r"\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?"
@@ -125,6 +132,8 @@ class ParsedMentions:
     wants_micro: bool = False
     wants_session: bool = False
     wants_xray: bool = False
+    wants_news: bool = False
+    wants_recorder: bool = False
 
 
 class ChartVisibleRange(BaseModel):
@@ -264,6 +273,10 @@ def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> Par
                 parsed.wants_session = True
             elif canon == "xray":
                 parsed.wants_xray = True
+            elif canon == "news":
+                parsed.wants_news = True
+            elif canon == "recorder":
+                parsed.wants_recorder = True
             continue
 
         if up in _UNIVERSE_SET:
@@ -537,7 +550,11 @@ def _format_snapshot_summary(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _format_analogues_summary(payload: dict[str, Any]) -> str:
+def _format_analogues_summary(
+    payload: dict[str, Any],
+    *,
+    include_disclaimer: bool = True,
+) -> str:
     ticker = payload.get("ticker", "—")
     mode = payload.get("mode", "feature_fallback")
     mode_label = "PyTorch 1D-CNN" if mode == "cnn_embedding" else "признаковый fallback"
@@ -564,7 +581,10 @@ def _format_analogues_summary(payload: dict[str, Any]) -> str:
             f"- Ближайший аналог: **{top.get('ticker')}** ({top.get('date')}), "
             f"сходство {format_pct_ru(top.get('similarity_pct'))}."
         )
-    lines.append("_Статистика исторических окон носит вероятностный характер и не является ИИР._")
+    if include_disclaimer:
+        lines.append(
+            "_Статистика исторических окон носит вероятностный характер и не является ИИР._"
+        )
     return "\n".join(lines)
 
 
@@ -772,9 +792,29 @@ def _format_selection_summary(payload: dict[str, Any]) -> str:
         "\n".join(s3_lines),
         "\n".join(s4_lines),
     ]
+    raw_related_news = payload.get("related_news")
+    if not isinstance(raw_related_news, list):
+        raw_related_news = zone.get("related_news")
+    related_news = [n for n in (raw_related_news or []) if isinstance(n, dict)]
+    if related_news:
+        news_lines = ["**Новостной фон в диапазоне**"]
+        for news in related_news[:5]:
+            ts_raw = str(news.get("ts_published_utc") or "")
+            ts_short = ts_raw[:16].replace("T", " ") if ts_raw else "—"
+            sent = str(news.get("sentiment") or "NEUTRAL").upper()
+            sent_ru = (
+                "позитив" if sent == "BULLISH" else "негатив" if sent == "BEARISH" else "нейтрально"
+            )
+            impact = news.get("impact_score")
+            impact_str = f", impact {impact}" if impact is not None else ""
+            src = str(news.get("primary_source") or "").strip()
+            src_str = f" · {src}" if src else ""
+            title = str(news.get("title") or "—").strip()
+            news_lines.append(f"- `{ts_short}` · **{sent_ru}**{impact_str}{src_str}: «{title}»")
+        sections.append("\n".join(news_lines))
     analogues = payload.get("analogues")
     if isinstance(analogues, dict):
-        sections.append(_format_analogues_summary(analogues))
+        sections.append(_format_analogues_summary(analogues, include_disclaimer=False))
     sections.append("_Аналитика носит вероятностный характер и не является ИИР._")
     return "\n\n".join(sections)
 
@@ -957,6 +997,88 @@ def _format_microstructure_summary(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_news_summary(payload: dict[str, Any]) -> str:
+    items = [i for i in (payload.get("items") or []) if isinstance(i, dict)]
+    raw_filters = payload.get("filters")
+    filters: dict[str, Any] = raw_filters if isinstance(raw_filters, dict) else {}
+    ticker_filter = filters.get("ticker")
+    header = "**Радар новостей MOEX (@news)**" + (f" · {ticker_filter}" if ticker_filter else "")
+    lines = [header]
+    active_shock = payload.get("active_shock")
+    if isinstance(active_shock, dict):
+        mins = active_shock.get("minutes_ago")
+        mins_str = f"{mins} мин назад" if mins is not None else "недавно"
+        s_title = str(active_shock.get("title") or "—").strip()
+        s_impact = active_shock.get("impact_score")
+        lines.append(f"- ⚠️ **Активный HIGH-шок ({mins_str}, impact {s_impact}):** «{s_title}»")
+    if not items:
+        lines.append("- Свежих новостей по заданному фильтру пока нет.")
+    else:
+        for item in items[:8]:
+            shock = str(item.get("shock_level") or "LOW").upper()
+            sent = str(item.get("sentiment") or "NEUTRAL").upper()
+            sent_ru = (
+                "позитив" if sent == "BULLISH" else "негатив" if sent == "BEARISH" else "нейтрально"
+            )
+            impact = item.get("impact_score")
+            repost_cnt = int(item.get("repost_count") or 1)
+            repost_str = f" · репостов: {repost_cnt}" if repost_cnt > 1 else ""
+            src = str(item.get("primary_source") or "").strip()
+            src_str = f" · {src}" if src else ""
+            ts_raw = str(item.get("ts_published_utc") or "")
+            ts_short = ts_raw[:16].replace("T", " ") if ts_raw else "—"
+            title = str(item.get("title") or "—").strip()
+            ev_parts: list[str] = []
+            if item.get("ret_5m_pct") is not None:
+                ev_parts.append(f"T+5m {format_pct_ru(item.get('ret_5m_pct'), signed=True)}")
+            if item.get("ret_15m_pct") is not None:
+                ev_parts.append(f"T+15m {format_pct_ru(item.get('ret_15m_pct'), signed=True)}")
+            ev_str = f" · {', '.join(ev_parts)}" if ev_parts else ""
+            lines.append(
+                f"- **[{shock} · {impact}]** `{ts_short}` · {sent_ru}{src_str}"
+                f"{repost_str}{ev_str}: «{title}»"
+            )
+    lines.append("")
+    lines.append("_Сводка новостей носит информационный характер и не является ИИР._")
+    return "\n".join(lines)
+
+
+def _format_recorder_summary(payload: dict[str, Any]) -> str:
+    enabled = bool(payload.get("enabled", False))
+    snaps = payload.get("market_snapshots_count", 0)
+    events = payload.get("news_events_count", 0)
+    labeled = payload.get("labeled_count", 0)
+    pending = payload.get("pending_count", 0)
+    disk_mb = format_decimal_ru(payload.get("disk_mb", 0), decimals=2)
+    max_mb = payload.get("max_mb", 512)
+    max_days = payload.get("max_days", 90)
+    ml_ready = bool(payload.get("ml_ready", False))
+    note_ru = str(payload.get("ml_readiness_note_ru") or "").strip()
+
+    lines = [
+        "**Статус чёрного ящика и Event-Study (@recorder)**",
+        f"- Запись: **{'активна' if enabled else 'на паузе'}** · "
+        f"Диск: **{disk_mb} МБ** (квота {max_mb} МБ, хранение {max_days} дн.)",
+        f"- Снимки рынка: **{snaps}** · Новости в архиве: **{events}** "
+        f"(размечено: **{labeled}**, ожидает: **{pending}**)",
+        f"- Готовность датасета к ML: **{'готово' if ml_ready else 'накопление данных'}**"
+        + (f" — {note_ru}" if note_ru else ""),
+    ]
+    cat_summary = [c for c in (payload.get("category_summary") or []) if isinstance(c, dict)]
+    if cat_summary:
+        lines.append("")
+        lines.append("**Средняя реакция по категориям (Event-Study):**")
+        for cat in cat_summary[:6]:
+            c_name = cat.get("category") or "other"
+            c_cnt = cat.get("labeled_count", cat.get("count", 0))
+            r5 = format_pct_ru(cat.get("avg_ret_5m_pct"), signed=True)
+            r15 = format_pct_ru(cat.get("avg_ret_15m_pct"), signed=True)
+            lines.append(f"- `{c_name}` (n={c_cnt}): T+5m {r5} · T+15m {r15}")
+    lines.append("")
+    lines.append("_Историческая статистика реакций носит справочный характер и не является ИИР._")
+    return "\n".join(lines)
+
+
 def _format_session_status_summary(payload: dict[str, Any]) -> str:
     label_ru = str(payload.get("label_ru") or payload.get("session") or "—")
     is_thin = bool(payload.get("is_thin", False))
@@ -1124,6 +1246,8 @@ class CopilotService:
         backtest_service: BacktestServiceProtocol | None = None,
         market_store: Any | None = None,
         xray_service: XrayServiceProtocol | None = None,
+        news_radar: Any | None = None,
+        recorder: Any | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -1135,6 +1259,8 @@ class CopilotService:
         self._backtest_service = backtest_service
         self._market_store = market_store
         self._xray_service = xray_service
+        self._news_radar = news_radar
+        self._recorder = recorder
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
         self._tools = ToolExecutor(
@@ -1144,6 +1270,8 @@ class CopilotService:
             backtest_service=backtest_service,
             market_store=market_store,
             xray_service=xray_service,
+            news_radar=news_radar,
+            recorder=recorder,
         )
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
@@ -1644,12 +1772,53 @@ class CopilotService:
                 "аудит торг",
             )
         )
+        wants_news = parsed.wants_news or any(
+            kw in low for kw in ("новост", "новостной шок", "что по новостям")
+        )
+        wants_recorder = parsed.wants_recorder or any(
+            kw in low
+            for kw in (
+                "чёрный ящик",
+                "черный ящик",
+                "blackbox",
+                "рекордер",
+                "event-study",
+                "статус архива",
+            )
+        )
         wants_corr = "корреляц" in low or "диверсификац" in low
         wants_ml = parsed.wants_ml or "похож" in low or "аналог" in low
         wants_regimes = parsed.wants_regimes or "режим" in low
         wants_portfolio = parsed.wants_portfolio or "портфел" in low or "баланс" in low
         wants_risk = parsed.wants_risk or "лимит" in low or "риск" in low or "kill switch" in low
         wants_journal = parsed.wants_journal or "журнал" in low or "сделк" in low
+
+        if wants_news:
+            news_args: dict[str, Any] = {"limit": 10}
+            if parsed.tickers:
+                news_args["ticker"] = parsed.tickers[0]
+            news_res = await self._tools.execute(
+                "get_news_radar",
+                news_args,
+                chart_context=req.chart_context,
+            )
+            trace.append(news_res.trace)
+            if news_res.trace.status == "ok":
+                sections.append(_format_news_summary(news_res.payload))
+            else:
+                sections.append(news_res.trace.summary)
+
+        if wants_recorder:
+            rec_res = await self._tools.execute(
+                "get_blackbox_status",
+                {},
+                chart_context=req.chart_context,
+            )
+            trace.append(rec_res.trace)
+            if rec_res.trace.status == "ok":
+                sections.append(_format_recorder_summary(rec_res.payload))
+            else:
+                sections.append(rec_res.trace.summary)
 
         if wants_xray:
             xray_res = await self._tools.execute(
@@ -1798,6 +1967,8 @@ class CopilotService:
                 or wants_micro
                 or wants_session
                 or wants_xray
+                or wants_news
+                or wants_recorder
             )
             or any(kw in low for kw in ("стакан", "уровн", "разбер", "ema", "график"))
         ):
@@ -1811,6 +1982,8 @@ class CopilotService:
             or wants_micro
             or wants_session
             or wants_xray
+            or wants_news
+            or wants_recorder
         ):
             for sym in target_tickers[:2]:
                 res = await self._tools.execute(
@@ -1836,9 +2009,9 @@ class CopilotService:
 
         if not sections:
             sections.append(
-                "Укажите контекст (`@portfolio`, `@risk`, `@xray`, `@intraday`, `@micro`, "
-                "`@session`, `@ml`, `@regimes`, `@selection`, `@backtest`, `@SBER`, `@IMOEXF`) "
-                "или опишите черновик заявки."
+                "Укажите контекст (`@portfolio`, `@risk`, `@xray`, `@news`, `@recorder`, "
+                "`@intraday`, `@micro`, `@session`, `@ml`, `@regimes`, `@selection`, `@backtest`, "
+                "`@SBER`, `@IMOEXF`) или опишите черновик заявки."
             )
         return (
             "\n\n".join(sections),
