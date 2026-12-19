@@ -1,18 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Blocks,
   Clock,
+  Code2,
   Cpu,
   Database,
+  HardDrive,
   Layers,
+  LayoutDashboard,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   TrendingUp,
   XCircle,
 } from "lucide-react";
 import { formatPrice } from "../lib/format";
-import type { BrokerMode, Quote, Timeframe } from "../types/api";
+import type { BrokerMode, ProfilePreset, Quote, Timeframe, UserWorkspace } from "../types/api";
+
+type ExtensionsHubTab = "profiles" | "modules" | "storage" | "sdk";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -34,9 +41,16 @@ interface CommandPaletteProps {
   onExportLora: () => void;
   onToggleKillSwitch: () => void;
   onResetPaper: () => void;
+  profiles?: ProfilePreset[];
+  workspaces?: UserWorkspace[];
+  activeProfileId?: string | null;
+  activeWorkspaceId?: string;
+  onApplyProfile?: (profileId: string) => void;
+  onSelectWorkspace?: (workspaceId: string) => void;
+  onOpenExtensionsHub?: (tab?: ExtensionsHubTab) => void;
 }
 
-type CommandGroup = "actions" | "timeframes" | "tickers";
+type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers";
 
 interface PaletteItem {
   id: string;
@@ -54,6 +68,8 @@ interface PaletteItem {
 
 const GROUP_LABELS: Record<CommandGroup, string> = {
   actions: "Быстрые команды",
+  profiles: "Профили",
+  workspaces: "Рабочие столы",
   timeframes: "Таймфреймы",
   tickers: "Тикеры и фьючерсы",
 };
@@ -113,6 +129,13 @@ export function CommandPalette({
   onExportLora,
   onToggleKillSwitch,
   onResetPaper,
+  profiles = [],
+  workspaces = [],
+  activeProfileId = null,
+  activeWorkspaceId,
+  onApplyProfile,
+  onSelectWorkspace,
+  onOpenExtensionsHub,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -220,6 +243,34 @@ export function CommandPalette({
         keywords: "kill switch halt стоп экстренная остановка",
         execute: onToggleKillSwitch,
       },
+      ...(onOpenExtensionsHub
+        ? [
+            {
+              id: "action-extensions-modules",
+              group: "actions" as const,
+              label: "Открыть Модули и профили",
+              sublabel: "Extensions Hub",
+              keywords: "extensions modules profiles модули профили расширения",
+              execute: () => onOpenExtensionsHub("modules"),
+            },
+            {
+              id: "action-extensions-storage",
+              group: "actions" as const,
+              label: "Открыть Хранилище и квоты",
+              sublabel: "Очистка диска и retention",
+              keywords: "storage disk purge retention хранилище диск квоты очистка",
+              execute: () => onOpenExtensionsHub("storage"),
+            },
+            {
+              id: "action-extensions-sdk",
+              group: "actions" as const,
+              label: "Открыть Python SDK и плагины",
+              sublabel: "Песочница индикаторов и сигналов",
+              keywords: "python sdk plugins плагины скрипты индикаторы",
+              execute: () => onOpenExtensionsHub("sdk"),
+            },
+          ]
+        : []),
       ...(brokerMode === "paper"
         ? [
             {
@@ -234,7 +285,33 @@ export function CommandPalette({
         : []),
     ];
 
-    return [...actionItems, ...tfItems, ...tickerItems];
+    const profileItems: PaletteItem[] =
+      onApplyProfile && profiles.length > 0
+        ? profiles.map((p) => ({
+            id: `profile-${p.id}`,
+            group: "profiles" as const,
+            label: `Профиль: ${p.name_ru}`,
+            sublabel: p.description_ru,
+            keywords: `profile preset профиль ${p.id} ${p.name_ru} ${p.description_ru}`,
+            active: p.id === activeProfileId,
+            execute: () => onApplyProfile(p.id),
+          }))
+        : [];
+
+    const workspaceItems: PaletteItem[] =
+      onSelectWorkspace && workspaces.length > 0
+        ? workspaces.map((ws) => ({
+            id: `workspace-${ws.id}`,
+            group: "workspaces" as const,
+            label: `Стол: ${ws.name}`,
+            sublabel: ws.description || ws.view_type,
+            keywords: `workspace desk стол ${ws.id} ${ws.name} ${ws.view_type}`,
+            active: ws.id === activeWorkspaceId,
+            execute: () => onSelectWorkspace(ws.id),
+          }))
+        : [];
+
+    return [...actionItems, ...profileItems, ...workspaceItems, ...tfItems, ...tickerItems];
   }, [
     quotes,
     activeTicker,
@@ -243,6 +320,10 @@ export function CommandPalette({
     showOrb,
     tradingHalted,
     brokerMode,
+    profiles,
+    workspaces,
+    activeProfileId,
+    activeWorkspaceId,
     onSelectTicker,
     onSelectTimeframe,
     onToggleVwap,
@@ -253,6 +334,9 @@ export function CommandPalette({
     onExportLora,
     onToggleKillSwitch,
     onResetPaper,
+    onApplyProfile,
+    onSelectWorkspace,
+    onOpenExtensionsHub,
   ]);
 
   const filteredItems = useMemo(() => {
@@ -300,11 +384,26 @@ export function CommandPalette({
   const renderIcon = (item: PaletteItem) => {
     if (item.group === "tickers") return <TrendingUp className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
     if (item.group === "timeframes") return <Clock className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
+    if (item.group === "profiles") {
+      return <SlidersHorizontal className="h-3.5 w-3.5 text-teal-300 shrink-0" />;
+    }
+    if (item.group === "workspaces") {
+      return <LayoutDashboard className="h-3.5 w-3.5 text-indigo-300 shrink-0" />;
+    }
     if (item.id === "action-vwap" || item.id === "action-orb") {
       return <Layers className="h-3.5 w-3.5 text-cyan-400 shrink-0" />;
     }
     if (item.id === "action-refresh-moex") return <RefreshCw className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
     if (item.id === "action-model-hub") return <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
+    if (item.id === "action-extensions-modules") {
+      return <Blocks className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
+    }
+    if (item.id === "action-extensions-storage") {
+      return <HardDrive className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
+    }
+    if (item.id === "action-extensions-sdk") {
+      return <Code2 className="h-3.5 w-3.5 text-violet-300 shrink-0" />;
+    }
     if (item.id === "action-cancel-all") return <XCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
     if (item.id === "action-export-lora") return <Database className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
     if (item.id === "action-kill-switch") return <ShieldAlert className="h-3.5 w-3.5 text-rose-400 shrink-0" />;

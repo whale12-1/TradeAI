@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
+  Blocks,
   Command,
   Cpu,
   Flame,
@@ -57,6 +58,9 @@ interface TopBarProps {
   simulatorEnabled?: boolean;
   sessionIsOpen?: boolean;
   onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
+  activeModulesCount?: number;
+  totalModulesCount?: number;
+  onOpenExtensionsHub?: () => void;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -136,6 +140,9 @@ export function TopBar({
   sessionStatus = null,
   onResetCooldown,
   onOpenCommandPalette,
+  activeModulesCount,
+  totalModulesCount,
+  onOpenExtensionsHub,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -260,7 +267,7 @@ export function TopBar({
 
   return (
     <>
-      <header className="h-[44px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-2 flex items-center gap-1.5 overflow-hidden select-none">
+      <header className="h-[44px] shrink-0 border-b border-[rgba(148,163,184,0.12)] bg-[#0e1319] px-2 flex items-center gap-1.5 overflow-hidden select-none">
         {/* Brand */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="h-6 w-6 rounded bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
@@ -403,7 +410,7 @@ export function TopBar({
           <button
             type="button"
             onClick={handleModelHubClick}
-            className="h-7 px-1.5 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 text-[10.5px] font-num text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap max-w-[138px] min-[1440px]:max-w-[185px] 2xl:max-w-[215px] min-w-0 shrink overflow-hidden"
+            className="h-7 px-1.5 rounded border border-[rgba(148,163,184,0.12)] bg-[#090c10] hover:border-teal-500/40 text-[10.5px] font-num text-[#8b9bb0] hover:text-[#f1f5f9] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap max-w-[108px] min-[1360px]:max-w-[138px] min-[1440px]:max-w-[180px] 2xl:max-w-[215px] min-w-0 shrink overflow-hidden"
             title={
               effectiveHardware
                 ? `${effectiveHardware.cpu_model} · RAM ${formatGb(effectiveHardware.ram_used_gb)} / ${formatGb(effectiveHardware.ram_total_gb)} · ${primaryGpu?.name ?? "CPU"} — открыть Model Hub`
@@ -426,11 +433,26 @@ export function TopBar({
           <button
             type="button"
             onClick={handleModelHubClick}
-            className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] font-medium text-[#e6edf3] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-7 px-1.5 min-[1360px]:px-2 rounded border border-[rgba(148,163,184,0.14)] bg-[#131a22] hover:border-teal-500/40 text-[11px] font-medium text-[#f1f5f9] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Открыть Model Hub (1 активный LLM-слот)"
             data-testid="topbar-models-btn"
           >
             Модели
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenExtensionsHub}
+            className="h-7 px-1.5 min-[1360px]:px-2 rounded border border-[rgba(148,163,184,0.14)] bg-[#131a22] hover:border-teal-500/40 text-[11px] font-medium text-[#f1f5f9] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Управление модулями, профилями, хранилищем и Python SDK"
+            data-testid="topbar-modules-btn"
+          >
+            <Blocks className="h-3 w-3 text-teal-400 shrink-0" />
+            <span>
+              {activeModulesCount !== undefined && totalModulesCount !== undefined
+                ? `Модули ${activeModulesCount}/${totalModulesCount}`
+                : "Модули"}
+            </span>
           </button>
 
           {!copilotOpen && (

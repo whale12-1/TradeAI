@@ -4,6 +4,8 @@ import type {
   BacktestRequest,
   BacktestResult,
   BacktestStrategyMeta,
+  BondPurchaseCalc,
+  BondsListResponse,
   BrokerConnectPayload,
   BrokerConnectionInfo,
   BrokerMode,
@@ -11,12 +13,16 @@ import type {
   CancelAllOrdersResponse,
   Candle,
   CloudConfigUpdatePayload,
+  ConditionalOrderDraftPayload,
+  ConditionalOrderMutationResponse,
+  ConditionalOrdersListResponse,
   CooldownResetResponse,
   CopilotChatRequest,
   CopilotChatResponse,
   CopilotFeedbackPayload,
   CopilotFeedbackView,
   CopilotMessageView,
+  CreateWorkspacePayload,
   DatasetExportResponse,
   DatasetPreviewResponse,
   DatasetStats,
@@ -35,6 +41,7 @@ import type {
   MlDiagnosticsStatus,
   ModelCatalogItem,
   ModelHubStatus,
+  ModulesStatusResponse,
   NewsChartMarkersResponse,
   NewsListResponse,
   NewsRefreshResponse,
@@ -44,6 +51,12 @@ import type {
   Orderbook,
   OrderDiffCreatePayload,
   OrderDiffView,
+  PluginOverlaysResponse,
+  PluginRunResult,
+  PluginsListResponse,
+  PluginSourceResponse,
+  PluginSourceUpdateResponse,
+  PluginSummary,
   PortfolioDiagnosticsView,
   PortfolioSummary,
   Quote,
@@ -52,16 +65,23 @@ import type {
   RegisteredModelView,
   RegisterLocalModelPayload,
   ReindexStatus,
+  RetentionUpdateResponse,
   RiskLimits,
   RiskLimitsUpdatePayload,
   RiskStatus,
   ScreenCaptureResult,
+  ScreenerResponse,
   SessionGuardStatus,
   StartModelDownloadPayload,
+  StoragePurgeResponse,
+  StorageUsageResponse,
   TapePrint,
   TickerDiagnosticsResponse,
   Timeframe,
   TradeRecordView,
+  UpdateWorkspacePayload,
+  UserWorkspace,
+  WorkspacesListResponse,
   XraySummaryResponse,
   ZoneAnalysisRequest,
   ZoneAnalysisResponse,
@@ -837,4 +857,247 @@ export async function runRecorderLabelNow(): Promise<RecorderLabelNowResponse> {
   return requestJson<RecorderLabelNowResponse>("/api/v1/recorder/label-now", {
     method: "POST",
   });
+}
+
+// ============================================================================
+// Stage 8: Modules, Profiles, Storage, Workspaces, QUIK, Bonds, Conditional, SDK
+// ============================================================================
+
+export async function fetchModulesStatus(): Promise<ModulesStatusResponse> {
+  return requestJson<ModulesStatusResponse>("/api/v1/modules/status");
+}
+
+export async function toggleModule(
+  moduleId: string,
+  enabled?: boolean,
+): Promise<ModulesStatusResponse> {
+  return requestJson<ModulesStatusResponse>(
+    `/api/v1/modules/${encodeURIComponent(moduleId)}/toggle`,
+    {
+      method: "POST",
+      body: enabled === undefined ? undefined : JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export async function applyModuleProfile(profileId: string): Promise<ModulesStatusResponse> {
+  return requestJson<ModulesStatusResponse>(
+    `/api/v1/modules/profile/${encodeURIComponent(profileId)}`,
+    { method: "POST" },
+  );
+}
+
+export async function fetchStorageUsage(): Promise<StorageUsageResponse> {
+  return requestJson<StorageUsageResponse>("/api/v1/storage/usage");
+}
+
+export async function purgeModuleStorage(moduleId: string): Promise<StoragePurgeResponse> {
+  return requestJson<StoragePurgeResponse>(
+    `/api/v1/storage/${encodeURIComponent(moduleId)}/purge`,
+    { method: "POST" },
+  );
+}
+
+export async function updateModuleRetention(
+  moduleId: string,
+  retentionDays: number,
+): Promise<RetentionUpdateResponse> {
+  return requestJson<RetentionUpdateResponse>(
+    `/api/v1/storage/${encodeURIComponent(moduleId)}/retention`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ retention_days: retentionDays }),
+    },
+  );
+}
+
+export async function fetchWorkspaces(): Promise<WorkspacesListResponse> {
+  return requestJson<WorkspacesListResponse>("/api/v1/workspaces");
+}
+
+export async function createWorkspace(
+  payload: CreateWorkspacePayload,
+): Promise<UserWorkspace> {
+  return requestJson<UserWorkspace>("/api/v1/workspaces", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateWorkspace(
+  workspaceId: string,
+  payload: UpdateWorkspacePayload,
+): Promise<UserWorkspace> {
+  return requestJson<UserWorkspace>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function deleteWorkspace(
+  workspaceId: string,
+): Promise<{ deleted: boolean; id: string; workspaces: UserWorkspace[] }> {
+  return requestJson<{ deleted: boolean; id: string; workspaces: UserWorkspace[] }>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function fetchQuikScreener(params?: {
+  asset_class?: string;
+  preset?: string;
+  sort_by?: string;
+  sort_dir?: "asc" | "desc";
+  search?: string;
+}): Promise<ScreenerResponse> {
+  const qs = new URLSearchParams();
+  if (params?.asset_class) qs.set("asset_class", params.asset_class);
+  if (params?.preset) qs.set("preset", params.preset);
+  if (params?.sort_by) qs.set("sort_by", params.sort_by);
+  if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
+  if (params?.search) qs.set("search", params.search);
+  const query = qs.toString();
+  return requestJson<ScreenerResponse>(`/api/v1/quik/screener${query ? `?${query}` : ""}`);
+}
+
+export async function fetchBonds(params?: {
+  bond_type?: string;
+  min_ytm?: string;
+  max_years?: string;
+  search?: string;
+  sort_by?: string;
+  sort_dir?: "asc" | "desc";
+}): Promise<BondsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.bond_type) qs.set("bond_type", params.bond_type);
+  if (params?.min_ytm) qs.set("min_ytm", params.min_ytm);
+  if (params?.max_years) qs.set("max_years", params.max_years);
+  if (params?.search) qs.set("search", params.search);
+  if (params?.sort_by) qs.set("sort_by", params.sort_by);
+  if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
+  const query = qs.toString();
+  return requestJson<BondsListResponse>(`/api/v1/bonds${query ? `?${query}` : ""}`);
+}
+
+export async function refreshBonds(): Promise<BondsListResponse> {
+  return requestJson<BondsListResponse>("/api/v1/bonds/refresh", { method: "POST" });
+}
+
+export async function calculateBondPurchase(payload: {
+  secid: string;
+  lots: number;
+  commission_pct?: string | null;
+}): Promise<BondPurchaseCalc> {
+  return requestJson<BondPurchaseCalc>("/api/v1/bonds/calculate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchConditionalOrders(params?: {
+  status?: string;
+  ticker?: string;
+}): Promise<ConditionalOrdersListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.ticker) qs.set("ticker", params.ticker);
+  const query = qs.toString();
+  return requestJson<ConditionalOrdersListResponse>(
+    `/api/v1/orders/conditional${query ? `?${query}` : ""}`,
+  );
+}
+
+export async function createConditionalOrderDraft(
+  payload: ConditionalOrderDraftPayload,
+): Promise<ConditionalOrderMutationResponse> {
+  return requestJson<ConditionalOrderMutationResponse>("/api/v1/orders/conditional/draft", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function approveConditionalOrder(
+  orderId: string,
+): Promise<ConditionalOrderMutationResponse> {
+  return requestJson<ConditionalOrderMutationResponse>(
+    `/api/v1/orders/conditional/${encodeURIComponent(orderId)}/approve`,
+    { method: "POST" },
+  );
+}
+
+export async function cancelConditionalOrder(
+  orderId: string,
+): Promise<ConditionalOrderMutationResponse> {
+  return requestJson<ConditionalOrderMutationResponse>(
+    `/api/v1/orders/conditional/${encodeURIComponent(orderId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export async function cancelAllConditionalOrders(): Promise<{ cancelled_count: number }> {
+  return requestJson<{ cancelled_count: number }>("/api/v1/orders/conditional/cancel-all", {
+    method: "POST",
+  });
+}
+
+export async function fetchPlugins(): Promise<PluginsListResponse> {
+  return requestJson<PluginsListResponse>("/api/v1/plugins");
+}
+
+export async function togglePlugin(
+  pluginId: string,
+  enabled?: boolean,
+): Promise<PluginSummary> {
+  return requestJson<PluginSummary>(
+    `/api/v1/plugins/${encodeURIComponent(pluginId)}/toggle`,
+    {
+      method: "POST",
+      body: enabled === undefined ? undefined : JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export async function runPlugin(pluginId: string, ticker = "SBER"): Promise<PluginRunResult> {
+  return requestJson<PluginRunResult>(
+    `/api/v1/plugins/${encodeURIComponent(pluginId)}/run?ticker=${encodeURIComponent(ticker)}`,
+    { method: "POST" },
+  );
+}
+
+export async function fetchPluginSource(pluginId: string): Promise<PluginSourceResponse> {
+  return requestJson<PluginSourceResponse>(
+    `/api/v1/plugins/${encodeURIComponent(pluginId)}/source`,
+  );
+}
+
+export async function updatePluginSource(
+  pluginId: string,
+  source: string,
+): Promise<PluginSourceUpdateResponse> {
+  return requestJson<PluginSourceUpdateResponse>(
+    `/api/v1/plugins/${encodeURIComponent(pluginId)}/source`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ source }),
+    },
+  );
+}
+
+export async function createPlugin(
+  id: string,
+  source: string,
+): Promise<PluginSourceUpdateResponse> {
+  return requestJson<PluginSourceUpdateResponse>("/api/v1/plugins/create", {
+    method: "POST",
+    body: JSON.stringify({ id, source }),
+  });
+}
+
+export async function fetchPluginOverlays(ticker: string): Promise<PluginOverlaysResponse> {
+  return requestJson<PluginOverlaysResponse>(
+    `/api/v1/plugins/overlays/${encodeURIComponent(ticker)}`,
+  );
 }

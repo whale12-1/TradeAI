@@ -32,6 +32,7 @@ import type {
   NewsChartMarker,
   NewsItemView,
   OrderDiffView,
+  PluginOverlay,
   Quote,
   Timeframe,
   UserChartLevel,
@@ -80,6 +81,10 @@ interface CandleChartProps {
   showNewsMarkers?: boolean;
   onToggleNewsMarkers?: () => void;
   zoneAnalysis?: ZoneAnalysisResponse | null;
+  intradayEnabled?: boolean;
+  pluginOverlays?: PluginOverlay[];
+  showPluginOverlays?: boolean;
+  onTogglePluginOverlays?: () => void;
   onAskCopilotNews?: (news: {
     id: string;
     title: string;
@@ -429,6 +434,10 @@ export function CandleChart({
   showNewsMarkers,
   onToggleNewsMarkers,
   zoneAnalysis = null,
+  intradayEnabled = true,
+  pluginOverlays,
+  showPluginOverlays = true,
+  onTogglePluginOverlays,
   onAskCopilotNews,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -446,6 +455,7 @@ export function CandleChart({
   const userLevelLinesRef = useRef<IPriceLine[]>([]);
   const aiAnnotationLinesRef = useRef<IPriceLine[]>([]);
   const orbLinesRef = useRef<IPriceLine[]>([]);
+  const pluginLinesRef = useRef<IPriceLine[]>([]);
 
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
@@ -940,8 +950,18 @@ export function CandleChart({
       }
     });
 
+    let disposed = false;
     const ts = chart.timeScale();
-    const handleRangeSync = () => computeOverlayRect.current();
+    const handleRangeSync = () => {
+      if (disposed || !chartRef.current) {
+        return;
+      }
+      try {
+        computeOverlayRect.current();
+      } catch {
+        // Ignore disposed chart notifications during unmount
+      }
+    };
     if (typeof ts.subscribeVisibleTimeRangeChange === "function") {
       ts.subscribeVisibleTimeRangeChange(handleRangeSync);
     }
@@ -961,32 +981,49 @@ export function CandleChart({
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver((entries) => {
+        if (disposed || !chartRef.current) {
+          return;
+        }
         const entry = entries[0];
         if (!entry) {
           return;
         }
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
-          computeOverlayRect.current();
+          try {
+            chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
+            computeOverlayRect.current();
+          } catch {
+            // Ignore disposed chart resize notifications
+          }
         }
       });
       observer.observe(el);
     }
 
     return () => {
-      if (typeof ts.unsubscribeVisibleTimeRangeChange === "function") {
-        ts.unsubscribeVisibleTimeRangeChange(handleRangeSync);
-      }
-      if (typeof ts.unsubscribeVisibleLogicalRangeChange === "function") {
-        ts.unsubscribeVisibleLogicalRangeChange(handleRangeSync);
+      disposed = true;
+      try {
+        if (typeof ts.unsubscribeVisibleTimeRangeChange === "function") {
+          ts.unsubscribeVisibleTimeRangeChange(handleRangeSync);
+        }
+        if (typeof ts.unsubscribeVisibleLogicalRangeChange === "function") {
+          ts.unsubscribeVisibleLogicalRangeChange(handleRangeSync);
+        }
+      } catch {
+        // Ignore if already disposed
       }
       observer?.disconnect();
       priceLinesRef.current = [];
       userLevelLinesRef.current = [];
       aiAnnotationLinesRef.current = [];
       orbLinesRef.current = [];
-      chart.remove();
+      pluginLinesRef.current = [];
+      try {
+        chart.remove();
+      } catch {
+        // Ignore duplicate disposal
+      }
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
@@ -1468,6 +1505,53 @@ export function CandleChart({
     return clearLines;
   }, [overlays, isIntraday, effectiveShowOrb]);
 
+  // Render Python SDK plugin overlays as horizontal price lines
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    const clearLines = () => {
+      for (const line of pluginLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      pluginLinesRef.current = [];
+    };
+    clearLines();
+
+    if (showPluginOverlays && pluginOverlays && pluginOverlays.length > 0) {
+      const created: IPriceLine[] = [];
+      for (const ov of pluginOverlays) {
+        const priceNum = toChartNumber(ov.price);
+        if (priceNum === undefined) {
+          continue;
+        }
+        const style =
+          ov.style === "solid"
+            ? LineStyle.Solid
+            : ov.style === "dotted"
+              ? LineStyle.Dotted
+              : LineStyle.Dashed;
+        created.push(
+          candleSeries.createPriceLine({
+            price: priceNum,
+            color: ov.color || "#38bdf8",
+            lineWidth: 1,
+            lineStyle: style,
+            axisLabelVisible: true,
+            title: ov.label,
+          }),
+        );
+      }
+      pluginLinesRef.current = created;
+    }
+    return clearLines;
+  }, [pluginOverlays, showPluginOverlays]);
+
   // Render Order Diff horizontal price lines (Entry / SL / TP) for active DRAFT on current ticker
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
@@ -1699,7 +1783,14 @@ export function CandleChart({
       }
     }
     markers.sort((a, b) => a.time - b.time);
-    candleSeries.setMarkers(markers);
+    if (!chartRef.current) {
+      return;
+    }
+    try {
+      candleSeries.setMarkers(markers);
+    } catch {
+      // Ignore disposed series on unmount
+    }
   }, [backtestTrades, effectiveShowNews, normalizedCandles, positionedNewsMarkers]);
 
   const handleCaptureChart = () => {
@@ -1880,37 +1971,59 @@ export function CandleChart({
 
         {/* EMA / VWAP / ORB Toggles & Chart Capture */}
         <div className="ml-auto flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleVwap}
-            disabled={!isIntraday}
-            aria-pressed={isIntraday && effectiveShowVwap}
-            data-testid="toggle-vwap"
-            title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на 1m / 5m / 15m"}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-              isIntraday && effectiveShowVwap
-                ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
-                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-            }`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-            VWAP
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleOrb}
-            disabled={!isIntraday}
-            aria-pressed={isIntraday && effectiveShowOrb}
-            data-testid="toggle-orb"
-            title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на 1m / 5m / 15m"}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-              isIntraday && effectiveShowOrb
-                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
-                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-            }`}
-          >
-            ORB
-          </button>
+          {intradayEnabled && (
+            <>
+              <button
+                type="button"
+                onClick={handleToggleVwap}
+                disabled={!isIntraday}
+                aria-pressed={isIntraday && effectiveShowVwap}
+                data-testid="toggle-vwap"
+                title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на 1m / 5m / 15m"}
+                className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                  isIntraday && effectiveShowVwap
+                    ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
+                    : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+                }`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                VWAP
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleOrb}
+                disabled={!isIntraday}
+                aria-pressed={isIntraday && effectiveShowOrb}
+                data-testid="toggle-orb"
+                title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на 1m / 5m / 15m"}
+                className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                  isIntraday && effectiveShowOrb
+                    ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                    : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+                }`}
+              >
+                ORB
+              </button>
+            </>
+          )}
+          {pluginOverlays && pluginOverlays.length > 0 && onTogglePluginOverlays && (
+            <button
+              type="button"
+              onClick={onTogglePluginOverlays}
+              aria-pressed={showPluginOverlays}
+              data-testid="toggle-plugin-overlays"
+              title="Показать/скрыть слои Python SDK плагинов"
+              className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                showPluginOverlays
+                  ? "border-violet-500/45 bg-violet-500/15 text-violet-300"
+                  : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+              <span className="hidden min-[1380px]:inline">Плагины ({pluginOverlays.length})</span>
+              <span className="min-[1380px]:hidden">SDK ({pluginOverlays.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowEma20((v) => !v)}

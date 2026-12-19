@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, ChevronUp, ScrollText, Shield, XCircle } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
 import { TradeJournalView } from "./TradeJournalView";
-import { fetchNews } from "../lib/api";
+import {
+  cancelAllConditionalOrders,
+  cancelConditionalOrder,
+  fetchConditionalOrders,
+  fetchNews,
+} from "../lib/api";
 import {
   formatPercent,
   formatPrice,
@@ -18,6 +23,8 @@ import type {
   ActiveOrder,
   BacktestTrade,
   ChartAnnotation,
+  ConditionalOrderStatus,
+  ConditionalOrderView,
   HardwareTelemetry,
   MarketRegimeView,
   MarketStats,
@@ -37,6 +44,7 @@ import type {
 
 type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "xray" | "news" | "journal";
 type JournalSubTab = "trades" | "diffs" | "events";
+type OrdersSubTab = "regular" | "conditional";
 
 export interface SessionEvent {
   id: number;
@@ -45,7 +53,7 @@ export interface SessionEvent {
   text: string;
 }
 
-interface BottomPanelProps {
+export interface BottomPanelProps {
   ticker: string;
   orderbook: Orderbook | null;
   microstructure?: MicrostructureSnapshot | null;
@@ -79,6 +87,9 @@ interface BottomPanelProps {
   onNewsUpdated?: () => void;
   onAskCopilot?: (prompt: string) => void;
   onSelectTicker?: (ticker: string) => void;
+  enabledModules?: string[] | null;
+  onOpenConditionalOrderModal?: (ticker?: string) => void;
+  conditionalOrdersRefreshKey?: number;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -132,6 +143,29 @@ function sourceBadgeLabel(
     return { label: source, cls: "text-amber-300 border-amber-500/30 bg-amber-500/10" };
   }
   return { label: source, cls: "text-teal-300 border-teal-500/30 bg-teal-500/10" };
+}
+
+function conditionalStatusClass(status: ConditionalOrderStatus): string {
+  if (status === "ACTIVE") {
+    return "border-emerald-500/40 bg-emerald-500/12 text-emerald-300";
+  }
+  if (status === "DRAFT") {
+    return "border-sky-500/40 bg-sky-500/12 text-sky-300";
+  }
+  if (status === "TRIGGERED") {
+    return "border-amber-500/40 bg-amber-500/12 text-amber-300";
+  }
+  if (status === "FILLED") {
+    return "border-teal-500/40 bg-teal-500/12 text-teal-300";
+  }
+  if (status === "REJECTED") {
+    return "border-rose-500/40 bg-rose-500/12 text-rose-300";
+  }
+  return "border-slate-400/20 bg-[#090c10] text-[#8b9bb0]";
+}
+
+function isConditionalCancellable(status: ConditionalOrderStatus): boolean {
+  return status === "DRAFT" || status === "ACTIVE" || status === "TRIGGERED";
 }
 
 function diffStatusClass(status: OrderDiffStatus): string {
@@ -259,16 +293,62 @@ export function BottomPanel({
   onNewsUpdated,
   onAskCopilot,
   onSelectTicker,
+  enabledModules = null,
+  onOpenConditionalOrderModal,
+  conditionalOrdersRefreshKey = 0,
 }: BottomPanelProps) {
-  const [tab, setTab] = useState<BottomTab>("orderbook");
+  const allModulesEnabled = enabledModules === null || enabledModules === undefined;
+  const intradayEnabled = allModulesEnabled || enabledModules.includes("intraday_micro");
+  const mlXrayEnabled = allModulesEnabled || enabledModules.includes("ml_xray");
+  const newsEnabled = allModulesEnabled || enabledModules.includes("news_blackbox");
+  const conditionalOrdersEnabled =
+    allModulesEnabled || enabledModules.includes("conditional_orders");
+
+  const visibleTabs = useMemo(() => {
+    const allTabs: [BottomTab, string, string][] = [
+      ["orderbook", "Стакан и Лента", "bottom-tab-orderbook"],
+      ["orders", "Заявки", "tab-orders"],
+      ["ml", "ML-диагностика", "bottom-tab-ml"],
+      ["backtest", "Бэктест", "bottom-tab-backtest"],
+      ["xray", "Рентген", "bottom-tab-xray"],
+      ["news", "Новости", "bottom-tab-news"],
+      ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
+    ];
+    return allTabs.filter(([id]) => {
+      if (id === "orderbook") return intradayEnabled;
+      if (id === "ml" || id === "backtest" || id === "xray") return mlXrayEnabled;
+      if (id === "news") return newsEnabled;
+      return true;
+    });
+  }, [intradayEnabled, mlXrayEnabled, newsEnabled]);
+
+  const [tab, setTab] = useState<BottomTab>(() => visibleTabs[0]?.[0] ?? "orders");
   const [expanded, setExpanded] = useState(false);
   const [highShockCount, setHighShockCount] = useState(0);
   const [newsRefreshTick, setNewsRefreshTick] = useState(0);
   const [journalSubTab, setJournalSubTab] = useState<JournalSubTab>("trades");
+  const [ordersSubTab, setOrdersSubTab] = useState<OrdersSubTab>("regular");
+  const [conditionalOrders, setConditionalOrders] = useState<ConditionalOrderView[]>([]);
+  const [conditionalLoading, setConditionalLoading] = useState(false);
+  const [conditionalError, setConditionalError] = useState<string | null>(null);
+  const [cancellingCondId, setCancellingCondId] = useState<string | null>(null);
+  const [cancellingAllCond, setCancellingAllCond] = useState(false);
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [cancellingAllOrders, setCancellingAllOrders] = useState(false);
+
+  useEffect(() => {
+    if (!visibleTabs.some(([id]) => id === tab)) {
+      setTab(visibleTabs[0]?.[0] ?? "orders");
+    }
+  }, [visibleTabs, tab]);
+
+  useEffect(() => {
+    if (!conditionalOrdersEnabled && ordersSubTab === "conditional") {
+      setOrdersSubTab("regular");
+    }
+  }, [conditionalOrdersEnabled, ordersSubTab]);
 
   const [perTradeInput, setPerTradeInput] = useState(() =>
     toRuDecimalInput(riskLimits?.max_risk_per_trade_pct),
@@ -302,6 +382,10 @@ export function BottomPanel({
   );
 
   useEffect(() => {
+    if (!newsEnabled) {
+      setHighShockCount(0);
+      return;
+    }
     let cancelled = false;
     fetchNews({ shock_level: "HIGH", hours: 1, limit: 50 })
       .then((res) => {
@@ -315,7 +399,65 @@ export function BottomPanel({
     return () => {
       cancelled = true;
     };
-  }, [newsRefreshTick]);
+  }, [newsRefreshTick, newsEnabled]);
+
+  const loadConditionalOrders = useCallback(async () => {
+    if (!conditionalOrdersEnabled) {
+      setConditionalOrders([]);
+      return;
+    }
+    setConditionalLoading(true);
+    setConditionalError(null);
+    try {
+      const res = await fetchConditionalOrders();
+      setConditionalOrders(res?.orders ?? []);
+    } catch {
+      // Keep panel resilient offline or in partial mock test environments.
+    } finally {
+      setConditionalLoading(false);
+    }
+  }, [conditionalOrdersEnabled]);
+
+  useEffect(() => {
+    void loadConditionalOrders();
+  }, [loadConditionalOrders, conditionalOrdersRefreshKey]);
+
+  useEffect(() => {
+    if (tab === "orders" && ordersSubTab === "conditional" && conditionalOrdersEnabled) {
+      void loadConditionalOrders();
+    }
+  }, [tab, ordersSubTab, conditionalOrdersEnabled, loadConditionalOrders]);
+
+  const activeConditionalCount = useMemo(
+    () => conditionalOrders.filter((o) => isConditionalCancellable(o.status)).length,
+    [conditionalOrders],
+  );
+
+  const handleCancelConditional = async (orderId: string) => {
+    setCancellingCondId(orderId);
+    setConditionalError(null);
+    try {
+      await cancelConditionalOrder(orderId);
+      await loadConditionalOrders();
+    } catch (err) {
+      setConditionalError(err instanceof Error ? err.message : "Не удалось отменить заявку");
+    } finally {
+      setCancellingCondId(null);
+    }
+  };
+
+  const handleCancelAllConditional = async () => {
+    setCancellingAllCond(true);
+    setConditionalError(null);
+    try {
+      await cancelAllConditionalOrders();
+      await loadConditionalOrders();
+    } catch (err) {
+      setConditionalError(err instanceof Error ? err.message : "Не удалось отменить все заявки");
+    } finally {
+      setCancellingAllCond(false);
+    }
+  };
 
   const handleNewsUpdated = useCallback(() => {
     setNewsRefreshTick((prev) => prev + 1);
@@ -513,17 +655,7 @@ export function BottomPanel({
       {/* Header tabs */}
       <div className="h-[34px] shrink-0 border-b border-[#1e2937] px-2 flex items-center justify-between gap-2 overflow-hidden">
         <div className="flex items-center h-full gap-0.5 text-[11px] xl:text-[11.5px] min-w-0 overflow-hidden">
-          {(
-            [
-              ["orderbook", "Стакан и Лента", "bottom-tab-orderbook"],
-              ["orders", "Заявки", "tab-orders"],
-              ["ml", "ML-диагностика", "bottom-tab-ml"],
-              ["backtest", "Бэктест", "bottom-tab-backtest"],
-              ["xray", "Рентген", "bottom-tab-xray"],
-              ["news", "Новости", "bottom-tab-news"],
-              ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
-            ] as [BottomTab, string, string][]
-          ).map(([id, label, testId]) => (
+          {visibleTabs.map(([id, label, testId]) => (
             <button
               key={id}
               type="button"
@@ -838,93 +970,273 @@ export function BottomPanel({
 
       {tab === "orders" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="orders-panel">
-          <div className="h-[30px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11px] text-[#8b9bb0]">
-              <span>Активные лимитные заявки:</span>
-              <span className="font-num font-semibold text-[#e6edf3]">{activeOrders.length}</span>
+          <div className="h-[32px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center justify-between gap-2 overflow-hidden">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setOrdersSubTab("regular")}
+                data-testid="orders-subtab-regular"
+                className={`h-[22px] px-2 rounded border text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1 ${
+                  ordersSubTab === "regular"
+                    ? "border-sky-500/45 bg-sky-500/15 text-sky-200"
+                    : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+                }`}
+              >
+                <span>Обычные</span>
+                <span className="font-num text-[10px] opacity-85">({activeOrders.length})</span>
+              </button>
+
+              {conditionalOrdersEnabled && (
+                <button
+                  type="button"
+                  onClick={() => setOrdersSubTab("conditional")}
+                  data-testid="orders-subtab-conditional"
+                  title="Условные (STOP-LIMIT / OCO / TRAILING)"
+                  className={`h-[22px] px-2 rounded border text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1 ${
+                    ordersSubTab === "conditional"
+                      ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                      : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+                  }`}
+                >
+                  <span>Условные</span>
+                  <span className="hidden 2xl:inline opacity-80">(STOP-LIMIT / OCO / TRAILING)</span>
+                  <span className="font-num text-[10px] opacity-85">({activeConditionalCount})</span>
+                </button>
+              )}
+
+              {conditionalError && ordersSubTab === "conditional" && (
+                <span className="text-[10px] text-rose-300 truncate max-w-[200px]" title={conditionalError}>
+                  {conditionalError}
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => void handleCancelAll()}
-              disabled={activeOrders.length === 0 || !onCancelAllOrders || cancellingAllOrders}
-              data-testid="btn-cancel-all-orders"
-              className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
-            >
-              <XCircle className="h-3 w-3 shrink-0" />
-              <span>{cancellingAllOrders ? "Отмена…" : "Отменить все"}</span>
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {conditionalOrdersEnabled && onOpenConditionalOrderModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenConditionalOrderModal(ticker)}
+                  data-testid="open-conditional-order-btn"
+                  className="h-[22px] px-2 rounded border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/20 text-[10.5px] font-medium text-teal-200 cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  <span>Условная заявка</span>
+                </button>
+              )}
+
+              {ordersSubTab === "regular" ? (
+                <button
+                  type="button"
+                  onClick={() => void handleCancelAll()}
+                  disabled={activeOrders.length === 0 || !onCancelAllOrders || cancellingAllOrders}
+                  data-testid="btn-cancel-all-orders"
+                  className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  <XCircle className="h-3 w-3 shrink-0" />
+                  <span>{cancellingAllOrders ? "Отмена…" : "Отменить все"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleCancelAllConditional()}
+                  disabled={activeConditionalCount === 0 || cancellingAllCond}
+                  data-testid="cancel-all-conditional-btn"
+                  className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  <XCircle className="h-3 w-3 shrink-0" />
+                  <span>{cancellingAllCond ? "Отмена…" : "Отменить все"}</span>
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto">
-            {activeOrders.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]" data-testid="orders-empty-state">
-                Нет активных лимитных заявок
-              </div>
-            ) : (
-              <table className="w-full text-[11px] border-collapse" data-testid="active-orders-table">
-                <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
-                  <tr>
-                    <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
-                    <th className="py-1 px-2 text-left font-medium">Сторона</th>
-                    <th className="py-1 px-2 text-right font-medium">Цена лимита</th>
-                    <th className="py-1 px-2 text-right font-medium">Лоты</th>
-                    <th className="py-1 px-2 text-right font-medium">Резерв</th>
-                    <th className="py-1 px-2 text-center font-medium">Статус</th>
-                    <th className="py-1 px-2.5 text-right font-medium">Действие</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1e2937]/40 font-num">
-                  {activeOrders.map((order) => {
-                    const isBuy = order.side === "buy";
-                    const isBusy = cancellingOrderId === order.id || cancellingAllOrders;
-                    return (
-                      <tr key={order.id} className="hover:bg-[#141b24]/70" data-testid={`active-order-row-${order.id}`}>
-                        <td className="py-1 px-2.5 font-sans font-semibold text-[#e6edf3]">
-                          {order.ticker}
-                        </td>
-                        <td
-                          className={`py-1 px-2 font-sans font-medium ${
-                            isBuy ? "text-emerald-400" : "text-rose-400"
-                          }`}
-                        >
-                          {isBuy ? "Покупка" : "Продажа"}
-                        </td>
-                        <td className="py-1 px-2 text-right text-sky-300 font-medium">
-                          {formatPrice(order.limit_price)} ₽
-                        </td>
-                        <td
-                          className="py-1 px-2 text-right text-[#e6edf3]"
-                          title={`${order.quantity} шт.`}
-                        >
-                          {order.lots}
-                        </td>
-                        <td className="py-1 px-2 text-right text-[#8b9bb0]">
-                          {isBuy
-                            ? formatRub(order.reserved_cash_rub)
-                            : `${formatVolume(order.reserved_shares)} шт.`}
-                        </td>
-                        <td className="py-1 px-2 text-center">
-                          <span className="inline-block px-1.5 py-px rounded border border-sky-500/40 bg-sky-500/10 text-[9px] font-mono text-sky-300">
-                            {order.status}
-                          </span>
-                        </td>
-                        <td className="py-1 px-2.5 text-right">
-                          <button
-                            type="button"
-                            disabled={!onCancelOrder || isBusy}
-                            onClick={() => void handleCancelOneOrder(order.id)}
-                            data-testid={`btn-cancel-order-${order.id}`}
-                            className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+
+          {ordersSubTab === "regular" ? (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {activeOrders.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]" data-testid="orders-empty-state">
+                  Нет активных лимитных заявок
+                </div>
+              ) : (
+                <table className="w-full text-[11px] border-collapse" data-testid="active-orders-table">
+                  <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                    <tr>
+                      <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
+                      <th className="py-1 px-2 text-left font-medium">Сторона</th>
+                      <th className="py-1 px-2 text-right font-medium">Цена лимита</th>
+                      <th className="py-1 px-2 text-right font-medium">Лоты</th>
+                      <th className="py-1 px-2 text-right font-medium">Резерв</th>
+                      <th className="py-1 px-2 text-center font-medium">Статус</th>
+                      <th className="py-1 px-2.5 text-right font-medium">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1e2937]/40 font-num">
+                    {activeOrders.map((order) => {
+                      const isBuy = order.side === "buy";
+                      const isBusy = cancellingOrderId === order.id || cancellingAllOrders;
+                      return (
+                        <tr key={order.id} className="hover:bg-[#141b24]/70" data-testid={`active-order-row-${order.id}`}>
+                          <td className="py-1 px-2.5 font-sans font-semibold text-[#e6edf3]">
+                            {order.ticker}
+                          </td>
+                          <td
+                            className={`py-1 px-2 font-sans font-medium ${
+                              isBuy ? "text-emerald-400" : "text-rose-400"
+                            }`}
                           >
-                            {cancellingOrderId === order.id ? "…" : "Отменить"}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+                            {isBuy ? "Покупка" : "Продажа"}
+                          </td>
+                          <td className="py-1 px-2 text-right text-sky-300 font-medium">
+                            {formatPrice(order.limit_price)} ₽
+                          </td>
+                          <td
+                            className="py-1 px-2 text-right text-[#e6edf3]"
+                            title={`${order.quantity} шт.`}
+                          >
+                            {order.lots}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[#8b9bb0]">
+                            {isBuy
+                              ? formatRub(order.reserved_cash_rub)
+                              : `${formatVolume(order.reserved_shares)} шт.`}
+                          </td>
+                          <td className="py-1 px-2 text-center">
+                            <span className="inline-block px-1.5 py-px rounded border border-sky-500/40 bg-sky-500/10 text-[9px] font-mono text-sky-300">
+                              {order.status}
+                            </span>
+                          </td>
+                          <td className="py-1 px-2.5 text-right">
+                            <button
+                              type="button"
+                              disabled={!onCancelOrder || isBusy}
+                              onClick={() => void handleCancelOneOrder(order.id)}
+                              data-testid={`btn-cancel-order-${order.id}`}
+                              className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              {cancellingOrderId === order.id ? "…" : "Отменить"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {conditionalLoading && conditionalOrders.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]">
+                  Загрузка условных заявок…
+                </div>
+              ) : conditionalOrders.length === 0 ? (
+                <div
+                  className="px-3 py-6 text-center text-[11px] text-[#5d6d82]"
+                  data-testid="conditional-orders-empty"
+                >
+                  Условных заявок (STOP-LIMIT / OCO / TRAILING) пока нет
+                </div>
+              ) : (
+                <table className="w-full text-[11px] border-collapse" data-testid="conditional-orders-table">
+                  <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                    <tr>
+                      <th className="py-1 px-2.5 text-left font-medium">Тип</th>
+                      <th className="py-1 px-2 text-left font-medium">Тикер</th>
+                      <th className="py-1 px-2 text-left font-medium">Сторона</th>
+                      <th className="py-1 px-2 text-right font-medium">Триггер</th>
+                      <th className="py-1 px-2 text-right font-medium">Лимит / Защита</th>
+                      <th className="py-1 px-2 text-right font-medium">Пик (Trail)</th>
+                      <th className="py-1 px-2 text-right font-medium">Лоты</th>
+                      <th className="py-1 px-2 text-center font-medium">Статус</th>
+                      <th className="py-1 px-2.5 text-right font-medium">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1e2937]/40 font-num">
+                    {conditionalOrders.map((ord) => {
+                      const isBuy = ord.side === "buy";
+                      const cancellable = isConditionalCancellable(ord.status);
+                      const isBusy = cancellingCondId === ord.id || cancellingAllCond;
+                      return (
+                        <tr
+                          key={ord.id}
+                          data-testid={`conditional-order-row-${ord.id}`}
+                          className="hover:bg-[#141b24]/70"
+                        >
+                          <td className="py-1 px-2.5 font-sans whitespace-nowrap">
+                            <span className="font-mono text-[10px] text-[#e6edf3]">
+                              {ord.order_type}
+                            </span>
+                            {ord.oco_leg_role && (
+                              <span className="ml-1 px-1 py-px rounded border border-teal-500/35 bg-teal-500/10 text-[9px] font-mono text-teal-300">
+                                {ord.oco_leg_role}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-1 px-2 font-sans font-semibold text-[#e6edf3]">
+                            {ord.ticker}
+                          </td>
+                          <td
+                            className={`py-1 px-2 font-sans font-medium ${
+                              isBuy ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {isBuy ? "Покупка" : "Продажа"}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[#e6edf3] font-medium whitespace-nowrap">
+                            {formatPrice(ord.trigger_price)} ₽
+                          </td>
+                          <td className="py-1 px-2 text-right text-amber-300 whitespace-nowrap">
+                            {ord.limit_price ? `${formatPrice(ord.limit_price)} ₽` : "—"}
+                            <span className="ml-1 text-[9.5px] text-[#8b9bb0]">
+                              ({formatPercent(ord.protective_spread_pct, false, 2)})
+                            </span>
+                          </td>
+                          <td className="py-1 px-2 text-right text-[#8b9bb0] whitespace-nowrap">
+                            {ord.peak_price ? (
+                              <>
+                                {formatPrice(ord.peak_price)} ₽
+                                {ord.trail_offset_pct && (
+                                  <span className="ml-1 text-[9.5px] text-[#5d6d82]">
+                                    (−{formatPercent(ord.trail_offset_pct, false, 2)})
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[#e6edf3]" title={`${ord.quantity} шт.`}>
+                            {ord.lots}
+                          </td>
+                          <td className="py-1 px-2 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-block px-1.5 py-px rounded border text-[9px] font-mono ${conditionalStatusClass(ord.status)}`}
+                            >
+                              {ord.status}
+                            </span>
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap">
+                            {cancellable ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleCancelConditional(ord.id)}
+                                data-testid={`btn-cancel-conditional-${ord.id}`}
+                                className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                              >
+                                {cancellingCondId === ord.id ? "…" : "Отменить"}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-[#5d6d82]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
         </div>
       )}
 

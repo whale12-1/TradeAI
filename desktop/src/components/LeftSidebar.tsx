@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search } from "lucide-react";
 import {
   decimalSign,
@@ -80,6 +80,7 @@ interface LeftSidebarProps {
   scannerFilter?: ScannerAssetFilter;
   onScannerFilterChange?: (f: ScannerAssetFilter) => void;
   onRefreshScanner?: () => void;
+  intradayEnabled?: boolean;
 }
 
 export function LeftSidebar({
@@ -96,11 +97,18 @@ export function LeftSidebar({
   scannerFilter,
   onScannerFilterChange,
   onRefreshScanner,
+  intradayEnabled = true,
 }: LeftSidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("watchlist");
   const [search, setSearch] = useState("");
   const [fortsExpanded, setFortsExpanded] = useState(true);
   const [internalScannerFilter, setInternalScannerFilter] = useState<ScannerAssetFilter>("all");
+
+  useEffect(() => {
+    if (!intradayEnabled && tab === "scanner") {
+      setTab("watchlist");
+    }
+  }, [intradayEnabled, tab]);
 
   const effectiveScannerFilter = scannerFilter ?? internalScannerFilter;
   const handleFilterChange = (f: ScannerAssetFilter) => {
@@ -233,16 +241,20 @@ export function LeftSidebar({
   };
 
   return (
-    <aside className="w-[250px] shrink-0 border-r border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden">
+    <aside className="w-[250px] shrink-0 border-r border-[rgba(148,163,184,0.12)] bg-[#0e1319] flex flex-col min-h-0 overflow-hidden">
       {/* Tabs */}
-      <div className="h-[36px] shrink-0 border-b border-[#1e2937] grid grid-cols-3 text-[11px] font-medium">
+      <div
+        className={`h-[36px] shrink-0 border-b border-[rgba(148,163,184,0.12)] grid text-[11px] font-medium ${
+          intradayEnabled ? "grid-cols-3" : "grid-cols-2"
+        }`}
+      >
         <button
           type="button"
           onClick={() => setTab("portfolio")}
           className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
             tab === "portfolio"
-              ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
-              : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
+              ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
+              : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
           }`}
           data-testid="tab-portfolio"
         >
@@ -253,25 +265,27 @@ export function LeftSidebar({
           onClick={() => setTab("watchlist")}
           className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
             tab === "watchlist"
-              ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
-              : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
+              ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
+              : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
           }`}
           data-testid="tab-watchlist"
         >
           Watchlist
         </button>
-        <button
-          type="button"
-          onClick={() => setTab("scanner")}
-          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
-            tab === "scanner"
-              ? "border-emerald-500 text-[#e6edf3] bg-[#141b24]"
-              : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
-          }`}
-          data-testid="sidebar-tab-scanner"
-        >
-          В игре
-        </button>
+        {intradayEnabled && (
+          <button
+            type="button"
+            onClick={() => setTab("scanner")}
+            className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
+              tab === "scanner"
+                ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
+                : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
+            }`}
+            data-testid="sidebar-tab-scanner"
+          >
+            В игре
+          </button>
+        )}
       </div>
 
       {/* Search */}
@@ -329,7 +343,7 @@ export function LeftSidebar({
             </>
           )}
         </div>
-      ) : tab === "scanner" ? (
+      ) : tab === "scanner" && intradayEnabled ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="scanner-view">
           {/* Filter Pills */}
           <div className="px-2 py-1.5 shrink-0 border-b border-[#1e2937] bg-[#0c1118] flex items-center gap-1">

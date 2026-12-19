@@ -1428,3 +1428,378 @@ export interface RecorderLabelNowResponse extends RecorderLabelResult {
   result: RecorderLabelResult;
   stats: RecorderStatusResponse;
 }
+
+// ============================================================================
+// Stage 8: Modular Architecture, Profiles, Storage, Workspaces, QUIK, Python SDK
+// ============================================================================
+
+export type ModuleCategory = "trading" | "data" | "analytics" | "quik" | "automation";
+
+export type ModuleId =
+  | "intraday_micro"
+  | "market_table"
+  | "bonds_yield"
+  | "conditional_orders"
+  | "news_blackbox"
+  | "ml_xray"
+  | "python_sdk";
+
+export interface ModuleItemStatus {
+  id: ModuleId | string;
+  name_ru: string;
+  description_ru: string;
+  category: ModuleCategory;
+  default_enabled: boolean;
+  enabled: boolean;
+  copilot_tools: string[];
+  copilot_tools_count: number;
+  ui_slots: string[];
+  storage_paths: string[];
+  retention_days: number;
+  storage_bytes?: number;
+  storage_formatted?: string;
+}
+
+export interface ProfilePreset {
+  id: string;
+  name_ru: string;
+  description_ru: string;
+  enabled_modules: string[];
+  disk_level: string;
+  copilot_tools_count?: number;
+}
+
+export interface BrokerAdapterInfo {
+  id: string;
+  name_ru: string;
+  status: "active" | "configurable" | "roadmap" | string;
+  description_ru: string;
+}
+
+export interface ModulesStatusResponse {
+  modules: ModuleItemStatus[];
+  profiles: ProfilePreset[];
+  active_profile: string | null;
+  broker_adapters: BrokerAdapterInfo[];
+  core_copilot_tools: string[];
+  active_copilot_tools: string[];
+  active_copilot_tools_count: number;
+  total_copilot_tools_count: number;
+  total_storage_bytes: number;
+  total_storage_formatted: string;
+  toggled?: {
+    id: string;
+    name_ru: string;
+    enabled: boolean;
+    active_profile: string | null;
+    retention_days: number;
+  };
+}
+
+export interface StorageModuleUsage {
+  module_id: string;
+  name_ru: string;
+  paths: string[];
+  bytes: number;
+  formatted: string;
+  files_count: number;
+  retention_days: number;
+  enabled: boolean;
+}
+
+export interface StorageUsageResponse {
+  data_dir: string;
+  modules: StorageModuleUsage[];
+  total_bytes: number;
+  total_formatted: string;
+  total_files_count: number;
+}
+
+export interface StoragePurgeResponse {
+  module_id: string;
+  freed_bytes: number;
+  freed_formatted: string;
+  removed_files: number;
+  paths: string[];
+}
+
+export interface RetentionUpdateResponse {
+  module_id: string;
+  retention_days: number;
+  updated_at: string;
+}
+
+export type WorkspaceViewType = "trading" | "quik_table" | "bonds" | "analytics" | string;
+
+export interface WorkspaceLayout {
+  sidebar_open?: boolean;
+  copilot_open?: boolean;
+  bottom_open?: boolean;
+  bottom_tab?: string;
+  active_ticker?: string;
+  columns?: string[];
+  [key: string]: unknown;
+}
+
+export interface UserWorkspace {
+  id: string;
+  name: string;
+  description: string;
+  view_type: WorkspaceViewType;
+  layout: WorkspaceLayout;
+  is_default: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspacesListResponse {
+  workspaces: UserWorkspace[];
+}
+
+export interface CreateWorkspacePayload {
+  name: string;
+  description?: string;
+  view_type?: WorkspaceViewType;
+  layout?: WorkspaceLayout;
+}
+
+export interface UpdateWorkspacePayload {
+  name?: string;
+  description?: string;
+  view_type?: WorkspaceViewType;
+  layout?: WorkspaceLayout;
+  sort_order?: number;
+}
+
+// QUIK Screener
+export interface ScreenerPluginSignal {
+  value: string;
+  tone: "neutral" | "positive" | "negative" | "warning" | "info" | string;
+  plugin_id: string;
+}
+
+export interface ScreenerRow {
+  ticker: string;
+  name: string;
+  asset_class: "stock" | "futures" | "bond" | string;
+  board: string;
+  last_price: string | null;
+  change_pct: string | null;
+  turnover_rub: string | null;
+  spread_bps: string | null;
+  rvol: string | null;
+  vwap_dist_pct: string | null;
+  regime: string | null;
+  active_news_shock: boolean;
+  ytm_pct: string | null;
+  plugin_signals: Record<string, ScreenerPluginSignal>;
+}
+
+export interface ScreenerResponse {
+  rows: ScreenerRow[];
+  count: number;
+  asset_class: string;
+  preset: string;
+  sort_by: string;
+  sort_dir: string;
+}
+
+// Bonds OFZ / VDO
+export type BondType = "OFZ" | "CORP" | "FLOATER";
+export type CreditTier = "AAA" | "AA" | "A" | "VDO";
+
+export interface BondSnapshot {
+  secid: string;
+  isin: string;
+  name: string;
+  short_name: string;
+  bond_type: BondType;
+  credit_tier: CreditTier;
+  board: "TQOB" | "TQCB" | string;
+  price_pct: string;
+  face_value_rub: string;
+  accrued_interest_rub: string;
+  dirty_price_rub: string;
+  coupon_value_rub: string;
+  coupon_rate_pct: string;
+  coupon_period_days: number;
+  next_coupon_date: string | null;
+  maturity_date: string | null;
+  years_to_maturity: string;
+  ytm_pct: string;
+  duration_years: string;
+  spread_to_key_rate_bps: number;
+  turnover_rub: string;
+  updated_at: string;
+}
+
+export interface BondsListResponse {
+  bonds: BondSnapshot[];
+  count: number;
+}
+
+export interface BondPurchaseCalc {
+  secid: string;
+  lots: number;
+  commission_pct: string;
+  clean_cost_rub: string;
+  accrued_interest_total_rub: string;
+  commission_rub: string;
+  total_debit_rub: string;
+  annual_coupon_rub: string;
+  tax_13_rub: string;
+  net_annual_coupon_rub: string;
+  current_yield_pct: string;
+  ytm_pct: string;
+  years_to_maturity: string;
+}
+
+// Conditional & Linked Orders
+export type ConditionalOrderType = "STOP_LIMIT" | "OCO" | "TRAILING_STOP";
+export type ConditionalOrderStatus =
+  | "DRAFT"
+  | "ACTIVE"
+  | "TRIGGERED"
+  | "FILLED"
+  | "CANCELLED"
+  | "CANCELLED_BY_OCO"
+  | "REJECTED";
+
+export interface ConditionalOrderView {
+  id: string;
+  ticker: string;
+  side: "buy" | "sell";
+  order_type: ConditionalOrderType;
+  status: ConditionalOrderStatus;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  trigger_price: string;
+  limit_price: string | null;
+  protective_spread_pct: string;
+  trail_offset_pct: string | null;
+  peak_price: string | null;
+  oco_group_id: string | null;
+  oco_leg_role: string | null;
+  linked_order_id: string | null;
+  estimated_notional_rub: string | null;
+  estimated_commission_rub: string | null;
+  max_slippage_rub: string | null;
+  thesis: string;
+  risk_notes: string[];
+  broker_order_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConditionalOrdersListResponse {
+  orders: ConditionalOrderView[];
+  count: number;
+}
+
+export interface ConditionalOrderDraftPayload {
+  ticker: string;
+  side: "buy" | "sell";
+  order_type: ConditionalOrderType;
+  lots: number;
+  trigger_price?: string;
+  protective_spread_pct?: string;
+  take_profit_price?: string;
+  stop_loss_price?: string;
+  trail_offset_pct?: string;
+  reference_price?: string;
+  thesis?: string;
+}
+
+export interface ConditionalOrderMutationResponse {
+  order: ConditionalOrderView;
+  orders: ConditionalOrderView[];
+  oco_group_id?: string | null;
+  count: number;
+}
+
+// Python Extensions SDK
+export interface PluginOverlay {
+  plugin_id: string;
+  ticker: string;
+  label: string;
+  price: string;
+  color: string;
+  style: "solid" | "dashed" | "dotted" | string;
+}
+
+export interface PluginBadge {
+  plugin_id: string;
+  ticker: string;
+  column: string;
+  value: string;
+  tone: "neutral" | "positive" | "negative" | "warning" | "info" | string;
+}
+
+export interface PluginDraftProposal {
+  ticker: string;
+  side: string;
+  quantity_lots: number;
+  entry_price: string | null;
+  stop_loss: string | null;
+  take_profit: string | null;
+  thesis: string;
+  status: string;
+  order_diff_id?: string | null;
+}
+
+export interface PluginRunResult {
+  plugin_id: string;
+  status: "OK" | "ERROR" | "TIMEOUT" | "BLOCKED" | string;
+  elapsed_ms: number;
+  logs: string[];
+  overlays: PluginOverlay[];
+  badges: PluginBadge[];
+  draft_proposals: PluginDraftProposal[];
+  error: string | null;
+  ran_at: string;
+}
+
+export interface PluginSummary {
+  id: string;
+  filename: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  target_assets: string[];
+  permissions: string[];
+  enabled: boolean;
+  ast_valid: boolean;
+  validation_errors: string[];
+  last_result: PluginRunResult | null;
+}
+
+export interface PluginsListResponse {
+  plugins: PluginSummary[];
+  count: number;
+  screener_badges: Record<string, Record<string, ScreenerPluginSignal>>;
+}
+
+export interface PluginSourceResponse {
+  id: string;
+  filename: string;
+  source: string;
+  ast_valid: boolean;
+  validation_errors: string[];
+}
+
+export interface PluginSourceUpdateResponse {
+  id: string;
+  filename: string;
+  ast_valid: boolean;
+  validation_errors: string[];
+  plugin: PluginSummary;
+}
+
+export interface PluginOverlaysResponse {
+  ticker: string;
+  overlays: PluginOverlay[];
+  count: number;
+}

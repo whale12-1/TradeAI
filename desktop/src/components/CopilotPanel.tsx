@@ -81,6 +81,8 @@ export interface CopilotPanelProps {
   onClearSelection?: () => void;
   onShowAnnotations?: (annotations: ChartAnnotation[]) => void;
   onFeedbackSaved?: (feedback: CopilotFeedbackView) => void;
+  activeToolsCount?: number;
+  totalToolsCount?: number;
 }
 
 interface MentionCandidate {
@@ -110,6 +112,8 @@ const SYSTEM_MENTIONS: MentionCandidate[] = [
   { token: "@xray", label: "Рентген счёта и утечки P&L", group: "system" },
   { token: "@news", label: "Новости и шоки MOEX/ЦБ/ЦРКИ", group: "system" },
   { token: "@recorder", label: "Статус Чёрного ящика и Event-Study", group: "system" },
+  { token: "@bonds", label: "Скринер облигаций ОФЗ и ВДО (YTM/НКД)", group: "system" },
+  { token: "@screener", label: "Таблица текущих торгов QUIK", group: "system" },
 ];
 
 const PINNED_FUTURES_MENTIONS: MentionCandidate[] = [
@@ -348,6 +352,8 @@ export function CopilotPanel({
   onClearSelection,
   onShowAnnotations,
   onFeedbackSaved,
+  activeToolsCount,
+  totalToolsCount,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -733,6 +739,15 @@ export function CopilotPanel({
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles className="h-3.5 w-3.5 text-teal-400 shrink-0" />
           <span className="text-[12px] font-semibold text-[#e6edf3] truncate">AI Copilot</span>
+          {activeToolsCount !== undefined && totalToolsCount !== undefined && (
+            <span
+              data-testid="copilot-tools-budget-badge"
+              title={`Активно инструментов ИИ: ${activeToolsCount} из ${totalToolsCount} (экономия контекста LLM)`}
+              className="px-1.5 py-0.5 rounded bg-teal-500/10 border border-teal-500/25 text-[9px] font-mono tabular-nums text-teal-300 shrink-0 whitespace-nowrap"
+            >
+              {activeToolsCount}/{totalToolsCount}
+            </span>
+          )}
           <span className="px-1 py-0.5 rounded bg-[#090c10] border border-[#1e2937] text-[9px] font-mono text-[#8b9bb0] shrink-0">
             Ctrl+K
           </span>
