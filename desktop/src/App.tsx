@@ -11,6 +11,7 @@ import {
   fetchCopilotHistory,
   fetchHardware,
   fetchHealth,
+  fetchMlRegimes,
   fetchModelHubStatus,
   fetchOrderbook,
   fetchOrderDiffs,
@@ -38,13 +39,18 @@ import { ConnectBrokerModal } from "./components/ConnectBrokerModal";
 import { ModelHubModal } from "./components/ModelHubModal";
 import type {
   AttachmentMeta,
+  BacktestTrade,
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
   Candle,
+  ChartAnnotation,
+  ChartContext,
+  ChartSelection,
   CopilotMessageView,
   HardwareTelemetry,
   HealthResponse,
+  MarketRegimeView,
   MlDiagnosticsStatus,
   ModelHubStatus,
   Orderbook,
@@ -55,6 +61,7 @@ import type {
   RiskLimitsUpdatePayload,
   Timeframe,
   TradeRecordView,
+  UserChartLevel,
   WsMessage,
 } from "./types/api";
 
@@ -94,6 +101,21 @@ export function App() {
   const [modelHubStatus, setModelHubStatus] = useState<ModelHubStatus | null>(null);
   const [pendingAttachment, setPendingAttachment] =
     useState<CopilotPendingAttachment | null>(null);
+
+  // Stage 3 state — Bidirectional Chart-Copilot, Regimes & Backtest Overlay
+  const [regimesMap, setRegimesMap] = useState<Record<string, MarketRegimeView>>({});
+  const [userLevelsByTicker, setUserLevelsByTicker] = useState<Record<string, UserChartLevel[]>>(
+    {},
+  );
+  const [chartSelection, setChartSelection] = useState<ChartSelection | null>(null);
+  const [aiAnnotationsState, setAiAnnotationsState] = useState<{
+    ticker: string;
+    items: ChartAnnotation[];
+  } | null>(null);
+  const [backtestOverlay, setBacktestOverlay] = useState<{
+    ticker: string;
+    trades: BacktestTrade[];
+  } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
@@ -154,7 +176,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
-      const [hRes, hwRes, bRes, pRes, tRes, rRes, rlRes, diffsRes, tradesRes, histRes, mhRes] =
+      const [hRes, hwRes, bRes, pRes, tRes, rRes, rlRes, diffsRes, tradesRes, histRes, mhRes, regRes] =
         await Promise.allSettled([
           fetchHealth(),
           fetchHardware(),
@@ -167,6 +189,7 @@ export function App() {
           fetchTrades(100),
           fetchCopilotHistory(100),
           fetchModelHubStatus(),
+          fetchMlRegimes(),
         ]);
 
       if (cancelled) {
@@ -211,6 +234,13 @@ export function App() {
       }
       if (mhRes.status === "fulfilled") {
         setModelHubStatus(mhRes.value);
+      }
+      if (regRes.status === "fulfilled") {
+        const nextMap: Record<string, MarketRegimeView> = {};
+        for (const item of regRes.value) {
+          nextMap[item.ticker] = item;
+        }
+        setRegimesMap(nextMap);
       }
       pushEvent("ok", "Терминал инициализирован");
     }
@@ -512,6 +542,64 @@ export function App() {
     [activeTicker, pushEvent],
   );
 
+  // Clear selection when ticker or timeframe changes
+  useEffect(() => {
+    setChartSelection(null);
+  }, [activeTicker, timeframe]);
+
+  const activeUserLevels = useMemo(
+    () => userLevelsByTicker[activeTicker] ?? [],
+    [userLevelsByTicker, activeTicker],
+  );
+
+  const activeAiAnnotations = useMemo(
+    () => (aiAnnotationsState?.ticker === activeTicker ? aiAnnotationsState.items : []),
+    [aiAnnotationsState, activeTicker],
+  );
+
+  const activeBacktestTrades = useMemo(
+    () => (backtestOverlay?.ticker === activeTicker ? backtestOverlay.trades : null),
+    [backtestOverlay, activeTicker],
+  );
+
+  const chartContext = useMemo<ChartContext>(
+    () => ({
+      ticker: activeTicker,
+      timeframe,
+      selection: chartSelection,
+      user_levels: activeUserLevels,
+    }),
+    [activeTicker, timeframe, chartSelection, activeUserLevels],
+  );
+
+  const handleChangeUserLevels = useCallback(
+    (levels: UserChartLevel[]) => {
+      setUserLevelsByTicker((prev) => ({ ...prev, [activeTicker]: levels }));
+    },
+    [activeTicker],
+  );
+
+  const handleShowAnnotations = useCallback(
+    (annotations: ChartAnnotation[]) => {
+      setAiAnnotationsState({ ticker: activeTicker, items: annotations });
+      pushEvent("info", `На график ${activeTicker} добавлены слои ИИ (${annotations.length})`);
+    },
+    [activeTicker, pushEvent],
+  );
+
+  const handleShowBacktestTrades = useCallback(
+    (tradesList: BacktestTrade[] | null, ticker: string) => {
+      if (!tradesList || tradesList.length === 0) {
+        setBacktestOverlay(null);
+        return;
+      }
+      setActiveTicker(ticker);
+      setBacktestOverlay({ ticker, trades: tradesList });
+      pushEvent("info", `На график ${ticker} наложены сделки бэктеста (${tradesList.length})`);
+    },
+    [pushEvent],
+  );
+
   const handleSendCopilotMessage = useCallback(
     async (text: string, mentions: string[]) => {
       setCopilotLoading(true);
@@ -523,6 +611,7 @@ export function App() {
           mentions,
           screenshot_base64: pendingAttachment?.base64 ?? null,
           attachment_meta: pendingAttachment?.meta ?? null,
+          chart_context: chartContext,
         });
         setPendingAttachment(null);
         setCopilotMessages((prev) => [
@@ -530,6 +619,10 @@ export function App() {
           response.user_message,
           response.assistant_message,
         ]);
+        const returnedAnnotations = response.assistant_message.chart_annotations;
+        if (returnedAnnotations && returnedAnnotations.length > 0) {
+          setAiAnnotationsState({ ticker: activeTicker, items: returnedAnnotations });
+        }
         const createdDiff = response.assistant_message.order_diff;
         if (createdDiff) {
           setOrderDiffs((prev) => [
@@ -549,7 +642,20 @@ export function App() {
         setCopilotLoading(false);
       }
     },
-    [activeTicker, pendingAttachment, pushEvent, timeframe],
+    [activeTicker, chartContext, pendingAttachment, pushEvent, timeframe],
+  );
+
+  const handleAnalyzeSelection = useCallback(
+    (selection: ChartSelection) => {
+      setChartSelection(selection);
+      setCopilotOpen(true);
+      void handleSendCopilotMessage("разбери @selection", [
+        `@${activeTicker}`,
+        `@${timeframe.toUpperCase()}`,
+        "@selection",
+      ]);
+    },
+    [activeTicker, handleSendCopilotMessage, timeframe],
   );
 
   const handleClearCopilotHistory = useCallback(async () => {
@@ -612,6 +718,7 @@ export function App() {
           brokerMode={activeBrokerMode}
           activeTicker={activeTicker}
           resetBusy={resetBusy}
+          regimes={regimesMap}
           onSelectTicker={setActiveTicker}
           onResetPaper={() => void handleResetPaper()}
         />
@@ -627,6 +734,15 @@ export function App() {
             onChangeTimeframe={setTimeframe}
             activeOrderDiff={activeOrderDiff}
             onCaptureChart={handleCaptureChart}
+            userLevels={activeUserLevels}
+            selection={chartSelection}
+            aiAnnotations={activeAiAnnotations}
+            backtestTrades={activeBacktestTrades}
+            onChangeUserLevels={handleChangeUserLevels}
+            onChangeSelection={setChartSelection}
+            onAnalyzeSelection={handleAnalyzeSelection}
+            onClearAiAnnotations={() => setAiAnnotationsState(null)}
+            onClearBacktestTrades={() => setBacktestOverlay(null)}
           />
           <BottomPanel
             ticker={activeTicker}
@@ -643,6 +759,12 @@ export function App() {
             onApproveOrderDiff={handleApproveOrderDiff}
             onRejectOrderDiff={handleRejectOrderDiff}
             tradingHalted={tradingHalted}
+            regimes={regimesMap}
+            onShowNoiseBound={handleShowAnnotations}
+            onShowBacktestTrades={handleShowBacktestTrades}
+            showingBacktestTrades={Boolean(activeBacktestTrades && activeBacktestTrades.length > 0)}
+            selectionStartDate={chartSelection?.from ?? null}
+            selectionEndDate={chartSelection?.to ?? null}
           />
         </div>
 
@@ -669,6 +791,9 @@ export function App() {
           onApproveDiff={handleApproveOrderDiff}
           onRejectDiff={handleRejectOrderDiff}
           diffBusyId={diffBusyId}
+          chartContext={chartContext}
+          onClearSelection={() => setChartSelection(null)}
+          onShowAnnotations={handleShowAnnotations}
         />
       </main>
 

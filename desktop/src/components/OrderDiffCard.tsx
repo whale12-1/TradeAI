@@ -9,7 +9,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { formatPercent, formatPrice, formatRub, formatTimeShort } from "../lib/format";
+import { formatPercent, formatPrice, formatRub, formatTimeShort, toChartNumber } from "../lib/format";
 import type { OrderDiffStatus, OrderDiffView, RiskCheckSeverity } from "../types/api";
 
 export interface OrderDiffCardProps {
@@ -212,6 +212,29 @@ export function OrderDiffCard({
             }
             valueClass={diff.stop_loss ? "text-rose-300" : undefined}
           />
+          {diff.stop_noise_prob_pct != null && diff.stop_noise_prob_pct !== "" && (() => {
+            const noiseNum = toChartNumber(diff.stop_noise_prob_pct);
+            const isHighNoise = noiseNum !== undefined && noiseNum > 55;
+            const noiseTitle = diff.safe_stop_price
+              ? `Безопасный стоп: ${formatPrice(diff.safe_stop_price)}`
+              : "Вероятность выбивания стопа рыночным шумом";
+            return (
+              <div className="col-span-2 flex items-center justify-end">
+                <span
+                  data-testid="diff-noise-badge"
+                  title={noiseTitle}
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] font-num font-medium inline-flex items-center gap-1 ${
+                    isHighNoise
+                      ? "border-amber-500/45 bg-amber-500/12 text-amber-300"
+                      : "border-teal-500/35 bg-teal-500/10 text-teal-300"
+                  }`}
+                >
+                  {isHighNoise && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
+                  Шум: {formatPercent(diff.stop_noise_prob_pct, false, 0)}
+                </span>
+              </div>
+            );
+          })()}
           <MetricItem
             label="Тейк"
             value={

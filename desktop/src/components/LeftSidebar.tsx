@@ -7,9 +7,16 @@ import {
   formatRub,
   formatSignedRub,
 } from "../lib/format";
-import type { BrokerMode, PortfolioSummary, Quote } from "../types/api";
+import type { BrokerMode, MarketRegimeView, PortfolioSummary, Quote, RegimeId } from "../types/api";
 
 type SidebarTab = "portfolio" | "watchlist";
+
+const REGIME_DOT_COLORS: Record<RegimeId, string> = {
+  calm_trend_up: "bg-emerald-400",
+  calm_trend_down: "bg-rose-400",
+  choppy_range: "bg-amber-400",
+  high_vol_stress: "bg-sky-400",
+};
 
 interface LeftSidebarProps {
   quotes: Quote[];
@@ -17,6 +24,7 @@ interface LeftSidebarProps {
   brokerMode: BrokerMode;
   activeTicker: string;
   resetBusy: boolean;
+  regimes?: Record<string, MarketRegimeView>;
   onSelectTicker: (ticker: string) => void;
   onResetPaper: () => void;
 }
@@ -27,6 +35,7 @@ export function LeftSidebar({
   brokerMode,
   activeTicker,
   resetBusy,
+  regimes,
   onSelectTicker,
   onResetPaper,
 }: LeftSidebarProps) {
@@ -140,6 +149,17 @@ export function LeftSidebar({
                       <span className="text-[12px] font-semibold text-[#e6edf3]">
                         {q.ticker}
                       </span>
+                      {regimes?.[q.ticker] && (() => {
+                        const regime = regimes[q.ticker]!;
+                        const dotClass = REGIME_DOT_COLORS[regime.regime] ?? "bg-[#5d6d82]";
+                        return (
+                          <span
+                            data-testid={`regime-dot-${q.ticker}`}
+                            title={`${regime.label_ru} (${Math.round(regime.confidence_pct)}%)`}
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                          />
+                        );
+                      })()}
                       {q.is_index && (
                         <span className="text-[9px] px-1 py-0.5 rounded bg-teal-500/15 text-teal-300 font-medium">
                           ИНД

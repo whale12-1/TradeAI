@@ -165,6 +165,21 @@ describe("OrderDiffCard", () => {
     rerender(<OrderDiffCard diff={makeDiff({ verdict: "OK" })} tradingHalted={true} />);
     expect(screen.getByTestId("diff-approve-btn")).toBeDisabled();
   });
+
+  it("renders signed negative stop_distance_pct for long stop-loss below entry", () => {
+    render(
+      <OrderDiffCard
+        diff={makeDiff({
+          side: "buy",
+          entry_price: "285.00",
+          stop_loss: "253.08",
+          stop_distance_pct: "-11.20",
+        })}
+        tradingHalted={false}
+      />,
+    );
+    expect(screen.getByText(/−11,20%/)).toBeInTheDocument();
+  });
 });
 
 describe("CopilotPanel @-autocomplete", () => {

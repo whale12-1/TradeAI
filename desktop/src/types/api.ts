@@ -275,6 +275,10 @@ export interface OrderDiffView {
   risk_reward_ratio: string | null;
   before: OrderDiffSideSnapshot;
   after: OrderDiffSideSnapshot;
+  stop_noise_prob_pct?: string | null;
+  safe_stop_price?: string | null;
+  noise_band_low?: string | null;
+  noise_band_high?: string | null;
   checks: RiskCheckItem[];
   execution: OrderExecutionResult | null;
   reason: string | null;
@@ -480,6 +484,9 @@ export interface CopilotMessageView {
   tool_trace: ToolTraceEntry[];
   order_diff: OrderDiffView | null;
   attachment_meta: AttachmentMeta | null;
+  chart_annotations?: ChartAnnotation[];
+  ml_summary?: Record<string, unknown> | null;
+  backtest_summary?: BacktestResult | null;
   provider: string | null;
   created_at: string;
 }
@@ -491,6 +498,7 @@ export interface CopilotChatRequest {
   mentions?: string[];
   screenshot_base64?: string | null;
   attachment_meta?: AttachmentMeta | null;
+  chart_context?: ChartContext | null;
 }
 
 export interface CopilotChatResponse {
@@ -506,4 +514,214 @@ export interface ScreenCaptureResult {
   height: number;
   byte_size: number;
   message: string;
+}
+
+/* ============================================================================
+ * Stage 3 — PyTorch ML Diagnostics, Backtest Lab & Bidirectional Chart-Copilot
+ * ========================================================================== */
+
+export type RegimeId =
+  | "calm_trend_up"
+  | "calm_trend_down"
+  | "choppy_range"
+  | "high_vol_stress";
+
+export interface MarketRegimeView {
+  ticker: string;
+  regime: RegimeId;
+  label_ru: string;
+  confidence_pct: number;
+  changed_at: string;
+  strategy_hint_ru: string;
+  atr_pct: number;
+  trend_slope_pct: number;
+  volatility_pct: number;
+}
+
+export interface AnalogueHorizonStats {
+  horizon_days: number;
+  sample_count: number;
+  positive_pct: number;
+  p10_pct: number;
+  p50_pct: number;
+  p90_pct: number;
+  median_mae_pct: number;
+}
+
+export interface AnalogueMatchView {
+  ticker: string;
+  date: string;
+  similarity_pct: number;
+  outcome_5d_pct: number | null;
+  outcome_10d_pct: number | null;
+  outcome_20d_pct: number | null;
+  max_drawdown_10d_pct: number | null;
+  preview_series: number[];
+  match_index: number;
+}
+
+export interface AnaloguesReportView {
+  ticker: string;
+  query_start_date: string;
+  query_end_date: string;
+  mode: "cnn_embedding" | "feature_fallback";
+  total_candidates: number;
+  top_k: number;
+  horizons: AnalogueHorizonStats[];
+  matches: AnalogueMatchView[];
+  summary_ru: string;
+}
+
+export interface StopNoiseView {
+  ticker: string;
+  entry_price: string;
+  stop_loss: string;
+  side: OrderSide;
+  atr_14: string;
+  atr_14_pct: number;
+  stop_distance_atr: number;
+  noise_hit_prob_pct: number;
+  noise_hit_prob_1d_pct: number;
+  noise_hit_prob_3d_pct: number;
+  noise_hit_prob_5d_pct: number;
+  safe_stop_price: string;
+  noise_band_low: string;
+  noise_band_high: string;
+  in_noise_zone: boolean;
+  comment_ru: string;
+}
+
+export interface SectorConcentrationItem {
+  sector: string;
+  tickers: string[];
+  weight_pct: number;
+}
+
+export interface PortfolioDiagnosticsView {
+  tickers: string[];
+  window_days: number;
+  matrix: number[][];
+  avg_correlation: number;
+  diversification_warning: boolean;
+  warning_text_ru: string | null;
+  sector_concentration: SectorConcentrationItem[];
+}
+
+export interface TickerDiagnosticsResponse {
+  ticker: string;
+  regime: MarketRegimeView | null;
+  analogues: AnaloguesReportView | null;
+  stop_noise: StopNoiseView | null;
+  ml_status_mode: "cnn_embedding" | "feature_fallback";
+  disclaimer_ru: string;
+}
+
+export type BacktestStrategyId =
+  | "ema_cross"
+  | "rsi_pullback"
+  | "volume_breakout"
+  | "bollinger_mean_reversion";
+
+export interface BacktestStrategyMeta {
+  id: BacktestStrategyId;
+  name: string;
+  description_ru: string;
+  default_params: Record<string, unknown>;
+}
+
+export interface BacktestRequest {
+  ticker: string;
+  strategy: BacktestStrategyId;
+  period_years?: number;
+  initial_capital_rub?: string;
+  stop_loss_pct?: string | null;
+  take_profit_pct?: string | null;
+  commission_rate_pct?: string;
+  slippage_pct?: string;
+  risk_free_rate_pct?: string;
+  skip_high_vol_stress?: boolean;
+  params?: Record<string, unknown>;
+}
+
+export interface BacktestTrade {
+  entry_date: string;
+  exit_date: string;
+  entry_price: string;
+  exit_price: string;
+  lots: number;
+  quantity: number;
+  exit_reason: "signal" | "stop_loss" | "take_profit" | "end_of_period";
+  pnl_rub: string;
+  pnl_pct: string;
+  commission_rub: string;
+}
+
+export interface BacktestEquityPoint {
+  date: string;
+  equity_rub: string;
+  buy_and_hold_rub: string;
+  drawdown_pct: string;
+}
+
+export interface BacktestResult {
+  ticker: string;
+  strategy: BacktestStrategyId;
+  strategy_name: string;
+  period_years: number;
+  start_date: string;
+  end_date: string;
+  bars_count: number;
+  skip_high_vol_stress: boolean;
+  stress_bars_skipped: number;
+  initial_capital_rub: string;
+  final_equity_rub: string;
+  total_return_pct: string;
+  cagr_pct: string | null;
+  buy_and_hold_pct: string;
+  alpha_vs_bh_pct: string;
+  risk_free_benchmark_pct: string;
+  max_drawdown_pct: string;
+  sharpe_ratio: string | null;
+  win_rate_pct: string | null;
+  profit_factor: string | null;
+  trades_count: number;
+  equity_curve: BacktestEquityPoint[];
+  trades: BacktestTrade[];
+  ml_filter_note_ru: string | null;
+}
+
+export interface ChartVisibleRange {
+  from: string;
+  to: string;
+}
+
+export interface ChartSelection {
+  from: string;
+  to: string;
+  bars_count: number;
+  high?: string | null;
+  low?: string | null;
+  change_pct?: string | null;
+}
+
+export interface UserChartLevel {
+  id: string;
+  price: string;
+  label: string;
+  kind: "support" | "resistance" | "custom";
+}
+
+export interface ChartContext {
+  ticker: string;
+  timeframe: Timeframe;
+  visible_range?: ChartVisibleRange | null;
+  selection?: ChartSelection | null;
+  user_levels: UserChartLevel[];
+}
+
+export interface ChartAnnotation {
+  price: string;
+  label: string;
+  kind: "level" | "noise_bound" | "target" | "stop_suggestion";
+  color: string;
 }

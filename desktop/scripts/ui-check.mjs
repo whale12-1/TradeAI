@@ -203,6 +203,74 @@ async function run() {
     await page.waitForSelector('[data-testid="risk-limits-save-btn"]', { timeout: 10000 });
     await page.screenshot({ path: path.join(OUT_DIR, "stage2_journal_1440.png"), fullPage: false });
 
+    // Stage 3: ML Diagnostics on SBER & LKOH
+    await page.getByTestId("watchlist-row-SBER").click();
+    await page.getByTestId("bottom-tab-ml").click();
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.waitForSelector('[data-testid="ml-analogue-svg"]', { timeout: 15000 });
+    const sberAnalogueSvgs = await page.getByTestId("ml-analogue-svg").count();
+    if (sberAnalogueSvgs < 5) {
+      throw new Error(`Expected 5 analogue SVGs for SBER, got ${sberAnalogueSvgs}`);
+    }
+    await page.getByTestId("ml-horizon-5").click();
+    await page.getByTestId("ml-horizon-20").click();
+    await page.getByTestId("ml-horizon-10").click();
+    await page.getByTestId("ml-stop-input").fill("250");
+    await page.getByTestId("ml-check-stop-btn").click();
+    await page.waitForSelector('[data-testid="ml-show-noise-btn"]', { timeout: 10000 });
+    await page.getByTestId("ml-show-noise-btn").click();
+    await page.waitForSelector('[data-testid="chart-clear-annotations-btn"]', { timeout: 10000 });
+    await page.screenshot({ path: path.join(OUT_DIR, "stage3_ml_sber_1440.png"), fullPage: false });
+
+    await page.getByTestId("watchlist-row-LKOH").click();
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector('[data-testid="chart-ticker"]');
+        return t && t.textContent?.trim() === "LKOH";
+      },
+      { timeout: 10000 },
+    );
+    await page.waitForSelector('[data-testid="ml-analogue-svg"]', { timeout: 15000 });
+    await page.getByTestId("watchlist-row-SBER").click();
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector('[data-testid="chart-ticker"]');
+        return t && t.textContent?.trim() === "SBER";
+      },
+      { timeout: 10000 },
+    );
+
+    // Stage 3: Backtest Lab (RSI Pullback + ML filter + chart markers)
+    await page.getByTestId("bottom-tab-backtest").click();
+    await page.waitForSelector('[data-testid="bt-strategy-select"]', { timeout: 10000 });
+    await page.getByTestId("bt-strategy-select").selectOption("rsi_pullback");
+    await page.getByTestId("bt-ml-filter-toggle").check();
+    await page.getByTestId("bt-run-btn").click();
+    await page.waitForSelector('[data-testid="bt-equity-svg"]', { timeout: 15000 });
+    const kpiText = (await page.getByTestId("bt-kpi-row").textContent()) || "";
+    if (!kpiText.trim()) {
+      throw new Error("Backtest KPI row is empty");
+    }
+    const showTradesBtn = page.getByTestId("bt-show-trades-btn");
+    if (await showTradesBtn.isVisible() && (await showTradesBtn.isEnabled())) {
+      await showTradesBtn.click();
+      await page.waitForSelector('[data-testid="chart-clear-backtest-btn"]', { timeout: 10000 });
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "stage3_backtest_1440.png"), fullPage: false });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+
+    // Stage 3: Bidirectional Chart <-> Copilot (+ Уровень -> context chip -> @ml)
+    await page.getByTestId("chart-add-level-btn").click();
+    const chartBox = await page.locator('[data-testid="candle-chart-canvas"]').boundingBox();
+    if (chartBox) {
+      await page.mouse.click(chartBox.x + chartBox.width * 0.5, chartBox.y + chartBox.height * 0.65);
+    }
+    await page.waitForSelector('[data-testid="copilot-chart-context-chips"]', { timeout: 10000 });
+    await page.getByTestId("copilot-input").fill("на что сейчас похож @SBER?");
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: path.join(OUT_DIR, "stage3_chart_copilot_1440.png"), fullPage: false });
+
     // Open Model Hub modal & switch tabs
     await page.getByTestId("hardware-pill").click();
     await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "visible", timeout: 10000 });

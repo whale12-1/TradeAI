@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera } from "lucide-react";
+import { Camera, Crosshair, Minus, Sparkles, X } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -11,6 +11,7 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type LineData,
+  type SeriesMarker,
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
@@ -21,7 +22,17 @@ import {
   formatVolume,
   toChartNumber,
 } from "../lib/format";
-import type { AttachmentMeta, Candle, OrderDiffView, Quote, Timeframe } from "../types/api";
+import type {
+  AttachmentMeta,
+  BacktestTrade,
+  Candle,
+  ChartAnnotation,
+  ChartSelection,
+  OrderDiffView,
+  Quote,
+  Timeframe,
+  UserChartLevel,
+} from "../types/api";
 
 interface CandleChartProps {
   ticker: string;
@@ -33,6 +44,49 @@ interface CandleChartProps {
   onChangeTimeframe: (tf: Timeframe) => void;
   activeOrderDiff?: OrderDiffView | null;
   onCaptureChart?: (dataBase64: string, meta: AttachmentMeta) => void;
+  userLevels?: UserChartLevel[];
+  selection?: ChartSelection | null;
+  aiAnnotations?: ChartAnnotation[];
+  backtestTrades?: BacktestTrade[] | null;
+  onChangeUserLevels?: (levels: UserChartLevel[]) => void;
+  onChangeSelection?: (selection: ChartSelection | null) => void;
+  onAnalyzeSelection?: (selection: ChartSelection) => void;
+  onClearAiAnnotations?: () => void;
+  onClearBacktestTrades?: () => void;
+}
+
+type DrawMode = "none" | "add_level" | "select_range";
+
+function levelColor(kind: UserChartLevel["kind"]): string {
+  if (kind === "support") return "#10b981";
+  if (kind === "resistance") return "#f43f5e";
+  return "#a78bfa";
+}
+
+function findClosestCandleIndex(indexed: IndexedCandle[], targetDate: string): number {
+  if (indexed.length === 0) {
+    return -1;
+  }
+  const datePart = targetDate.slice(0, 10);
+  const exactIdx = indexed.findIndex((item) => item.candle.ts.slice(0, 10) === datePart);
+  if (exactIdx !== -1) {
+    return exactIdx;
+  }
+  const targetMs = Date.parse(targetDate);
+  if (Number.isNaN(targetMs)) {
+    return -1;
+  }
+  const targetSec = Math.floor(targetMs / 1000);
+  let bestIdx = 0;
+  let bestDiff = Math.abs(indexed[0]!.time - targetSec);
+  for (let i = 1; i < indexed.length; i++) {
+    const diff = Math.abs(indexed[i]!.time - targetSec);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 function toChartTimestamp(ts: string, timeframe: Timeframe): UTCTimestamp | null {
@@ -67,6 +121,15 @@ export function CandleChart({
   onChangeTimeframe,
   activeOrderDiff = null,
   onCaptureChart,
+  userLevels = [],
+  selection = null,
+  aiAnnotations = [],
+  backtestTrades = null,
+  onChangeUserLevels,
+  onChangeSelection,
+  onAnalyzeSelection,
+  onClearAiAnnotations,
+  onClearBacktestTrades,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -76,10 +139,14 @@ export function CandleChart({
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const candleMapRef = useRef<Map<number, Candle>>(new Map());
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const userLevelLinesRef = useRef<IPriceLine[]>([]);
+  const aiAnnotationLinesRef = useRef<IPriceLine[]>([]);
 
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
+  const [drawMode, setDrawMode] = useState<DrawMode>("none");
+  const [pendingRangeStart, setPendingRangeStart] = useState<UTCTimestamp | null>(null);
 
   const isDiffActive = Boolean(
     activeOrderDiff && activeOrderDiff.ticker === ticker && activeOrderDiff.status === "DRAFT",
@@ -103,6 +170,27 @@ export function CandleChart({
       ? (normalizedCandles[normalizedCandles.length - 1]?.candle ?? null)
       : null;
   const activeCandle = hoveredCandle ?? latestCandle;
+
+  // Refs for stable click handler without re-creating chart
+  const drawModeRef = useRef<DrawMode>(drawMode);
+  drawModeRef.current = drawMode;
+  const pendingRangeRef = useRef<UTCTimestamp | null>(pendingRangeStart);
+  pendingRangeRef.current = pendingRangeStart;
+  const normalizedCandlesRef = useRef<IndexedCandle[]>(normalizedCandles);
+  normalizedCandlesRef.current = normalizedCandles;
+  const userLevelsRef = useRef<UserChartLevel[]>(userLevels);
+  userLevelsRef.current = userLevels;
+  const latestCandleRef = useRef<Candle | null>(latestCandle);
+  latestCandleRef.current = latestCandle;
+  const onChangeUserLevelsRef = useRef(onChangeUserLevels);
+  onChangeUserLevelsRef.current = onChangeUserLevels;
+  const onChangeSelectionRef = useRef(onChangeSelection);
+  onChangeSelectionRef.current = onChangeSelection;
+
+  // Reset range anchor when ticker or timeframe changes
+  useEffect(() => {
+    setPendingRangeStart(null);
+  }, [ticker, timeframe]);
 
   // Create chart once
   useEffect(() => {
@@ -190,6 +278,79 @@ export function CandleChart({
       setHoveredCandle(hit ?? null);
     });
 
+    chart.subscribeClick((param) => {
+      const mode = drawModeRef.current;
+      if (mode === "none") {
+        return;
+      }
+      if (mode === "add_level") {
+        if (!param.point) {
+          return;
+        }
+        const rawPrice = candleSeries.coordinateToPrice(param.point.y);
+        if (rawPrice === null || !Number.isFinite(rawPrice) || rawPrice <= 0) {
+          return;
+        }
+        const rounded = rawPrice.toFixed(2);
+        const lastClose = toChartNumber(latestCandleRef.current?.close);
+        const kind: UserChartLevel["kind"] =
+          lastClose !== undefined && rawPrice < lastClose ? "support" : "resistance";
+        const newLevel: UserChartLevel = {
+          id: `lvl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          price: rounded,
+          label: kind === "support" ? "Поддержка" : "Сопротивление",
+          kind,
+        };
+        onChangeUserLevelsRef.current?.([...userLevelsRef.current, newLevel]);
+        setDrawMode("none");
+        return;
+      }
+      if (mode === "select_range") {
+        if (!param.time || typeof param.time !== "number") {
+          return;
+        }
+        const clickedTime = param.time as UTCTimestamp;
+        const firstTime = pendingRangeRef.current;
+        if (firstTime === null) {
+          setPendingRangeStart(clickedTime);
+          return;
+        }
+        const minTime = Math.min(firstTime, clickedTime);
+        const maxTime = Math.max(firstTime, clickedTime);
+        const slice = normalizedCandlesRef.current.filter(
+          (item) => item.time >= minTime && item.time <= maxTime,
+        );
+        if (slice.length > 0) {
+          let maxHigh = slice[0]!.candle.high;
+          let minLow = slice[0]!.candle.low;
+          let maxHighNum = toChartNumber(maxHigh);
+          let minLowNum = toChartNumber(minLow);
+          for (const item of slice) {
+            const hNum = toChartNumber(item.candle.high);
+            if (hNum !== undefined && (maxHighNum === undefined || hNum > maxHighNum)) {
+              maxHighNum = hNum;
+              maxHigh = item.candle.high;
+            }
+            const lNum = toChartNumber(item.candle.low);
+            if (lNum !== undefined && (minLowNum === undefined || lNum < minLowNum)) {
+              minLowNum = lNum;
+              minLow = item.candle.low;
+            }
+          }
+          onChangeSelectionRef.current?.({
+            from: slice[0]!.candle.ts.slice(0, 10),
+            to: slice[slice.length - 1]!.candle.ts.slice(0, 10),
+            bars_count: slice.length,
+            high: maxHigh,
+            low: minLow,
+            change_pct: null,
+          });
+        }
+        setPendingRangeStart(null);
+        setDrawMode("none");
+      }
+    });
+
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
@@ -214,6 +375,8 @@ export function CandleChart({
     return () => {
       observer?.disconnect();
       priceLinesRef.current = [];
+      userLevelLinesRef.current = [];
+      aiAnnotationLinesRef.current = [];
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -344,7 +507,7 @@ export function CandleChart({
         const slNum = toChartNumber(activeOrderDiff.stop_loss);
         if (slNum !== undefined) {
           const slDist = activeOrderDiff.stop_distance_pct
-            ? ` (${formatPercent(activeOrderDiff.stop_distance_pct)})`
+            ? ` (${formatPercent(activeOrderDiff.stop_distance_pct, true)})`
             : "";
           created.push(
             candleSeries.createPriceLine({
@@ -363,7 +526,7 @@ export function CandleChart({
         const tpNum = toChartNumber(activeOrderDiff.take_profit);
         if (tpNum !== undefined) {
           const tpDist = activeOrderDiff.take_distance_pct
-            ? ` (${formatPercent(activeOrderDiff.take_distance_pct)})`
+            ? ` (${formatPercent(activeOrderDiff.take_distance_pct, true)})`
             : "";
           created.push(
             candleSeries.createPriceLine({
@@ -383,6 +546,122 @@ export function CandleChart({
 
     return clearLines;
   }, [activeOrderDiff, ticker]);
+
+  // Render user-drawn horizontal levels as crisp IPriceLines
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    const clearLines = () => {
+      for (const line of userLevelLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      userLevelLinesRef.current = [];
+    };
+    clearLines();
+
+    const created: IPriceLine[] = [];
+    for (const lvl of userLevels) {
+      const priceNum = toChartNumber(lvl.price);
+      if (priceNum === undefined) {
+        continue;
+      }
+      created.push(
+        candleSeries.createPriceLine({
+          price: priceNum,
+          color: levelColor(lvl.kind),
+          lineWidth: 1,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: lvl.label ? `${lvl.label} · ${formatPrice(lvl.price)}` : formatPrice(lvl.price),
+        }),
+      );
+    }
+    userLevelLinesRef.current = created;
+    return clearLines;
+  }, [userLevels]);
+
+  // Render AI annotations (including noise bounds) as labeled IPriceLines
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    const clearLines = () => {
+      for (const line of aiAnnotationLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      aiAnnotationLinesRef.current = [];
+    };
+    clearLines();
+
+    const created: IPriceLine[] = [];
+    for (const ann of aiAnnotations) {
+      const priceNum = toChartNumber(ann.price);
+      if (priceNum === undefined) {
+        continue;
+      }
+      const lineColor = ann.kind === "noise_bound" ? "#f59e0b" : ann.color || "#38bdf8";
+      created.push(
+        candleSeries.createPriceLine({
+          price: priceNum,
+          color: lineColor,
+          lineWidth: 1,
+          lineStyle: ann.kind === "noise_bound" ? LineStyle.Dotted : LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `${ann.label} · ${formatPrice(ann.price)}`,
+        }),
+      );
+    }
+    aiAnnotationLinesRef.current = created;
+    return clearLines;
+  }, [aiAnnotations]);
+
+  // Render backtest trade markers natively on candleSeries
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    if (!backtestTrades || backtestTrades.length === 0 || normalizedCandles.length === 0) {
+      candleSeries.setMarkers([]);
+      return;
+    }
+    const markers: SeriesMarker<UTCTimestamp>[] = [];
+    for (const trade of backtestTrades) {
+      const entryIdx = findClosestCandleIndex(normalizedCandles, trade.entry_date);
+      if (entryIdx >= 0) {
+        markers.push({
+          time: normalizedCandles[entryIdx]!.time,
+          position: "belowBar",
+          color: "#10b981",
+          shape: "arrowUp",
+          text: `Вход ${formatPrice(trade.entry_price, 2)}`,
+        });
+      }
+      const exitIdx = findClosestCandleIndex(normalizedCandles, trade.exit_date);
+      if (exitIdx >= 0) {
+        markers.push({
+          time: normalizedCandles[exitIdx]!.time,
+          position: "aboveBar",
+          color: "#f43f5e",
+          shape: "arrowDown",
+          text: `Выход ${formatPercent(trade.pnl_pct, true, 1)}`,
+        });
+      }
+    }
+    markers.sort((a, b) => a.time - b.time);
+    candleSeries.setMarkers(markers);
+  }, [backtestTrades, normalizedCandles]);
 
   const handleCaptureChart = () => {
     if (!onCaptureChart) {
@@ -455,18 +734,18 @@ export function CandleChart({
   return (
     <section className="flex-1 min-h-[260px] flex flex-col bg-[#090c10] overflow-hidden">
       {/* Header Bar */}
-      <div className="h-[38px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-3 flex items-center gap-3 overflow-hidden">
+      <div className="h-[38px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-2.5 flex items-center gap-2 overflow-hidden">
         {/* Ticker & Quote */}
-        <div className="flex items-baseline gap-2 shrink-0">
-          <span className="text-[14px] font-semibold text-[#e6edf3]" data-testid="chart-ticker">
+        <div className="flex items-baseline gap-1.5 shrink-0">
+          <span className="text-[13px] font-semibold text-[#e6edf3]" data-testid="chart-ticker">
             {ticker}
           </span>
           {quote?.name && (
-            <span className="text-[11px] text-[#5d6d82] hidden xl:inline truncate max-w-[130px]">
+            <span className="text-[11px] text-[#5d6d82] hidden 2xl:inline truncate max-w-[130px]">
               {quote.name}
             </span>
           )}
-          <span className="text-[13px] font-num font-semibold text-[#e6edf3]" data-testid="chart-price">
+          <span className="text-[12.5px] font-num font-semibold text-[#e6edf3]" data-testid="chart-price">
             {formatPrice(quote?.last_price ?? activeCandle?.close)}
           </span>
           <span className={`text-[11px] font-num font-medium ${quoteColor}`}>
@@ -486,7 +765,7 @@ export function CandleChart({
                 type="button"
                 onClick={() => onChangeTimeframe(tf)}
                 data-testid={`tf-btn-${tf}`}
-                className={`h-6 px-2 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                className={`h-6 px-1.5 rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer ${
                   active
                     ? "bg-emerald-500/20 border border-emerald-500/50 text-emerald-300"
                     : "bg-[#090c10] border border-[#1e2937] text-[#8b9bb0] hover:text-[#e6edf3]"
@@ -500,19 +779,59 @@ export function CandleChart({
 
         <div className="h-4 w-px bg-[#1e2937] shrink-0" />
 
+        {/* Drawing / Bidirectional Controls */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="chart-add-level-btn"
+            aria-pressed={drawMode === "add_level"}
+            onClick={() => {
+              setPendingRangeStart(null);
+              setDrawMode((prev) => (prev === "add_level" ? "none" : "add_level"));
+            }}
+            title="Кликните на график, чтобы добавить горизонтальный уровень"
+            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+              drawMode === "add_level"
+                ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
+                : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+            }`}
+          >
+            <Minus className="h-3 w-3" />
+            <span>+ Уровень</span>
+          </button>
+          <button
+            type="button"
+            data-testid="chart-select-range-btn"
+            aria-pressed={drawMode === "select_range"}
+            onClick={() => {
+              setPendingRangeStart(null);
+              setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
+            }}
+            title="Кликните 2 бара, чтобы выделить участок графика для Copilot"
+            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+              drawMode === "select_range"
+                ? "border-teal-500/60 bg-teal-500/20 text-teal-200"
+                : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            <span>Выделить участок</span>
+          </button>
+        </div>
+
         {isDiffActive && (
           <span
             data-testid="chart-diff-badge"
-            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden xl:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
             title="На графике показаны уровни черновика Order Diff"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            Order Diff · DRAFT
+            DRAFT
           </span>
         )}
 
         {/* EMA Toggles & Chart Capture */}
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        <div className="ml-auto flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => setShowEma20((v) => !v)}
@@ -524,7 +843,7 @@ export function CandleChart({
             }`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-            EMA 20
+            E20
           </button>
           <button
             type="button"
@@ -537,7 +856,7 @@ export function CandleChart({
             }`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-            EMA 50
+            E50
           </button>
           <button
             type="button"
@@ -545,17 +864,121 @@ export function CandleChart({
             disabled={!onCaptureChart}
             data-testid="chart-capture-btn"
             title="Отправить снимок графика в AI Copilot"
-            className="h-6 px-2 rounded text-[10px] font-medium border border-[#1e2937] bg-[#141b24] text-[#e6edf3] hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+            className="h-6 px-1.5 rounded text-[10px] font-medium border border-[#1e2937] bg-[#141b24] text-[#e6edf3] hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
           >
             <Camera className="h-3 w-3 text-teal-400" />
-            В Copilot
+            <span>В Copilot</span>
           </button>
         </div>
       </div>
 
+      {/* Compact User Levels, Overlays & Draw Mode Hint Strip */}
+      {(userLevels.length > 0 ||
+        drawMode !== "none" ||
+        aiAnnotations.length > 0 ||
+        (backtestTrades && backtestTrades.length > 0)) && (
+        <div
+          className="h-6 shrink-0 border-b border-[#1e2937] bg-[#0d1219] px-2.5 flex items-center gap-1.5 overflow-x-auto"
+          data-testid="chart-levels-strip"
+        >
+          {drawMode === "add_level" && (
+            <span className="text-[10px] text-emerald-300 shrink-0 whitespace-nowrap">
+              Кликните на цену для установки уровня…
+            </span>
+          )}
+          {drawMode === "select_range" && (
+            <span className="text-[10px] text-teal-300 shrink-0 whitespace-nowrap">
+              {pendingRangeStart === null
+                ? "Кликните первый бар участка…"
+                : "Кликните второй бар участка…"}
+            </span>
+          )}
+          {userLevels.map((lvl) => (
+            <span
+              key={lvl.id}
+              className={`h-4 px-1.5 rounded border text-[9.5px] font-num inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${
+                lvl.kind === "support"
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : lvl.kind === "resistance"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    : "border-violet-500/40 bg-violet-500/10 text-violet-300"
+              }`}
+            >
+              <span>{formatPrice(lvl.price)}</span>
+              {onChangeUserLevels && (
+                <button
+                  type="button"
+                  onClick={() => onChangeUserLevels(userLevels.filter((l) => l.id !== lvl.id))}
+                  aria-label={`Удалить уровень ${formatPrice(lvl.price)}`}
+                  className="hover:text-white cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              )}
+            </span>
+          ))}
+          {(aiAnnotations.length > 0 || (backtestTrades && backtestTrades.length > 0)) && (
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              {aiAnnotations.length > 0 && onClearAiAnnotations && (
+                <button
+                  type="button"
+                  onClick={onClearAiAnnotations}
+                  data-testid="chart-clear-annotations-btn"
+                  className="h-4 px-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Слои ИИ ({aiAnnotations.length}) · Скрыть</span>
+                </button>
+              )}
+              {backtestTrades && backtestTrades.length > 0 && onClearBacktestTrades && (
+                <button
+                  type="button"
+                  onClick={onClearBacktestTrades}
+                  data-testid="chart-clear-backtest-btn"
+                  className="h-4 px-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Сделки бэктеста ({backtestTrades.length}) · Скрыть</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Canvas area */}
-      <div className="flex-1 min-h-0 relative overflow-hidden">
+      <div
+        className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" ? "cursor-crosshair" : ""}`}
+      >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
+
+        {/* Selection Floating Pill */}
+        {selection && (
+          <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 rounded-full border border-teal-500/50 bg-[#0d1219]/95 px-2.5 py-1 shadow-lg shadow-black/40">
+            <span className="text-[10px] font-num text-[#8b9bb0] mr-1 whitespace-nowrap">
+              {selection.bars_count} баров
+            </span>
+            {onAnalyzeSelection && (
+              <button
+                type="button"
+                data-testid="chart-analyze-selection-btn"
+                onClick={() => onAnalyzeSelection(selection)}
+                className="text-[10.5px] font-medium text-teal-300 hover:text-teal-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>Разобрать @selection в Copilot</span>
+              </button>
+            )}
+            {onChangeSelection && (
+              <button
+                type="button"
+                onClick={() => onChangeSelection(null)}
+                aria-label="Снять выделение"
+                className="ml-1 text-[#8b9bb0] hover:text-white cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* TradingView-style floating OHLCV + EMA readout */}
         <div

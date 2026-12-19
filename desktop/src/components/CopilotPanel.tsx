@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Cpu,
   Image as ImageIcon,
+  Layers,
   Loader2,
   PanelRightClose,
   Scissors,
@@ -30,6 +31,8 @@ import { captureActiveScreen } from "../lib/api";
 import { formatGb, formatPercent, formatTimeShort } from "../lib/format";
 import type {
   AttachmentMeta,
+  ChartAnnotation,
+  ChartContext,
   CopilotMessageView,
   HardwareTelemetry,
   MlDiagnosticsStatus,
@@ -71,6 +74,9 @@ export interface CopilotPanelProps {
   onApproveDiff?: (diffId: string) => Promise<void>;
   onRejectDiff?: (diffId: string) => Promise<void>;
   diffBusyId?: string | null;
+  chartContext?: ChartContext | null;
+  onClearSelection?: () => void;
+  onShowAnnotations?: (annotations: ChartAnnotation[]) => void;
 }
 
 interface MentionCandidate {
@@ -90,7 +96,23 @@ const SYSTEM_MENTIONS: MentionCandidate[] = [
   { token: "@risk", label: "Лимиты и RiskEngine", group: "system" },
   { token: "@orderbook", label: "Стакан активного тикера", group: "system" },
   { token: "@journal", label: "Журнал сделок", group: "system" },
+  { token: "@ml", label: "ML-аналоги паттерна", group: "system" },
+  { token: "@regimes", label: "Режимы рынка", group: "system" },
+  { token: "@selection", label: "Выделенный участок графика", group: "system" },
+  { token: "@backtest", label: "Бэктест стратегии", group: "system" },
 ];
+
+function formatLevelsCountRu(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `${count} уровень`;
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${count} уровня`;
+  }
+  return `${count} уровней`;
+}
 
 const SLOT_BADGE_MAP: Record<ModelHubMode, { label: string; className: string }> = {
   fallback: {
@@ -294,6 +316,9 @@ export function CopilotPanel({
   onApproveDiff,
   onRejectDiff,
   diffBusyId = null,
+  chartContext = null,
+  onClearSelection,
+  onShowAnnotations,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -777,6 +802,18 @@ export function CopilotPanel({
                   />
                 )}
 
+                {msg.chart_annotations && msg.chart_annotations.length > 0 && onShowAnnotations && (
+                  <button
+                    type="button"
+                    onClick={() => onShowAnnotations(msg.chart_annotations!)}
+                    data-testid="copilot-show-annotations-btn"
+                    className="w-full h-6 px-2 rounded border border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/20 text-teal-200 text-[10px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Layers className="h-3 w-3 shrink-0" />
+                    <span>Показать уровни на графике</span>
+                  </button>
+                )}
+
                 <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-[#1e2937]/60 text-[9px] text-[#5d6d82]">
                   <span className="font-mono truncate">
                     {msg.provider ?? "fallback_deterministic"}
@@ -860,6 +897,39 @@ export function CopilotPanel({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* Live chart context chips */}
+        {chartContext && (
+          <div
+            className="flex flex-wrap items-center gap-1"
+            data-testid="copilot-chart-context-chips"
+          >
+            <span className="px-1.5 py-0.5 rounded border border-[#1e2937] bg-[#10151d] text-[9.5px] font-mono text-[#8b9bb0]">
+              График: {chartContext.ticker} {chartContext.timeframe.toUpperCase()}
+              {chartContext.user_levels.length > 0
+                ? ` · ${formatLevelsCountRu(chartContext.user_levels.length)}`
+                : ""}
+            </span>
+            {chartContext.selection && (
+              <span
+                data-testid="copilot-selection-chip"
+                className="px-1.5 py-0.5 rounded border border-teal-500/40 bg-teal-500/12 text-[9.5px] font-mono text-teal-200 inline-flex items-center gap-1"
+              >
+                <span>Выделено: {chartContext.selection.bars_count} баров</span>
+                {onClearSelection && (
+                  <button
+                    type="button"
+                    onClick={onClearSelection}
+                    aria-label="Убрать выделение из контекста"
+                    className="text-teal-300/80 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            )}
           </div>
         )}
 

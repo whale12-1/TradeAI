@@ -1,4 +1,7 @@
 import type {
+  BacktestRequest,
+  BacktestResult,
+  BacktestStrategyMeta,
   BrokerConnectPayload,
   BrokerConnectionInfo,
   BrokerMode,
@@ -11,12 +14,14 @@ import type {
   DownloadJobView,
   HardwareTelemetry,
   HealthResponse,
+  MarketRegimeView,
   MlDiagnosticsStatus,
   ModelCatalogItem,
   ModelHubStatus,
   Orderbook,
   OrderDiffCreatePayload,
   OrderDiffView,
+  PortfolioDiagnosticsView,
   PortfolioSummary,
   Quote,
   RegisteredModelView,
@@ -26,6 +31,7 @@ import type {
   RiskStatus,
   ScreenCaptureResult,
   StartModelDownloadPayload,
+  TickerDiagnosticsResponse,
   Timeframe,
   TradeRecordView,
 } from "../types/api";
@@ -454,5 +460,54 @@ export async function pickLocalModelFile(
   return tauriInvoke<string | null>("pick_local_model_file", {
     title: title ?? null,
     extensions: extensions ?? ["gguf"],
+  });
+}
+
+/* ============================================================================
+ * Stage 3 — ML Diagnostics & Backtest Lab
+ * ========================================================================== */
+
+export async function fetchMlRegimes(): Promise<MarketRegimeView[]> {
+  return requestJson<MarketRegimeView[]>("/api/v1/ml/regimes");
+}
+
+export async function fetchPortfolioDiagnostics(
+  windowDays = 60,
+): Promise<PortfolioDiagnosticsView> {
+  return requestJson<PortfolioDiagnosticsView>(
+    `/api/v1/ml/portfolio-diagnostics?window_days=${encodeURIComponent(String(windowDays))}`,
+  );
+}
+
+export async function fetchTickerDiagnostics(
+  ticker: string,
+  params?: {
+    stop_loss?: string | null;
+    entry_price?: string | null;
+    side?: "buy" | "sell";
+    start_date?: string | null;
+    end_date?: string | null;
+  },
+): Promise<TickerDiagnosticsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.stop_loss) qs.set("stop_loss", params.stop_loss);
+  if (params?.entry_price) qs.set("entry_price", params.entry_price);
+  if (params?.side) qs.set("side", params.side);
+  if (params?.start_date) qs.set("start_date", params.start_date);
+  if (params?.end_date) qs.set("end_date", params.end_date);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<TickerDiagnosticsResponse>(
+    `/api/v1/ml/${encodeURIComponent(ticker)}/diagnostics${suffix}`,
+  );
+}
+
+export async function fetchBacktestStrategies(): Promise<BacktestStrategyMeta[]> {
+  return requestJson<BacktestStrategyMeta[]>("/api/v1/backtest/strategies");
+}
+
+export async function runBacktest(payload: BacktestRequest): Promise<BacktestResult> {
+  return requestJson<BacktestResult>("/api/v1/backtest/run", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }

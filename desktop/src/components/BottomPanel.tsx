@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Cpu, Database, FlaskConical, ScrollText, Shield } from "lucide-react";
+import { ChevronDown, ChevronUp, ScrollText, Shield } from "lucide-react";
+import { BacktestLabTab } from "./BacktestLabTab";
+import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import {
   formatPercent,
   formatPrice,
@@ -9,7 +11,10 @@ import {
   toChartNumber,
 } from "../lib/format";
 import type {
+  BacktestTrade,
+  ChartAnnotation,
   HardwareTelemetry,
+  MarketRegimeView,
   MarketStats,
   MlDiagnosticsStatus,
   OrderDiffStatus,
@@ -47,6 +52,12 @@ interface BottomPanelProps {
   onApproveOrderDiff?: (diffId: string) => Promise<void>;
   onRejectOrderDiff?: (diffId: string) => Promise<void>;
   tradingHalted?: boolean;
+  regimes?: Record<string, MarketRegimeView>;
+  onShowNoiseBound?: (annotations: ChartAnnotation[]) => void;
+  onShowBacktestTrades?: (trades: BacktestTrade[] | null, ticker: string) => void;
+  showingBacktestTrades?: boolean;
+  selectionStartDate?: string | null;
+  selectionEndDate?: string | null;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -132,8 +143,15 @@ export function BottomPanel({
   onApproveOrderDiff,
   onRejectOrderDiff,
   tradingHalted = false,
+  regimes,
+  onShowNoiseBound,
+  onShowBacktestTrades,
+  showingBacktestTrades = false,
+  selectionStartDate = null,
+  selectionEndDate = null,
 }: BottomPanelProps) {
   const [tab, setTab] = useState<BottomTab>("orderbook");
+  const [expanded, setExpanded] = useState(false);
   const [journalSubTab, setJournalSubTab] = useState<JournalSubTab>("trades");
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -170,9 +188,6 @@ export function BottomPanel({
     [orderbook],
   );
   const badge = sourceBadgeLabel(orderbook?.source);
-
-  const rowCount1d = marketStats?.rows_1d ?? marketStats?.row_counts?.["1d"];
-  const rowCount1h = marketStats?.rows_1h ?? marketStats?.row_counts?.["1h"];
 
   const handleSaveLimits = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -236,7 +251,11 @@ export function BottomPanel({
   };
 
   return (
-    <section className="h-[232px] shrink-0 border-t border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden">
+    <section
+      className={`${
+        expanded ? "h-[390px]" : "h-[232px]"
+      } shrink-0 border-t border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden transition-[height] duration-150`}
+    >
       {/* Header tabs */}
       <div className="h-[34px] shrink-0 border-b border-[#1e2937] px-2 flex items-center justify-between gap-2">
         <div className="flex items-center h-full gap-1 text-[12px]">
@@ -281,6 +300,16 @@ export function BottomPanel({
           >
             {badge.label}
           </span>
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            data-testid="bottom-panel-expand-btn"
+            title={expanded ? "Свернуть панель" : "Развернуть панель"}
+            aria-label={expanded ? "Свернуть панель" : "Развернуть панель"}
+            className="h-[22px] w-[22px] rounded border border-[#1e2937] bg-[#090c10] flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] hover:border-[#2a384b] cursor-pointer transition-colors"
+          >
+            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
         </div>
       </div>
 
@@ -356,60 +385,24 @@ export function BottomPanel({
       )}
 
       {tab === "ml" && (
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 flex items-start gap-3">
-          <div className="h-9 w-9 rounded bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400 shrink-0">
-            <Cpu className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 space-y-1.5 text-[12px]">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-[#e6edf3]">PyTorch CPU-диагностика</span>
-              <span className="px-1.5 py-0.5 rounded bg-[#141b24] border border-[#1e2937] text-[10px] font-mono text-teal-300">
-                device: {mlStatus?.device ?? hardware?.ml_device_policy ?? "cpu"}
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-[#141b24] border border-[#1e2937] text-[10px] font-mono text-[#8b9bb0]">
-                PyTorch {mlStatus?.torch_version ?? hardware?.torch_version ?? "—"}
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300">
-                Stage {mlStatus?.stage ?? 3}
-              </span>
-            </div>
-            <p className="text-[#8b9bb0] text-[11px] leading-relaxed">
-              {mlStatus?.note ??
-                "Диагностика режимов волатильности и аномалий работает строго на CPU-потоках и не занимает память единого LLM-слота."}
-            </p>
-            <div className="text-[11px] text-[#5d6d82] font-num">
-              Политика памяти: {hardware?.max_active_llm_slots ?? 1} активный слот LLM · CUDA:{" "}
-              {hardware?.cuda_available ? "доступна" : "не обнаружена (iGPU / DDR5)"}
-            </div>
-          </div>
-        </div>
+        <MlDiagnosticsTab
+          ticker={ticker}
+          regimes={regimes}
+          selectionStartDate={selectionStartDate}
+          selectionEndDate={selectionEndDate}
+          mlStatus={mlStatus}
+          hardware={hardware}
+          onShowNoiseBound={onShowNoiseBound}
+        />
       )}
 
       {tab === "backtest" && (
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 flex items-start gap-3">
-          <div className="h-9 w-9 rounded bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-            <FlaskConical className="h-4 w-4" />
-          </div>
-          <div className="space-y-1.5 text-[12px]">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-[#e6edf3]">Векторный бэктестер (DuckDB + Parquet)</span>
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300">
-                Stage 3
-              </span>
-            </div>
-            <p className="text-[#8b9bb0] text-[11px] leading-relaxed">
-              В Stage 3 здесь появятся прогоны стратегий, комиссии 0,05%, проскальзывание, Sharpe/Sortino и кривая капитала поверх локального Parquet-хранилища.
-            </p>
-            <div className="flex items-center gap-3 text-[11px] font-num text-[#8b9bb0]">
-              <span className="flex items-center gap-1">
-                <Database className="h-3 w-3 text-teal-400" />
-                Тикеров: {marketStats?.unique_tickers ?? "—"}
-              </span>
-              <span>1D свечей: {rowCount1d !== undefined ? formatVolume(rowCount1d) : "—"}</span>
-              <span>1H свечей: {rowCount1h !== undefined ? formatVolume(rowCount1h) : "—"}</span>
-            </div>
-          </div>
-        </div>
+        <BacktestLabTab
+          ticker={ticker}
+          marketStats={marketStats}
+          onShowBacktestTrades={onShowBacktestTrades}
+          showingBacktestTrades={showingBacktestTrades}
+        />
       )}
 
       {tab === "journal" && (
