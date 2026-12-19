@@ -206,6 +206,8 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
     expect(screen.getByTestId("zoom-1w")).toHaveTextContent("Нед");
     expect(screen.getByTestId("zoom-all")).toHaveTextContent("Все");
 
+    // Open glass Слои popover to inspect VWAP/ORB disabled states on 1d
+    fireEvent.click(screen.getByTestId("chart-layers-btn"));
     const vwapBtn = screen.getByTestId("toggle-vwap");
     const orbBtn = screen.getByTestId("toggle-orb");
     expect(vwapBtn).toBeDisabled();

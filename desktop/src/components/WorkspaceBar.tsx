@@ -23,6 +23,8 @@ export interface WorkspaceBarProps {
   }) => Promise<void> | void;
   onDeleteWorkspace: (workspaceId: string) => Promise<void> | void;
   onOpenProfilesModal: () => void;
+  embedded?: boolean;
+  hideProfileBadge?: boolean;
 }
 
 const VIEW_TYPE_MODULE_MAP: Record<string, string | null> = {
@@ -69,6 +71,8 @@ export function WorkspaceBar({
   onCreateWorkspace,
   onDeleteWorkspace,
   onOpenProfilesModal,
+  embedded = false,
+  hideProfileBadge = false,
 }: WorkspaceBarProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -132,6 +136,191 @@ export function WorkspaceBar({
       setCreateBusy(false);
     }
   };
+
+  const compactLabel = (ws: UserWorkspace): string => {
+    if (ws.name === "Таблица торгов") return "Таблица";
+    if (ws.name === "Анализ и ML") return "Анализ";
+    if (ws.name.startsWith("Облигации")) return "Облигации";
+    return ws.name;
+  };
+
+  if (embedded) {
+    return (
+      <div
+        className="inline-flex items-center rounded-xl bg-white/[0.04] p-0.5 gap-0.5 shrink-0 select-none relative z-20"
+        data-testid="workspace-bar"
+      >
+        <nav className="flex items-center gap-0.5 min-w-0" aria-label="Рабочие столы">
+          {visibleWorkspaces.map((ws) => {
+            const isActive = ws.id === activeWorkspaceId;
+            const shortName = compactLabel(ws);
+            const hasShort = shortName !== ws.name;
+            return (
+              <div
+                key={ws.id}
+                className="group relative flex items-center shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectWorkspace(ws.id)}
+                  data-testid={`workspace-tab-${ws.id}`}
+                  aria-current={isActive ? "page" : undefined}
+                  title={ws.description || ws.name}
+                  className={`h-7 px-2 rounded-lg flex items-center gap-1 text-[11px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ${
+                    isActive
+                      ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-white/[0.04]"
+                  } ${!ws.is_default ? "pr-5" : ""}`}
+                >
+                  {hasShort ? (
+                    <>
+                      <span className="hidden 2xl:inline">{ws.name}</span>
+                      <span className="2xl:hidden">{shortName}</span>
+                    </>
+                  ) : (
+                    <span>{ws.name}</span>
+                  )}
+                </button>
+                {!ws.is_default && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDeleteWorkspace(ws.id);
+                    }}
+                    data-testid={`workspace-delete-${ws.id}`}
+                    aria-label={`Удалить стол ${ws.name}`}
+                    title="Удалить стол"
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 h-4 w-4 rounded-md flex items-center justify-center text-[#5d6d82] hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="relative shrink-0" ref={popoverRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError(null);
+              setPopoverOpen((v) => !v);
+            }}
+            data-testid="workspace-add-btn"
+            aria-label="Создать рабочий стол"
+            title="Создать пользовательский рабочий стол"
+            className={`h-7 w-7 rounded-lg flex items-center justify-center cursor-pointer transition-all duration-200 ${
+              popoverOpen
+                ? "bg-teal-500/20 text-teal-200"
+                : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-white/[0.06]"
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+          </button>
+
+          {popoverOpen && (
+            <form
+              onSubmit={(e) => void handleSubmitCreate(e)}
+              data-testid="workspace-create-popover"
+              className="absolute left-0 top-[calc(100%+8px)] z-50 w-[272px] rounded-2xl tc-glass p-3.5 shadow-2xl shadow-black/75 space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-[#f1f5f9]">
+                  Новый рабочий стол
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPopoverOpen(false)}
+                  aria-label="Закрыть"
+                  className="h-6 w-6 rounded-lg hover:bg-white/[0.06] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="workspace-name-input"
+                  className="block text-[10px] uppercase tracking-wider text-[#8b9bb0]"
+                >
+                  Название
+                </label>
+                <input
+                  ref={inputRef}
+                  id="workspace-name-input"
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Например: Скальпинг FORTS"
+                  data-testid="workspace-name-input"
+                  className="w-full h-8 px-2.5 rounded-xl border border-white/[0.09] bg-black/30 text-[11.5px] text-[#f1f5f9] placeholder:text-[#5d6d82] focus:border-teal-400/50"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="workspace-viewtype-select"
+                  className="block text-[10px] uppercase tracking-wider text-[#8b9bb0]"
+                >
+                  Режим
+                </label>
+                <select
+                  id="workspace-viewtype-select"
+                  value={newViewType}
+                  onChange={(e) => setNewViewType(e.target.value as WorkspaceViewType)}
+                  data-testid="workspace-viewtype-select"
+                  className="w-full h-8 px-2.5 rounded-xl border border-white/[0.09] bg-[#0d1117] text-[11.5px] text-[#f1f5f9] focus:border-teal-400/50"
+                >
+                  {VIEW_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {createError && (
+                <div className="text-[10.5px] text-rose-300">{createError}</div>
+              )}
+
+              <div className="flex items-center justify-end gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPopoverOpen(false)}
+                  className="h-7 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-[11px] text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  disabled={createBusy}
+                  data-testid="workspace-create-submit"
+                  className="h-7 px-3 rounded-xl bg-teal-500 hover:bg-teal-400 text-[11px] font-semibold text-[#07090d] cursor-pointer disabled:opacity-50"
+                >
+                  {createBusy ? "Создание…" : "Создать"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {!hideProfileBadge && (
+          <button
+            type="button"
+            onClick={onOpenProfilesModal}
+            data-testid="workspace-profile-badge"
+            title="Открыть управление профилями и модулями"
+            className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[10.5px] font-medium text-[#cbd5e1] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+          >
+            <SlidersHorizontal className="h-2.5 w-2.5 text-teal-400 shrink-0" />
+            <span>Профиль: {profileLabel}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -297,16 +486,18 @@ export function WorkspaceBar({
       </div>
 
       {/* Right side: Active profile pill */}
-      <button
-        type="button"
-        onClick={onOpenProfilesModal}
-        data-testid="workspace-profile-badge"
-        title="Открыть управление профилями и модулями"
-        className="ml-auto h-[22px] px-2 rounded-full border border-[rgba(148,163,184,0.16)] bg-[#131a22] hover:border-teal-500/45 hover:bg-[#16202b] text-[10.5px] font-medium text-[#cbd5e1] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
-      >
-        <SlidersHorizontal className="h-2.5 w-2.5 text-teal-400 shrink-0" />
-        <span>Профиль: {profileLabel}</span>
-      </button>
+      {!hideProfileBadge && (
+        <button
+          type="button"
+          onClick={onOpenProfilesModal}
+          data-testid="workspace-profile-badge"
+          title="Открыть управление профилями и модулями"
+          className="ml-auto h-[22px] px-2 rounded-full border border-[rgba(148,163,184,0.16)] bg-[#131a22] hover:border-teal-500/45 hover:bg-[#16202b] text-[10.5px] font-medium text-[#cbd5e1] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+        >
+          <SlidersHorizontal className="h-2.5 w-2.5 text-teal-400 shrink-0" />
+          <span>Профиль: {profileLabel}</span>
+        </button>
+      )}
     </div>
   );
 }

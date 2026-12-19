@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, Globe, Loader2, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { searchMarketInstruments } from "../lib/api";
 import {
   decimalSign,
   formatPercent,
@@ -15,6 +16,8 @@ import type {
   PortfolioSummary,
   Quote,
   RegimeId,
+  UniverseCounts,
+  WideInstrument,
 } from "../types/api";
 
 type SidebarTab = "portfolio" | "watchlist" | "scanner";
@@ -41,28 +44,74 @@ function formatRvol(raw: string | null | undefined): string {
   return formatted === "—" ? "—" : `${formatted}x`;
 }
 
+/** Pure string-slicing compact RUB formatter (zero JS financial math). */
+function formatCompactRub(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  const match = raw.match(/^([+-]?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const sign = match[1] === "-" ? "−" : "";
+  const intPart = (match[2] ?? "0").replace(/^0+(?=\d)/, "");
+  if (intPart === "0") {
+    return "0\u00A0₽";
+  }
+  if (intPart.length >= 10) {
+    const whole = intPart.slice(0, -9);
+    const frac = intPart.slice(-9, -8);
+    return frac && frac !== "0"
+      ? `${sign}${whole},${frac}\u00A0млрд\u00A0₽`
+      : `${sign}${whole}\u00A0млрд\u00A0₽`;
+  }
+  if (intPart.length >= 7) {
+    const whole = intPart.slice(0, -6);
+    const frac = intPart.slice(-6, -5);
+    return frac && frac !== "0"
+      ? `${sign}${whole},${frac}\u00A0млн\u00A0₽`
+      : `${sign}${whole}\u00A0млн\u00A0₽`;
+  }
+  if (intPart.length >= 4) {
+    const whole = intPart.slice(0, -3);
+    return `${sign}${whole}\u00A0тыс.\u00A0₽`;
+  }
+  const formatted = formatRub(raw, 0);
+  return formatted === "—" ? null : formatted;
+}
+
+function wideClassBadge(item: WideInstrument): { label: string; cls: string } {
+  if (item.asset_class === "futures" || item.board === "RFUD") {
+    return { label: "FORTS", cls: "bg-amber-500/15 text-amber-300 border-amber-500/25" };
+  }
+  if (item.asset_class === "bond") {
+    return {
+      label: item.board === "TQOB" ? "ОФЗ" : "Облиг.",
+      cls: "bg-sky-500/15 text-sky-300 border-sky-500/25",
+    };
+  }
+  return { label: item.board || "TQBR", cls: "bg-emerald-500/10 text-emerald-300 border-emerald-500/25" };
+}
+
 function orbBadge(signal: OrbSignal): { label: string; className: string } {
   if (signal === "BREAKOUT_UP") {
     return {
       label: "↑ ORB",
-      className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+      className: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
     };
   }
   if (signal === "BREAKOUT_DOWN") {
     return {
       label: "↓ ORB",
-      className: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+      className: "border-rose-500/35 bg-rose-500/12 text-rose-300",
     };
   }
   if (signal === "INSIDE") {
     return {
       label: "в диапазоне",
-      className: "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]",
+      className: "border-white/[0.08] bg-white/[0.04] text-[#8b9bb0]",
     };
   }
   return {
     label: "—",
-    className: "border-[#1e2937] bg-[#090c10] text-[#5d6d82]",
+    className: "border-white/[0.06] bg-white/[0.025] text-[#64748b]",
   };
 }
 
@@ -74,6 +123,8 @@ interface LeftSidebarProps {
   resetBusy: boolean;
   regimes?: Record<string, MarketRegimeView>;
   onSelectTicker: (ticker: string) => void;
+  onSelectInstrument?: (item: WideInstrument) => void;
+  universeCounts?: UniverseCounts | null;
   onResetPaper: () => void;
   scannerRows?: IntradayScannerRow[];
   scannerLoading?: boolean;
@@ -91,6 +142,8 @@ export function LeftSidebar({
   resetBusy,
   regimes,
   onSelectTicker,
+  onSelectInstrument,
+  universeCounts = null,
   onResetPaper,
   scannerRows = [],
   scannerLoading = false,
@@ -103,6 +156,8 @@ export function LeftSidebar({
   const [search, setSearch] = useState("");
   const [fortsExpanded, setFortsExpanded] = useState(true);
   const [internalScannerFilter, setInternalScannerFilter] = useState<ScannerAssetFilter>("all");
+  const [wideResults, setWideResults] = useState<WideInstrument[]>([]);
+  const [wideLoading, setWideLoading] = useState(false);
 
   useEffect(() => {
     if (!intradayEnabled && tab === "scanner") {
@@ -118,6 +173,50 @@ export function LeftSidebar({
       setInternalScannerFilter(f);
     }
   };
+
+  const localTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const q of quotes) {
+      set.add(q.ticker.toUpperCase());
+    }
+    return set;
+  }, [quotes]);
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (tab !== "watchlist" || trimmed.length < 2) {
+      setWideResults([]);
+      setWideLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setWideLoading(true);
+    const timer = window.setTimeout(() => {
+      Promise.resolve(searchMarketInstruments(trimmed, "all", 10))
+        .then((res) => {
+          if (cancelled) return;
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setWideResults(items);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setWideResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setWideLoading(false);
+          }
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, search]);
+
+  const externalWideResults = useMemo(() => {
+    return wideResults.filter((item) => !localTickerSet.has(item.ticker.toUpperCase()));
+  }, [wideResults, localTickerSet]);
 
   const normalizedSearch = search.trim().toLowerCase();
 
@@ -174,6 +273,11 @@ export function LeftSidebar({
   }, [scannerRows, effectiveScannerFilter, normalizedSearch]);
 
   const unrealizedSign = decimalSign(portfolio?.unrealized_pnl_rub);
+  const coverageTotal = universeCounts
+    ? universeCounts.stocks + universeCounts.futures + universeCounts.bonds
+    : null;
+  const coverageLabel =
+    coverageTotal !== null && coverageTotal > 0 ? `Охват: ${coverageTotal} бумаг` : "Охват: 250+ бумаг";
 
   const renderQuoteRow = (q: Quote, isForts: boolean) => {
     const isSelected = q.ticker === activeTicker;
@@ -182,28 +286,29 @@ export function LeftSidebar({
       chgSign === 1
         ? "text-emerald-400 bg-emerald-500/10"
         : chgSign === -1
-          ? "text-red-400 bg-red-500/10"
-          : "text-[#8b9bb0] bg-[#141b24]";
+          ? "text-rose-400 bg-rose-500/10"
+          : "text-[#8b9bb0] bg-white/[0.04]";
     return (
       <button
         key={q.ticker}
         type="button"
         onClick={() => onSelectTicker(q.ticker)}
         data-testid={`watchlist-row-${q.ticker}`}
-        className={`w-full px-2.5 py-2 flex items-center justify-between text-left transition-colors cursor-pointer border-l-2 ${
+        className={`relative w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-left transition-all duration-200 ease-out cursor-pointer ${
           isSelected
-            ? "bg-[#141b24] border-l-emerald-500"
-            : "border-l-transparent hover:bg-[#141b24]/60"
+            ? "bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+            : "hover:bg-white/[0.04]"
         }`}
       >
-        <div className="min-w-0 pr-2">
+        {isSelected && (
+          <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-full bg-teal-400" />
+        )}
+        <div className="min-w-0 pr-2 pl-0.5">
           <div className="flex items-center gap-1.5">
-            <span className="text-[12px] font-semibold text-[#e6edf3]">
-              {q.ticker}
-            </span>
+            <span className="text-[12px] font-semibold text-[#f1f5f9]">{q.ticker}</span>
             {regimes?.[q.ticker] && (() => {
               const regime = regimes[q.ticker]!;
-              const dotClass = REGIME_DOT_COLORS[regime.regime] ?? "bg-[#5d6d82]";
+              const dotClass = REGIME_DOT_COLORS[regime.regime] ?? "bg-[#64748b]";
               return (
                 <span
                   data-testid={`regime-dot-${q.ticker}`}
@@ -215,24 +320,26 @@ export function LeftSidebar({
             {isForts && (
               <span
                 data-testid={`forts-badge-${q.ticker}`}
-                className="text-[9px] px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold"
+                className="text-[9px] px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25 font-semibold"
               >
                 FORTS
               </span>
             )}
             {q.is_index && (
-              <span className="text-[9px] px-1 py-0.5 rounded bg-teal-500/15 text-teal-300 font-medium">
+              <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-teal-500/15 text-teal-300 font-medium">
                 ИНД
               </span>
             )}
           </div>
-          <div className="text-[11px] text-[#5d6d82] truncate">{q.name}</div>
+          <div className="text-[11px] text-[#64748b] truncate">{q.name}</div>
         </div>
         <div className="text-right shrink-0">
-          <div className="text-[12px] font-num font-medium text-[#e6edf3]">
+          <div className="text-[12px] font-num tabular-nums font-medium text-[#f1f5f9]">
             {formatPrice(q.last_price)}
           </div>
-          <div className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-num font-medium ${chgClass}`}>
+          <div
+            className={`inline-block mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-num tabular-nums font-medium ${chgClass}`}
+          >
             {formatPercent(q.change_pct, true)}
           </div>
         </div>
@@ -241,86 +348,88 @@ export function LeftSidebar({
   };
 
   return (
-    <aside className="w-[250px] shrink-0 border-r border-[rgba(148,163,184,0.12)] bg-[#0e1319] flex flex-col min-h-0 overflow-hidden">
-      {/* Tabs */}
-      <div
-        className={`h-[36px] shrink-0 border-b border-[rgba(148,163,184,0.12)] grid text-[11px] font-medium ${
-          intradayEnabled ? "grid-cols-3" : "grid-cols-2"
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setTab("portfolio")}
-          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
-            tab === "portfolio"
-              ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
-              : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
+    <aside className="w-[258px] shrink-0 rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex flex-col min-h-0 overflow-hidden">
+      {/* Segmented Pill Switcher */}
+      <div className="p-2 pb-1.5 shrink-0">
+        <div
+          className={`rounded-xl bg-white/[0.04] p-1 grid gap-1 text-[11px] font-medium ${
+            intradayEnabled ? "grid-cols-3" : "grid-cols-2"
           }`}
-          data-testid="tab-portfolio"
         >
-          Портфель
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("watchlist")}
-          className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
-            tab === "watchlist"
-              ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
-              : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
-          }`}
-          data-testid="tab-watchlist"
-        >
-          Watchlist
-        </button>
-        {intradayEnabled && (
           <button
             type="button"
-            onClick={() => setTab("scanner")}
-            className={`transition-colors cursor-pointer border-b-2 whitespace-nowrap px-1 ${
-              tab === "scanner"
-                ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]"
-                : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9]"
+            onClick={() => setTab("portfolio")}
+            className={`h-[26px] rounded-lg transition-all duration-200 ease-out cursor-pointer whitespace-nowrap px-1 ${
+              tab === "portfolio"
+                ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                : "text-[#8b9bb0] hover:text-[#f1f5f9]"
             }`}
-            data-testid="sidebar-tab-scanner"
+            data-testid="tab-portfolio"
           >
-            В игре
+            Портфель
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => setTab("watchlist")}
+            className={`h-[26px] rounded-lg transition-all duration-200 ease-out cursor-pointer whitespace-nowrap px-1 ${
+              tab === "watchlist"
+                ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+            }`}
+            data-testid="tab-watchlist"
+          >
+            Watchlist
+          </button>
+          {intradayEnabled && (
+            <button
+              type="button"
+              onClick={() => setTab("scanner")}
+              className={`h-[26px] rounded-lg transition-all duration-200 ease-out cursor-pointer whitespace-nowrap px-1 ${
+                tab === "scanner"
+                  ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                  : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+              }`}
+              data-testid="sidebar-tab-scanner"
+            >
+              В игре
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Search */}
-      <div className="p-2 shrink-0 border-b border-[#1e2937]">
+      <div className="px-2 pb-2 shrink-0">
         <div className="relative flex items-center">
-          <Search className="h-3.5 w-3.5 text-[#5d6d82] absolute left-2 pointer-events-none" />
+          <Search className="h-3.5 w-3.5 text-[#64748b] absolute left-2.5 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Поиск тикера..."
+            placeholder="Поиск по тикеру или MOEX..."
             aria-label="Поиск тикера"
-            className="w-full h-7 pl-7 pr-2 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-[12px] text-[#e6edf3] placeholder:text-[#5d6d82]"
+            className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:bg-white/[0.06] focus:outline-none text-[12px] text-[#f1f5f9] placeholder:text-[#64748b] transition-all duration-200 ease-out"
           />
         </div>
       </div>
 
       {/* Content */}
       {tab === "watchlist" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto" data-testid="watchlist-list">
-          {filteredQuotes.length === 0 ? (
-            <div className="p-4 text-[12px] text-[#5d6d82] text-center">
+        <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-1.5 space-y-1" data-testid="watchlist-list">
+          {filteredQuotes.length === 0 && externalWideResults.length === 0 && !wideLoading ? (
+            <div className="p-4 text-[12px] text-[#64748b] text-center">
               {quotes.length === 0 ? "Загрузка котировок MOEX…" : "Тикеры не найдены"}
             </div>
           ) : (
             <>
-              <div className="divide-y divide-[#1e2937]/60">
+              <div className="space-y-0.5">
                 {stockQuotes.map((q) => renderQuoteRow(q, false))}
               </div>
               {fortsQuotes.length > 0 && (
-                <div className="border-t border-[#1e2937]" data-testid="watchlist-forts-section">
+                <div className="pt-1.5" data-testid="watchlist-forts-section">
                   <button
                     type="button"
                     onClick={() => setFortsExpanded((v) => !v)}
-                    className="w-full h-7 px-2.5 bg-[#0c1118] hover:bg-[#141b24] flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90 cursor-pointer border-b border-[#1e2937]/60"
+                    className="w-full h-7 px-2.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90 cursor-pointer transition-all duration-200 ease-out"
                     data-testid="watchlist-forts-toggle"
                   >
                     {fortsExpanded ? (
@@ -329,13 +438,78 @@ export function LeftSidebar({
                       <ChevronRight className="h-3 w-3 shrink-0" />
                     )}
                     <span className="truncate">Вечные фьючерсы FORTS</span>
-                    <span className="ml-auto text-[9.5px] font-num text-[#5d6d82]">
+                    <span className="ml-auto text-[9.5px] font-num tabular-nums text-[#64748b]">
                       {fortsQuotes.length}
                     </span>
                   </button>
                   {fortsExpanded && (
-                    <div className="divide-y divide-[#1e2937]/60">
+                    <div className="mt-1 space-y-0.5">
                       {fortsQuotes.map((q) => renderQuoteRow(q, true))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {(wideLoading || externalWideResults.length > 0) && search.trim().length >= 2 && (
+                <div className="pt-2" data-testid="sidebar-wide-search-results">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-white/[0.025] flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-teal-300/90">
+                    {wideLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                    ) : (
+                      <Globe className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate">+ Открыть из всего MOEX</span>
+                    <span className="ml-auto text-[9.5px] font-num tabular-nums text-[#64748b]">
+                      {externalWideResults.length}
+                    </span>
+                  </div>
+                  {externalWideResults.length > 0 && (
+                    <div className="mt-1 space-y-0.5">
+                      {externalWideResults.map((item) => {
+                        const badge = wideClassBadge(item);
+                        const chgSign = decimalSign(item.change_pct);
+                        const chgCls =
+                          chgSign === 1
+                            ? "text-emerald-400"
+                            : chgSign === -1
+                              ? "text-rose-400"
+                              : "text-[#8b9bb0]";
+                        return (
+                          <button
+                            key={`wide-${item.ticker}`}
+                            type="button"
+                            data-testid={`sidebar-wide-row-${item.ticker}`}
+                            onClick={() => {
+                              onSelectInstrument?.(item);
+                              onSelectTicker(item.ticker);
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-left transition-all duration-200 ease-out hover:bg-white/[0.05] cursor-pointer"
+                          >
+                            <div className="min-w-0 pr-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[12px] font-semibold text-[#f1f5f9]">
+                                  {item.ticker}
+                                </span>
+                                <span
+                                  className={`text-[9px] px-1.5 py-0.5 rounded-md border font-medium ${badge.cls}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#64748b] truncate">
+                                {item.short_name || item.name}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-[11.5px] font-num tabular-nums text-[#f1f5f9]">
+                                {formatPrice(item.last_price)}
+                              </div>
+                              <div className={`text-[10px] font-num tabular-nums ${chgCls}`}>
+                                {formatPercent(item.change_pct, true)}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -345,55 +519,66 @@ export function LeftSidebar({
         </div>
       ) : tab === "scanner" && intradayEnabled ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="scanner-view">
-          {/* Filter Pills */}
-          <div className="px-2 py-1.5 shrink-0 border-b border-[#1e2937] bg-[#0c1118] flex items-center gap-1">
-            {(
-              [
-                { id: "all", label: "Все" },
-                { id: "stock", label: "Акции" },
-                { id: "futures", label: "FORTS" },
-              ] as const
-            ).map((f) => {
-              const active = effectiveScannerFilter === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => handleFilterChange(f.id)}
-                  data-testid={`scanner-filter-${f.id}`}
-                  className={`h-6 px-2 rounded text-[10.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                      : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
-                  }`}
-                >
-                  {f.label}
-                </button>
-              );
-            })}
-            {onRefreshScanner && (
-              <button
-                type="button"
-                onClick={onRefreshScanner}
-                disabled={scannerLoading}
-                data-testid="scanner-refresh-btn"
-                title="Обновить сканер «В игре»"
-                aria-label="Обновить сканер"
-                className="ml-auto h-6 w-6 rounded border border-[#1e2937] bg-[#090c10] hover:border-teal-500/40 flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer disabled:opacity-50"
+          {/* Coverage badge + Filter Pills */}
+          <div className="px-2 pb-2 shrink-0 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5 px-1">
+              <span
+                data-testid="scanner-coverage-badge"
+                className="text-[10px] font-num tabular-nums text-teal-300/90 bg-teal-500/10 border border-teal-500/20 rounded-lg px-2 py-0.5"
               >
-                <RefreshCw className={`h-3 w-3 ${scannerLoading ? "animate-spin" : ""}`} />
-              </button>
-            )}
+                {coverageLabel}
+              </span>
+              {onRefreshScanner && (
+                <button
+                  type="button"
+                  onClick={onRefreshScanner}
+                  disabled={scannerLoading}
+                  data-testid="scanner-refresh-btn"
+                  title="Обновить сканер «В игре»"
+                  aria-label="Обновить сканер"
+                  className="h-6 w-6 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out"
+                >
+                  <RefreshCw className={`h-3 w-3 ${scannerLoading ? "animate-spin" : ""}`} />
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-white/[0.04] p-1 grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: "all", label: "Все" },
+                  { id: "stock", label: "Акции" },
+                  { id: "futures", label: "FORTS" },
+                ] as const
+              ).map((f) => {
+                const active = effectiveScannerFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => handleFilterChange(f.id)}
+                    data-testid={`scanner-filter-${f.id}`}
+                    className={`h-6 rounded-lg text-[10.5px] font-medium transition-all duration-200 ease-out cursor-pointer whitespace-nowrap ${
+                      active
+                        ? "bg-white/[0.09] text-[#f1f5f9]"
+                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Ranked list */}
-          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1e2937]/60" data-testid="scanner-list">
+          <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-1.5 space-y-0.5" data-testid="scanner-list">
             {scannerLoading && filteredScannerRows.length === 0 ? (
-              <div className="p-4 text-[11.5px] text-[#5d6d82] text-center">
+              <div className="p-4 text-[11.5px] text-[#64748b] text-center">
                 Расчёт сканера «В игре»…
               </div>
             ) : filteredScannerRows.length === 0 ? (
-              <div className="p-4 text-[11.5px] text-[#5d6d82] text-center">
+              <div className="p-4 text-[11.5px] text-[#64748b] text-center">
                 Нет 1m данных для сканера «В игре». Обновите свечи MOEX.
               </div>
             ) : (
@@ -408,53 +593,62 @@ export function LeftSidebar({
                       ? "text-rose-400"
                       : "text-[#8b9bb0]";
                 const orb = orbBadge(row.orb_signal);
+                const turnoverShort = formatCompactRub(row.turnover_rub);
                 return (
                   <button
                     key={row.ticker}
                     type="button"
                     onClick={() => onSelectTicker(row.ticker)}
                     data-testid={`scanner-row-${row.ticker}`}
-                    className={`w-full px-2.5 py-2 text-left transition-colors cursor-pointer border-l-2 ${
+                    className={`relative w-full px-2.5 py-2 rounded-xl text-left transition-all duration-200 ease-out cursor-pointer ${
                       isSelected
-                        ? "bg-[#141b24] border-l-emerald-500"
-                        : "border-l-transparent hover:bg-[#141b24]/60"
+                        ? "bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                        : "hover:bg-white/[0.04]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
+                    {isSelected && (
+                      <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-full bg-teal-400" />
+                    )}
+                    <div className="flex items-center justify-between gap-1.5 pl-0.5">
                       <div className="flex items-center gap-1 min-w-0">
-                        <span className="text-[12px] font-semibold text-[#e6edf3]">
+                        <span className="text-[12px] font-semibold text-[#f1f5f9]">
                           {row.ticker}
                         </span>
                         {isFutures && (
-                          <span className="text-[8.5px] px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold shrink-0">
+                          <span className="text-[8.5px] px-1 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25 font-semibold shrink-0">
                             FORTS
                           </span>
                         )}
                       </div>
                       <span
-                        className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[10px] font-num font-semibold shrink-0"
+                        className="px-1.5 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/25 text-cyan-300 text-[10px] font-num tabular-nums font-semibold shrink-0"
                         title="In-Play Score"
                       >
                         {formatPrice(row.in_play_score, 1)}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between gap-1 text-[10px] font-num">
+                    <div className="mt-1 pl-0.5 flex items-center justify-between gap-1 text-[10px] font-num tabular-nums">
                       <span className="text-[#8b9bb0]">
-                        RVOL <span className="text-[#e6edf3]">{formatRvol(row.rvol)}</span>
+                        RVOL <span className="text-[#f1f5f9]">{formatRvol(row.rvol)}</span>
                       </span>
                       <span className={vwapDevClass} title="Отклонение от VWAP">
                         VWAP {formatPercent(row.vwap_deviation_pct, true, 2)}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between gap-1">
+                    <div className="mt-1 pl-0.5 flex items-center justify-between gap-1">
                       <span
-                        className={`px-1.5 py-0.2 rounded border text-[9.5px] font-medium whitespace-nowrap ${orb.className}`}
+                        className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-medium whitespace-nowrap ${orb.className}`}
                       >
                         {orb.label}
                       </span>
-                      <span className="text-[10.5px] font-num text-[#c9d4e3]">
-                        {formatPrice(row.last_price)}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-num tabular-nums">
+                        {turnoverShort && (
+                          <span className="text-[9.5px] text-[#64748b]">{turnoverShort}</span>
+                        )}
+                        <span className="text-[10.5px] text-[#cbd5e1]">
+                          {formatPrice(row.last_price)}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -465,23 +659,27 @@ export function LeftSidebar({
       ) : (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portfolio-view">
           {/* Account Summary */}
-          <div className="p-2.5 border-b border-[#1e2937] bg-[#090c10]/50 space-y-1.5 shrink-0">
+          <div className="mx-2 mb-2 p-2.5 rounded-xl bg-white/[0.025] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[#8b9bb0]">Свободный кэш</span>
-              <span className="font-num text-[#e6edf3]">{formatRub(portfolio?.cash_rub)}</span>
+              <span className="font-num tabular-nums text-[#f1f5f9]">
+                {formatRub(portfolio?.cash_rub)}
+              </span>
             </div>
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[#8b9bb0]">В бумагах</span>
-              <span className="font-num text-[#e6edf3]">{formatRub(portfolio?.positions_value_rub)}</span>
+              <span className="font-num tabular-nums text-[#f1f5f9]">
+                {formatRub(portfolio?.positions_value_rub)}
+              </span>
             </div>
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[#8b9bb0]">Нереализ. P&L</span>
               <span
-                className={`font-num font-medium ${
+                className={`font-num tabular-nums font-medium ${
                   unrealizedSign === 1
                     ? "text-emerald-400"
                     : unrealizedSign === -1
-                      ? "text-red-400"
+                      ? "text-rose-400"
                       : "text-[#8b9bb0]"
                 }`}
               >
@@ -494,7 +692,7 @@ export function LeftSidebar({
                 onClick={onResetPaper}
                 disabled={resetBusy}
                 data-testid="reset-paper-btn"
-                className="w-full mt-1 h-7 rounded border border-[#1e2937] bg-[#141b24] hover:border-amber-500/40 hover:text-amber-200 text-[11px] font-medium text-[#8b9bb0] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                className="w-full mt-1 h-7 rounded-lg bg-white/[0.05] hover:bg-amber-500/15 hover:text-amber-200 text-[11px] font-medium text-[#8b9bb0] flex items-center justify-center gap-1.5 transition-all duration-200 ease-out cursor-pointer disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
                 {resetBusy ? "Сброс…" : "Сбросить Paper (1 млн ₽)"}
@@ -503,9 +701,9 @@ export function LeftSidebar({
           </div>
 
           {/* Positions */}
-          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1e2937]/60">
+          <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-1.5 space-y-0.5">
             {filteredPositions.length === 0 ? (
-              <div className="p-4 text-[12px] text-[#5d6d82] text-center">
+              <div className="p-4 text-[12px] text-[#64748b] text-center">
                 {portfolio ? "Позиций нет" : "Загрузка портфеля…"}
               </div>
             ) : (
@@ -516,31 +714,35 @@ export function LeftSidebar({
                   uSign === 1
                     ? "text-emerald-400"
                     : uSign === -1
-                      ? "text-red-400"
+                      ? "text-rose-400"
                       : "text-[#8b9bb0]";
                 return (
                   <button
                     key={pos.ticker}
                     type="button"
                     onClick={() => onSelectTicker(pos.ticker)}
-                    className={`w-full px-2.5 py-2 text-left transition-colors cursor-pointer border-l-2 ${
+                    className={`relative w-full px-2.5 py-2 rounded-xl text-left transition-all duration-200 ease-out cursor-pointer ${
                       isSelected
-                        ? "bg-[#141b24] border-l-emerald-500"
-                        : "border-l-transparent hover:bg-[#141b24]/60"
+                        ? "bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                        : "hover:bg-white/[0.04]"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-semibold text-[#e6edf3]">{pos.ticker}</span>
-                      <span className="text-[12px] font-num text-[#e6edf3]">
+                    {isSelected && (
+                      <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-full bg-teal-400" />
+                    )}
+                    <div className="flex items-center justify-between pl-0.5">
+                      <span className="text-[12px] font-semibold text-[#f1f5f9]">{pos.ticker}</span>
+                      <span className="text-[12px] font-num tabular-nums text-[#f1f5f9]">
                         {formatRub(pos.market_value)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between mt-0.5 text-[10px] text-[#8b9bb0]">
-                      <span className="font-num">
+                    <div className="flex items-center justify-between mt-0.5 pl-0.5 text-[10px] text-[#8b9bb0]">
+                      <span className="font-num tabular-nums">
                         {pos.lots} лот · ср. {formatPrice(pos.avg_price)}
                       </span>
-                      <span className={`font-num font-medium ${uClass}`}>
-                        {formatSignedRub(pos.unrealized_pnl)} ({formatPercent(pos.unrealized_pnl_pct, true)})
+                      <span className={`font-num tabular-nums font-medium ${uClass}`}>
+                        {formatSignedRub(pos.unrealized_pnl)} (
+                        {formatPercent(pos.unrealized_pnl_pct, true)})
                       </span>
                     </div>
                   </button>
@@ -552,9 +754,9 @@ export function LeftSidebar({
       )}
 
       {/* Footer */}
-      <div className="h-[26px] shrink-0 border-t border-[#1e2937] px-2.5 flex items-center justify-between text-[10px] text-[#5d6d82]">
+      <div className="h-7 shrink-0 border-t border-white/[0.05] px-3 flex items-center justify-between text-[10px] text-[#64748b]">
         <span className="truncate">{portfolio?.account_name ?? "MOEX TQBR"}</span>
-        <span className="font-num">
+        <span className="font-num tabular-nums">
           {tab === "watchlist"
             ? `${filteredQuotes.length} тик.`
             : tab === "scanner"

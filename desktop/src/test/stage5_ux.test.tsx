@@ -553,6 +553,8 @@ describe("CandleChart Stage 5 intraday controls", () => {
     fireEvent.click(screen.getByTestId("tf-15m"));
     expect(onChangeTimeframe).toHaveBeenCalledWith("15m");
 
+    // Open glass Слои popover to access VWAP/ORB toggles
+    fireEvent.click(screen.getByTestId("chart-layers-btn"));
     const vwapBtn = screen.getByTestId("toggle-vwap");
     const orbBtn = screen.getByTestId("toggle-orb");
     expect(vwapBtn).not.toBeDisabled();

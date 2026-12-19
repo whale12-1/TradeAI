@@ -148,10 +148,8 @@ describe("CopilotPanel", () => {
     expect(tickerChip).toHaveAttribute("aria-pressed", "false");
 
     const modelHub = screen.getByTestId("model-hub-card");
-    expect(modelHub.textContent).toContain("AMD Ryzen 7 8845H");
+    expect(modelHub.textContent).toContain("Fallback");
+    expect(modelHub.textContent).toContain("RAM");
     expect(modelHub.textContent).toContain("14,2");
-    expect(modelHub.textContent).toContain("27,8");
-    expect(modelHub.textContent).toContain("Radeon 780M");
-    expect(modelHub.textContent).toContain("1 слот LLM");
   });
 });

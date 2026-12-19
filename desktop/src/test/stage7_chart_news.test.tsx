@@ -246,6 +246,8 @@ describe("CandleChart Stage 7 news markers & popover", () => {
       />,
     );
 
+    // Open glass Слои popover to toggle news markers
+    fireEvent.click(screen.getByTestId("chart-layers-btn"));
     const toggleBtn = screen.getByTestId("toggle-news-markers");
     expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
     expect(toggleBtn).toHaveTextContent("Новости");
@@ -294,13 +296,15 @@ describe("CandleChart Stage 7 news markers & popover", () => {
     expect(screen.getByTestId("news-marker-popover")).toHaveTextContent("ЦБ / Макро");
     expect(screen.queryByTestId("news-popover-link")).not.toBeInTheDocument();
 
-    // Escape closes popover
+    // Escape closes popover (and Слои menu)
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("news-marker-popover")).not.toBeInTheDocument();
 
-    // Toggle off hides pills & clears markers
-    fireEvent.click(toggleBtn);
-    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    // Reopen Слои popover and toggle off hides pills & clears markers
+    fireEvent.click(screen.getByTestId("chart-layers-btn"));
+    const reopenedToggleBtn = screen.getByTestId("toggle-news-markers");
+    fireEvent.click(reopenedToggleBtn);
+    expect(reopenedToggleBtn).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryAllByTestId("news-marker-pill")).toHaveLength(0);
     expect(setMarkersMock).toHaveBeenLastCalledWith([]);
   });

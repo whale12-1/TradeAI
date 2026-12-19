@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
   Columns3,
   LineChart,
   RefreshCw,
@@ -13,7 +15,7 @@ import {
 } from "lucide-react";
 import { fetchQuikScreener } from "../lib/api";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
-import type { ScreenerPluginSignal, ScreenerRow } from "../types/api";
+import type { ScreenerPluginSignal, ScreenerRow, UniverseCounts } from "../types/api";
 
 export interface MarketScreenerViewProps {
   activeTicker: string;
@@ -25,6 +27,15 @@ export interface MarketScreenerViewProps {
 type PresetId = "all" | "rvol_high" | "news_shock" | "futures" | "bonds";
 type AssetClassFilter = "all" | "stock" | "futures" | "bond";
 type SortDir = "asc" | "desc";
+
+const PAGE_SIZE = 50;
+
+const MIN_TURNOVER_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "", label: "Любой оборот" },
+  { value: "10000000", label: "> 10 млн ₽" },
+  { value: "100000000", label: "> 100 млн ₽" },
+  { value: "1000000000", label: "> 1 млрд ₽" },
+];
 
 interface BaseColumnDef {
   key: string;
@@ -152,6 +163,10 @@ export function MarketScreenerView({
   onAskCopilot,
 }: MarketScreenerViewProps): JSX.Element {
   const [rows, setRows] = useState<ScreenerRow[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [universeCounts, setUniverseCounts] = useState<UniverseCounts | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [minTurnover, setMinTurnover] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [preset, setPreset] = useState<PresetId>("all");
@@ -169,6 +184,7 @@ export function MarketScreenerView({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
+      setOffset(0);
     }, 150);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
@@ -205,14 +221,24 @@ export function MarketScreenerView({
         sort_by: sortBy,
         sort_dir: sortDir,
         search: debouncedSearch || undefined,
+        min_turnover_rub: minTurnover || undefined,
+        limit: PAGE_SIZE,
+        offset,
       });
-      setRows(res?.rows ?? []);
+      const nextRows = res?.rows ?? [];
+      setRows(nextRows);
+      setTotalCount(
+        typeof res?.total_count === "number" ? res.total_count : (res?.count ?? nextRows.length),
+      );
+      if (res?.universe_counts) {
+        setUniverseCounts(res.universe_counts);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось загрузить таблицу торгов");
     } finally {
       setLoading(false);
     }
-  }, [assetClass, preset, sortBy, sortDir, debouncedSearch]);
+  }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover, offset]);
 
   useEffect(() => {
     void loadRows();
@@ -253,6 +279,7 @@ export function MarketScreenerView({
   };
 
   const handleSort = (colKey: string) => {
+    setOffset(0);
     if (sortBy === colKey) {
       setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
     } else {
@@ -378,37 +405,50 @@ export function MarketScreenerView({
     return <span className="text-[#5d6d82]">—</span>;
   };
 
+  const shownFrom = rows.length === 0 ? 0 : offset + 1;
+  const shownTo = offset + rows.length;
+  const effectiveTotal = Math.max(totalCount, shownTo);
+  const canPrev = offset > 0;
+  const canNext = offset + PAGE_SIZE < totalCount;
+
   return (
     <section
       data-testid="market-screener-view"
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#090c10] text-[#f1f5f9] overflow-hidden"
+      className="flex-1 min-w-0 min-h-0 flex flex-col rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] text-[#f1f5f9] overflow-hidden"
     >
       {/* Header Toolbar */}
-      <div className="shrink-0 border-b border-slate-400/12 bg-[#0e1319] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="relative flex items-center">
-            <Search className="h-3.5 w-3.5 text-[#5d6d82] absolute left-2 pointer-events-none" />
+            <Search className="h-3.5 w-3.5 text-[#64748b] absolute left-2.5 pointer-events-none" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Тикер или название…"
               data-testid="screener-search-input"
-              className="w-[180px] xl:w-[210px] h-[26px] pl-7 pr-2 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-[11.5px] text-[#f1f5f9] placeholder:text-[#5d6d82] transition-colors"
+              className="w-[180px] xl:w-[220px] h-8 pl-8 pr-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:bg-white/[0.06] focus:outline-none text-[12px] text-[#f1f5f9] placeholder:text-[#64748b] transition-all duration-200 ease-out"
             />
           </div>
 
-          <div className="flex items-center gap-1" role="group" aria-label="Пресеты скринера">
+          <div
+            className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1"
+            role="group"
+            aria-label="Пресеты скринера"
+          >
             {PRESET_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setPreset(opt.id)}
+                onClick={() => {
+                  setPreset(opt.id);
+                  setOffset(0);
+                }}
                 data-testid={`screener-preset-${opt.id}`}
-                className={`h-[24px] px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                className={`h-6 px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out ${
                   preset === opt.id
-                    ? "border-teal-500/50 bg-teal-500/15 text-teal-200"
-                    : "border-slate-400/12 bg-[#131a22] text-[#8b9bb0] hover:text-[#f1f5f9] hover:border-slate-400/25"
+                    ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                    : "text-[#8b9bb0] hover:text-[#f1f5f9]"
                 }`}
               >
                 {opt.label}
@@ -416,34 +456,66 @@ export function MarketScreenerView({
             ))}
           </div>
 
-          <div className="h-4 w-px bg-slate-400/15 hidden sm:block" />
-
-          <div className="flex items-center gap-1" role="group" aria-label="Класс актива">
+          <div
+            className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1"
+            role="group"
+            aria-label="Класс актива"
+          >
             {ASSET_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setAssetClass(opt.id)}
+                onClick={() => {
+                  setAssetClass(opt.id);
+                  setOffset(0);
+                }}
                 data-testid={`screener-asset-${opt.id}`}
-                className={`h-[24px] px-2 rounded-md border text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                className={`h-6 px-2 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out ${
                   assetClass === opt.id
-                    ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
-                    : "border-slate-400/12 bg-[#090c10] text-[#8b9bb0] hover:text-[#f1f5f9] hover:border-slate-400/25"
+                    ? "bg-sky-500/20 text-sky-200"
+                    : "text-[#8b9bb0] hover:text-[#f1f5f9]"
                 }`}
               >
                 {opt.label}
               </button>
             ))}
           </div>
+
+          <select
+            value={minTurnover}
+            onChange={(e) => {
+              setMinTurnover(e.target.value);
+              setOffset(0);
+            }}
+            data-testid="screener-min-turnover"
+            aria-label="Минимальный оборот"
+            className="h-8 px-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] focus:border-teal-500/50 focus:outline-none cursor-pointer transition-all duration-200 ease-out"
+          >
+            {MIN_TURNOVER_OPTIONS.map((opt) => (
+              <option key={opt.value || "any"} value={opt.value} className="bg-[#0e131b] text-[#f1f5f9]">
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
+          {universeCounts && (
+            <span
+              data-testid="screener-universe-counts"
+              className="hidden lg:inline-flex items-center px-2.5 py-1 rounded-xl bg-white/[0.035] border border-white/[0.06] text-[10.5px] font-num tabular-nums text-[#94a3b8] whitespace-nowrap"
+            >
+              Акции: {universeCounts.stocks} · FORTS: {universeCounts.futures} · Облиг.:{" "}
+              {universeCounts.bonds}
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => void loadRows()}
             disabled={loading}
             data-testid="screener-refresh-btn"
-            className="h-[26px] px-2.5 rounded-md border border-slate-400/15 bg-[#131a22] hover:border-slate-400/30 text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+            className="h-8 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out whitespace-nowrap"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin text-teal-400" : ""}`} />
             <span>Обновить</span>
@@ -455,10 +527,10 @@ export function MarketScreenerView({
               onClick={() => setColumnsOpen((prev) => !prev)}
               data-testid="screener-columns-btn"
               aria-expanded={columnsOpen}
-              className={`h-[26px] px-2.5 rounded-md border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+              className={`h-8 px-3 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-all duration-200 ease-out whitespace-nowrap ${
                 columnsOpen
-                  ? "border-teal-500/50 bg-teal-500/15 text-teal-200"
-                  : "border-slate-400/15 bg-[#131a22] text-[#cbd5e1] hover:text-[#f1f5f9] hover:border-slate-400/30"
+                  ? "border-teal-500/40 bg-teal-500/15 text-teal-200"
+                  : "border-white/[0.06] bg-white/[0.04] text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-white/[0.08]"
               }`}
             >
               <Columns3 className="h-3.5 w-3.5" />
@@ -468,9 +540,9 @@ export function MarketScreenerView({
             {columnsOpen && (
               <div
                 data-testid="screener-columns-popover"
-                className="absolute right-0 mt-1.5 w-[220px] max-h-[340px] overflow-y-auto rounded-lg border border-slate-400/20 bg-[#131a22] shadow-2xl p-2 z-40"
+                className="absolute right-0 mt-1.5 w-[224px] max-h-[340px] overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl shadow-2xl p-2 z-40"
               >
-                <div className="px-1 pb-1.5 mb-1.5 border-b border-slate-400/12 text-[10px] font-semibold uppercase tracking-wider text-[#8b9bb0]">
+                <div className="px-2 pb-1.5 mb-1.5 border-b border-white/[0.06] text-[10px] font-semibold uppercase tracking-wider text-[#8b9bb0]">
                   Колонки таблицы QUIK
                 </div>
                 <div className="space-y-0.5">
@@ -479,7 +551,7 @@ export function MarketScreenerView({
                     return (
                       <label
                         key={col.key}
-                        className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#1a2430] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none"
+                        className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.05] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none transition-colors"
                       >
                         <input
                           type="checkbox"
@@ -496,7 +568,7 @@ export function MarketScreenerView({
 
                 {pluginColumnKeys.length > 0 && (
                   <>
-                    <div className="px-1 pt-2 pb-1 mt-2 border-t border-slate-400/12 text-[10px] font-semibold uppercase tracking-wider text-teal-300/90">
+                    <div className="px-2 pt-2 pb-1 mt-2 border-t border-white/[0.06] text-[10px] font-semibold uppercase tracking-wider text-teal-300/90">
                       Сигналы Python SDK
                     </div>
                     <div className="space-y-0.5">
@@ -506,7 +578,7 @@ export function MarketScreenerView({
                         return (
                           <label
                             key={id}
-                            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#1a2430] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none"
+                            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.05] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none transition-colors"
                           >
                             <input
                               type="checkbox"
@@ -529,9 +601,9 @@ export function MarketScreenerView({
       </div>
 
       {/* Table Body */}
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div className="flex-1 min-h-0 overflow-auto px-1.5">
         {error && (
-          <div className="m-3 px-3 py-2 rounded-md border border-rose-500/35 bg-rose-500/10 text-[12px] text-rose-200 flex items-center justify-between gap-2">
+          <div className="m-2.5 px-3.5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[12px] text-rose-200 flex items-center justify-between gap-2">
             <span>{error}</span>
             <button
               type="button"
@@ -544,7 +616,7 @@ export function MarketScreenerView({
         )}
 
         {!error && loading && rows.length === 0 ? (
-          <div className="p-8 text-center text-[12px] text-[#8b9bb0]">
+          <div className="p-10 text-center text-[12px] text-[#8b9bb0]">
             Загрузка котировок таблицы торгов…
           </div>
         ) : !error && rows.length === 0 ? (
@@ -555,16 +627,16 @@ export function MarketScreenerView({
             По выбранным фильтрам инструменты не найдены.
           </div>
         ) : (
-          <table className="w-full border-collapse text-[11.5px]" data-testid="screener-table">
-            <thead className="sticky top-0 z-10 bg-[#0e1319] border-b border-slate-400/12 text-[10px] uppercase tracking-wider text-[#8b9bb0]">
+          <table className="w-full border-separate border-spacing-y-0.5 text-[11.5px]" data-testid="screener-table">
+            <thead className="sticky top-0 z-10 bg-[#0d1117]/95 backdrop-blur-md text-[10px] uppercase tracking-wider text-[#64748b]">
               <tr>
                 {visibleBaseColumns.map((col) => (
                   <th
                     key={col.key}
                     data-testid={`screener-th-${col.key}`}
                     onClick={() => (col.sortable ? handleSort(col.key) : undefined)}
-                    className={`py-2 px-1.5 font-medium whitespace-nowrap select-none ${
-                      col.sortable ? "cursor-pointer hover:text-[#f1f5f9]" : ""
+                    className={`py-2.5 px-2 font-medium whitespace-nowrap select-none border-b border-white/[0.05] ${
+                      col.sortable ? "cursor-pointer hover:text-[#f1f5f9] transition-colors" : ""
                     } ${
                       col.align === "right"
                         ? "text-right"
@@ -592,34 +664,40 @@ export function MarketScreenerView({
                   <th
                     key={`plugin-${colKey}`}
                     data-testid={`screener-th-${colKey}`}
-                    className="py-2 px-1.5 font-medium text-center whitespace-nowrap text-teal-300/90"
+                    className="py-2.5 px-2 font-medium text-center whitespace-nowrap text-teal-300/90 border-b border-white/[0.05]"
                   >
                     {pluginColumnLabel(colKey)}
                   </th>
                 ))}
 
-                <th className="py-2 px-1.5 font-medium text-right whitespace-nowrap">Действия</th>
+                <th className="py-2.5 px-2 font-medium text-right whitespace-nowrap border-b border-white/[0.05]">
+                  Действия
+                </th>
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-400/8">
-              {rows.map((row) => {
+            <tbody>
+              {rows.map((row, rowIdx) => {
                 const isActive = row.ticker === activeTicker;
                 return (
                   <tr
                     key={`${row.board}-${row.ticker}`}
                     data-testid={`screener-row-${row.ticker}`}
                     onClick={() => onSelectTicker(row.ticker)}
-                    className={`cursor-pointer transition-colors ${
+                    className={`cursor-pointer transition-all duration-150 ease-out ${
                       isActive
-                        ? "bg-teal-500/8 border-l-2 border-l-teal-400"
-                        : "hover:bg-[#131a22]/85 border-l-2 border-l-transparent"
+                        ? "bg-teal-500/10"
+                        : rowIdx % 2 === 1
+                          ? "bg-white/[0.015] hover:bg-white/[0.045]"
+                          : "hover:bg-white/[0.045]"
                     }`}
                   >
-                    {visibleBaseColumns.map((col) => (
+                    {visibleBaseColumns.map((col, colIdx) => (
                       <td
                         key={col.key}
-                        className={`py-1.5 px-1.5 whitespace-nowrap ${
+                        className={`py-2 px-2 whitespace-nowrap ${
+                          colIdx === 0 ? "rounded-l-xl" : ""
+                        } ${
                           col.align === "right"
                             ? "text-right"
                             : col.align === "center"
@@ -634,12 +712,12 @@ export function MarketScreenerView({
                     {visiblePluginColumns.map((colKey) => {
                       const signal = row.plugin_signals?.[colKey];
                       return (
-                        <td key={`plugin-${colKey}`} className="py-1.5 px-1.5 text-center whitespace-nowrap">
+                        <td key={`plugin-${colKey}`} className="py-2 px-2 text-center whitespace-nowrap">
                           {signal ? (
                             <span
                               title={`Плагин: ${signal.plugin_id}`}
                               data-testid={`screener-plugin-badge-${row.ticker}-${colKey}`}
-                              className={`inline-block px-1.5 py-px rounded border text-[10px] font-medium ${pluginToneClass(signal.tone)}`}
+                              className={`inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${pluginToneClass(signal.tone)}`}
                             >
                               {signal.value}
                             </span>
@@ -651,7 +729,7 @@ export function MarketScreenerView({
                     })}
 
                     <td
-                      className="py-1 px-1.5 text-right whitespace-nowrap"
+                      className="py-1.5 px-2 text-right whitespace-nowrap rounded-r-xl"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="inline-flex items-center gap-1">
@@ -660,7 +738,7 @@ export function MarketScreenerView({
                           onClick={() => onSelectTicker(row.ticker)}
                           data-testid={`screener-action-chart-${row.ticker}`}
                           title={`Открыть график ${row.ticker}`}
-                          className="h-[22px] px-1.5 rounded border border-slate-400/15 bg-[#131a22] hover:border-teal-500/45 hover:text-teal-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-teal-500/15 hover:text-teal-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
                         >
                           <LineChart className="h-3 w-3" />
                           <span className="hidden xl:inline">График</span>
@@ -670,7 +748,7 @@ export function MarketScreenerView({
                           onClick={() => onOpenConditionalOrder(row.ticker)}
                           data-testid={`screener-action-cond-${row.ticker}`}
                           title={`Создать условную заявку по ${row.ticker}`}
-                          className="h-[22px] px-1.5 rounded border border-slate-400/15 bg-[#131a22] hover:border-amber-500/45 hover:text-amber-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-amber-500/15 hover:text-amber-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
                         >
                           <ShieldAlert className="h-3 w-3" />
                           <span className="hidden xl:inline">Условная</span>
@@ -684,7 +762,7 @@ export function MarketScreenerView({
                           }
                           data-testid={`screener-action-copilot-${row.ticker}`}
                           title={`Спросить Copilot про ${row.ticker}`}
-                          className="h-[22px] px-1.5 rounded border border-slate-400/15 bg-[#131a22] hover:border-sky-500/45 hover:text-sky-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-sky-500/15 hover:text-sky-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
                         >
                           <Sparkles className="h-3 w-3" />
                           <span className="hidden xl:inline">В Copilot</span>
@@ -699,19 +777,47 @@ export function MarketScreenerView({
         )}
       </div>
 
-      {/* Footer status strip */}
-      <div className="h-[26px] shrink-0 border-t border-slate-400/12 bg-[#0e1319] px-3 flex items-center justify-between text-[10.5px] text-[#8b9bb0]">
+      {/* Footer status & pagination strip */}
+      <div
+        data-testid="screener-pagination"
+        className="h-9 shrink-0 border-t border-white/[0.06] bg-white/[0.02] px-3.5 flex items-center justify-between gap-3 text-[11px] text-[#8b9bb0]"
+      >
         <div className="flex items-center gap-3 min-w-0">
-          <span className="font-num tabular-nums">
-            Инструментов: <span className="text-[#f1f5f9] font-medium">{rows.length}</span>
+          <span className="font-num tabular-nums whitespace-nowrap">
+            Показано{" "}
+            <span className="text-[#f1f5f9] font-medium">
+              {shownFrom}–{shownTo}
+            </span>{" "}
+            из <span className="text-[#f1f5f9] font-medium">{effectiveTotal}</span>
           </span>
-          <span className="hidden sm:inline truncate">
-            Сортировка: <span className="text-[#cbd5e1]">{sortBy}</span> ({sortDir === "desc" ? "убыв." : "возр."})
+          <span className="hidden md:inline truncate text-[#64748b]">
+            Сортировка: <span className="text-[#cbd5e1]">{sortBy}</span> (
+            {sortDir === "desc" ? "убыв." : "возр."})
           </span>
         </div>
-        <span className="hidden md:inline text-[#5d6d82] truncate">
-          Клик по строке открывает график · Колонки расширяются через Python SDK
-        </span>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={!canPrev || loading}
+            onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+            data-testid="screener-prev-page"
+            className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[10.5px] font-medium text-[#cbd5e1] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-0.5 transition-all duration-150"
+          >
+            <ChevronLeft className="h-3 w-3" />
+            <span>Назад</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canNext || loading}
+            onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+            data-testid="screener-next-page"
+            className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[10.5px] font-medium text-[#cbd5e1] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-0.5 transition-all duration-150"
+          >
+            <span>Далее</span>
+            <ChevronRight className="h-3 w-3" />
+          </button>
+        </div>
       </div>
     </section>
   );

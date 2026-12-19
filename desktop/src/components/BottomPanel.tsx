@@ -650,11 +650,11 @@ export function BottomPanel({
   return (
     <section
       style={panelStyle}
-      className={`${panelHeightClass} shrink-0 border-t border-[#1e2937] bg-[#10151d] flex flex-col min-h-0 overflow-hidden`}
+      className={`${panelHeightClass} shrink-0 rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex flex-col min-h-0 overflow-hidden`}
     >
       {/* Header tabs */}
-      <div className="h-[34px] shrink-0 border-b border-[#1e2937] px-2 flex items-center justify-between gap-2 overflow-hidden">
-        <div className="flex items-center h-full gap-0.5 text-[11px] xl:text-[11.5px] min-w-0 overflow-hidden">
+      <div className="h-[40px] shrink-0 border-b border-white/[0.06] bg-white/[0.015] px-2.5 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1 text-[10.5px] min-[1360px]:text-[11px] xl:text-[11.5px] min-w-0 flex-1 overflow-x-auto no-scrollbar">
           {visibleTabs.map(([id, label, testId]) => (
             <button
               key={id}
@@ -662,10 +662,10 @@ export function BottomPanel({
               onClick={() => setTab(id)}
               data-testid={testId}
               title={label}
-              className={`h-full px-1.5 xl:px-2 border-b-2 font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+              className={`h-[24px] px-1.5 min-[1360px]:px-2 xl:px-2.5 rounded-lg font-medium transition-all duration-200 ease-out cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
                 tab === id
-                  ? "border-emerald-500 text-[#e6edf3]"
-                  : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
+                  ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                  : "text-[#8b9bb0] hover:text-[#f1f5f9]"
               }`}
             >
               {id === "orderbook" ? (
@@ -686,7 +686,7 @@ export function BottomPanel({
               {id === "orders" && activeOrders.length > 0 && (
                 <span
                   data-testid="orders-count-badge"
-                  className="px-1.5 py-px rounded-full bg-sky-500/20 border border-sky-500/45 text-[9.5px] font-num font-semibold text-sky-300 leading-tight"
+                  className="px-1.5 py-px rounded-full bg-sky-500/20 border border-sky-500/35 text-[9.5px] font-num font-semibold text-sky-300 leading-tight"
                 >
                   {activeOrders.length}
                 </span>
@@ -695,7 +695,7 @@ export function BottomPanel({
                 <span
                   data-testid="news-high-count-badge"
                   title="HIGH-шоковые новости за последний час"
-                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/50 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
+                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/40 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
                 >
                   {highShockCount}
                 </span>
@@ -706,17 +706,17 @@ export function BottomPanel({
 
         {/* Spread & source */}
         <div className="flex items-center gap-1.5 xl:gap-2 text-[10.5px] xl:text-[11px] shrink-0">
-          <span className="text-[#5d6d82] whitespace-nowrap">
+          <span className="hidden min-[1360px]:inline text-[#64748b] whitespace-nowrap">
             <span className="hidden 2xl:inline">{ticker} · Спред: </span>
-            <span className="font-num text-[#e6edf3]">
+            <span className="font-num tabular-nums text-[#f1f5f9]">
               {formatPrice(orderbook?.spread_abs)} ₽
             </span>{" "}
-            <span className="hidden 2xl:inline font-num text-[#8b9bb0]">
+            <span className="hidden 2xl:inline font-num tabular-nums text-[#8b9bb0]">
               ({formatPercent(orderbook?.spread_pct, false, 4)})
             </span>
           </span>
           <span
-            className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${badge.cls}`}
+            className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono ${badge.cls}`}
             data-testid="orderbook-source-badge"
           >
             {badge.label}
@@ -727,7 +727,7 @@ export function BottomPanel({
             data-testid="bottom-panel-expand-btn"
             title={expanded ? "Свернуть панель" : "Развернуть панель"}
             aria-label={expanded ? "Свернуть панель" : "Развернуть панель"}
-            className="h-[22px] w-[22px] rounded border border-[#1e2937] bg-[#090c10] flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] hover:border-[#2a384b] cursor-pointer transition-colors"
+            className="h-6 w-6 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer transition-all duration-200 ease-out"
           >
             {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
           </button>
@@ -740,7 +740,7 @@ export function BottomPanel({
           {/* Compact Microstructure Strip */}
           <div
             data-testid="microstructure-strip"
-            className="h-[24px] shrink-0 border-b border-[#1e2937] bg-[#0c1017] px-2.5 flex items-center justify-between gap-2 text-[10px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
+            className="h-[26px] shrink-0 border-b border-white/[0.05] bg-white/[0.015] px-3 flex items-center justify-between gap-2 text-[10px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
           >
             <div className="flex items-center gap-3 min-w-0">
               <span className="text-[#8b9bb0]">
@@ -806,12 +806,12 @@ export function BottomPanel({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[#1e2937] overflow-hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2 p-2 overflow-hidden">
           {/* Left: Dense Bid/Ask Orderbook */}
-          <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[#1e2937]/70 overflow-hidden" data-testid="orderbook-panel">
+          <div className="min-w-0 min-h-0 grid grid-cols-2 gap-1.5 rounded-xl bg-white/[0.02] p-1.5 overflow-hidden" data-testid="orderbook-panel">
             {/* Bids */}
             <div className="flex flex-col min-h-0 overflow-hidden">
-              <div className="h-[24px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
                 <span className="truncate">Сумма</span>
                 <span className="text-right">Лоты</span>
                 <span className="text-right text-emerald-400/80">Bid</span>
@@ -864,7 +864,7 @@ export function BottomPanel({
 
             {/* Asks */}
             <div className="flex flex-col min-h-0 overflow-hidden">
-              <div className="h-[24px] shrink-0 grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
                 <span className="text-red-400/80">Ask</span>
                 <span className="text-right">Лоты</span>
                 <span className="text-right truncate">Сумма</span>
@@ -917,8 +917,8 @@ export function BottomPanel({
           </div>
 
           {/* Right: Live Tape (Лента сделок) */}
-          <div className="flex flex-col min-w-0 min-h-0 overflow-hidden" data-testid="tape-panel">
-            <div className="h-[24px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#5d6d82] border-b border-[#1e2937]/60">
+          <div className="flex flex-col min-w-0 min-h-0 rounded-xl bg-white/[0.02] p-1.5 overflow-hidden" data-testid="tape-panel">
+            <div className="h-[22px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
               <span>Время</span>
               <span className="text-right">Цена</span>
               <span className="text-right">Лоты</span>
@@ -927,7 +927,7 @@ export function BottomPanel({
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
               {tape.length === 0 ? (
-                <div className="p-3 text-[11px] text-[#5d6d82] text-center">
+                <div className="p-3 text-[11px] text-[#64748b] text-center">
                   Ожидание ленты сделок…
                 </div>
               ) : (
@@ -937,7 +937,7 @@ export function BottomPanel({
                     <div
                       key={`${item.ts}-${item.price}-${idx}`}
                       data-testid="tape-row"
-                      className="h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 border-b border-[#1e2937]/25"
+                      className="h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 rounded-lg items-center text-[11px] font-num tabular-nums hover:bg-white/[0.04] transition-colors"
                     >
                       <span className="text-[#5d6d82] truncate">{formatTimeShort(item.ts)}</span>
                       <span
@@ -970,39 +970,47 @@ export function BottomPanel({
 
       {tab === "orders" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="orders-panel">
-          <div className="h-[32px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center justify-between gap-2 overflow-hidden">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setOrdersSubTab("regular")}
-                data-testid="orders-subtab-regular"
-                className={`h-[22px] px-2 rounded border text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1 ${
-                  ordersSubTab === "regular"
-                    ? "border-sky-500/45 bg-sky-500/15 text-sky-200"
-                    : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
-                }`}
-              >
-                <span>Обычные</span>
-                <span className="font-num text-[10px] opacity-85">({activeOrders.length})</span>
-              </button>
-
-              {conditionalOrdersEnabled && (
+          <div className="h-[36px] shrink-0 px-3 border-b border-white/[0.05] flex items-center justify-between gap-2 overflow-hidden">
+            <div className="flex items-center gap-1 min-w-0">
+              <div className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-0.5">
                 <button
                   type="button"
-                  onClick={() => setOrdersSubTab("conditional")}
-                  data-testid="orders-subtab-conditional"
-                  title="Условные (STOP-LIMIT / OCO / TRAILING)"
-                  className={`h-[22px] px-2 rounded border text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1 ${
-                    ordersSubTab === "conditional"
-                      ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
-                      : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+                  onClick={() => setOrdersSubTab("regular")}
+                  data-testid="orders-subtab-regular"
+                  className={`h-[22px] px-2.5 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out flex items-center gap-1 ${
+                    ordersSubTab === "regular"
+                      ? "bg-white/[0.09] text-[#f1f5f9]"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9]"
                   }`}
                 >
-                  <span>Условные</span>
-                  <span className="hidden 2xl:inline opacity-80">(STOP-LIMIT / OCO / TRAILING)</span>
-                  <span className="font-num text-[10px] opacity-85">({activeConditionalCount})</span>
+                  <span>Обычные</span>
+                  <span className="font-num tabular-nums text-[10px] opacity-80">
+                    ({activeOrders.length})
+                  </span>
                 </button>
-              )}
+
+                {conditionalOrdersEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setOrdersSubTab("conditional")}
+                    data-testid="orders-subtab-conditional"
+                    title="Условные (STOP-LIMIT / OCO / TRAILING)"
+                    className={`h-[22px] px-2.5 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out flex items-center gap-1 ${
+                      ordersSubTab === "conditional"
+                        ? "bg-amber-500/20 text-amber-200"
+                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                    }`}
+                  >
+                    <span>Условные</span>
+                    <span className="hidden 2xl:inline opacity-80">
+                      (STOP-LIMIT / OCO / TRAILING)
+                    </span>
+                    <span className="font-num tabular-nums text-[10px] opacity-80">
+                      ({activeConditionalCount})
+                    </span>
+                  </button>
+                )}
+              </div>
 
               {conditionalError && ordersSubTab === "conditional" && (
                 <span className="text-[10px] text-rose-300 truncate max-w-[200px]" title={conditionalError}>
@@ -1058,7 +1066,7 @@ export function BottomPanel({
                 </div>
               ) : (
                 <table className="w-full text-[11px] border-collapse" data-testid="active-orders-table">
-                  <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                  <thead className="sticky top-0 bg-[#0d1117]/95 backdrop-blur-sm z-10 border-b border-white/[0.06] text-[10px] uppercase tracking-wider text-[#64748b]">
                     <tr>
                       <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
                       <th className="py-1 px-2 text-left font-medium">Сторона</th>
@@ -1069,12 +1077,12 @@ export function BottomPanel({
                       <th className="py-1 px-2.5 text-right font-medium">Действие</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#1e2937]/40 font-num">
+                  <tbody className="divide-y divide-white/[0.04] font-num tabular-nums">
                     {activeOrders.map((order) => {
                       const isBuy = order.side === "buy";
                       const isBusy = cancellingOrderId === order.id || cancellingAllOrders;
                       return (
-                        <tr key={order.id} className="hover:bg-[#141b24]/70" data-testid={`active-order-row-${order.id}`}>
+                        <tr key={order.id} className="hover:bg-white/[0.04] transition-colors" data-testid={`active-order-row-${order.id}`}>
                           <td className="py-1 px-2.5 font-sans font-semibold text-[#e6edf3]">
                             {order.ticker}
                           </td>
@@ -1137,7 +1145,7 @@ export function BottomPanel({
                 </div>
               ) : (
                 <table className="w-full text-[11px] border-collapse" data-testid="conditional-orders-table">
-                  <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                  <thead className="sticky top-0 bg-[#0d1117]/95 backdrop-blur-sm z-10 border-b border-white/[0.06] text-[10px] uppercase tracking-wider text-[#64748b]">
                     <tr>
                       <th className="py-1 px-2.5 text-left font-medium">Тип</th>
                       <th className="py-1 px-2 text-left font-medium">Тикер</th>
@@ -1150,7 +1158,7 @@ export function BottomPanel({
                       <th className="py-1 px-2.5 text-right font-medium">Действие</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#1e2937]/40 font-num">
+                  <tbody className="divide-y divide-white/[0.04] font-num tabular-nums">
                     {conditionalOrders.map((ord) => {
                       const isBuy = ord.side === "buy";
                       const cancellable = isConditionalCancellable(ord.status);
@@ -1159,7 +1167,7 @@ export function BottomPanel({
                         <tr
                           key={ord.id}
                           data-testid={`conditional-order-row-${ord.id}`}
-                          className="hover:bg-[#141b24]/70"
+                          className="hover:bg-white/[0.04] transition-colors"
                         >
                           <td className="py-1 px-2.5 font-sans whitespace-nowrap">
                             <span className="font-mono text-[10px] text-[#e6edf3]">
@@ -1278,31 +1286,33 @@ export function BottomPanel({
       )}
 
       {tab === "journal" && (
-        <div className="flex-1 min-h-0 flex divide-x divide-[#1e2937] overflow-hidden" data-testid="journal-panel">
+        <div className="flex-1 min-h-0 flex gap-2 p-2 overflow-hidden" data-testid="journal-panel">
           {/* Left main area: trades / order diffs / session events */}
-          <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
-            <div className="h-[30px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center gap-1.5 overflow-x-auto">
-              {(
-                [
-                  ["trades", `Сделки (${trades.length})`],
-                  ["diffs", `Order Diff (${orderDiffs.length})`],
-                  ["events", `Сессия (${events.length})`],
-                ] as [JournalSubTab, string][]
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setJournalSubTab(id)}
-                  data-testid={`journal-subtab-${id}`}
-                  className={`h-[20px] px-2 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
-                    journalSubTab === id
-                      ? "bg-teal-500/15 border-teal-500/40 text-teal-200"
-                      : "bg-[#090c10] border-[#1e2937] text-[#8b9bb0] hover:text-[#e6edf3]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+          <div className="flex-1 min-w-0 flex flex-col min-h-0 rounded-xl bg-white/[0.02] overflow-hidden">
+            <div className="h-[34px] shrink-0 px-2.5 border-b border-white/[0.05] flex items-center gap-1.5 overflow-x-auto">
+              <div className="flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5">
+                {(
+                  [
+                    ["trades", `Сделки (${trades.length})`],
+                    ["diffs", `Order Diff (${orderDiffs.length})`],
+                    ["events", `Сессия (${events.length})`],
+                  ] as [JournalSubTab, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setJournalSubTab(id)}
+                    data-testid={`journal-subtab-${id}`}
+                    className={`h-[20px] px-2 rounded-md text-[11px] font-medium transition-all duration-200 ease-out cursor-pointer whitespace-nowrap ${
+                      journalSubTab === id
+                        ? "bg-white/[0.09] text-[#f1f5f9]"
+                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {diffError && (
                 <span className="ml-auto text-[10px] text-red-300 truncate max-w-[260px]" title={diffError}>
                   {diffError}
@@ -1460,8 +1470,8 @@ export function BottomPanel({
           </div>
 
           {/* Right compact column: RiskEngine Limits */}
-          <div className="w-[244px] shrink-0 flex flex-col min-h-0 overflow-hidden bg-[#0c1017]/60">
-            <div className="h-[30px] shrink-0 px-2.5 border-b border-[#1e2937]/60 flex items-center gap-1.5 text-[11px] font-medium text-[#e6edf3]">
+          <div className="w-[248px] shrink-0 flex flex-col min-h-0 rounded-xl bg-white/[0.025] overflow-hidden">
+            <div className="h-[32px] shrink-0 px-3 border-b border-white/[0.05] flex items-center gap-1.5 text-[11px] font-medium text-[#f1f5f9]">
               <Shield className="h-3.5 w-3.5 text-teal-400 shrink-0" />
               <span className="truncate">Лимиты RiskEngine</span>
               {tradingHalted && (

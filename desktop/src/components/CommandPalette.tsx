@@ -5,9 +5,11 @@ import {
   Code2,
   Cpu,
   Database,
+  Globe,
   HardDrive,
   Layers,
   LayoutDashboard,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,8 +18,17 @@ import {
   TrendingUp,
   XCircle,
 } from "lucide-react";
-import { formatPrice } from "../lib/format";
-import type { BrokerMode, ProfilePreset, Quote, Timeframe, UserWorkspace } from "../types/api";
+import { searchMarketInstruments } from "../lib/api";
+import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
+import type {
+  BrokerMode,
+  ProfilePreset,
+  Quote,
+  Timeframe,
+  UniverseCounts,
+  UserWorkspace,
+  WideInstrument,
+} from "../types/api";
 
 type ExtensionsHubTab = "profiles" | "modules" | "storage" | "sdk";
 
@@ -32,6 +43,8 @@ interface CommandPaletteProps {
   tradingHalted: boolean;
   brokerMode: BrokerMode;
   onSelectTicker: (ticker: string) => void;
+  onSelectInstrument?: (item: WideInstrument) => void;
+  universeCounts?: UniverseCounts | null;
   onSelectTimeframe: (tf: Timeframe) => void;
   onToggleVwap: () => void;
   onToggleOrb: () => void;
@@ -50,7 +63,7 @@ interface CommandPaletteProps {
   onOpenExtensionsHub?: (tab?: ExtensionsHubTab) => void;
 }
 
-type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers";
+type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
 
 interface PaletteItem {
   id: string;
@@ -60,6 +73,8 @@ interface PaletteItem {
   badge?: string;
   badgeClass?: string;
   meta?: string;
+  changePct?: string | null;
+  turnoverText?: string | null;
   hint?: string;
   keywords: string;
   active?: boolean;
@@ -72,12 +87,71 @@ const GROUP_LABELS: Record<CommandGroup, string> = {
   workspaces: "Рабочие столы",
   timeframes: "Таймфреймы",
   tickers: "Тикеры и фьючерсы",
+  remote: "Весь рынок MOEX · FORTS · Облигации",
 };
 
 const FORTS_TICKERS = new Set(["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"]);
 
 function isFuturesQuote(q: Quote): boolean {
   return q.asset_class === "futures" || q.board === "RFUD" || FORTS_TICKERS.has(q.ticker);
+}
+
+/** Pure string-slicing compact RUB formatter (zero JS financial math). */
+function formatCompactRub(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  const match = raw.match(/^([+-]?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const sign = match[1] === "-" ? "−" : "";
+  const intPart = (match[2] ?? "0").replace(/^0+(?=\d)/, "");
+  if (intPart === "0") {
+    return "0\u00A0₽";
+  }
+  if (intPart.length >= 10) {
+    const whole = intPart.slice(0, -9);
+    const frac = intPart.slice(-9, -8);
+    return frac && frac !== "0"
+      ? `${sign}${whole},${frac}\u00A0млрд\u00A0₽`
+      : `${sign}${whole}\u00A0млрд\u00A0₽`;
+  }
+  if (intPart.length >= 7) {
+    const whole = intPart.slice(0, -6);
+    const frac = intPart.slice(-6, -5);
+    return frac && frac !== "0"
+      ? `${sign}${whole},${frac}\u00A0млн\u00A0₽`
+      : `${sign}${whole}\u00A0млн\u00A0₽`;
+  }
+  if (intPart.length >= 4) {
+    const whole = intPart.slice(0, -3);
+    return `${sign}${whole}\u00A0тыс.\u00A0₽`;
+  }
+  const formatted = formatRub(raw, 0);
+  return formatted === "—" ? null : formatted;
+}
+
+function wideInstrumentBadge(item: WideInstrument): { label: string; className: string } {
+  if (item.asset_class === "futures" || item.board === "RFUD") {
+    return {
+      label: "FORTS",
+      className: "border-amber-500/35 bg-amber-500/12 text-amber-300",
+    };
+  }
+  if (item.asset_class === "bond") {
+    return {
+      label: item.board === "TQOB" ? "ОФЗ" : "Облиг.",
+      className: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+    };
+  }
+  if (item.asset_class === "index") {
+    return {
+      label: "ИНД",
+      className: "border-teal-500/35 bg-teal-500/12 text-teal-300",
+    };
+  }
+  return {
+    label: item.board ? `Акция · ${item.board}` : "Акция · TQBR",
+    className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+  };
 }
 
 /** Simple case-insensitive substring + subsequence fuzzy ranker (lower is better, null = no match). */
@@ -120,6 +194,8 @@ export function CommandPalette({
   tradingHalted,
   brokerMode,
   onSelectTicker,
+  onSelectInstrument,
+  universeCounts = null,
   onSelectTimeframe,
   onToggleVwap,
   onToggleOrb,
@@ -139,6 +215,9 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [remoteItems, setRemoteItems] = useState<WideInstrument[]>([]);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteCounts, setRemoteCounts] = useState<UniverseCounts | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -146,11 +225,59 @@ export function CommandPalette({
     if (open) {
       setQuery("");
       setActiveIndex(0);
+      setRemoteItems([]);
+      setRemoteLoading(false);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
       });
     }
   }, [open]);
+
+  const localTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const q of quotes) {
+      set.add(q.ticker.toUpperCase());
+    }
+    return set;
+  }, [quotes]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const trimmed = query.trim();
+    if (trimmed.length < 1) {
+      setRemoteItems([]);
+      setRemoteLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setRemoteLoading(true);
+    const timer = window.setTimeout(() => {
+      Promise.resolve(searchMarketInstruments(trimmed, "all", 25))
+        .then((res) => {
+          if (cancelled) return;
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setRemoteItems(items);
+          if (res?.universe_counts) {
+            setRemoteCounts(res.universe_counts);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setRemoteItems([]);
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setRemoteLoading(false);
+          }
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, query]);
 
   const allItems = useMemo<PaletteItem[]>(() => {
     const tickerItems: PaletteItem[] = quotes.map((q) => {
@@ -160,11 +287,14 @@ export function CommandPalette({
         group: "tickers",
         label: q.ticker,
         sublabel: q.name,
-        badge: futures ? "FORTS" : q.is_index ? "ИНД" : undefined,
+        badge: futures ? "FORTS" : q.is_index ? "ИНД" : q.board ? `Акция · ${q.board}` : "Акция",
         badgeClass: futures
-          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-          : "border-teal-500/40 bg-teal-500/15 text-teal-300",
+          ? "border-amber-500/35 bg-amber-500/12 text-amber-300"
+          : q.is_index
+            ? "border-teal-500/35 bg-teal-500/12 text-teal-300"
+            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
         meta: formatPrice(q.last_price),
+        changePct: q.change_pct,
         keywords: `${q.ticker} ${q.name} ${q.sector} ${q.board ?? ""} ${futures ? "forts фьючерс futures" : ""}`,
         active: q.ticker === activeTicker,
         execute: () => onSelectTicker(q.ticker),
@@ -339,6 +469,37 @@ export function CommandPalette({
     onOpenExtensionsHub,
   ]);
 
+  const remotePaletteItems = useMemo<PaletteItem[]>(() => {
+    if (query.trim().length < 1 || remoteItems.length === 0) {
+      return [];
+    }
+    const items: PaletteItem[] = [];
+    for (const item of remoteItems) {
+      if (localTickerSet.has(item.ticker.toUpperCase())) {
+        continue;
+      }
+      const badge = wideInstrumentBadge(item);
+      items.push({
+        id: `remote-${item.ticker}`,
+        group: "remote",
+        label: item.ticker,
+        sublabel: item.short_name || item.name,
+        badge: badge.label,
+        badgeClass: badge.className,
+        meta: formatPrice(item.last_price),
+        changePct: item.change_pct,
+        turnoverText: formatCompactRub(item.turnover_rub),
+        keywords: `${item.ticker} ${item.name} ${item.short_name} ${item.board}`,
+        active: item.ticker === activeTicker,
+        execute: () => {
+          onSelectInstrument?.(item);
+          onSelectTicker(item.ticker);
+        },
+      });
+    }
+    return items;
+  }, [query, remoteItems, localTickerSet, activeTicker, onSelectInstrument, onSelectTicker]);
+
   const filteredItems = useMemo(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -357,8 +518,8 @@ export function CommandPalette({
       }
     }
     ranked.sort((a, b) => a.score - b.score);
-    return ranked.map((r) => r.item);
-  }, [allItems, query]);
+    return [...ranked.map((r) => r.item), ...remotePaletteItems];
+  }, [allItems, query, remotePaletteItems]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -375,6 +536,8 @@ export function CommandPalette({
     return null;
   }
 
+  const effectiveCounts = universeCounts ?? remoteCounts;
+
   const executeItem = (item: PaletteItem | undefined) => {
     if (!item) return;
     onClose();
@@ -382,6 +545,7 @@ export function CommandPalette({
   };
 
   const renderIcon = (item: PaletteItem) => {
+    if (item.group === "remote") return <Globe className="h-3.5 w-3.5 text-teal-300 shrink-0" />;
     if (item.group === "tickers") return <TrendingUp className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
     if (item.group === "timeframes") return <Clock className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
     if (item.group === "profiles") {
@@ -410,12 +574,12 @@ export function CommandPalette({
     return <RotateCcw className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
   };
 
-  const showGroupHeaders = query.trim().length === 0;
+  const isSearching = query.trim().length > 0;
   let lastGroup: CommandGroup | null = null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[1px] flex items-start justify-center pt-[12vh] px-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start justify-center pt-[11vh] px-4 transition-all duration-200 ease-out"
       data-testid="command-palette"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -427,7 +591,7 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Палитра команд"
-        className="w-full max-w-[560px] rounded-lg border border-[#2a384b] bg-[#0e141c] shadow-2xl shadow-black/70 overflow-hidden flex flex-col max-h-[70vh]"
+        className="w-full max-w-[620px] rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl shadow-2xl shadow-black/75 overflow-hidden flex flex-col max-h-[72vh] ring-1 ring-inset ring-white/[0.04]"
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -454,39 +618,63 @@ export function CommandPalette({
           }
         }}
       >
-        {/* Search Input */}
-        <div className="h-11 px-3 border-b border-[#1e2937] flex items-center gap-2 shrink-0 bg-[#10151d]">
-          <Search className="h-4 w-4 text-[#5d6d82] shrink-0" />
+        {/* Spotlight Search Input */}
+        <div className="h-13 px-4 border-b border-white/[0.06] flex items-center gap-3 shrink-0 bg-white/[0.02]">
+          {remoteLoading ? (
+            <Loader2 className="h-4 w-4 text-teal-400 animate-spin shrink-0" />
+          ) : (
+            <Search className="h-4 w-4 text-[#7c8da3] shrink-0" />
+          )}
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Тикер, таймфрейм или команда (например, IMOEXF, VWAP)…"
+            placeholder="Поиск по всему MOEX, FORTS, облигациям или команде…"
             data-testid="command-palette-input"
-            className="flex-1 bg-transparent text-[13px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:outline-none"
+            className="flex-1 bg-transparent text-[14px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none"
           />
-          <kbd className="px-1.5 py-0.5 rounded border border-[#2a384b] bg-[#090c10] text-[10px] font-mono text-[#8b9bb0]">
+          <kbd className="px-2 py-0.5 rounded-lg border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#8b9bb0]">
             Esc
           </kbd>
         </div>
 
         {/* Results */}
-        <div className="flex-1 min-h-0 overflow-y-auto py-1.5" role="listbox">
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5" role="listbox">
           {filteredItems.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12px] text-[#5d6d82]">
-              Ничего не найдено по запросу «{query}»
+            <div className="px-4 py-10 text-center text-[12.5px] text-[#64748b]">
+              {remoteLoading
+                ? "Поиск по всему рынку MOEX…"
+                : `Ничего не найдено по запросу «${query}»`}
             </div>
           ) : (
             filteredItems.map((item, idx) => {
-              const showHeader = showGroupHeaders && item.group !== lastGroup;
+              const showGroupHeader = !isSearching && item.group !== lastGroup;
+              const showRemoteDivider =
+                isSearching && item.group === "remote" && lastGroup !== "remote";
               lastGroup = item.group;
               const isSelected = idx === activeIndex;
+              const chgSign = decimalSign(item.changePct);
+              const chgCls =
+                chgSign === 1
+                  ? "text-emerald-400"
+                  : chgSign === -1
+                    ? "text-rose-400"
+                    : "text-[#8b9bb0]";
               return (
                 <div key={item.id}>
-                  {showHeader && (
-                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#5d6d82]">
-                      {GROUP_LABELS[item.group]}
+                  {(showGroupHeader || showRemoteDivider) && (
+                    <div
+                      className={`px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b] flex items-center gap-2 ${
+                        showRemoteDivider ? "mt-1.5 border-t border-white/[0.06]" : ""
+                      }`}
+                    >
+                      <span>{GROUP_LABELS[item.group]}</span>
+                      {showRemoteDivider && (
+                        <span className="font-num text-teal-400/80 normal-case tracking-normal">
+                          {remotePaletteItems.length}
+                        </span>
+                      )}
                     </div>
                   )}
                   <button
@@ -499,37 +687,51 @@ export function CommandPalette({
                     data-testid={`command-item-${item.id}`}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                      isSelected ? "bg-[#1a2636] text-[#e6edf3]" : "text-[#c9d4e3] hover:bg-[#141b24]"
+                    className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-left transition-all duration-150 ease-out cursor-pointer ${
+                      isSelected
+                        ? "bg-white/[0.08] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                        : "text-[#cbd5e1] hover:bg-white/[0.04]"
                     }`}
                   >
                     {renderIcon(item)}
                     <div className="min-w-0 flex-1 flex items-center gap-2">
-                      <span className="text-[12.5px] font-medium truncate">{item.label}</span>
+                      <span className="text-[13px] font-medium truncate">{item.label}</span>
                       {item.badge && (
                         <span
-                          className={`px-1 py-0.2 rounded border text-[9px] font-semibold uppercase shrink-0 ${
-                            item.badgeClass ?? "border-[#2a384b] text-[#8b9bb0]"
+                          className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-medium shrink-0 ${
+                            item.badgeClass ?? "border-white/[0.1] text-[#8b9bb0]"
                           }`}
                         >
                           {item.badge}
                         </span>
                       )}
                       {item.sublabel && (
-                        <span className="text-[11px] text-[#5d6d82] truncate">{item.sublabel}</span>
+                        <span className="text-[11.5px] text-[#64748b] truncate">{item.sublabel}</span>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {item.turnoverText && (
+                        <span className="text-[10.5px] font-num tabular-nums text-[#64748b] hidden sm:inline">
+                          {item.turnoverText}
+                        </span>
+                      )}
+                      {item.changePct !== undefined && item.changePct !== null && (
+                        <span className={`text-[11px] font-num tabular-nums font-medium ${chgCls}`}>
+                          {formatPercent(item.changePct, true, 2)}
+                        </span>
+                      )}
                       {item.meta && (
-                        <span className="text-[11.5px] font-num text-[#8b9bb0]">{item.meta}</span>
+                        <span className="text-[12px] font-num tabular-nums text-[#cbd5e1]">
+                          {item.meta}
+                        </span>
                       )}
                       {item.active && (
-                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                           активен
                         </span>
                       )}
                       {item.hint && (
-                        <kbd className="px-1.5 py-0.5 rounded border border-[#2a384b] bg-[#090c10] text-[10px] font-mono text-[#8b9bb0]">
+                        <kbd className="px-1.5 py-0.5 rounded-md border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#8b9bb0]">
                           {item.hint}
                         </kbd>
                       )}
@@ -542,19 +744,28 @@ export function CommandPalette({
         </div>
 
         {/* Footer */}
-        <div className="h-7 px-3 border-t border-[#1e2937] bg-[#10151d] flex items-center gap-3 text-[10px] text-[#5d6d82] shrink-0">
+        <div className="h-8 px-4 border-t border-white/[0.06] bg-white/[0.02] flex items-center gap-3 text-[10.5px] text-[#64748b] shrink-0">
           <span>↑↓ выбор</span>
-          <span>Enter выполнить</span>
+          <span>Enter открыть</span>
           <span>Esc закрыть</span>
-          <span className="ml-auto font-num">
+          {effectiveCounts && (
+            <span
+              data-testid="command-palette-universe-counts"
+              className="hidden sm:inline font-num tabular-nums text-[#8b9bb0]/90 ml-1"
+            >
+              MOEX: {effectiveCounts.stocks} · FORTS: {effectiveCounts.futures} · Облиг.:{" "}
+              {effectiveCounts.bonds}
+            </span>
+          )}
+          <span className="ml-auto font-num tabular-nums">
             {filteredItems.length}{" "}
             {(() => {
               const mod100 = filteredItems.length % 100;
               const mod10 = filteredItems.length % 10;
-              if (mod100 >= 11 && mod100 <= 14) return "команд";
-              if (mod10 === 1) return "команда";
-              if (mod10 >= 2 && mod10 <= 4) return "команды";
-              return "команд";
+              if (mod100 >= 11 && mod100 <= 14) return "результатов";
+              if (mod10 === 1) return "результат";
+              if (mod10 >= 2 && mod10 <= 4) return "результата";
+              return "результатов";
             })()}
           </span>
         </div>

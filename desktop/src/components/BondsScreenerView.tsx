@@ -213,24 +213,28 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
   return (
     <section
       data-testid="bonds-screener-view"
-      className="flex-1 min-w-0 min-h-0 flex bg-[#090c10] text-[#f1f5f9] overflow-hidden"
+      className="flex-1 min-w-0 min-h-0 flex gap-2.5 bg-transparent text-[#f1f5f9] overflow-hidden"
     >
       {/* Left: Bonds Table */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden">
         {/* Toolbar */}
-        <div className="shrink-0 border-b border-slate-400/12 bg-[#0e1319] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <div className="flex items-center gap-1" role="group" aria-label="Тип облигации">
+            <div
+              className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1"
+              role="group"
+              aria-label="Тип облигации"
+            >
               {BOND_TYPE_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => setBondType(opt.id)}
                   data-testid={`bonds-type-${opt.id}`}
-                  className={`h-[24px] px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`h-6 px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out ${
                     bondType === opt.id
-                      ? "border-teal-500/50 bg-teal-500/15 text-teal-200"
-                      : "border-slate-400/12 bg-[#131a22] text-[#8b9bb0] hover:text-[#f1f5f9] hover:border-slate-400/25"
+                      ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9]"
                   }`}
                 >
                   {opt.label}
@@ -238,7 +242,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
               ))}
             </div>
 
-            <label className="flex items-center gap-1 text-[10.5px] text-[#8b9bb0] whitespace-nowrap">
+            <label className="flex items-center gap-1.5 text-[10.5px] text-[#8b9bb0] whitespace-nowrap">
               <span>YTM от %</span>
               <input
                 type="text"
@@ -247,11 +251,11 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                 onChange={(e) => setMinYtmInput(e.target.value)}
                 placeholder="18"
                 data-testid="bonds-min-ytm-input"
-                className="w-[52px] h-[24px] px-1.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[11px] text-[#f1f5f9]"
+                className="w-[54px] h-7 px-2 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:outline-none text-right font-num tabular-nums text-[11px] text-[#f1f5f9] transition-all duration-200"
               />
             </label>
 
-            <label className="flex items-center gap-1 text-[10.5px] text-[#8b9bb0] whitespace-nowrap">
+            <label className="flex items-center gap-1.5 text-[10.5px] text-[#8b9bb0] whitespace-nowrap">
               <span>До (лет)</span>
               <input
                 type="text"
@@ -260,19 +264,19 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                 onChange={(e) => setMaxYearsInput(e.target.value)}
                 placeholder="5"
                 data-testid="bonds-max-years-input"
-                className="w-[46px] h-[24px] px-1.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[11px] text-[#f1f5f9]"
+                className="w-[48px] h-7 px-2 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:outline-none text-right font-num tabular-nums text-[11px] text-[#f1f5f9] transition-all duration-200"
               />
             </label>
 
             <div className="relative flex items-center">
-              <Search className="h-3 w-3 text-[#5d6d82] absolute left-2 pointer-events-none" />
+              <Search className="h-3.5 w-3.5 text-[#64748b] absolute left-2.5 pointer-events-none" />
               <input
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="ОФЗ, ISIN, эмитент…"
                 data-testid="bonds-search-input"
-                className="w-[140px] xl:w-[175px] h-[24px] pl-6 pr-2 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-[11px] text-[#f1f5f9] placeholder:text-[#5d6d82]"
+                className="w-[155px] xl:w-[190px] h-7 pl-8 pr-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:outline-none text-[11px] text-[#f1f5f9] placeholder:text-[#64748b] transition-all duration-200"
               />
             </div>
           </div>
@@ -282,7 +286,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
             onClick={() => void handleRefreshFromMoex()}
             disabled={refreshing}
             data-testid="bonds-refresh-btn"
-            className="h-[26px] px-2.5 rounded-md border border-teal-500/35 bg-teal-500/12 hover:bg-teal-500/20 text-[11px] font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="h-7 px-3 rounded-xl border border-teal-500/30 bg-teal-500/12 hover:bg-teal-500/20 text-[11px] font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
             <span>Обновить с MOEX</span>
@@ -290,9 +294,9 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         </div>
 
         {/* Table */}
-        <div className="flex-1 min-h-0 overflow-auto">
+        <div className="flex-1 min-h-0 overflow-auto px-1.5">
           {error && (
-            <div className="m-3 px-3 py-2 rounded-md border border-rose-500/35 bg-rose-500/10 text-[12px] text-rose-200 flex items-center justify-between gap-2">
+            <div className="m-2.5 px-3.5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[12px] text-rose-200 flex items-center justify-between gap-2">
               <span>{error}</span>
               <button
                 type="button"
@@ -305,7 +309,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
           )}
 
           {!error && loading && bonds.length === 0 ? (
-            <div className="p-8 text-center text-[12px] text-[#8b9bb0]">
+            <div className="p-10 text-center text-[12px] text-[#8b9bb0]">
               Загрузка облигаций ОФЗ / ВДО…
             </div>
           ) : !error && bonds.length === 0 ? (
@@ -316,19 +320,19 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
               Выпуски по заданным фильтрам не найдены.
             </div>
           ) : (
-            <table className="w-full border-collapse text-[11.5px]" data-testid="bonds-table">
-              <thead className="sticky top-0 z-10 bg-[#0e1319] border-b border-slate-400/12 text-[10px] uppercase tracking-wider text-[#8b9bb0]">
+            <table className="w-full border-separate border-spacing-y-0.5 text-[11.5px]" data-testid="bonds-table">
+              <thead className="sticky top-0 z-10 bg-[#0d1117]/95 backdrop-blur-md text-[10px] uppercase tracking-wider text-[#64748b]">
                 <tr>
-                  <th className="py-2 px-1.5 text-left font-medium whitespace-nowrap">
+                  <th className="py-2.5 px-2.5 text-left font-medium whitespace-nowrap border-b border-white/[0.05]">
                     Выпуск / Тикер
                   </th>
-                  <th className="py-2 px-1.5 text-center font-medium whitespace-nowrap">
+                  <th className="py-2.5 px-2 text-center font-medium whitespace-nowrap border-b border-white/[0.05]">
                     Тип / Рейт.
                   </th>
-                  <th className="py-2 px-1.5 text-right font-medium whitespace-nowrap">Цена %</th>
+                  <th className="py-2.5 px-2 text-right font-medium whitespace-nowrap border-b border-white/[0.05]">Цена %</th>
                   <th
                     onClick={() => handleSort("ytm_pct")}
-                    className="py-2 px-1.5 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9]"
+                    className="py-2.5 px-2 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9] border-b border-white/[0.05]"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <span>YTM %</span>
@@ -337,29 +341,29 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                   </th>
                   <th
                     onClick={() => handleSort("coupon_rate_pct")}
-                    className="py-2 px-1.5 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9]"
+                    className="py-2.5 px-2 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9] border-b border-white/[0.05]"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <span>Купон</span>
                       {renderSortIcon("coupon_rate_pct")}
                     </span>
                   </th>
-                  <th className="py-2 px-1.5 text-right font-medium whitespace-nowrap">НКД ₽</th>
+                  <th className="py-2.5 px-2 text-right font-medium whitespace-nowrap border-b border-white/[0.05]">НКД ₽</th>
                   <th
                     onClick={() => handleSort("years_to_maturity")}
-                    className="py-2 px-1.5 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9]"
+                    className="py-2.5 px-2 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9] border-b border-white/[0.05]"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <span>Срок</span>
                       {renderSortIcon("years_to_maturity")}
                     </span>
                   </th>
-                  <th className="py-2 px-1.5 text-right font-medium whitespace-nowrap hidden xl:table-cell">
+                  <th className="py-2.5 px-2 text-right font-medium whitespace-nowrap hidden xl:table-cell border-b border-white/[0.05]">
                     Спред КС
                   </th>
                   <th
                     onClick={() => handleSort("turnover_rub")}
-                    className="py-2 px-1.5 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9]"
+                    className="py-2.5 px-2.5 text-right font-medium whitespace-nowrap cursor-pointer hover:text-[#f1f5f9] border-b border-white/[0.05]"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <span>Оборот</span>
@@ -369,8 +373,8 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-400/8">
-                {bonds.map((bond) => {
+              <tbody>
+                {bonds.map((bond, rowIdx) => {
                   const isSelected = bond.secid === selectedSecid;
                   // Pure visual highlight class based on backend YTM string value.
                   const ytmVisual = toChartNumber(bond.ytm_pct) ?? 0;
@@ -385,55 +389,57 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                       key={bond.secid}
                       data-testid={`bond-row-${bond.secid}`}
                       onClick={() => setSelectedSecid(bond.secid)}
-                      className={`cursor-pointer transition-colors ${
+                      className={`cursor-pointer transition-all duration-150 ease-out ${
                         isSelected
-                          ? "bg-teal-500/8 border-l-2 border-l-teal-400"
-                          : "hover:bg-[#131a22]/85 border-l-2 border-l-transparent"
+                          ? "bg-teal-500/10"
+                          : rowIdx % 2 === 1
+                            ? "bg-white/[0.015] hover:bg-white/[0.045]"
+                            : "hover:bg-white/[0.045]"
                       }`}
                     >
-                      <td className="py-1.5 px-2.5 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap rounded-l-xl">
                         <div className="flex flex-col min-w-0">
-                          <span className="font-medium text-[#f1f5f9] truncate max-w-[180px]">
+                          <span className="font-medium text-[#f1f5f9] truncate max-w-[190px]">
                             {bond.short_name}
                           </span>
-                          <span className="text-[10px] font-mono text-[#8b9bb0]">
+                          <span className="text-[10px] font-mono text-[#64748b]">
                             {bond.secid} · {bond.board}
                           </span>
                         </div>
                       </td>
-                      <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                      <td className="py-2 px-2 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <span className="px-1.5 py-px rounded border border-slate-400/18 bg-[#131a22] text-[9.5px] text-[#cbd5e1]">
+                          <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] text-[9.5px] text-[#cbd5e1]">
                             {bondTypeLabel(bond.bond_type)}
                           </span>
                           <span
-                            className={`px-1.5 py-px rounded border text-[9.5px] font-semibold ${tierBadgeClass(bond.credit_tier)}`}
+                            className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-semibold ${tierBadgeClass(bond.credit_tier)}`}
                           >
                             {bond.credit_tier}
                           </span>
                         </div>
                       </td>
-                      <td className="py-1.5 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
                         {formatPercent(bond.price_pct, false, 2)}
                       </td>
                       <td
-                        className={`py-1.5 px-2 text-right font-num tabular-nums whitespace-nowrap ${ytmHighlightCls}`}
+                        className={`py-2 px-2 text-right font-num tabular-nums whitespace-nowrap ${ytmHighlightCls}`}
                       >
                         {formatPercent(bond.ytm_pct, false, 2)}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
                         {formatPercent(bond.coupon_rate_pct, false, 2)}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-num tabular-nums text-sky-300 whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-num tabular-nums text-sky-300 whitespace-nowrap">
                         {formatRub(bond.accrued_interest_rub, 2)}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-num tabular-nums text-[#cbd5e1] whitespace-nowrap">
                         {formatDecimalNoPercent(bond.years_to_maturity, 2)}&nbsp;л.
                       </td>
-                      <td className="py-1.5 px-2 text-right font-num tabular-nums text-[#8b9bb0] whitespace-nowrap hidden xl:table-cell">
+                      <td className="py-2 px-2 text-right font-num tabular-nums text-[#8b9bb0] whitespace-nowrap hidden xl:table-cell">
                         {formatSpreadBps(bond.spread_to_key_rate_bps)}
                       </td>
-                      <td className="py-1.5 px-2.5 text-right font-num tabular-nums text-[#8b9bb0] whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-num tabular-nums text-[#8b9bb0] whitespace-nowrap rounded-r-xl">
                         {formatRub(bond.turnover_rub, 0)}
                       </td>
                     </tr>
@@ -444,11 +450,11 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
           )}
         </div>
 
-        <div className="h-[26px] shrink-0 border-t border-slate-400/12 bg-[#0e1319] px-3 flex items-center justify-between text-[10.5px] text-[#8b9bb0]">
+        <div className="h-8 shrink-0 border-t border-white/[0.06] bg-white/[0.02] px-3.5 flex items-center justify-between text-[10.5px] text-[#8b9bb0]">
           <span className="font-num tabular-nums">
             Выпусков: <span className="text-[#f1f5f9] font-medium">{bonds.length}</span>
           </span>
-          <span className="text-[#5d6d82] hidden sm:inline">
+          <span className="text-[#64748b] hidden sm:inline">
             Все расчёты доходности, НКД и НДФЛ выполняются на бэкенде (Decimal)
           </span>
         </div>
@@ -457,9 +463,9 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
       {/* Right: Bond Purchase Calculator */}
       <aside
         data-testid="bond-calculator-panel"
-        className="w-[248px] xl:w-[272px] shrink-0 border-l border-slate-400/12 bg-[#0e1319] flex flex-col min-h-0 overflow-hidden"
+        className="w-[260px] xl:w-[284px] shrink-0 rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex flex-col min-h-0 overflow-hidden"
       >
-        <div className="h-[38px] shrink-0 px-3 border-b border-slate-400/12 flex items-center gap-2">
+        <div className="h-10 shrink-0 px-3.5 border-b border-white/[0.06] bg-white/[0.02] flex items-center gap-2">
           <Calculator className="h-3.5 w-3.5 text-teal-400 shrink-0" />
           <span className="text-[12px] font-semibold text-[#f1f5f9] truncate">
             Калькулятор покупки
@@ -469,30 +475,30 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
           {!selectedBond ? (
             <div className="py-8 text-center text-[11.5px] text-[#8b9bb0] flex flex-col items-center gap-2">
-              <Landmark className="h-6 w-6 text-[#5d6d82]" />
+              <Landmark className="h-6 w-6 text-[#64748b]" />
               <span>Выберите облигацию в таблице слева</span>
             </div>
           ) : (
             <>
               {/* Selected bond meta card */}
-              <div className="rounded-lg border border-slate-400/12 bg-[#131a22] p-2.5 space-y-1.5">
+              <div className="rounded-xl bg-white/[0.03] p-3 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-[#f1f5f9] truncate">
+                    <div className="text-[12.5px] font-semibold text-[#f1f5f9] truncate">
                       {selectedBond.short_name}
                     </div>
-                    <div className="text-[10px] font-mono text-[#8b9bb0] truncate">
+                    <div className="text-[10px] font-mono text-[#64748b] truncate">
                       {selectedBond.secid} · {selectedBond.isin}
                     </div>
                   </div>
                   <span
-                    className={`px-1.5 py-px rounded border text-[9.5px] font-semibold shrink-0 ${tierBadgeClass(selectedBond.credit_tier)}`}
+                    className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-semibold shrink-0 ${tierBadgeClass(selectedBond.credit_tier)}`}
                   >
                     {selectedBond.credit_tier}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-1.5 border-t border-slate-400/10 text-[10.5px]">
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-2 border-t border-white/[0.06] text-[10.5px]">
                   <div className="text-[#8b9bb0]">Номинал:</div>
                   <div className="text-right font-num tabular-nums text-[#f1f5f9]">
                     {formatRub(selectedBond.face_value_rub, 0)}
@@ -522,7 +528,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                     value={lotsInput}
                     onChange={(e) => setLotsInput(e.target.value)}
                     data-testid="bond-calc-lots-input"
-                    className="h-[28px] px-2 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-8 px-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9] transition-all"
                   />
                 </label>
 
@@ -535,7 +541,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                     onChange={(e) => setCommissionInput(e.target.value)}
                     placeholder="0,05"
                     data-testid="bond-calc-comm-input"
-                    className="h-[28px] px-2 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-8 px-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9] transition-all"
                   />
                 </label>
               </div>
@@ -545,13 +551,13 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                 disabled={calcLoading}
                 onClick={() => void runCalculation(selectedBond.secid, lotsInput, commissionInput)}
                 data-testid="bond-calc-submit-btn"
-                className="h-[28px] rounded-md border border-slate-400/15 bg-[#131a22] hover:border-teal-500/45 text-[11px] font-medium text-[#e2e8f0] hover:text-teal-200 cursor-pointer disabled:opacity-50 transition-colors"
+                className="h-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.06] text-[11px] font-medium text-[#e2e8f0] hover:text-teal-200 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out"
               >
                 {calcLoading ? "Расчёт…" : "Пересчитать"}
               </button>
 
               {calcError && (
-                <div className="px-2.5 py-2 rounded-md border border-rose-500/35 bg-rose-500/10 text-[11px] text-rose-200">
+                <div className="px-2.5 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-200">
                   {calcError}
                 </div>
               )}
@@ -559,7 +565,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
               {/* Calc Results */}
               {calcResult && (
                 <div data-testid="bond-calc-result" className="space-y-2.5">
-                  <div className="rounded-lg border border-teal-500/30 bg-teal-500/8 px-3 py-2.5">
+                  <div className="rounded-xl border border-teal-500/25 bg-teal-500/10 px-3 py-2.5">
                     <div className="text-[10px] uppercase tracking-wider text-teal-300/90">
                       Итого к списанию
                     </div>
@@ -571,7 +577,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-slate-400/12 bg-[#090c10] p-2.5 space-y-1.5 text-[11px]">
+                  <div className="rounded-xl bg-white/[0.025] p-3 space-y-1.5 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#8b9bb0]">Чистая цена</span>
                       <span className="font-num tabular-nums text-[#f1f5f9]">
@@ -592,7 +598,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                         {formatRub(calcResult.commission_rub, 2)}
                       </span>
                     </div>
-                    <div className="border-t border-slate-400/10 pt-1.5 flex items-center justify-between gap-2">
+                    <div className="border-t border-white/[0.06] pt-1.5 flex items-center justify-between gap-2">
                       <span className="text-[#8b9bb0]">Годовой купон</span>
                       <span className="font-num tabular-nums text-[#f1f5f9]">
                         {formatRub(calcResult.annual_coupon_rub, 2)}
@@ -610,7 +616,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                         {formatRub(calcResult.net_annual_coupon_rub, 2)}
                       </span>
                     </div>
-                    <div className="border-t border-slate-400/10 pt-1.5 flex items-center justify-between gap-2">
+                    <div className="border-t border-white/[0.06] pt-1.5 flex items-center justify-between gap-2">
                       <span className="text-[#8b9bb0]">Текущая доходность</span>
                       <span className="font-num tabular-nums text-[#cbd5e1]">
                         {formatPercent(calcResult.current_yield_pct, false, 2)}
@@ -634,7 +640,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                   )
                 }
                 data-testid="bond-ask-copilot-btn"
-                className="mt-auto h-[32px] px-3 rounded-md border border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/20 text-[11.5px] font-medium text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                className="mt-auto h-9 px-3 rounded-xl border border-sky-500/30 bg-sky-500/12 hover:bg-sky-500/20 text-[11.5px] font-medium text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-200 ease-out"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
                 <span>Разобрать выпуск в Copilot</span>

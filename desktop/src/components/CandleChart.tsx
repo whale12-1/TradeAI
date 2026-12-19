@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, ExternalLink, Loader2, Minus, Newspaper, Scissors, Sparkles, X } from "lucide-react";
+import { Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Sparkles, X } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -462,6 +462,8 @@ export function CandleChart({
   const [internalShowVwap, setInternalShowVwap] = useState(true);
   const [internalShowOrb, setInternalShowOrb] = useState(true);
   const [internalShowNews, setInternalShowNews] = useState(true);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layersRef = useRef<HTMLDivElement | null>(null);
   const [activeNewsPopup, setActiveNewsPopup] = useState<NewsPopupData | null>(null);
   const [markerCoords, setMarkerCoords] = useState<
     Array<{ id: string; left: number; count: number; hasHigh: boolean }>
@@ -768,6 +770,7 @@ export function CandleChart({
       } else if (e.key === "Escape") {
         cancelPendingSelection();
         setActiveNewsPopup(null);
+        setLayersOpen(false);
         setDrawMode((prev) => (prev !== "none" ? "none" : prev));
       }
     };
@@ -792,6 +795,20 @@ export function CandleChart({
       window.removeEventListener("blur", handleBlur);
     };
   }, []);
+
+  // Close layers popover on outside click
+  useEffect(() => {
+    if (!layersOpen) {
+      return;
+    }
+    const handleOutside = (e: MouseEvent) => {
+      if (layersRef.current && !layersRef.current.contains(e.target as Node)) {
+        setLayersOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [layersOpen]);
 
   // Disable chart panning while selecting a zone or holding Shift
   useEffect(() => {
@@ -820,32 +837,32 @@ export function CandleChart({
       width: el.clientWidth || 640,
       height: el.clientHeight || 360,
       layout: {
-        background: { type: ColorType.Solid, color: "#090c10" },
+        background: { type: ColorType.Solid, color: "#0d1117" },
         textColor: "#8b9bb0",
         fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "rgba(30, 41, 55, 0.45)" },
-        horzLines: { color: "rgba(30, 41, 55, 0.45)" },
+        vertLines: { color: "rgba(148, 163, 184, 0.06)" },
+        horzLines: { color: "rgba(148, 163, 184, 0.06)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
           color: "rgba(20, 184, 166, 0.45)",
-          labelBackgroundColor: "#141b24",
+          labelBackgroundColor: "#121822",
         },
         horzLine: {
           color: "rgba(20, 184, 166, 0.45)",
-          labelBackgroundColor: "#141b24",
+          labelBackgroundColor: "#121822",
         },
       },
       rightPriceScale: {
-        borderColor: "#1e2937",
+        borderColor: "rgba(255, 255, 255, 0.06)",
         scaleMargins: { top: 0.08, bottom: 0.24 },
       },
       timeScale: {
-        borderColor: "#1e2937",
+        borderColor: "rgba(255, 255, 255, 0.06)",
         timeVisible: true,
         secondsVisible: false,
       },
@@ -1861,76 +1878,92 @@ export function CandleChart({
         ? "text-red-400"
         : "text-[#8b9bb0]";
 
+  const activeLayersCount =
+    (showEma20 ? 1 : 0) +
+    (showEma50 ? 1 : 0) +
+    (intradayEnabled && isIntraday && effectiveShowVwap ? 1 : 0) +
+    (intradayEnabled && isIntraday && effectiveShowOrb ? 1 : 0) +
+    (effectiveShowNews ? 1 : 0) +
+    (pluginOverlays && pluginOverlays.length > 0 && showPluginOverlays ? 1 : 0);
+
   return (
-    <section className="flex-1 min-h-[200px] min-w-0 flex flex-col bg-[#090c10] overflow-hidden">
+    <section className="flex-1 min-h-[200px] min-w-0 flex flex-col tc-card overflow-hidden">
       {/* Header Bar */}
-      <div className="h-[38px] shrink-0 border-b border-[#1e2937] bg-[#10151d] px-2.5 flex items-center gap-2 overflow-hidden">
+      <div className="h-[42px] shrink-0 border-b border-white/[0.04] px-3 flex items-center gap-2 relative z-30">
         {/* Ticker & Quote */}
-        <div className="flex items-baseline gap-1.5 shrink-0">
-          <span className="text-[13px] font-semibold text-[#e6edf3]" data-testid="chart-ticker">
-            {ticker}
-          </span>
-          {quote?.name && (
-            <span className="text-[11px] text-[#5d6d82] hidden 2xl:inline truncate max-w-[130px]">
-              {quote.name}
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-[13.5px] font-semibold tracking-tight text-[#f1f5f9] shrink-0" data-testid="chart-ticker">
+              {ticker}
+            </span>
+            {quote?.name && (
+              <span className="text-[11px] text-[#64748b] hidden min-[1360px]:inline truncate max-w-[160px]">
+                {quote.name}
+              </span>
+            )}
+            <span className="text-[13px] font-num font-semibold text-[#f1f5f9] shrink-0" data-testid="chart-price">
+              {formatPrice(quote?.last_price ?? activeCandle?.close)}
+            </span>
+            <span className={`text-[11px] font-num font-medium shrink-0 ${quoteColor}`}>
+              {formatPercent(quote?.change_pct, true)}
+            </span>
+          </div>
+
+          {loading && (
+            <span
+              data-testid="chart-lazy-loading"
+              className="h-5 px-2 rounded-full bg-teal-500/12 border border-teal-500/25 text-[10px] font-medium text-teal-300 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            >
+              <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+              <span>Загрузка…</span>
             </span>
           )}
-          <span className="text-[12.5px] font-num font-semibold text-[#e6edf3]" data-testid="chart-price">
-            {formatPrice(quote?.last_price ?? activeCandle?.close)}
-          </span>
-          <span className={`text-[11px] font-num font-medium ${quoteColor}`}>
-            {formatPercent(quote?.change_pct, true)}
-          </span>
         </div>
 
-        <div className="h-4 w-px bg-[#1e2937] shrink-0" />
-
-        {/* Timeframe Switcher */}
-        <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Таймфрейм">
-          {TIMEFRAMES.map((tf) => {
-            const active = timeframe === tf;
-            return (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => onChangeTimeframe(tf)}
-                data-testid={`tf-${tf}`}
-                className={`h-6 px-1.5 rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? "bg-emerald-500/20 border border-emerald-500/50 text-emerald-300"
-                    : "bg-[#090c10] border border-[#1e2937] text-[#8b9bb0] hover:text-[#e6edf3]"
-                }`}
-              >
-                {formatTfLabel(tf)}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="h-4 w-px bg-[#1e2937] shrink-0" />
-
-        {/* Drawing / Bidirectional Controls */}
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            data-testid="chart-add-level-btn"
-            aria-pressed={drawMode === "add_level"}
-            onClick={() => {
-              setPendingRangeAnchor(null);
-              setDragRect(null);
-              dragStateRef.current = null;
-              setDrawMode((prev) => (prev === "add_level" ? "none" : "add_level"));
-            }}
-            title="Кликните на график, чтобы добавить горизонтальный уровень"
-            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
-              drawMode === "add_level"
-                ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
-                : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
-            }`}
+        {/* Center/Right Controls */}
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {/* Segmented Timeframe Pill */}
+          <div
+            className="flex items-center bg-white/[0.04] rounded-xl p-0.5 gap-0.5 shrink-0"
+            role="group"
+            aria-label="Таймфрейм"
           >
-            <Minus className="h-3 w-3 shrink-0" />
-            <span className="hidden 2xl:inline">Уровень</span>
-          </button>
+            {TIMEFRAMES.map((tf) => {
+              const active = timeframe === tf;
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => onChangeTimeframe(tf)}
+                  data-testid={`tf-${tf}`}
+                  className={`h-6 px-2 rounded-lg text-[10.5px] font-mono font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap ${
+                    active
+                      ? "bg-white/[0.1] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-white/[0.04]"
+                  }`}
+                >
+                  {formatTfLabel(tf)}
+                </button>
+              );
+            })}
+          </div>
+
+          {isDiffActive && (
+            <span
+              data-testid="chart-diff-badge"
+              className="h-6 px-2 rounded-lg border border-sky-500/35 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden min-[1360px]:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+              title={
+                isDiffLimit
+                  ? "На графике показан лимитный черновик Order Diff"
+                  : "На графике показаны уровни черновика Order Diff"
+              }
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+              {isDiffLimit ? "LIMIT" : "MARKET"}
+            </span>
+          )}
+
+          {/* Zone Selection Pill */}
           <button
             type="button"
             data-testid="chart-select-range-btn"
@@ -1942,148 +1975,262 @@ export function CandleChart({
               setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
             }}
             title="Выделить зону: Shift + мышь или 2 клика по свечам"
-            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+            className={`h-7 px-2.5 rounded-xl text-[10.5px] font-medium border transition-all duration-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
               drawMode === "select_range"
-                ? "border-teal-500/60 bg-teal-500/20 text-teal-200"
-                : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+                ? "border-teal-400/50 bg-teal-500/18 text-teal-200"
+                : "border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] hover:text-[#f1f5f9]"
             }`}
           >
             <Scissors className="h-3 w-3 shrink-0 text-teal-400" />
-            <span className="hidden min-[1380px]:inline">Выделить зону</span>
-            <span className="min-[1380px]:hidden">Зона</span>
+            <span>Выделить зону</span>
           </button>
-        </div>
 
-        {isDiffActive && (
-          <span
-            data-testid="chart-diff-badge"
-            className="h-5 px-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-mono hidden 2xl:inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-            title={
-              isDiffLimit
-                ? "На графике показан лимитный черновик Order Diff"
-                : "На графике показаны уровни черновика Order Diff"
-            }
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            {isDiffLimit ? "LIMIT" : "MARKET"}
-          </span>
-        )}
-
-        {/* EMA / VWAP / ORB Toggles & Chart Capture */}
-        <div className="ml-auto flex items-center gap-1 shrink-0">
-          {intradayEnabled && (
-            <>
-              <button
-                type="button"
-                onClick={handleToggleVwap}
-                disabled={!isIntraday}
-                aria-pressed={isIntraday && effectiveShowVwap}
-                data-testid="toggle-vwap"
-                title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на 1m / 5m / 15m"}
-                className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-                  isIntraday && effectiveShowVwap
-                    ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
-                    : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-                }`}
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-                VWAP
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleOrb}
-                disabled={!isIntraday}
-                aria-pressed={isIntraday && effectiveShowOrb}
-                data-testid="toggle-orb"
-                title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на 1m / 5m / 15m"}
-                className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-                  isIntraday && effectiveShowOrb
-                    ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
-                    : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-                }`}
-              >
-                ORB
-              </button>
-            </>
-          )}
-          {pluginOverlays && pluginOverlays.length > 0 && onTogglePluginOverlays && (
+          {/* Single Glass Layers Popover */}
+          <div className="relative shrink-0" ref={layersRef}>
             <button
               type="button"
-              onClick={onTogglePluginOverlays}
-              aria-pressed={showPluginOverlays}
-              data-testid="toggle-plugin-overlays"
-              title="Показать/скрыть слои Python SDK плагинов"
-              className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-                showPluginOverlays
-                  ? "border-violet-500/45 bg-violet-500/15 text-violet-300"
-                  : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+              data-testid="chart-layers-btn"
+              aria-expanded={layersOpen}
+              aria-haspopup="menu"
+              onClick={() => setLayersOpen((v) => !v)}
+              title="Слои индикаторов, уровни и снимок графика"
+              className={`h-7 px-2.5 rounded-xl text-[10.5px] font-medium border transition-all duration-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                layersOpen
+                  ? "border-teal-400/50 bg-teal-500/18 text-teal-200"
+                  : "border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] hover:text-[#f1f5f9]"
               }`}
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
-              <span className="hidden min-[1380px]:inline">Плагины ({pluginOverlays.length})</span>
-              <span className="min-[1380px]:hidden">SDK ({pluginOverlays.length})</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowEma20((v) => !v)}
-            aria-pressed={showEma20}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-              showEma20
-                ? "border-teal-500/40 bg-teal-500/10 text-teal-300"
-                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-            }`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-            E20
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowEma50((v) => !v)}
-            aria-pressed={showEma50}
-            className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-              showEma50
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
-            }`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-            E50
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleNews}
-            aria-pressed={effectiveShowNews}
-            data-testid="toggle-news-markers"
-            title="Показать/скрыть маркеры новостей на графике"
-            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-              effectiveShowNews
-                ? "border-amber-500/45 bg-amber-500/12 text-amber-200"
-                : "border-[#1e2937] bg-[#090c10] text-[#5d6d82] hover:text-[#8b9bb0]"
-            }`}
-          >
-            <Newspaper className="h-3 w-3 shrink-0" />
-            <span className="hidden min-[1380px]:inline">Новости</span>
-            {newsMarkers.length > 0 && (
-              <span
-                data-testid="news-markers-count"
-                className="px-1 rounded bg-[#090c10]/70 text-[9px] font-num leading-tight"
-              >
-                {newsMarkers.length}
+              <Layers className="h-3 w-3 text-teal-400 shrink-0" />
+              <span>Слои</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-white/[0.08] text-[9.5px] font-num text-[#f1f5f9] leading-tight">
+                {activeLayersCount}
               </span>
+            </button>
+
+            {layersOpen && (
+              <div
+                data-testid="chart-layers-popover"
+                role="menu"
+                aria-label="Слои графика"
+                className="absolute right-0 top-[calc(100%+8px)] z-50 w-[236px] rounded-2xl tc-glass p-2 shadow-2xl shadow-black/75 space-y-1"
+              >
+                <div className="px-2 py-1 text-[9.5px] uppercase tracking-wider text-[#64748b] font-semibold">
+                  Индикаторы и слои
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showEma20}
+                  aria-pressed={showEma20}
+                  data-testid="toggle-ema20"
+                  onClick={() => setShowEma20((v) => !v)}
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 text-[#e2e8f0]">
+                    <span className="h-2 w-2 rounded-full bg-teal-400" />
+                    EMA 20
+                  </span>
+                  <span
+                    className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                      showEma20 ? "bg-teal-500/80" : "bg-white/[0.1]"
+                    }`}
+                  >
+                    <span
+                      className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                        showEma20 ? "translate-x-3" : "translate-x-0"
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showEma50}
+                  aria-pressed={showEma50}
+                  data-testid="toggle-ema50"
+                  onClick={() => setShowEma50((v) => !v)}
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 text-[#e2e8f0]">
+                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                    EMA 50
+                  </span>
+                  <span
+                    className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                      showEma50 ? "bg-amber-500/80" : "bg-white/[0.1]"
+                    }`}
+                  >
+                    <span
+                      className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                        showEma50 ? "translate-x-3" : "translate-x-0"
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {intradayEnabled && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleVwap}
+                      disabled={!isIntraday}
+                      aria-pressed={isIntraday && effectiveShowVwap}
+                      data-testid="toggle-vwap"
+                      title={
+                        isIntraday
+                          ? "Показать/скрыть VWAP и ±1σ (клавиша V)"
+                          : "Доступно на 1m / 5m / 15m"
+                      }
+                      className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span className="flex items-center gap-2 text-[#e2e8f0]">
+                        <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                        VWAP
+                      </span>
+                      <span
+                        className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                          isIntraday && effectiveShowVwap ? "bg-cyan-500/80" : "bg-white/[0.1]"
+                        }`}
+                      >
+                        <span
+                          className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                            isIntraday && effectiveShowVwap ? "translate-x-3" : "translate-x-0"
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleOrb}
+                      disabled={!isIntraday}
+                      aria-pressed={isIntraday && effectiveShowOrb}
+                      data-testid="toggle-orb"
+                      title={
+                        isIntraday
+                          ? "Показать/скрыть уровни Opening Range (ORH/ORL)"
+                          : "Доступно на 1m / 5m / 15m"
+                      }
+                      className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span className="flex items-center gap-2 text-[#e2e8f0]">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                        ORB
+                      </span>
+                      <span
+                        className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                          isIntraday && effectiveShowOrb ? "bg-emerald-500/80" : "bg-white/[0.1]"
+                        }`}
+                      >
+                        <span
+                          className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                            isIntraday && effectiveShowOrb ? "translate-x-3" : "translate-x-0"
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleToggleNews}
+                  aria-pressed={effectiveShowNews}
+                  data-testid="toggle-news-markers"
+                  title="Показать/скрыть маркеры новостей на графике"
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 text-[#e2e8f0]">
+                    <Newspaper className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span>Новости</span>
+                    {newsMarkers.length > 0 && (
+                      <span
+                        data-testid="news-markers-count"
+                        className="px-1.5 py-0.2 rounded-full bg-amber-500/18 text-amber-200 text-[9.5px] font-num leading-tight"
+                      >
+                        {newsMarkers.length}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                      effectiveShowNews ? "bg-amber-500/80" : "bg-white/[0.1]"
+                    }`}
+                  >
+                    <span
+                      className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                        effectiveShowNews ? "translate-x-3" : "translate-x-0"
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {pluginOverlays && pluginOverlays.length > 0 && onTogglePluginOverlays && (
+                  <button
+                    type="button"
+                    onClick={onTogglePluginOverlays}
+                    aria-pressed={showPluginOverlays}
+                    data-testid="toggle-plugin-overlays"
+                    title="Показать/скрыть слои Python SDK плагинов"
+                    className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 text-[#e2e8f0]">
+                      <span className="h-2 w-2 rounded-full bg-violet-400" />
+                      <span>SDK ({pluginOverlays.length})</span>
+                    </span>
+                    <span
+                      className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
+                        showPluginOverlays ? "bg-violet-500/80" : "bg-white/[0.1]"
+                      }`}
+                    >
+                      <span
+                        className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                          showPluginOverlays ? "translate-x-3" : "translate-x-0"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-white/[0.07]" />
+
+                <button
+                  type="button"
+                  data-testid="chart-add-level-btn"
+                  aria-pressed={drawMode === "add_level"}
+                  onClick={() => {
+                    setPendingRangeAnchor(null);
+                    setDragRect(null);
+                    dragStateRef.current = null;
+                    setDrawMode((prev) => (prev === "add_level" ? "none" : "add_level"));
+                    setLayersOpen(false);
+                  }}
+                  title="Кликните на график, чтобы добавить горизонтальный уровень"
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#e2e8f0] cursor-pointer"
+                >
+                  <Minus className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span>+ Уровень</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCaptureChart();
+                    setLayersOpen(false);
+                  }}
+                  disabled={!onCaptureChart}
+                  data-testid="chart-capture-btn"
+                  title="Отправить снимок графика в AI Copilot"
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#e2e8f0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Camera className="h-3.5 w-3.5 text-teal-400 shrink-0" />
+                  <span>Снимок в Copilot</span>
+                </button>
+              </div>
             )}
-          </button>
-          <button
-            type="button"
-            onClick={handleCaptureChart}
-            disabled={!onCaptureChart}
-            data-testid="chart-capture-btn"
-            title="Отправить снимок графика в AI Copilot"
-            className="h-6 px-1.5 rounded text-[10px] font-medium border border-[#1e2937] bg-[#141b24] text-[#e6edf3] hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
-          >
-            <Camera className="h-3 w-3 text-teal-400 shrink-0" />
-            <span className="hidden 2xl:inline">В Copilot</span>
-          </button>
+          </div>
         </div>
       </div>
 
@@ -2093,7 +2240,7 @@ export function CandleChart({
         aiAnnotations.length > 0 ||
         (backtestTrades && backtestTrades.length > 0)) && (
         <div
-          className="h-6 shrink-0 border-b border-[#1e2937] bg-[#0d1219] px-2.5 flex items-center gap-1.5 overflow-x-auto"
+          className="h-7 shrink-0 border-b border-white/[0.04] bg-white/[0.015] px-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
           data-testid="chart-levels-strip"
         >
           {drawMode === "add_level" && (
@@ -2266,7 +2413,7 @@ export function CandleChart({
             data-testid="news-marker-popover"
             role="dialog"
             aria-label="Детали новости"
-            className="absolute bottom-14 right-3 z-40 w-[min(340px,calc(100%-24px))] rounded-md border border-[#2f4054] bg-[#0d1219]/98 backdrop-blur-sm p-2.5 shadow-2xl shadow-black/70 space-y-2 text-[11px]"
+            className="absolute bottom-14 right-3 z-40 w-[min(340px,calc(100%-24px))] rounded-2xl tc-glass p-3 shadow-2xl shadow-black/70 space-y-2 text-[11px]"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1 min-w-0">
@@ -2419,7 +2566,7 @@ export function CandleChart({
                   }
                 : undefined
             }
-            className={`absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-16px)] rounded-md border border-teal-500/55 bg-[#0d1219]/95 backdrop-blur-sm px-2 py-1 shadow-xl shadow-black/50 ${
+            className={`absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-16px)] rounded-2xl tc-glass border-teal-400/40 px-2.5 py-1.5 shadow-xl shadow-black/55 ${
               overlayRect ? "" : "bottom-8 left-1/2 -translate-x-1/2"
             }`}
           >
@@ -2482,9 +2629,9 @@ export function CandleChart({
           </div>
         )}
 
-        {/* TradingView-style floating OHLCV + EMA readout */}
+        {/* TradingView-style glass floating OHLCV + EMA readout */}
         <div
-          className="absolute top-2 left-2.5 z-10 pointer-events-none flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2 py-0.5 rounded bg-[#090c10]/75 border border-[#1e2937]/60 text-[10px] font-num text-[#8b9bb0] max-w-[calc(100%-90px)]"
+          className="absolute top-2.5 left-3 z-10 pointer-events-none flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2.5 py-1 rounded-xl bg-[#0e131b]/75 backdrop-blur-md border border-white/[0.08] text-[10px] font-num text-[#8b9bb0] max-w-[calc(100%-90px)]"
           data-testid="ohlcv-readout"
         >
           {activeCandle ? (
@@ -2537,8 +2684,9 @@ export function CandleChart({
         </div>
 
         {loading && normalizedCandles.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#090c10]/80 text-[12px] text-[#8b9bb0]">
-            Загрузка свечей {ticker} ({timeframe.toUpperCase()})…
+          <div className="absolute inset-0 flex items-center justify-center bg-[#0d1117]/80 backdrop-blur-[2px] text-[12px] text-[#8b9bb0] gap-2">
+            <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
+            <span>Загрузка свечей {ticker} ({timeframe.toUpperCase()})…</span>
           </div>
         )}
 
@@ -2556,7 +2704,7 @@ export function CandleChart({
       </div>
 
       {/* Slim Bottom Zoom & Intraday Status Bar */}
-      <div className="h-[24px] shrink-0 border-t border-[#1e2937] bg-[#0c1017] px-2 flex items-center justify-between gap-2 overflow-hidden">
+      <div className="h-[28px] shrink-0 border-t border-white/[0.04] bg-[#0d1117]/80 px-3 flex items-center justify-between gap-2 overflow-hidden">
         <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Масштаб графика">
           {ZOOM_PRESETS.map((preset) => {
             const active = activeZoomPreset === preset.id;
@@ -2568,10 +2716,10 @@ export function CandleChart({
                 aria-pressed={active}
                 title={preset.title}
                 onClick={() => handleApplyZoomPreset(preset.id)}
-                className={`h-[18px] px-1.5 rounded text-[9.5px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
+                className={`h-[20px] px-2 rounded-lg text-[10px] font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                   active
-                    ? "border-teal-500/50 bg-teal-500/18 text-teal-200"
-                    : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3] hover:bg-[#141b24]"
+                    ? "bg-white/[0.1] text-[#f1f5f9]"
+                    : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-white/[0.05]"
                 }`}
               >
                 {preset.label}
@@ -2580,11 +2728,11 @@ export function CandleChart({
           })}
           {isIntraday && overlays?.rvol && (
             <>
-              <div className="h-3 w-px bg-[#1e2937] mx-1 shrink-0" />
+              <div className="h-3 w-px bg-white/[0.08] mx-1 shrink-0" />
               <span
                 data-testid="rvol-badge"
                 title="Относительный объём к среднему за ту же минуту сессии"
-                className="h-[16px] px-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 text-cyan-300 text-[9.5px] font-num font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
+                className="h-[18px] px-2 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 text-[9.5px] font-num font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
               >
                 RVOL {formatRvol(overlays.rvol)}
               </span>

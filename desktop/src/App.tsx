@@ -14,6 +14,7 @@ import {
   deleteWorkspace,
   exportDatasetJsonl,
   fetchActiveOrders,
+  fetchBootstrap,
   fetchBrokerStatus,
   fetchCandles,
   fetchCopilotHistory,
@@ -41,6 +42,7 @@ import {
   rejectOrderDiff,
   resetAntiTiltCooldown,
   resetPaperAccount,
+  searchMarketInstruments,
   sendCopilotChat,
   setKillSwitch,
   switchBrokerMode,
@@ -50,7 +52,6 @@ import {
 import { formatPrice } from "./lib/format";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
-import { WorkspaceBar } from "./components/WorkspaceBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
@@ -99,8 +100,10 @@ import type {
   TapePrint,
   Timeframe,
   TradeRecordView,
+  UniverseCounts,
   UserChartLevel,
   UserWorkspace,
+  WideInstrument,
   WorkspaceViewType,
   WsMessage,
   ZoneAnalysisResponse,
@@ -271,6 +274,10 @@ export function App() {
   const [showPluginOverlays, setShowPluginOverlays] = useState(true);
   const [pluginOverlaysVersion, setPluginOverlaysVersion] = useState(0);
 
+  // Stage 9 state — Universe counts & wide-market active quote fallback
+  const [universeCounts, setUniverseCounts] = useState<UniverseCounts | null>(null);
+  const [selectedWideQuote, setSelectedWideQuote] = useState<Quote | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
   const timeframeRef = useRef(timeframe);
@@ -372,10 +379,10 @@ export function App() {
     }
   }, []);
 
-  // Initial REST bootstrap
+  // Initial REST bootstrap (single /api/v1/bootstrap request with legacy fan-out fallback)
   useEffect(() => {
     let cancelled = false;
-    async function bootstrap() {
+    async function bootstrapLegacy() {
       const [
         hRes,
         hwRes,
@@ -485,10 +492,102 @@ export function App() {
       if (modRes.status === "fulfilled" && modRes.value) {
         setModulesStatus(modRes.value);
       }
-      if (wsRes.status === "fulfilled" && Array.isArray(wsRes.value?.workspaces) && wsRes.value.workspaces.length > 0) {
+      if (
+        wsRes.status === "fulfilled" &&
+        Array.isArray(wsRes.value?.workspaces) &&
+        wsRes.value.workspaces.length > 0
+      ) {
         setWorkspaces(wsRes.value.workspaces);
       }
       pushEvent("ok", "Терминал инициализирован");
+    }
+
+    async function bootstrap() {
+      try {
+        const data = await fetchBootstrap();
+        if (cancelled) {
+          return;
+        }
+
+        if (data.health) {
+          setHealth(data.health);
+          setTradingHalted(data.health.trading_halted);
+          setBackendError(null);
+          const stats = data.health.market_stats;
+          const latest =
+            stats?.latest_ts ?? stats?.latest_ts_1h ?? stats?.latest_ts_1d ?? null;
+          if (typeof latest === "string" && latest) {
+            setLastBarTs(latest);
+          }
+        }
+        if (data.hardware) {
+          setHardware(data.hardware.hardware);
+          setMlStatus(data.hardware.ml_status);
+        }
+        if (data.broker_status) {
+          setBrokerStatus(data.broker_status);
+        }
+        if (data.portfolio) {
+          setPortfolio(data.portfolio);
+        }
+        if (data.tickers_summary?.watchlist) {
+          setQuotes(data.tickers_summary.watchlist);
+        }
+        if (data.tickers_summary?.universe_counts) {
+          setUniverseCounts(data.tickers_summary.universe_counts);
+        }
+        if (data.risk_status && typeof data.risk_status.trading_halted === "boolean") {
+          setTradingHalted(data.risk_status.trading_halted);
+        }
+        if (data.risk_limits) {
+          setRiskLimits(data.risk_limits);
+        }
+        if (Array.isArray(data.order_diffs)) {
+          setOrderDiffs(data.order_diffs);
+        }
+        if (Array.isArray(data.trades)) {
+          setTrades(data.trades);
+        }
+        if (Array.isArray(data.copilot_history)) {
+          setCopilotMessages(data.copilot_history);
+        }
+        if (data.models_status) {
+          setModelHubStatus(data.models_status);
+        }
+        if (Array.isArray(data.ml_regimes)) {
+          const nextMap: Record<string, MarketRegimeView> = {};
+          for (const item of data.ml_regimes) {
+            nextMap[item.ticker] = item;
+          }
+          setRegimesMap(nextMap);
+        }
+        if (Array.isArray(data.active_orders)) {
+          setActiveOrders(data.active_orders);
+        }
+        if (data.session_status) {
+          setSessionStatus(data.session_status);
+          setSessionIsOpen(data.session_status.is_open);
+        }
+        if (data.feed_status) {
+          setFeedStatus(data.feed_status.feed_status);
+          setSimulatorEnabled(data.feed_status.simulator_enabled);
+          setSessionIsOpen(data.feed_status.is_open);
+        }
+        if (data.modules_status) {
+          setModulesStatus(data.modules_status);
+        }
+        if (
+          Array.isArray(data.workspaces?.workspaces) &&
+          data.workspaces.workspaces.length > 0
+        ) {
+          setWorkspaces(data.workspaces.workspaces);
+        }
+        pushEvent("ok", "Терминал инициализирован");
+      } catch {
+        if (!cancelled) {
+          await bootstrapLegacy();
+        }
+      }
     }
 
     void bootstrap();
@@ -1429,9 +1528,86 @@ export function App() {
     [activeTicker, handleSendCopilotMessage],
   );
 
+  const wideInstrumentToQuote = useCallback((hit: WideInstrument): Quote => {
+    return {
+      ticker: hit.ticker,
+      name: hit.name || hit.short_name || hit.ticker,
+      sector:
+        hit.asset_class === "futures"
+          ? "FORTS"
+          : hit.asset_class === "bond"
+            ? "Облигации"
+            : "MOEX",
+      lot_size: hit.lot_size,
+      last_price: hit.last_price,
+      prev_close: hit.prev_close,
+      change_abs: null,
+      change_pct: hit.change_pct,
+      volume: hit.turnover_rub,
+      updated_at: hit.updated_at,
+      is_index: hit.asset_class === "index",
+      asset_class:
+        hit.asset_class === "futures" ||
+        hit.asset_class === "index" ||
+        hit.asset_class === "stock"
+          ? hit.asset_class
+          : "stock",
+      board: hit.board,
+    };
+  }, []);
+
+  const handleSelectWideInstrument = useCallback(
+    (inst: WideInstrument) => {
+      setSelectedWideQuote(wideInstrumentToQuote(inst));
+      setActiveTicker(inst.ticker);
+      if (
+        activeWorkspace.view_type === "quik_table" ||
+        activeWorkspace.view_type === "market_table" ||
+        activeWorkspace.view_type === "bonds"
+      ) {
+        const tradingWs =
+          workspaces.find((ws) => ws.view_type === "trading") ?? workspaces[0];
+        if (tradingWs) {
+          setActiveWorkspaceId(tradingWs.id);
+        }
+      }
+    },
+    [activeWorkspace.view_type, wideInstrumentToQuote, workspaces],
+  );
+
+  // Lazily resolve quote metadata for wide-market tickers outside the 25-ticker watchlist
+  useEffect(() => {
+    const inWatchlist = quotes.some((q) => q.ticker === activeTicker);
+    if (inWatchlist || selectedWideQuote?.ticker === activeTicker) {
+      return;
+    }
+    let cancelled = false;
+    searchMarketInstruments(activeTicker, "all", 5)
+      .then((res) => {
+        if (cancelled) return;
+        const hit = res.items.find(
+          (item) => item.ticker.toUpperCase() === activeTicker.toUpperCase(),
+        );
+        if (hit) {
+          setSelectedWideQuote(wideInstrumentToQuote(hit));
+        }
+        if (res.universe_counts) {
+          setUniverseCounts(res.universe_counts);
+        }
+      })
+      .catch(() => {
+        // Keep null quote gracefully on offline fallback.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTicker, quotes, selectedWideQuote?.ticker, wideInstrumentToQuote]);
+
   const activeQuote = useMemo(
-    () => quotes.find((q) => q.ticker === activeTicker) ?? null,
-    [quotes, activeTicker],
+    () =>
+      quotes.find((q) => q.ticker === activeTicker) ??
+      (selectedWideQuote?.ticker === activeTicker ? selectedWideQuote : null),
+    [quotes, activeTicker, selectedWideQuote],
   );
 
   const conditionalReferencePrice = useMemo(
@@ -1446,7 +1622,10 @@ export function App() {
     activeWorkspace.view_type === "market_table" ? "quik_table" : activeWorkspace.view_type;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#090c10] text-[#f1f5f9]">
+    <div
+      className="h-screen w-screen overflow-hidden flex flex-col tc-canvas-bg p-2 pt-1.5 gap-2 text-[#f1f5f9]"
+      data-universe-stocks={universeCounts?.stocks ?? undefined}
+    >
       <TopBar
         brokerMode={activeBrokerMode}
         portfolio={portfolio}
@@ -1477,9 +1656,6 @@ export function App() {
         activeModulesCount={activeModulesCount}
         totalModulesCount={totalModulesCount}
         onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
-      />
-
-      <WorkspaceBar
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
         enabledModules={enabledModules}
@@ -1492,7 +1668,7 @@ export function App() {
       />
 
       {backendError && (
-        <div className="shrink-0 h-7 px-3 bg-amber-500/15 border-b border-amber-500/30 flex items-center gap-2 text-[11px] text-amber-200">
+        <div className="shrink-0 h-7 px-3 rounded-xl bg-amber-500/12 border border-amber-500/25 flex items-center gap-2 text-[11px] text-amber-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">{backendError}</span>
         </div>
@@ -1500,7 +1676,7 @@ export function App() {
 
       {tradingHalted && (
         <div
-          className="shrink-0 h-6 px-3 bg-red-600/25 border-b border-red-500/50 flex items-center gap-2 text-[11px] font-medium text-red-200"
+          className="shrink-0 h-7 px-3 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center gap-2 text-[11px] font-medium text-red-200"
           data-testid="halted-banner"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
@@ -1508,12 +1684,12 @@ export function App() {
         </div>
       )}
 
-      {/* Main 3-pane workspace with draggable splitters */}
+      {/* Main 3-pane floating workspace with slim translucent splitters */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {centerViewType !== "quik_table" && centerViewType !== "bonds" && (
           <>
             <div
-              className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
+              className="shrink-0 flex min-h-0 overflow-hidden rounded-2xl [&>aside]:w-full [&>aside]:min-w-0"
               style={{ width: layout.leftWidth }}
             >
               <LeftSidebar
@@ -1524,6 +1700,8 @@ export function App() {
                 resetBusy={resetBusy}
                 regimes={regimesMap}
                 onSelectTicker={setActiveTicker}
+                onSelectInstrument={handleSelectWideInstrument}
+                universeCounts={universeCounts}
                 onResetPaper={() => void handleResetPaper()}
                 scannerRows={scannerRows}
                 scannerLoading={scannerLoading}
@@ -1545,18 +1723,22 @@ export function App() {
               onPointerDown={(e) => layout.startDrag("left", e)}
               onDoubleClick={() => layout.resetPanel("left")}
               title="Перетащите для изменения ширины · двойной клик — сброс"
-              className={`w-[4px] shrink-0 cursor-col-resize transition-colors border-r border-[#1e2937]/60 ${
-                layout.draggingPanel === "left"
-                  ? "bg-teal-500/80"
-                  : "bg-transparent hover:bg-teal-500/50"
-              }`}
-            />
+              className="group w-[6px] shrink-0 cursor-col-resize flex items-center justify-center"
+            >
+              <span
+                className={`w-[2px] rounded-full transition-all duration-200 ${
+                  layout.draggingPanel === "left"
+                    ? "h-24 bg-teal-400/80"
+                    : "h-10 bg-transparent group-hover:bg-teal-400/50"
+                }`}
+              />
+            </div>
           </>
         )}
 
         <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
           {centerViewType === "quik_table" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col rounded-2xl">
               <MarketScreenerView
                 activeTicker={activeTicker}
                 onSelectTicker={(nextTicker) => {
@@ -1567,7 +1749,7 @@ export function App() {
               />
             </div>
           ) : centerViewType === "bonds" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col rounded-2xl">
               <BondsScreenerView onAskCopilot={handleAskCopilotScreenerPrompt} />
             </div>
           ) : (
@@ -1631,55 +1813,61 @@ export function App() {
                 onPointerDown={(e) => layout.startDrag("bottom", e)}
                 onDoubleClick={() => layout.resetPanel("bottom")}
                 title="Перетащите для изменения высоты · двойной клик — сброс"
-                className={`h-[4px] shrink-0 cursor-row-resize transition-colors border-t border-[rgba(148,163,184,0.12)] ${
-                  layout.draggingPanel === "bottom"
-                    ? "bg-teal-500/80"
-                    : "bg-transparent hover:bg-teal-500/50"
-                }`}
-              />
+                className="group h-[6px] shrink-0 cursor-row-resize flex items-center justify-center"
+              >
+                <span
+                  className={`h-[2px] rounded-full transition-all duration-200 ${
+                    layout.draggingPanel === "bottom"
+                      ? "w-24 bg-teal-400/80"
+                      : "w-12 bg-transparent group-hover:bg-teal-400/50"
+                  }`}
+                />
+              </div>
 
-              <BottomPanel
-                ticker={activeTicker}
-                orderbook={orderbook}
-                microstructure={microstructure}
-                tape={tape}
-                activeOrders={activeOrders}
-                onCancelOrder={handleCancelOrder}
-                onCancelAllOrders={handleCancelAllOrders}
-                onJournalEvent={pushEvent}
-                height={
-                  centerViewType === "analytics"
-                    ? Math.max(layout.bottomHeight, 340)
-                    : layout.bottomHeight
-                }
-                hardware={hardware}
-                mlStatus={mlStatus}
-                marketStats={health?.market_stats}
-                events={events}
-                trades={trades}
-                orderDiffs={orderDiffs}
-                riskLimits={riskLimits}
-                onSaveRiskLimits={handleSaveRiskLimits}
-                onSelectOrderDiff={handleShowDiffOnChart}
-                onApproveOrderDiff={handleApproveOrderDiff}
-                onRejectOrderDiff={handleRejectOrderDiff}
-                tradingHalted={tradingHalted}
-                regimes={regimesMap}
-                onShowNoiseBound={handleShowAnnotations}
-                onShowBacktestTrades={handleShowBacktestTrades}
-                showingBacktestTrades={Boolean(activeBacktestTrades && activeBacktestTrades.length > 0)}
-                selectionStartDate={chartSelection?.from ?? null}
-                selectionEndDate={chartSelection?.to ?? null}
-                feedStatus={feedStatus}
-                simulatorEnabled={simulatorEnabled}
-                onToggleSimulator={handleToggleSimulator}
-                onNewsUpdated={handleNewsUpdated}
-                onAskCopilot={handleAskCopilotNewsPrompt}
-                onSelectTicker={setActiveTicker}
-                enabledModules={enabledModules}
-                onOpenConditionalOrderModal={handleOpenConditionalOrder}
-                conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
-              />
+              <div className="shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden">
+                <BottomPanel
+                  ticker={activeTicker}
+                  orderbook={orderbook}
+                  microstructure={microstructure}
+                  tape={tape}
+                  activeOrders={activeOrders}
+                  onCancelOrder={handleCancelOrder}
+                  onCancelAllOrders={handleCancelAllOrders}
+                  onJournalEvent={pushEvent}
+                  height={
+                    centerViewType === "analytics"
+                      ? Math.max(layout.bottomHeight, 340)
+                      : layout.bottomHeight
+                  }
+                  hardware={hardware}
+                  mlStatus={mlStatus}
+                  marketStats={health?.market_stats}
+                  events={events}
+                  trades={trades}
+                  orderDiffs={orderDiffs}
+                  riskLimits={riskLimits}
+                  onSaveRiskLimits={handleSaveRiskLimits}
+                  onSelectOrderDiff={handleShowDiffOnChart}
+                  onApproveOrderDiff={handleApproveOrderDiff}
+                  onRejectOrderDiff={handleRejectOrderDiff}
+                  tradingHalted={tradingHalted}
+                  regimes={regimesMap}
+                  onShowNoiseBound={handleShowAnnotations}
+                  onShowBacktestTrades={handleShowBacktestTrades}
+                  showingBacktestTrades={Boolean(activeBacktestTrades && activeBacktestTrades.length > 0)}
+                  selectionStartDate={chartSelection?.from ?? null}
+                  selectionEndDate={chartSelection?.to ?? null}
+                  feedStatus={feedStatus}
+                  simulatorEnabled={simulatorEnabled}
+                  onToggleSimulator={handleToggleSimulator}
+                  onNewsUpdated={handleNewsUpdated}
+                  onAskCopilot={handleAskCopilotNewsPrompt}
+                  onSelectTicker={setActiveTicker}
+                  enabledModules={enabledModules}
+                  onOpenConditionalOrderModal={handleOpenConditionalOrder}
+                  conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
+                />
+              </div>
             </>
           )}
         </div>
@@ -1697,12 +1885,16 @@ export function App() {
               onPointerDown={(e) => layout.startDrag("copilot", e)}
               onDoubleClick={() => layout.resetPanel("copilot")}
               title="Перетащите для изменения ширины · двойной клик — сброс"
-              className={`w-[4px] shrink-0 cursor-col-resize transition-colors border-l border-[#1e2937]/60 ${
-                layout.draggingPanel === "copilot"
-                  ? "bg-teal-500/80"
-                  : "bg-transparent hover:bg-teal-500/50"
-              }`}
-            />
+              className="group w-[6px] shrink-0 cursor-col-resize flex items-center justify-center"
+            >
+              <span
+                className={`w-[2px] rounded-full transition-all duration-200 ${
+                  layout.draggingPanel === "copilot"
+                    ? "h-24 bg-teal-400/80"
+                    : "h-10 bg-transparent group-hover:bg-teal-400/50"
+                }`}
+              />
+            </div>
             <div
               className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
               style={{ width: layout.copilotWidth }}
@@ -1767,6 +1959,8 @@ export function App() {
         tradingHalted={tradingHalted}
         brokerMode={activeBrokerMode}
         onSelectTicker={setActiveTicker}
+        onSelectInstrument={handleSelectWideInstrument}
+        universeCounts={universeCounts}
         onSelectTimeframe={setTimeframe}
         onToggleVwap={() => setShowVwap((v) => !v)}
         onToggleOrb={() => setShowOrb((v) => !v)}

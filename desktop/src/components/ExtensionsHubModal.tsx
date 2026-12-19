@@ -516,22 +516,22 @@ export function ExtensionsHubModal({
       role="dialog"
       aria-modal="true"
       aria-label="Центр расширений и модулей"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 transition-all duration-200 ease-out"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="max-w-5xl w-[94vw] h-[82vh] flex flex-col overflow-hidden rounded-xl border border-slate-400/15 bg-[#0e1319] text-[#f1f5f9] shadow-2xl">
+      <div className="max-w-5xl w-[94vw] h-[82vh] flex flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl text-[#f1f5f9] shadow-2xl shadow-black/75 ring-1 ring-inset ring-white/[0.04]">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-400/12 bg-[#090c10] shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-7 w-7 rounded-lg bg-teal-500/15 border border-teal-500/30 flex items-center justify-center text-teal-300 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.06] bg-white/[0.02] shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-8 w-8 rounded-xl bg-teal-500/15 border border-teal-500/25 flex items-center justify-center text-teal-300 shrink-0">
               <Boxes className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-[14px] font-semibold text-[#f1f5f9] leading-tight truncate">
+              <h2 className="text-[14.5px] font-semibold text-[#f1f5f9] leading-tight truncate">
                 Модули, Профили и Python SDK
               </h2>
               <p className="text-[11px] text-[#8b9bb0] truncate">
@@ -544,7 +544,7 @@ export function ExtensionsHubModal({
             {effectiveStatus && (
               <div
                 data-testid="ext-hub-copilot-budget"
-                className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-md border border-teal-500/25 bg-teal-500/10 text-[11px] font-mono tabular-nums text-teal-300"
+                className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-xl border border-teal-500/25 bg-teal-500/10 text-[11px] font-mono tabular-nums text-teal-300"
               >
                 <Sparkles className="h-3 w-3 shrink-0" />
                 <span>
@@ -562,7 +562,7 @@ export function ExtensionsHubModal({
               onClick={onClose}
               data-testid="extensions-hub-close-btn"
               aria-label="Закрыть центр расширений"
-              className="h-7 w-7 rounded-md border border-slate-400/15 bg-[#131a22] hover:bg-[#1a232e] text-[#8b9bb0] hover:text-[#f1f5f9] flex items-center justify-center transition-colors cursor-pointer"
+              className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] text-[#8b9bb0] hover:text-[#f1f5f9] flex items-center justify-center transition-all duration-200 ease-out cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -570,34 +570,36 @@ export function ExtensionsHubModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1 px-4 pt-2 border-b border-slate-400/12 bg-[#0b1016] shrink-0 overflow-x-auto">
-          {(
-            [
-              { id: "profiles", label: "Профили", icon: Layers },
-              { id: "modules", label: "Модули и Брокеры", icon: Boxes },
-              { id: "storage", label: "Хранилище и Квоты", icon: HardDrive },
-              { id: "sdk", label: "Python SDK (аналог QLua)", icon: Code2 },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`ext-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-8 px-3 rounded-t-md text-[12px] font-medium flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? "border-teal-400 text-[#f1f5f9] bg-[#131a22]/80"
-                    : "border-transparent text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-[#131a22]/40"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+        <div className="px-5 py-2.5 border-b border-white/[0.06] shrink-0 overflow-x-auto">
+          <div className="inline-flex items-center gap-1 rounded-xl bg-white/[0.04] p-1">
+            {(
+              [
+                { id: "profiles", label: "Профили", icon: Layers },
+                { id: "modules", label: "Модули и Брокеры", icon: Boxes },
+                { id: "storage", label: "Хранилище и Квоты", icon: HardDrive },
+                { id: "sdk", label: "Python SDK (аналог QLua)", icon: Code2 },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`ext-tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`h-7 px-3 rounded-lg text-[12px] font-medium flex items-center gap-1.5 transition-all duration-200 ease-out whitespace-nowrap cursor-pointer ${
+                    active
+                      ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Status banners */}
@@ -642,7 +644,7 @@ export function ExtensionsHubModal({
           {activeTab === "profiles" && (
             <div className="space-y-4">
               {effectiveStatus && (
-                <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-slate-400/12 bg-[#131a22]">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.025]">
                   <div className="text-[12px] text-[#8b9bb0]">
                     Текущий профиль:{" "}
                     <span className="font-semibold text-[#f1f5f9]">
@@ -687,10 +689,10 @@ export function ExtensionsHubModal({
                     <div
                       key={profile.id}
                       data-testid={`profile-card-${profile.id}`}
-                      className={`flex flex-col justify-between gap-3 p-4 rounded-xl border transition-colors ${
+                      className={`flex flex-col justify-between gap-3 p-4 rounded-2xl border transition-all duration-200 ease-out ${
                         isActive
-                          ? "border-teal-400/50 bg-teal-500/[0.07]"
-                          : "border-slate-400/12 bg-[#131a22] hover:border-slate-400/25"
+                          ? "border-teal-400/40 bg-teal-500/[0.08]"
+                          : "border-white/[0.05] bg-white/[0.025] hover:bg-white/[0.04]"
                       }`}
                     >
                       <div className="space-y-2">
@@ -769,7 +771,7 @@ export function ExtensionsHubModal({
                     <div
                       key={mod.id}
                       data-testid={`module-row-${mod.id}`}
-                      className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-lg border border-slate-400/12 bg-[#131a22] hover:border-slate-400/20 transition-colors"
+                      className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.025] hover:bg-white/[0.04] transition-all duration-200 ease-out"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -839,7 +841,7 @@ export function ExtensionsHubModal({
                     return (
                       <div
                         key={adapter.id}
-                        className="p-3 rounded-lg border border-slate-400/12 bg-[#131a22] space-y-1.5"
+                        className="p-3.5 rounded-2xl bg-white/[0.025] space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[12px] font-semibold text-[#f1f5f9] truncate">
@@ -892,7 +894,7 @@ export function ExtensionsHubModal({
               ) : storage ? (
                 <>
                   {/* Visual Distribution Bar */}
-                  <div className="p-3.5 rounded-lg border border-slate-400/12 bg-[#131a22] space-y-2.5">
+                  <div className="p-4 rounded-2xl bg-white/[0.025] space-y-2.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap text-[12px]">
                       <span className="text-[#8b9bb0]">
                         Всего занято модулями (вне git:{" "}
@@ -927,10 +929,10 @@ export function ExtensionsHubModal({
                   </div>
 
                   {/* Storage Table */}
-                  <div className="overflow-x-auto rounded-lg border border-slate-400/12 bg-[#131a22]">
+                  <div className="overflow-x-auto rounded-2xl bg-white/[0.025]">
                     <table className="w-full text-left border-collapse text-[11.5px]">
                       <thead>
-                        <tr className="border-b border-slate-400/12 bg-[#0b1016] text-[10.5px] text-[#8b9bb0] uppercase tracking-wider">
+                        <tr className="border-b border-white/[0.06] text-[10.5px] text-[#8b9bb0] uppercase tracking-wider">
                           <th className="py-2 px-3 font-medium">Модуль</th>
                           <th className="py-2 px-3 font-medium">Папки / файлы</th>
                           <th className="py-2 px-3 font-medium text-right">Занято</th>
@@ -1026,8 +1028,8 @@ export function ExtensionsHubModal({
           {activeTab === "sdk" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 h-full min-h-[420px]">
               {/* Left Sidebar: Scripts list */}
-              <div className="lg:col-span-4 flex flex-col rounded-lg border border-slate-400/12 bg-[#131a22] overflow-hidden">
-                <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-400/12 bg-[#0b1016]">
+              <div className="lg:col-span-4 flex flex-col rounded-2xl bg-white/[0.025] overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/[0.06]">
                   <span className="text-[11.5px] font-semibold text-[#f1f5f9]">
                     Скрипты plugins/ ({plugins.length})
                   </span>
@@ -1152,8 +1154,8 @@ export function ExtensionsHubModal({
 
               {/* Right Pane: Code Editor + AST + Console */}
               <div className="lg:col-span-8 flex flex-col gap-2.5 min-h-0">
-                <div className="flex-1 flex flex-col rounded-lg border border-slate-400/12 bg-[#090c10] overflow-hidden min-h-[220px]">
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-400/12 bg-[#0b1016]">
+                <div className="flex-1 flex flex-col rounded-2xl border border-white/[0.06] bg-[#090c10]/80 overflow-hidden min-h-[220px]">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-white/[0.06] bg-white/[0.02]">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[11.5px] font-mono text-[#f1f5f9] truncate">
                         {selectedPluginId ? `${selectedPluginId}.py` : "Выберите скрипт"}
@@ -1197,9 +1199,9 @@ export function ExtensionsHubModal({
                 {/* Output Console */}
                 <div
                   data-testid="sdk-output-console"
-                  className="h-[155px] shrink-0 flex flex-col rounded-lg border border-slate-400/12 bg-[#090c10] overflow-hidden"
+                  className="h-[155px] shrink-0 flex flex-col rounded-2xl border border-white/[0.06] bg-[#090c10]/80 overflow-hidden"
                 >
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-400/10 bg-[#0b1016] text-[10.5px] text-[#8b9bb0]">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-white/[0.06] bg-white/[0.02] text-[10.5px] text-[#8b9bb0]">
                     <span className="truncate">
                       Консоль SDK (песочница · таймаут 3 с · только чтение + DRAFT)
                     </span>
