@@ -1,0 +1,521 @@
+"""SQLite-backed paper trading broker adapter with pure Decimal math."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.brokers.base import BrokerError, OrderRequest, OrderResult
+from src.db.sqlite import PaperAccount, PaperPosition, PaperTrade, RiskSetting, utc_now
+from src.domain.models import (
+    HUNDRED,
+    ZERO,
+    BrokerMode,
+    Orderbook,
+    OrderbookLevel,
+    OrderSide,
+    PortfolioSummary,
+    Position,
+    compute_commission,
+    compute_position_metrics,
+    compute_spread,
+    q2,
+)
+from src.domain.universe import DEFAULT_TICKER_META
+
+if TYPE_CHECKING:
+    from src.db.market_store import MarketStore
+
+DEFAULT_PAPER_ACCOUNT_ID = "paper-default"
+DEFAULT_PAPER_ACCOUNT_NAME = "Бумажный счёт (1 000 000 ₽)"
+DEFAULT_INITIAL_CASH_RUB = Decimal("1000000.00")
+DEFAULT_COMMISSION_RATE_PCT = Decimal("0.05")
+
+# Used solely when DuckDB/Parquet candle store has not been seeded yet.
+FALLBACK_PRICES: dict[str, Decimal] = {
+    "SBER": Decimal("285.40"),
+    "T": Decimal("2940.00"),
+    "LKOH": Decimal("7050.00"),
+    "GAZP": Decimal("138.50"),
+    "ROSN": Decimal("520.00"),
+    "NVTK": Decimal("1040.00"),
+    "YDEX": Decimal("4120.00"),
+    "GMKN": Decimal("118.40"),
+    "PLZL": Decimal("14500.00"),
+    "MOEX": Decimal("210.50"),
+    "VTBR": Decimal("86.20"),
+    "TATN": Decimal("630.00"),
+    "CHMF": Decimal("1240.00"),
+    "NLMK": Decimal("142.00"),
+    "MTSS": Decimal("218.00"),
+    "ALRS": Decimal("54.80"),
+    "AFLT": Decimal("58.40"),
+    "PHOR": Decimal("5750.00"),
+    "IRAO": Decimal("3.82"),
+    "SNGS": Decimal("25.40"),
+    "IMOEX": Decimal("2850.00"),
+}
+
+# Target starter allocation in RUB (leaves ~450k RUB free cash out of 1M RUB).
+_STARTER_ALLOCATIONS_RUB: tuple[tuple[str, Decimal], ...] = (
+    ("SBER", Decimal("160000.00")),
+    ("LKOH", Decimal("150000.00")),
+    ("T", Decimal("120000.00")),
+    ("YDEX", Decimal("120000.00")),
+)
+
+
+def _price_tick_size(price: Decimal) -> Decimal:
+    if price >= Decimal("1000"):
+        return Decimal("0.50")
+    if price >= Decimal("100"):
+        return Decimal("0.05")
+    if price >= Decimal("10"):
+        return Decimal("0.02")
+    return Decimal("0.01")
+
+
+def _deterministic_qty(ticker: str, side_tag: str, level: int, step_seed: int) -> int:
+    digest = hashlib.blake2b(
+        f"{ticker}:{side_tag}:{level}:{step_seed}".encode(),
+        digest_size=4,
+    ).digest()
+    raw = int.from_bytes(digest, "big")
+    base = 12 + level * 9
+    jitter = raw % 35
+    return base + jitter
+
+
+def build_simulated_orderbook(
+    ticker: str,
+    mid_price: Decimal,
+    *,
+    depth: int = 10,
+    lot_size: int = 1,
+    step_seed: int = 0,
+    source: str = "simulated",
+    updated_at: datetime | None = None,
+) -> Orderbook:
+    """Build a deterministic Decimal-only orderbook around ``mid_price``."""
+    symbol = ticker.upper()
+    clamped_depth = min(max(depth, 1), 20)
+    safe_mid = mid_price if mid_price > ZERO else Decimal("100.00")
+    tick = _price_tick_size(safe_mid)
+    half_spread = tick
+
+    bids: list[OrderbookLevel] = []
+    asks: list[OrderbookLevel] = []
+    for idx in range(clamped_depth):
+        bid_price = q2(safe_mid - half_spread - tick * Decimal(idx))
+        if bid_price <= ZERO:
+            bid_price = Decimal("0.01")
+        ask_price = q2(safe_mid + half_spread + tick * Decimal(idx))
+        bid_qty = _deterministic_qty(symbol, "bid", idx, step_seed)
+        ask_qty = _deterministic_qty(symbol, "ask", idx, step_seed)
+        bids.append(
+            OrderbookLevel(
+                price=bid_price,
+                quantity=bid_qty,
+                total_rub=q2(bid_price * Decimal(bid_qty * max(lot_size, 1))),
+            )
+        )
+        asks.append(
+            OrderbookLevel(
+                price=ask_price,
+                quantity=ask_qty,
+                total_rub=q2(ask_price * Decimal(ask_qty * max(lot_size, 1))),
+            )
+        )
+
+    spread_abs, spread_pct = compute_spread(bids, asks)
+    return Orderbook(
+        ticker=symbol,
+        bids=bids,
+        asks=asks,
+        spread_abs=spread_abs,
+        spread_pct=spread_pct,
+        updated_at=updated_at or datetime.now(tz=UTC),
+        source=source,
+    )
+
+
+class PaperBrokerAdapter:
+    """Local virtual broker persisted in SQLite with 0,05% commission."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        market_store: MarketStore | None = None,
+        *,
+        account_id: str = DEFAULT_PAPER_ACCOUNT_ID,
+        initial_cash_rub: Decimal = DEFAULT_INITIAL_CASH_RUB,
+        commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT,
+    ) -> None:
+        self._session_factory = session_factory
+        self._market_store = market_store
+        self._account_id = account_id
+        self._initial_cash_rub = q2(initial_cash_rub)
+        self._commission_rate_pct = commission_rate_pct
+        self._pending_orders: dict[str, OrderRequest] = {}
+        self._ensure_seeded()
+
+    @property
+    def mode(self) -> BrokerMode:
+        return BrokerMode.PAPER
+
+    @property
+    def account_id(self) -> str:
+        return self._account_id
+
+    @property
+    def pending_order_count(self) -> int:
+        return len(self._pending_orders)
+
+    def register_pending_order(self, order: OrderRequest) -> str:
+        """Track a simulated resting order so kill-switch cancellation can cancel it."""
+        order_id = f"paper-pending-{uuid.uuid4().hex[:10]}"
+        self._pending_orders[order_id] = order
+        return order_id
+
+    def _load_price_map(
+        self,
+        tickers: list[str] | None = None,
+    ) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+        """Return ``(last_prices, prev_closes)`` from MarketStore with fallback defaults."""
+        last_prices: dict[str, Decimal] = {}
+        prev_closes: dict[str, Decimal] = {}
+
+        if self._market_store is not None:
+            quotes = self._market_store.get_latest_quotes_from_store(tickers)
+            for sym, quote in quotes.items():
+                if quote.last_price is not None and quote.last_price > ZERO:
+                    last_prices[sym] = quote.last_price
+                if quote.prev_close is not None and quote.prev_close > ZERO:
+                    prev_closes[sym] = quote.prev_close
+
+        target = tickers if tickers is not None else list(FALLBACK_PRICES.keys())
+        for raw_sym in target:
+            sym = raw_sym.upper()
+            if sym not in last_prices and sym in FALLBACK_PRICES:
+                last_prices[sym] = FALLBACK_PRICES[sym]
+            if sym not in prev_closes and sym in last_prices:
+                prev_closes[sym] = last_prices[sym]
+        return last_prices, prev_closes
+
+    def _seed_account_locked(self, session: Session) -> PaperAccount:
+        now = utc_now()
+        account = session.get(PaperAccount, self._account_id)
+        if account is None:
+            account = PaperAccount(
+                id=self._account_id,
+                name=DEFAULT_PAPER_ACCOUNT_NAME,
+                currency="RUB",
+                cash_rub=self._initial_cash_rub,
+                initial_cash_rub=self._initial_cash_rub,
+                commission_rate_pct=self._commission_rate_pct,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(account)
+            session.flush()
+        else:
+            session.execute(
+                delete(PaperPosition).where(PaperPosition.account_id == self._account_id)
+            )
+            session.execute(delete(PaperTrade).where(PaperTrade.account_id == self._account_id))
+            account.name = DEFAULT_PAPER_ACCOUNT_NAME
+            account.cash_rub = self._initial_cash_rub
+            account.initial_cash_rub = self._initial_cash_rub
+            account.commission_rate_pct = self._commission_rate_pct
+            account.updated_at = now
+
+        starter_tickers = [t for t, _ in _STARTER_ALLOCATIONS_RUB]
+        last_prices, _ = self._load_price_map(starter_tickers)
+        remaining_cash = self._initial_cash_rub
+
+        for ticker, target_budget in _STARTER_ALLOCATIONS_RUB:
+            price = last_prices.get(ticker)
+            if price is None or price <= ZERO:
+                continue
+            meta = DEFAULT_TICKER_META[ticker]
+            lot_cost = price * Decimal(meta.lot_size)
+            if lot_cost <= ZERO or lot_cost > remaining_cash:
+                continue
+            budget = min(target_budget, remaining_cash)
+            lots = int(budget // lot_cost)
+            if lots <= 0:
+                continue
+            qty = lots * meta.lot_size
+            notional = q2(price * Decimal(qty))
+            if notional > remaining_cash:
+                continue
+            remaining_cash = q2(remaining_cash - notional)
+            session.add(
+                PaperPosition(
+                    account_id=self._account_id,
+                    ticker=ticker,
+                    quantity=qty,
+                    lot_size=meta.lot_size,
+                    avg_price=q2(price),
+                    updated_at=now,
+                )
+            )
+
+        account.cash_rub = remaining_cash
+        return account
+
+    def _ensure_seeded(self) -> None:
+        with self._session_factory() as session:
+            existing = session.get(PaperAccount, self._account_id)
+            if existing is None:
+                self._seed_account_locked(session)
+                session.commit()
+
+    def _is_trading_halted(self, session: Session) -> bool:
+        setting = (
+            session.execute(select(RiskSetting).order_by(RiskSetting.id.asc())).scalars().first()
+        )
+        return bool(setting.trading_halted) if setting is not None else False
+
+    def build_portfolio_summary(
+        self,
+        *,
+        price_overrides: dict[str, Decimal] | None = None,
+        prev_close_overrides: dict[str, Decimal] | None = None,
+        trading_halted_override: bool | None = None,
+    ) -> PortfolioSummary:
+        """Compute current paper portfolio metrics in pure Decimal."""
+        with self._session_factory() as session:
+            account = session.get(PaperAccount, self._account_id)
+            if account is None:
+                account = self._seed_account_locked(session)
+                session.commit()
+            rows = (
+                session.execute(
+                    select(PaperPosition)
+                    .where(PaperPosition.account_id == self._account_id)
+                    .order_by(PaperPosition.ticker.asc())
+                )
+                .scalars()
+                .all()
+            )
+            halted = (
+                trading_halted_override
+                if trading_halted_override is not None
+                else self._is_trading_halted(session)
+            )
+            cash_rub = q2(account.cash_rub)
+            commission_rate = account.commission_rate_pct
+            acc_name = account.name
+
+        tickers = [r.ticker for r in rows]
+        store_last, store_prev = self._load_price_map(tickers) if tickers else ({}, {})
+
+        positions: list[Position] = []
+        positions_value = ZERO
+        unrealized_total = ZERO
+        daily_total = ZERO
+
+        for row in rows:
+            sym = row.ticker.upper()
+            meta = DEFAULT_TICKER_META.get(sym)
+            last_price = (
+                price_overrides.get(sym)
+                if price_overrides and sym in price_overrides
+                else store_last.get(sym)
+            )
+            prev_close = (
+                prev_close_overrides.get(sym)
+                if prev_close_overrides and sym in prev_close_overrides
+                else store_prev.get(sym)
+            )
+            mv, unrl_pnl, unrl_pct, daily_pnl = compute_position_metrics(
+                row.quantity,
+                row.avg_price,
+                last_price,
+                prev_close,
+            )
+            if mv is not None:
+                positions_value += mv
+            if unrl_pnl is not None:
+                unrealized_total += unrl_pnl
+            if daily_pnl is not None:
+                daily_total += daily_pnl
+            lots = row.quantity // max(row.lot_size, 1)
+            positions.append(
+                Position(
+                    ticker=sym,
+                    name=meta.name if meta else sym,
+                    quantity=row.quantity,
+                    lots=lots,
+                    lot_size=row.lot_size,
+                    avg_price=q2(row.avg_price),
+                    last_price=q2(last_price) if last_price is not None else None,
+                    market_value=mv,
+                    unrealized_pnl=unrl_pnl,
+                    unrealized_pnl_pct=unrl_pct,
+                    daily_pnl=daily_pnl,
+                )
+            )
+
+        positions_value = q2(positions_value)
+        total_equity = q2(cash_rub + positions_value)
+        daily_total = q2(daily_total)
+        prev_equity = total_equity - daily_total
+        daily_pct = q2(daily_total / prev_equity * HUNDRED) if prev_equity > ZERO else ZERO
+
+        return PortfolioSummary(
+            broker_mode=BrokerMode.PAPER,
+            account_id=self._account_id,
+            account_name=acc_name,
+            cash_rub=cash_rub,
+            positions_value_rub=positions_value,
+            total_equity_rub=total_equity,
+            daily_pnl_rub=daily_total,
+            daily_pnl_pct=daily_pct,
+            unrealized_pnl_rub=q2(unrealized_total),
+            commission_rate_pct=commission_rate,
+            trading_halted=halted,
+            positions=positions,
+            updated_at=datetime.now(tz=UTC),
+        )
+
+    async def get_portfolio(self) -> PortfolioSummary:
+        return self.build_portfolio_summary()
+
+    async def get_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
+        symbol = ticker.upper().strip()
+        last_prices, _ = self._load_price_map([symbol])
+        mid_price = last_prices.get(symbol, Decimal("100.00"))
+        meta = DEFAULT_TICKER_META.get(symbol)
+        lot_size = meta.lot_size if meta else 1
+        source = "moex_replay" if self._market_store is not None else "simulated"
+        if self._market_store is not None and not self._market_store.get_latest_quotes_from_store(
+            [symbol]
+        ):
+            source = "simulated"
+        return build_simulated_orderbook(
+            symbol,
+            mid_price,
+            depth=depth,
+            lot_size=lot_size,
+            source=source,
+        )
+
+    async def cancel_all_orders(self) -> int:
+        count = len(self._pending_orders)
+        self._pending_orders.clear()
+        return count
+
+    async def place_order(self, order: OrderRequest) -> OrderResult:
+        symbol = order.ticker.upper().strip()
+        meta = DEFAULT_TICKER_META.get(symbol)
+        if meta is None or meta.is_index:
+            raise BrokerError(f"Инструмент {symbol} недоступен для бумажных заявок.")
+        if order.lots <= 0:
+            raise BrokerError("Количество лотов должно быть положительным.")
+
+        last_prices, _ = self._load_price_map([symbol])
+        exec_price = order.price if order.price is not None else last_prices.get(symbol)
+        if exec_price is None or exec_price <= ZERO:
+            raise BrokerError(f"Не удалось определить цену для {symbol}.")
+        exec_price = q2(exec_price)
+
+        quantity = order.lots * meta.lot_size
+        notional = q2(exec_price * Decimal(quantity))
+        now = utc_now()
+
+        with self._session_factory() as session:
+            if self._is_trading_halted(session):
+                raise BrokerError("Торги остановлены (Kill Switch активен).")
+
+            account = session.get(PaperAccount, self._account_id)
+            if account is None:
+                account = self._seed_account_locked(session)
+
+            commission = compute_commission(notional, account.commission_rate_pct)
+            pos = session.execute(
+                select(PaperPosition).where(
+                    PaperPosition.account_id == self._account_id,
+                    PaperPosition.ticker == symbol,
+                )
+            ).scalar_one_or_none()
+
+            if order.side == OrderSide.BUY:
+                total_debit = q2(notional + commission)
+                if account.cash_rub < total_debit:
+                    raise BrokerError(
+                        f"Недостаточно средств: нужно {total_debit} ₽, "
+                        f"доступно {account.cash_rub} ₽."
+                    )
+                account.cash_rub = q2(account.cash_rub - total_debit)
+                if pos is None:
+                    session.add(
+                        PaperPosition(
+                            account_id=self._account_id,
+                            ticker=symbol,
+                            quantity=quantity,
+                            lot_size=meta.lot_size,
+                            avg_price=exec_price,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    new_qty = pos.quantity + quantity
+                    total_cost = Decimal(pos.quantity) * pos.avg_price + notional
+                    pos.quantity = new_qty
+                    pos.avg_price = q2(total_cost / Decimal(new_qty))
+                    pos.updated_at = now
+            else:
+                if pos is None or pos.quantity < quantity:
+                    available = pos.quantity if pos is not None else 0
+                    raise BrokerError(
+                        f"Недостаточно бумаг {symbol}: нужно {quantity}, в наличии {available}."
+                    )
+                account.cash_rub = q2(account.cash_rub + notional - commission)
+                remaining_qty = pos.quantity - quantity
+                if remaining_qty == 0:
+                    session.delete(pos)
+                else:
+                    pos.quantity = remaining_qty
+                    pos.updated_at = now
+
+            account.updated_at = now
+            session.add(
+                PaperTrade(
+                    account_id=self._account_id,
+                    ticker=symbol,
+                    side=order.side.value,
+                    quantity=quantity,
+                    price=exec_price,
+                    commission_rub=commission,
+                    executed_at=now,
+                )
+            )
+            session.commit()
+
+        return OrderResult(
+            order_id=f"paper-{uuid.uuid4().hex[:12]}",
+            ticker=symbol,
+            side=order.side,
+            lots=order.lots,
+            quantity=quantity,
+            price=exec_price,
+            commission_rub=commission,
+            status="FILLED",
+            executed_at=now,
+        )
+
+    async def reset_account(self) -> PortfolioSummary:
+        """Reset virtual account back to 1 000 000 RUB with starter blue-chip positions."""
+        self._pending_orders.clear()
+        with self._session_factory() as session:
+            self._seed_account_locked(session)
+            session.commit()
+        return self.build_portfolio_summary()

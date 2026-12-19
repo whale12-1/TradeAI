@@ -1,0 +1,242 @@
+"""FastAPI application factory, REST endpoints, and live WebSocket `/ws/market`."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Annotated, Any
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
+from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
+from src.core.config import Settings, get_settings
+from src.core.hardware import collect_hardware_telemetry
+from src.core.logging import configure_logging, redact_secrets
+from src.core.vault import KeyringVault, TokenVault, VaultError
+from src.db.market_store import MarketStore
+from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
+from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
+from src.market_data.moex import MoexIssClient
+from src.ml.diagnostics import get_ml_status
+from src.services.market_hub import MarketHub
+
+logger = logging.getLogger(__name__)
+
+APP_VERSION = "0.1.0"
+CORS_ORIGINS = [
+    "http://127.0.0.1:1420",
+    "http://localhost:1420",
+    "tauri://localhost",
+    "http://tauri.localhost",
+]
+
+
+class BrokerConnectRequest(BaseModel):
+    token: str = Field(min_length=1)
+    preferred_mode: BrokerMode | None = None
+
+
+class BrokerModeRequest(BaseModel):
+    mode: BrokerMode
+
+
+class KillSwitchRequest(BaseModel):
+    active: bool
+    reason: str | None = None
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    vault: TokenVault | None = None,
+    market_store: MarketStore | None = None,
+    moex_client: MoexIssClient | None = None,
+    tinvest_transport: httpx.AsyncBaseTransport | None = None,
+    allow_live_moex: bool = True,
+) -> FastAPI:
+    """Create and configure a TradeCursor FastAPI application instance."""
+    configure_logging()
+    cfg = settings or get_settings()
+
+    engine = create_sqlite_engine(cfg.resolved_sqlite_path)
+    init_sqlite_db(engine)
+    session_factory = make_session_factory(engine)
+
+    resolved_store = market_store or MarketStore(cfg.resolved_market_dir)
+    resolved_moex = moex_client or MoexIssClient(base_url=cfg.moex_base_url, timeout=4.0)
+    resolved_vault = vault or KeyringVault(service_name="TradeCursor")
+
+    hub = MarketHub(
+        settings=cfg,
+        session_factory=session_factory,
+        market_store=resolved_store,
+        moex_client=resolved_moex,
+        vault=resolved_vault,
+        tinvest_transport=tinvest_transport,
+        allow_live_moex=allow_live_moex,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if not (cfg.session_token and cfg.session_token.strip()):
+            logger.warning(
+                "TRADECURSOR_SESSION_TOKEN is unset (dev mode): "
+                "API and WebSocket are restricted to loopback hosts only."
+            )
+        yield
+        await resolved_moex.aclose()
+        engine.dispose()
+
+    application = FastAPI(
+        title="TradeCursor API",
+        version=APP_VERSION,
+        lifespan=lifespan,
+    )
+    application.state.settings = cfg
+    application.state.hub = hub
+
+    application.add_middleware(
+        SessionAuthMiddleware,
+        session_token=cfg.session_token,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @application.get("/api/v1/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "app": cfg.app_name,
+            "version": APP_VERSION,
+            "broker_mode": hub.active_mode.value,
+            "trading_halted": hub.is_trading_halted(),
+            "auth_required": bool(cfg.session_token and cfg.session_token.strip()),
+            "market_stats": hub.get_market_stats(),
+        }
+
+    @application.get("/api/v1/system/hardware")
+    async def system_hardware() -> dict[str, Any]:
+        telemetry = collect_hardware_telemetry()
+        ml_status = get_ml_status()
+        payload = telemetry.model_dump(mode="json")
+        payload["ml_status"] = asdict(ml_status)
+        return payload
+
+    @application.get("/api/v1/broker/status")
+    async def broker_status() -> dict[str, Any]:
+        return hub.get_broker_status()
+
+    @application.post("/api/v1/broker/connect", response_model=BrokerConnectionInfo)
+    async def broker_connect(body: BrokerConnectRequest) -> BrokerConnectionInfo:
+        try:
+            return await hub.connect_tinvest(body.token, preferred_mode=body.preferred_mode)
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+        except VaultError as exc:
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @application.post("/api/v1/broker/mode")
+    async def broker_mode(body: BrokerModeRequest) -> dict[str, Any]:
+        try:
+            return hub.switch_mode(body.mode)
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @application.post("/api/v1/paper/reset", response_model=PortfolioSummary)
+    async def paper_reset() -> PortfolioSummary:
+        return await hub.reset_paper_account()
+
+    @application.get("/api/v1/portfolio", response_model=PortfolioSummary)
+    async def portfolio() -> PortfolioSummary:
+        try:
+            return await hub.get_portfolio()
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @application.get("/api/v1/market/tickers", response_model=list[Quote])
+    async def market_tickers() -> list[Quote]:
+        return await hub.get_tickers()
+
+    @application.get("/api/v1/market/{ticker}/candles", response_model=list[Candle])
+    async def market_candles(
+        ticker: str,
+        timeframe: Annotated[Timeframe, Query()] = Timeframe.D1,
+        limit: Annotated[int, Query(ge=1, le=2000)] = 500,
+    ) -> list[Candle]:
+        return hub.get_candles(ticker, timeframe, limit=limit)
+
+    @application.get("/api/v1/market/{ticker}/orderbook", response_model=Orderbook)
+    async def market_orderbook(
+        ticker: str,
+        depth: Annotated[int, Query(ge=1, le=20)] = 10,
+    ) -> Orderbook:
+        return await hub.get_orderbook(ticker, depth=depth)
+
+    @application.get("/api/v1/risk/status")
+    async def risk_status() -> dict[str, Any]:
+        return hub.get_risk_status()
+
+    @application.post("/api/v1/risk/kill-switch")
+    async def risk_kill_switch(body: KillSwitchRequest) -> dict[str, Any]:
+        return await hub.set_kill_switch(body.active, reason=body.reason)
+
+    @application.websocket("/ws/market")
+    async def ws_market(websocket: WebSocket) -> None:
+        if not verify_websocket_auth(websocket, cfg.session_token):
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        active_ticker = (websocket.query_params.get("ticker") or "SBER").upper().strip() or "SBER"
+        try:
+            snapshot = await hub.build_ws_message(active_ticker, msg_type="snapshot")
+            await websocket.send_json(snapshot)
+
+            while True:
+                try:
+                    incoming = await asyncio.wait_for(
+                        websocket.receive_json(),
+                        timeout=cfg.ws_tick_interval_sec,
+                    )
+                    if isinstance(incoming, dict) and incoming.get("action") == "subscribe":
+                        raw_ticker = incoming.get("ticker")
+                        if isinstance(raw_ticker, str) and raw_ticker.strip():
+                            active_ticker = raw_ticker.upper().strip()
+                            sub_snapshot = await hub.build_ws_message(
+                                active_ticker,
+                                msg_type="snapshot",
+                            )
+                            await websocket.send_json(sub_snapshot)
+                except TimeoutError:
+                    tick = await hub.build_ws_message(active_ticker, msg_type="tick")
+                    await websocket.send_json(tick)
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("WebSocket closed for %s: %s", active_ticker, redact_secrets(str(exc)))
+            return
+
+    return application
+
+
+app = create_app()

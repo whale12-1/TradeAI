@@ -163,9 +163,7 @@ def compute_position_metrics(
     market_value = q2(qty * last_price)
     cost_basis = qty * avg_price
     unrealized_pnl = q2(market_value - cost_basis)
-    unrealized_pct = (
-        q2(unrealized_pnl / cost_basis * HUNDRED) if cost_basis > ZERO else None
-    )
+    unrealized_pct = q2(unrealized_pnl / cost_basis * HUNDRED) if cost_basis > ZERO else None
     daily_pnl = q2(qty * (last_price - prev_close)) if prev_close is not None else ZERO
     return market_value, unrealized_pnl, unrealized_pct, daily_pnl
 

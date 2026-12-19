@@ -128,7 +128,9 @@ def _probe_windows_gpus() -> list[GpuInfo]:
                 vram_free_gb=None,
                 driver_version=str(row.get("DriverVersion") or "") or None,
                 cuda_available=False,
-                backend="vulkan/igpu" if "radeon" in name.lower() or "intel" in name.lower() else "cpu",
+                backend="vulkan/igpu"
+                if "radeon" in name.lower() or "intel" in name.lower()
+                else "cpu",
             )
         )
     return gpus

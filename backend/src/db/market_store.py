@@ -1,0 +1,390 @@
+"""DuckDB + Parquet storage for historical MOEX market candles."""
+
+from __future__ import annotations
+
+import os
+import threading
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import duckdb
+import pyarrow as pa
+
+from src.domain.models import (
+    Candle,
+    Quote,
+    TickerMeta,
+    Timeframe,
+    compute_change,
+    compute_ema_series,
+    q2,
+    q4,
+)
+from src.domain.universe import DEFAULT_TICKER_META
+
+_PRICE_TYPE = pa.decimal128(24, 4)
+_VOLUME_TYPE = pa.decimal128(28, 4)
+_TS_TYPE = pa.timestamp("us")
+
+_CANDLE_ARROW_SCHEMA = pa.schema(
+    [
+        ("ticker", pa.string()),
+        ("timeframe", pa.string()),
+        ("ts", _TS_TYPE),
+        ("open", _PRICE_TYPE),
+        ("high", _PRICE_TYPE),
+        ("low", _PRICE_TYPE),
+        ("close", _PRICE_TYPE),
+        ("volume", _VOLUME_TYPE),
+    ]
+)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _to_naive_utc(dt: datetime) -> datetime:
+    return _ensure_utc(dt).replace(tzinfo=None)
+
+
+def _to_decimal(value: Any) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _format_price_decimal(value: Any) -> Decimal:
+    dec = q4(_to_decimal(value))
+    normalized = dec.normalize()
+    if normalized == 0:
+        return Decimal("0.00")
+    exponent = normalized.as_tuple().exponent
+    if isinstance(exponent, int) and exponent > -2:
+        return q2(dec)
+    return normalized
+
+
+def _format_volume_decimal(value: Any) -> Decimal:
+    dec = q4(_to_decimal(value))
+    if dec == dec.to_integral_value():
+        return dec.quantize(Decimal("1"))
+    return dec.normalize()
+
+
+def _sql_path(path: Path) -> str:
+    return path.resolve().as_posix()
+
+
+def _sql_literal(path: Path) -> str:
+    escaped = _sql_path(path).replace("'", "''")
+    return f"'{escaped}'"
+
+
+class MarketStore:
+    """Thread-safe DuckDB + Parquet store for 1d and 1h OHLCV candles."""
+
+    def __init__(self, market_dir: Path, memory_limit: str = "512MB") -> None:
+        self.market_dir = market_dir
+        self.memory_limit = memory_limit
+        self._write_lock = threading.Lock()
+
+    def parquet_path(self, timeframe: Timeframe) -> Path:
+        return self.market_dir / f"candles_{timeframe.value}.parquet"
+
+    def _connect(self) -> duckdb.DuckDBPyConnection:
+        con = duckdb.connect(database=":memory:")
+        con.execute(f"PRAGMA memory_limit='{self.memory_limit}'")
+        con.execute("SET TimeZone='UTC'")
+        return con
+
+    def upsert_candles(self, timeframe: Timeframe, candles: list[Candle]) -> int:
+        """Dedupe by (ticker, ts), merge with existing Parquet, and swap atomically."""
+        if not candles:
+            return 0
+
+        deduped_map: dict[tuple[str, datetime], Candle] = {}
+        for candle in candles:
+            ticker = candle.ticker.upper()
+            ts = _ensure_utc(candle.ts)
+            deduped_map[(ticker, ts)] = candle.model_copy(
+                update={
+                    "ticker": ticker,
+                    "timeframe": timeframe,
+                    "ts": ts,
+                    "open": q4(candle.open),
+                    "high": q4(candle.high),
+                    "low": q4(candle.low),
+                    "close": q4(candle.close),
+                    "volume": q4(candle.volume),
+                }
+            )
+
+        deduped = list(deduped_map.values())
+        incoming_table = pa.table(
+            {
+                "ticker": pa.array([c.ticker for c in deduped], type=pa.string()),
+                "timeframe": pa.array([timeframe.value for _ in deduped], type=pa.string()),
+                # Store UTC-normalized naive TIMESTAMP so DuckDB avoids importing pytz.
+                "ts": pa.array([_to_naive_utc(c.ts) for c in deduped], type=_TS_TYPE),
+                "open": pa.array([c.open for c in deduped], type=_PRICE_TYPE),
+                "high": pa.array([c.high for c in deduped], type=_PRICE_TYPE),
+                "low": pa.array([c.low for c in deduped], type=_PRICE_TYPE),
+                "close": pa.array([c.close for c in deduped], type=_PRICE_TYPE),
+                "volume": pa.array([c.volume for c in deduped], type=_VOLUME_TYPE),
+            },
+            schema=_CANDLE_ARROW_SCHEMA,
+        )
+
+        with self._write_lock:
+            self.market_dir.mkdir(parents=True, exist_ok=True)
+            target = self.parquet_path(timeframe)
+            tmp_path = self.market_dir / f".candles_{timeframe.value}.{uuid4().hex}.tmp.parquet"
+            tmp_sql = _sql_path(tmp_path).replace("'", "''")
+
+            con = self._connect()
+            try:
+                con.register("incoming_candles", incoming_table)
+                if target.exists():
+                    existing_lit = _sql_literal(target)
+                    con.execute(
+                        f"""
+                        COPY (
+                            WITH merged AS (
+                                SELECT ticker, timeframe, ts, open, high, low, close, volume,
+                                       0 AS priority
+                                FROM read_parquet({existing_lit})
+                                UNION ALL
+                                SELECT ticker, timeframe, ts, open, high, low, close, volume,
+                                       1 AS priority
+                                FROM incoming_candles
+                            ),
+                            ranked AS (
+                                SELECT ticker, timeframe, ts, open, high, low, close, volume,
+                                       ROW_NUMBER() OVER (
+                                           PARTITION BY ticker, ts
+                                           ORDER BY priority DESC
+                                       ) AS rn
+                                FROM merged
+                            )
+                            SELECT ticker, timeframe, ts, open, high, low, close, volume
+                            FROM ranked
+                            WHERE rn = 1
+                            ORDER BY ticker ASC, ts ASC
+                        ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
+                        """
+                    )
+                else:
+                    con.execute(
+                        f"""
+                        COPY (
+                            SELECT ticker, timeframe, ts, open, high, low, close, volume
+                            FROM incoming_candles
+                            ORDER BY ticker ASC, ts ASC
+                        ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
+                        """
+                    )
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                con.close()
+
+            try:
+                os.replace(tmp_path, target)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+        return len(deduped)
+
+    def get_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        limit: int = 500,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[Candle]:
+        """Fetch chronological candles with Decimal EMA20/EMA50 warmed over full history."""
+        if limit <= 0:
+            return []
+        target = self.parquet_path(timeframe)
+        if not target.exists():
+            return []
+
+        norm_ticker = ticker.upper()
+        params: list[Any] = [norm_ticker]
+        where_clauses = ["ticker = ?"]
+        if end is not None:
+            where_clauses.append("ts <= ?")
+            params.append(_to_naive_utc(end))
+
+        query = f"""
+            SELECT ticker, timeframe, ts, open, high, low, close, volume
+            FROM read_parquet({_sql_literal(target)})
+            WHERE {" AND ".join(where_clauses)}
+            ORDER BY ts ASC
+        """
+
+        with self._connect() as con:
+            rows = con.execute(query, params).fetchall()
+
+        if not rows:
+            return []
+
+        closes = [_format_price_decimal(row[6]) for row in rows]
+        ema20_series = compute_ema_series(closes, 20)
+        ema50_series = compute_ema_series(closes, 50)
+
+        candles: list[Candle] = []
+        start_utc = _ensure_utc(start) if start is not None else None
+        for idx, row in enumerate(rows):
+            ts = _ensure_utc(row[2])
+            if start_utc is not None and ts < start_utc:
+                continue
+            candles.append(
+                Candle(
+                    ticker=str(row[0]),
+                    timeframe=Timeframe(str(row[1])),
+                    ts=ts,
+                    open=_format_price_decimal(row[3]),
+                    high=_format_price_decimal(row[4]),
+                    low=_format_price_decimal(row[5]),
+                    close=closes[idx],
+                    volume=_format_volume_decimal(row[7]),
+                    ema20=ema20_series[idx],
+                    ema50=ema50_series[idx],
+                )
+            )
+
+        if len(candles) > limit:
+            return candles[-limit:]
+        return candles
+
+    def get_latest_quotes_from_store(self, tickers: list[str] | None = None) -> dict[str, Quote]:
+        """Build latest quotes from the last two daily candles per ticker in one query."""
+        target = self.parquet_path(Timeframe.D1)
+        if not target.exists():
+            return {}
+
+        params: list[Any] = []
+        filter_sql = ""
+        if tickers is not None:
+            norm_tickers = [t.upper() for t in tickers if t.strip()]
+            if not norm_tickers:
+                return {}
+            placeholders = ", ".join("?" for _ in norm_tickers)
+            filter_sql = f"WHERE ticker IN ({placeholders})"
+            params.extend(norm_tickers)
+
+        query = f"""
+            WITH ranked AS (
+                SELECT ticker, ts, close, volume,
+                       ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY ts DESC) AS rn
+                FROM read_parquet({_sql_literal(target)})
+                {filter_sql}
+            )
+            SELECT ticker, ts, close, volume, rn
+            FROM ranked
+            WHERE rn <= 2
+            ORDER BY ticker ASC, rn ASC
+        """
+
+        with self._connect() as con:
+            rows = con.execute(query, params).fetchall()
+
+        grouped: dict[str, list[tuple[datetime, Decimal, Decimal]]] = {}
+        for ticker_raw, ts_raw, close_raw, volume_raw, _rn in rows:
+            ticker_str = str(ticker_raw)
+            grouped.setdefault(ticker_str, []).append(
+                (
+                    _ensure_utc(ts_raw),
+                    _format_price_decimal(close_raw),
+                    _format_volume_decimal(volume_raw),
+                )
+            )
+
+        quotes: dict[str, Quote] = {}
+        for ticker_str, entries in grouped.items():
+            latest_ts, last_price, last_volume = entries[0]
+            prev_close = entries[1][1] if len(entries) >= 2 else None
+            change_abs, change_pct = compute_change(last_price, prev_close)
+            meta = DEFAULT_TICKER_META.get(
+                ticker_str,
+                TickerMeta(ticker=ticker_str, name=ticker_str, sector="MOEX", lot_size=1),
+            )
+            quotes[ticker_str] = Quote(
+                ticker=ticker_str,
+                name=meta.name,
+                sector=meta.sector,
+                lot_size=meta.lot_size,
+                last_price=last_price,
+                prev_close=prev_close,
+                change_abs=change_abs,
+                change_pct=change_pct,
+                volume=last_volume,
+                updated_at=latest_ts,
+                is_index=meta.is_index,
+            )
+        return quotes
+
+    def get_stats(self) -> dict[str, object]:
+        """Return row counts, unique ticker count, file sizes, and latest timestamps."""
+        all_tickers: set[str] = set()
+        latest_overall: datetime | None = None
+        total_rows = 0
+        total_size_bytes = 0
+        rows_by_tf: dict[str, int] = {}
+        size_by_tf: dict[str, int] = {}
+        latest_by_tf: dict[str, str | None] = {}
+
+        with self._connect() as con:
+            for tf in (Timeframe.D1, Timeframe.H1):
+                path = self.parquet_path(tf)
+                if not path.exists():
+                    rows_by_tf[tf.value] = 0
+                    size_by_tf[tf.value] = 0
+                    latest_by_tf[tf.value] = None
+                    continue
+
+                size_bytes = path.stat().st_size
+                size_by_tf[tf.value] = size_bytes
+                total_size_bytes += size_bytes
+
+                lit_path = _sql_literal(path)
+                summary = con.execute(
+                    f"SELECT COUNT(*), MAX(ts) FROM read_parquet({lit_path})"
+                ).fetchone()
+                tf_rows = int(summary[0]) if summary and summary[0] is not None else 0
+                tf_latest = _ensure_utc(summary[1]) if summary and summary[1] is not None else None
+                rows_by_tf[tf.value] = tf_rows
+                total_rows += tf_rows
+                latest_by_tf[tf.value] = tf_latest.isoformat() if tf_latest is not None else None
+                if tf_latest is not None and (latest_overall is None or tf_latest > latest_overall):
+                    latest_overall = tf_latest
+
+                ticker_rows = con.execute(
+                    f"SELECT DISTINCT ticker FROM read_parquet({lit_path})"
+                ).fetchall()
+                for trow in ticker_rows:
+                    all_tickers.add(str(trow[0]))
+
+        return {
+            "market_dir": str(self.market_dir),
+            "rows_1d": rows_by_tf[Timeframe.D1.value],
+            "rows_1h": rows_by_tf[Timeframe.H1.value],
+            "total_rows": total_rows,
+            "unique_tickers": len(all_tickers),
+            "size_bytes_1d": size_by_tf[Timeframe.D1.value],
+            "size_bytes_1h": size_by_tf[Timeframe.H1.value],
+            "total_size_bytes": total_size_bytes,
+            "latest_ts_1d": latest_by_tf[Timeframe.D1.value],
+            "latest_ts_1h": latest_by_tf[Timeframe.H1.value],
+            "latest_ts": latest_overall.isoformat() if latest_overall is not None else None,
+        }

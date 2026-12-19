@@ -37,18 +37,14 @@ class SecretRedactingFilter(logging.Filter):
     """Logging filter that strips secrets from formatted log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = redact_secrets(record.msg)
-        if record.args:
-            if isinstance(record.args, tuple):
-                record.args = tuple(
-                    redact_secrets(a) if isinstance(a, str) else a for a in record.args
-                )
-            elif isinstance(record.args, dict):
-                record.args = {
-                    k: redact_secrets(v) if isinstance(v, str) else v
-                    for k, v in record.args.items()
-                }
+        try:
+            rendered = record.getMessage()
+        except Exception:  # noqa: BLE001
+            rendered = str(record.msg)
+        redacted = redact_secrets(rendered)
+        if redacted != rendered or isinstance(record.msg, str):
+            record.msg = redacted
+            record.args = None
         return True
 
 
@@ -56,13 +52,11 @@ def configure_logging(level: int = logging.INFO) -> None:
     """Configure root logger with secret redaction filter attached."""
     root = logging.getLogger()
     if not root.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
-        )
+        handler: logging.Handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
         root.addHandler(handler)
     root.setLevel(level)
     redactor = SecretRedactingFilter()
-    for handler in root.handlers:
-        if not any(isinstance(f, SecretRedactingFilter) for f in handler.filters):
-            handler.addFilter(redactor)
+    for existing in root.handlers:
+        if not any(isinstance(f, SecretRedactingFilter) for f in existing.filters):
+            existing.addFilter(redactor)
