@@ -966,7 +966,7 @@ class BondsService:
         self,
         market_dir: Path,
         moex_base_url: str = "https://iss.moex.com/iss",
-        timeout: float = 5.0,
+        timeout: float = 8.0,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -1037,7 +1037,7 @@ class BondsService:
 
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:
-                for board, limit in (("TQOB", 20), ("TQCB", 25)):
+                for board, limit in (("TQOB", 60), ("TQCB", 140)):
                     board_lit = cast(BondBoard, board)
                     try:
                         payload = await self._fetch_board_json(client, board_lit)

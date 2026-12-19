@@ -98,6 +98,7 @@ class IntradayScannerRow(DecimalModel):
     position_state: PositionState = "neutral"
     in_play_score: Decimal = ZERO
     orb_signal: OrbSignal = "UNKNOWN"
+    turnover_rub: Decimal | None = None
 
 
 def _to_msk(ts: datetime) -> datetime:
@@ -421,82 +422,211 @@ def _compute_session_change_pct(
     return q2((last_price - ref) / ref * HUNDRED)
 
 
+_WIDE_MOVE_MAX_PTS = Decimal("40")
+_TURNOVER_5B = Decimal("5000000000")
+_TURNOVER_1B = Decimal("1000000000")
+_TURNOVER_300M = Decimal("300000000")
+_TURNOVER_100M = Decimal("100000000")
+_TURNOVER_20M = Decimal("20000000")
+
+
+def _compute_wide_turnover_bonus(turnover_rub: Decimal | None) -> Decimal:
+    if turnover_rub is None or turnover_rub <= ZERO:
+        return ZERO
+    if turnover_rub >= _TURNOVER_5B:
+        return Decimal("25")
+    if turnover_rub >= _TURNOVER_1B:
+        return Decimal("20")
+    if turnover_rub >= _TURNOVER_300M:
+        return Decimal("15")
+    if turnover_rub >= _TURNOVER_100M:
+        return Decimal("10")
+    if turnover_rub >= _TURNOVER_20M:
+        return Decimal("5")
+    return Decimal("2")
+
+
+def _compute_wide_in_play_score(
+    change_pct: Decimal | None,
+    turnover_rub: Decimal | None,
+) -> Decimal:
+    score = ZERO
+    if change_pct is not None:
+        score += min(_WIDE_MOVE_MAX_PTS, abs(change_pct) * _MOVE_WEIGHT)
+    score += _compute_wide_turnover_bonus(turnover_rub)
+    return q2(min(_SCORE_CAP, max(ZERO, score)))
+
+
 def build_intraday_scanner(
     market_store: Any,
     quotes: dict[str, Quote] | None = None,
     *,
     asset_filter: str | None = None,
+    wide_instruments: list[Any] | None = None,
+    max_rows: int = 50,
 ) -> list[IntradayScannerRow]:
     """Rank universe tickers (stocks + FORTS) by intraday in-play score (0–100)."""
     norm_filter = asset_filter.strip().lower() if asset_filter else None
     if norm_filter == "all":
         norm_filter = None
 
-    universe = (*MOEX_TOP20_TICKERS, *FORTS_PERPETUAL_TICKERS)
     quotes_map = quotes or {}
     rows: list[IntradayScannerRow] = []
 
-    for ticker in universe:
-        meta: TickerMeta = DEFAULT_TICKER_META[ticker]
-        if norm_filter is not None and meta.asset_class != norm_filter:
-            continue
+    if wide_instruments:
+        for item in wide_instruments:
+            item_class = str(getattr(item, "asset_class", "")).lower()
+            if item_class not in ("stock", "futures"):
+                continue
+            if norm_filter is not None and item_class != norm_filter:
+                continue
+            ticker = str(item.ticker).upper()
+            asset_class: AssetClass = "futures" if item_class == "futures" else "stock"
+            board = str(getattr(item, "board", "RFUD" if asset_class == "futures" else "TQBR"))
+            name = str(getattr(item, "short_name", None) or item.name)
+            turnover_rub: Decimal | None = getattr(item, "turnover_rub", None)
 
-        candles: list[Candle] = market_store.get_candles(ticker, Timeframe.M5, limit=1500)
-        overlays = build_intraday_overlays(ticker, Timeframe.M5, candles)
-        quote = quotes_map.get(ticker)
+            candles: list[Candle] = market_store.get_candles(ticker, Timeframe.M5, limit=1500)
+            quote = quotes_map.get(ticker)
+            if quote is not None and quote.last_price is not None:
+                last_price: Decimal | None = quote.last_price
+            elif getattr(item, "last_price", None) is not None:
+                last_price = item.last_price
+            elif candles:
+                last_price = candles[-1].close
+            else:
+                last_price = None
 
-        if quote is not None and quote.last_price is not None:
-            last_price: Decimal | None = quote.last_price
-        elif candles:
-            last_price = candles[-1].close
-        else:
-            last_price = None
+            if quote is not None and quote.change_pct is not None:
+                change_pct: Decimal | None = quote.change_pct
+            elif getattr(item, "change_pct", None) is not None:
+                change_pct = item.change_pct
+            else:
+                change_pct = _compute_session_change_pct(candles, last_price)
 
-        if quote is not None and quote.change_pct is not None:
-            change_pct: Decimal | None = quote.change_pct
-        else:
-            change_pct = _compute_session_change_pct(candles, last_price)
+            if candles:
+                overlays = build_intraday_overlays(ticker, Timeframe.M5, candles)
+                vwap = overlays.vwap
+                vwap_deviation_pct: Decimal | None = None
+                if last_price is not None and vwap is not None and vwap > ZERO:
+                    vwap_deviation_pct = q2((last_price - vwap) / vwap * HUNDRED)
+                orb_signal = _evaluate_orb_signal(last_price, overlays.orh, overlays.orl)
+                position_state = _evaluate_position_state(
+                    last_price, vwap, overlays.orh, overlays.orl
+                )
+                in_play_score = _compute_in_play_score(
+                    overlays.rvol,
+                    vwap_deviation_pct,
+                    change_pct,
+                    orb_signal,
+                )
+                rows.append(
+                    IntradayScannerRow(
+                        ticker=ticker,
+                        name=name,
+                        asset_class=asset_class,
+                        board=board,
+                        last_price=last_price,
+                        change_pct=change_pct,
+                        vwap=vwap,
+                        vwap_deviation_pct=vwap_deviation_pct,
+                        orh=overlays.orh,
+                        orl=overlays.orl,
+                        rvol=overlays.rvol,
+                        atr_intraday=overlays.atr_intraday,
+                        position_state=position_state,
+                        in_play_score=in_play_score,
+                        orb_signal=orb_signal,
+                        turnover_rub=turnover_rub,
+                    )
+                )
+            else:
+                in_play_score = _compute_wide_in_play_score(change_pct, turnover_rub)
+                rows.append(
+                    IntradayScannerRow(
+                        ticker=ticker,
+                        name=name,
+                        asset_class=asset_class,
+                        board=board,
+                        last_price=last_price,
+                        change_pct=change_pct,
+                        vwap=None,
+                        vwap_deviation_pct=None,
+                        orh=None,
+                        orl=None,
+                        rvol=None,
+                        atr_intraday=None,
+                        position_state="neutral",
+                        in_play_score=in_play_score,
+                        orb_signal="UNKNOWN",
+                        turnover_rub=turnover_rub,
+                    )
+                )
+    else:
+        universe = (*MOEX_TOP20_TICKERS, *FORTS_PERPETUAL_TICKERS)
+        for ticker in universe:
+            meta: TickerMeta = DEFAULT_TICKER_META[ticker]
+            if norm_filter is not None and meta.asset_class != norm_filter:
+                continue
 
-        vwap = overlays.vwap
-        vwap_deviation_pct: Decimal | None = None
-        if last_price is not None and vwap is not None and vwap > ZERO:
-            vwap_deviation_pct = q2((last_price - vwap) / vwap * HUNDRED)
+            candles = market_store.get_candles(ticker, Timeframe.M5, limit=1500)
+            overlays = build_intraday_overlays(ticker, Timeframe.M5, candles)
+            quote = quotes_map.get(ticker)
 
-        orb_signal = _evaluate_orb_signal(last_price, overlays.orh, overlays.orl)
-        position_state = _evaluate_position_state(last_price, vwap, overlays.orh, overlays.orl)
-        in_play_score = _compute_in_play_score(
-            overlays.rvol,
-            vwap_deviation_pct,
-            change_pct,
-            orb_signal,
-        )
+            if quote is not None and quote.last_price is not None:
+                last_price = quote.last_price
+            elif candles:
+                last_price = candles[-1].close
+            else:
+                last_price = None
 
-        rows.append(
-            IntradayScannerRow(
-                ticker=ticker,
-                name=meta.name,
-                asset_class=meta.asset_class,
-                board=meta.board,
-                last_price=last_price,
-                change_pct=change_pct,
-                vwap=vwap,
-                vwap_deviation_pct=vwap_deviation_pct,
-                orh=overlays.orh,
-                orl=overlays.orl,
-                rvol=overlays.rvol,
-                atr_intraday=overlays.atr_intraday,
-                position_state=position_state,
-                in_play_score=in_play_score,
-                orb_signal=orb_signal,
+            if quote is not None and quote.change_pct is not None:
+                change_pct = quote.change_pct
+            else:
+                change_pct = _compute_session_change_pct(candles, last_price)
+
+            vwap = overlays.vwap
+            vwap_deviation_pct = None
+            if last_price is not None and vwap is not None and vwap > ZERO:
+                vwap_deviation_pct = q2((last_price - vwap) / vwap * HUNDRED)
+
+            orb_signal = _evaluate_orb_signal(last_price, overlays.orh, overlays.orl)
+            position_state = _evaluate_position_state(last_price, vwap, overlays.orh, overlays.orl)
+            in_play_score = _compute_in_play_score(
+                overlays.rvol,
+                vwap_deviation_pct,
+                change_pct,
+                orb_signal,
             )
-        )
+
+            rows.append(
+                IntradayScannerRow(
+                    ticker=ticker,
+                    name=meta.name,
+                    asset_class=meta.asset_class,
+                    board=meta.board,
+                    last_price=last_price,
+                    change_pct=change_pct,
+                    vwap=vwap,
+                    vwap_deviation_pct=vwap_deviation_pct,
+                    orh=overlays.orh,
+                    orl=overlays.orl,
+                    rvol=overlays.rvol,
+                    atr_intraday=overlays.atr_intraday,
+                    position_state=position_state,
+                    in_play_score=in_play_score,
+                    orb_signal=orb_signal,
+                    turnover_rub=None,
+                )
+            )
 
     rows.sort(
         key=lambda r: (
             -r.in_play_score,
             -(abs(r.rvol) if r.rvol is not None else ZERO),
             -(abs(r.change_pct) if r.change_pct is not None else ZERO),
+            -(r.turnover_rub if r.turnover_rub is not None else ZERO),
             r.ticker,
         )
     )
-    return rows
+    return rows[: max(1, max_rows)] if wide_instruments else rows

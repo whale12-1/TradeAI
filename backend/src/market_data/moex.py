@@ -417,9 +417,11 @@ class MoexIssClient:
         params: dict[str, Any],
     ) -> dict[str, Any]:
         last_exc: Exception | None = None
+        active_url = url
+        tried_http_fallback = False
         for attempt in range(3):
             try:
-                response = await client.get(url, params=params)
+                response = await client.get(active_url, params=params)
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict):
@@ -427,6 +429,41 @@ class MoexIssClient:
                         f"Expected dict JSON from MOEX ISS, got {type(payload).__name__}"
                     )
                 return payload
+            except httpx.ConnectError as exc:
+                if active_url.startswith("https://") and not tried_http_fallback:
+                    tried_http_fallback = True
+                    http_url = "http://" + active_url.removeprefix("https://")
+                    logger.debug("MOEX HTTPS connect failed; retrying over HTTP: %s", http_url)
+                    try:
+                        response = await client.get(http_url, params=params)
+                        response.raise_for_status()
+                        payload = response.json()
+                        if not isinstance(payload, dict):
+                            raise ValueError(
+                                f"Expected dict JSON from MOEX ISS, got {type(payload).__name__}"
+                            )
+                        return payload
+                    except (
+                        httpx.TimeoutException,
+                        httpx.TransportError,
+                        httpx.HTTPStatusError,
+                    ) as http_exc:
+                        if isinstance(
+                            http_exc, httpx.HTTPStatusError
+                        ) and http_exc.response.status_code not in (
+                            429,
+                            500,
+                            502,
+                            503,
+                            504,
+                        ):
+                            raise
+                        active_url = http_url
+                        last_exc = http_exc
+                else:
+                    last_exc = exc
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (2**attempt))
             except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as exc:
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (
                     429,
@@ -442,26 +479,24 @@ class MoexIssClient:
         assert last_exc is not None
         raise last_exc
 
-    async def fetch_candles(
+    async def _fetch_candles_endpoint(
         self,
-        ticker: str,
+        norm_ticker: str,
         timeframe: Timeframe,
         start_date: date,
         end_date: date,
+        endpoint: str,
+        *,
+        tolerate_errors: bool = False,
     ) -> list[Candle]:
-        """Fetch paginated OHLCV candles from MOEX ISS between start_date and end_date."""
         if start_date > end_date:
             return []
-        norm_ticker = ticker.upper()
         if timeframe not in MOEX_INTERVALS:
             raise ValueError(
                 f"Timeframe {timeframe.value!r} is not directly fetched from MOEX ISS; "
                 "use 1m/1h/1d and resample 5m/15m in MarketStore."
             )
         interval = MOEX_INTERVALS[timeframe]
-        is_futures = _is_futures_ticker(norm_ticker)
-        endpoint = f"{_board_path(norm_ticker)}/securities/{norm_ticker}/candles.json"
-
         all_by_ts: dict[datetime, Candle] = {}
         start_offset = 0
 
@@ -476,9 +511,9 @@ class MoexIssClient:
             try:
                 payload = await self._get_json(endpoint, params)
             except (httpx.HTTPError, ValueError) as exc:
-                if is_futures:
+                if tolerate_errors:
                     logger.warning(
-                        "MOEX FORTS candles fetch failed for %s (%s, start=%d): %s",
+                        "MOEX candles fetch failed for %s (%s, start=%d): %s",
                         norm_ticker,
                         timeframe.value,
                         start_offset,
@@ -488,9 +523,9 @@ class MoexIssClient:
                 raise
             raw_rows = _parse_block_rows(payload, "candles")
             if not raw_rows:
-                if is_futures and start_offset == 0:
+                if tolerate_errors and start_offset == 0:
                     logger.info(
-                        "MOEX FORTS returned empty candles for %s (%s, %s..%s)",
+                        "MOEX returned empty candles for %s (%s, %s..%s)",
                         norm_ticker,
                         timeframe.value,
                         start_date.isoformat(),
@@ -512,6 +547,55 @@ class MoexIssClient:
                 break
 
         return [all_by_ts[ts] for ts in sorted(all_by_ts)]
+
+    async def fetch_candles_for_board(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        start_date: date,
+        end_date: date,
+        *,
+        board: str = "TQBR",
+        engine: str = "stock",
+        market: str = "shares",
+    ) -> list[Candle]:
+        """Fetch paginated OHLCV candles from an explicit MOEX engine/market/board."""
+        norm_ticker = ticker.upper().strip()
+        norm_engine = engine.strip() or "stock"
+        norm_market = market.strip() or "shares"
+        norm_board = board.strip().upper() or "TQBR"
+        endpoint = (
+            f"engines/{norm_engine}/markets/{norm_market}/boards/{norm_board}"
+            f"/securities/{norm_ticker}/candles.json"
+        )
+        return await self._fetch_candles_endpoint(
+            norm_ticker,
+            timeframe,
+            start_date,
+            end_date,
+            endpoint,
+            tolerate_errors=norm_board == "RFUD",
+        )
+
+    async def fetch_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        start_date: date,
+        end_date: date,
+    ) -> list[Candle]:
+        """Fetch paginated OHLCV candles from MOEX ISS between start_date and end_date."""
+        norm_ticker = ticker.upper()
+        is_futures = _is_futures_ticker(norm_ticker)
+        endpoint = f"{_board_path(norm_ticker)}/securities/{norm_ticker}/candles.json"
+        return await self._fetch_candles_endpoint(
+            norm_ticker,
+            timeframe,
+            start_date,
+            end_date,
+            endpoint,
+            tolerate_errors=is_futures,
+        )
 
     async def fetch_candles_1m(
         self,

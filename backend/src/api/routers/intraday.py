@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
@@ -90,16 +91,20 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-def _validate_ticker(ticker: str) -> str:
+def _validate_ticker(ticker: str, *, wide_feed: Any | None = None) -> str:
     symbol = ticker.upper().strip().lstrip("@")
     if not symbol:
         raise HTTPException(status_code=400, detail="Тикер не может быть пустым.")
-    if symbol not in _known_universe():
-        raise HTTPException(
-            status_code=404,
-            detail=f"Тикер '{symbol}' не входит в поддерживаемую вселенную.",
-        )
-    return symbol
+    if symbol in _known_universe():
+        return symbol
+    if wide_feed is not None:
+        get_inst = getattr(wide_feed, "get_instrument", None)
+        if callable(get_inst) and get_inst(symbol) is not None:
+            return symbol
+    raise HTTPException(
+        status_code=404,
+        detail=f"Тикер '{symbol}' не входит в поддерживаемую вселенную.",
+    )
 
 
 def _load_candles(
@@ -118,12 +123,55 @@ def _load_candles(
     return []
 
 
+async def _load_candles_async(
+    market_store: Any,
+    market_hub: Any,
+    ticker: str,
+    timeframe: Timeframe,
+    limit: int,
+    *,
+    wide_feed: Any | None = None,
+) -> list[Any]:
+    candles = _load_candles(market_store, market_hub, ticker, timeframe, limit)
+    if candles:
+        return candles
+    ensure_fn = getattr(market_store, "ensure_ticker_candles", None)
+    if callable(ensure_fn):
+        board: str | None = None
+        engine: str | None = None
+        market: str | None = None
+        if wide_feed is not None:
+            get_inst = getattr(wide_feed, "get_instrument", None)
+            if callable(get_inst):
+                inst = get_inst(ticker)
+                if inst is not None:
+                    board = getattr(inst, "board", None)
+                    engine = getattr(inst, "engine", None)
+                    market = getattr(inst, "market", None)
+        allow_live = bool(getattr(market_hub, "_allow_live_moex", True))
+        moex_client = getattr(market_hub, "_moex_client", None)
+        ensured = await ensure_fn(
+            ticker,
+            timeframe,
+            moex_client=moex_client,
+            board=board,
+            engine=engine,
+            market=market,
+            limit=limit,
+            allow_live=allow_live,
+        )
+        if ensured:
+            return list(ensured)
+    return []
+
+
 def create_intraday_router(
     market_hub: Any,
     market_store: Any,
     order_service: Any,
     *,
     ml_service: Any | None = None,
+    wide_feed: Any | None = None,
 ) -> APIRouter:
     """Create APIRouter exposing intraday scanner, overlays, microstructure, zones, and feed."""
     router = APIRouter(prefix="/api/v1")
@@ -163,10 +211,17 @@ def create_intraday_router(
     @router.post("/market/{ticker}/analyze-zone")
     async def analyze_market_zone(ticker: str, body: AnalyzeZoneRequest) -> dict[str, Any]:
         """Analyze geometry, pattern, volume profile, POC, and indicators inside a chart zone."""
-        symbol = _validate_ticker(ticker)
+        symbol = _validate_ticker(ticker, wide_feed=wide_feed)
         tf = _TIMEFRAME_MAP[body.timeframe]
         try:
-            candles = _load_candles(market_store, market_hub, symbol, tf, 2000)
+            candles = await _load_candles_async(
+                market_store,
+                market_hub,
+                symbol,
+                tf,
+                2000,
+                wide_feed=wide_feed,
+            )
             analysis = analyze_zone(
                 symbol,
                 tf,
@@ -205,12 +260,34 @@ def create_intraday_router(
             except Exception:  # noqa: BLE001
                 quotes_map = None
 
+        wide_instruments: list[Any] | None = None
+        if wide_feed is not None and callable(getattr(wide_feed, "list_instruments", None)):
+            try:
+                raw_wide = list(wide_feed.list_instruments("all"))
+                wide_instruments = [
+                    item
+                    for item in raw_wide
+                    if str(getattr(item, "asset_class", "")).lower() in ("stock", "futures")
+                ]
+            except Exception:  # noqa: BLE001
+                wide_instruments = None
+
         try:
-            rows = build_intraday_scanner(
-                market_store,
-                quotes_map,
-                asset_filter=asset_filter,
-            )
+            if wide_instruments:
+                rows = await asyncio.to_thread(
+                    build_intraday_scanner,
+                    market_store,
+                    quotes_map,
+                    asset_filter=asset_filter,
+                    wide_instruments=wide_instruments,
+                )
+            else:
+                rows = await asyncio.to_thread(
+                    build_intraday_scanner,
+                    market_store,
+                    quotes_map,
+                    asset_filter=asset_filter,
+                )
         except FileNotFoundError:
             return []
         except ValueError as exc:
@@ -245,7 +322,7 @@ def create_intraday_router(
         timeframe: Annotated[Literal["1m", "5m", "15m", "1h", "1d"], Query()] = "5m",
     ) -> dict[str, Any]:
         """Compute and return VWAP ±1σ/±2σ, ORH/ORL, RVOL, intraday ATR, and overlay points."""
-        symbol = _validate_ticker(ticker)
+        symbol = _validate_ticker(ticker, wide_feed=wide_feed)
         tf = _TIMEFRAME_MAP[timeframe]
         limit = _TIMEFRAME_LIMITS[tf]
 
@@ -258,7 +335,14 @@ def create_intraday_router(
             ) from None
 
         try:
-            candles = _load_candles(market_store, market_hub, symbol, tf, limit)
+            candles = await _load_candles_async(
+                market_store,
+                market_hub,
+                symbol,
+                tf,
+                limit,
+                wide_feed=wide_feed,
+            )
             overlays = build_intraday_overlays(symbol, tf, candles)
             data = _serialize_json_safe(overlays)
             return data if isinstance(data, dict) else {"result": data}
@@ -276,7 +360,7 @@ def create_intraday_router(
     @router.get("/intraday/{ticker}/microstructure")
     async def get_intraday_microstructure(ticker: str) -> dict[str, Any]:
         """Return spread bps, orderbook imbalance, tape buy pressure, and detected walls."""
-        symbol = _validate_ticker(ticker)
+        symbol = _validate_ticker(ticker, wide_feed=wide_feed)
 
         try:
             snapshot: Any = None

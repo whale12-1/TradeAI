@@ -79,20 +79,48 @@ def create_quik_router(
         sort_by: str = Query(default="turnover_rub"),
         sort_dir: str = Query(default="desc"),
         search: str | None = Query(default=None),
+        min_turnover_rub: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         if screener_service is None:
             raise HTTPException(status_code=503, detail="Модуль скринера недоступен.")
+        min_turnover_dec = _parse_decimal(min_turnover_rub, "min_turnover_rub")
         try:
-            rows = await screener_service.get_screener(
-                asset_class=asset_class,
-                preset=preset,
-                sort_by=sort_by,
-                sort_dir=sort_dir,
-                search=search,
-            )
+            get_page = getattr(screener_service, "get_screener_page", None)
+            if callable(get_page):
+                rows, total_count, universe_counts = await get_page(
+                    asset_class=asset_class,
+                    preset=preset,
+                    sort_by=sort_by,
+                    sort_dir=sort_dir,
+                    search=search,
+                    min_turnover_rub=min_turnover_dec,
+                    limit=limit,
+                    offset=offset,
+                )
+            else:
+                all_rows = await screener_service.get_screener(
+                    asset_class=asset_class,
+                    preset=preset,
+                    sort_by=sort_by,
+                    sort_dir=sort_dir,
+                    search=search,
+                )
+                universe_counts = {
+                    "stocks": sum(1 for r in all_rows if r.asset_class == "stock"),
+                    "futures": sum(1 for r in all_rows if r.asset_class == "futures"),
+                    "bonds": sum(1 for r in all_rows if r.asset_class == "bond"),
+                }
+                total_count = len(all_rows)
+                rows = all_rows[offset : offset + limit]
             return {
                 "rows": [r.model_dump(mode="json") for r in rows],
                 "count": len(rows),
+                "total_count": total_count,
+                "limit": limit,
+                "offset": offset,
+                "universe_counts": universe_counts,
                 "asset_class": asset_class,
                 "preset": preset,
                 "sort_by": sort_by,

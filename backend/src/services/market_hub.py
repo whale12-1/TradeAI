@@ -347,8 +347,13 @@ class MarketHub:
         self._tick_seq: int = 0
         self._conditional_evaluator: Callable[[str, Decimal], Any] | None = None
         self._module_enabled_check: Callable[[str], bool] | None = None
+        self._wide_feed: Any | None = None
 
         self._bootstrap_state()
+
+    def set_wide_feed(self, wide_feed: Any | None) -> None:
+        """Register Stage 9 WideMarketFeed for full MOEX quote/lot resolution."""
+        self._wide_feed = wide_feed
 
     def set_conditional_evaluator(self, evaluator: Callable[[str, Decimal], Any] | None) -> None:
         """Register Stage 8 callback invoked on ticks to evaluate conditional orders."""
@@ -741,17 +746,30 @@ class MarketHub:
         quotes, source = await self.refresh_quotes()
         quote_map = {q.ticker: q for q in quotes}
         quote = quote_map.get(symbol)
-        mid_price = (
-            quote.last_price
-            if quote is not None and quote.last_price is not None and quote.last_price > ZERO
-            else FALLBACK_PRICES.get(symbol, Decimal("100.00"))
+        wide_inst = (
+            self._wide_feed.get_instrument(symbol)
+            if self._wide_feed is not None and hasattr(self._wide_feed, "get_instrument")
+            else None
         )
+        if quote is not None and quote.last_price is not None and quote.last_price > ZERO:
+            mid_price = quote.last_price
+        elif (
+            wide_inst is not None
+            and getattr(wide_inst, "last_price", None) is not None
+            and wide_inst.last_price > ZERO
+        ):
+            mid_price = wide_inst.last_price
+        else:
+            mid_price = FALLBACK_PRICES.get(symbol, Decimal("100.00"))
         meta = DEFAULT_TICKER_META.get(symbol)
+        lot_size = (
+            meta.lot_size if meta is not None else int(getattr(wide_inst, "lot_size", 1) or 1)
+        )
         return build_simulated_orderbook(
             symbol,
             mid_price,
             depth=depth,
-            lot_size=meta.lot_size if meta else 1,
+            lot_size=lot_size,
             step_seed=self._tick_seq,
             source=source,
         )

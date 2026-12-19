@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import threading
+import time
+import weakref
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,6 +18,7 @@ from uuid import uuid4
 import duckdb
 import pyarrow as pa
 
+from src.core.logging import redact_secrets
 from src.domain.models import (
     Candle,
     Quote,
@@ -92,20 +97,274 @@ _RESAMPLE_MINUTES: dict[Timeframe, int] = {
     Timeframe.M15: 15,
 }
 _RESAMPLE_CACHE_MAX_SIZE = 128
+_LAZY_LOOKBACK_DAYS: dict[Timeframe, int] = {
+    Timeframe.D1: 365,
+    Timeframe.H1: 45,
+    Timeframe.M1: 5,
+}
+_LAZY_TF_VALUES: frozenset[str] = frozenset({"1d", "1h", "1m"})
+logger = logging.getLogger(__name__)
 
 
 class MarketStore:
     """Thread-safe DuckDB + Parquet store for 1d, 1h, and 1m (with 5m/15m resampling) candles."""
 
-    def __init__(self, market_dir: Path, memory_limit: str = "512MB") -> None:
+    def __init__(
+        self,
+        market_dir: Path,
+        memory_limit: str = "512MB",
+        max_cached_tickers: int = 60,
+    ) -> None:
         self.market_dir = market_dir
         self.memory_limit = memory_limit
+        self.max_cached_tickers = max(1, max_cached_tickers)
+        self.lazy_cache_dir = self.market_dir / "lazy_cache"
         self._write_lock = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._resample_cache: OrderedDict[tuple[str, str, int, int], list[Candle]] = OrderedDict()
+        self._resample_cache: OrderedDict[tuple[str, str, int, str, int], list[Candle]] = (
+            OrderedDict()
+        )
+        self._lazy_versions: dict[tuple[str, str], int] = {}
+        self._async_locks_guard = threading.Lock()
+        self._async_locks_by_loop: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]
+        ] = weakref.WeakKeyDictionary()
 
     def parquet_path(self, timeframe: Timeframe) -> Path:
         return self.market_dir / f"candles_{timeframe.value}.parquet"
+
+    def lazy_parquet_path(self, ticker: str, timeframe: Timeframe) -> Path:
+        base_tf = Timeframe.M1 if timeframe in _RESAMPLE_MINUTES else timeframe
+        return self.lazy_cache_dir / f"{ticker.upper()}_{base_tf.value}.parquet"
+
+    def _get_ticker_lock(self, norm_ticker: str, base_tf: Timeframe) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        key = (norm_ticker, base_tf.value)
+        with self._async_locks_guard:
+            loop_locks = self._async_locks_by_loop.get(loop)
+            if loop_locks is None:
+                loop_locks = {}
+                self._async_locks_by_loop[loop] = loop_locks
+            lock = loop_locks.get(key)
+            if lock is None:
+                lock = asyncio.Lock()
+                loop_locks[key] = lock
+            return lock
+
+    def _touch_lazy_file(self, path: Path) -> None:
+        try:
+            now_ns = time.time_ns()
+            os.utime(path, ns=(now_ns, now_ns))
+        except OSError:
+            pass
+
+    def _enforce_lazy_lru_locked(self) -> None:
+        if not self.lazy_cache_dir.exists():
+            return
+        files_by_ticker: dict[str, list[Path]] = {}
+        latest_mtime_by_ticker: dict[str, int] = {}
+        for path in self.lazy_cache_dir.glob("*.parquet"):
+            if path.name.startswith("."):
+                continue
+            stem = path.stem
+            if "_" not in stem:
+                continue
+            ticker_part, tf_part = stem.rsplit("_", 1)
+            if not ticker_part or tf_part not in _LAZY_TF_VALUES:
+                continue
+            norm_ticker = ticker_part.upper()
+            try:
+                mtime_ns = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            files_by_ticker.setdefault(norm_ticker, []).append(path)
+            prev = latest_mtime_by_ticker.get(norm_ticker, -1)
+            if mtime_ns > prev:
+                latest_mtime_by_ticker[norm_ticker] = mtime_ns
+
+        if len(files_by_ticker) <= self.max_cached_tickers:
+            return
+
+        ordered = sorted(
+            latest_mtime_by_ticker.items(),
+            key=lambda item: (item[1], item[0]),
+        )
+        evict_count = len(ordered) - self.max_cached_tickers
+        for ticker_to_evict, _mtime in ordered[:evict_count]:
+            for fpath in files_by_ticker.get(ticker_to_evict, []):
+                fpath.unlink(missing_ok=True)
+            with self._cache_lock:
+                keys_to_drop = [k for k in self._lazy_versions if k[0] == ticker_to_evict]
+                for k in keys_to_drop:
+                    self._lazy_versions.pop(k, None)
+
+    def _save_lazy_candles(
+        self,
+        ticker: str,
+        base_tf: Timeframe,
+        candles: list[Candle],
+    ) -> None:
+        if not candles:
+            return
+        norm_ticker = ticker.upper()
+        deduped_map: dict[datetime, Candle] = {}
+        for candle in candles:
+            ts = _ensure_utc(candle.ts)
+            deduped_map[ts] = candle.model_copy(
+                update={
+                    "ticker": norm_ticker,
+                    "timeframe": base_tf,
+                    "ts": ts,
+                    "open": q4(candle.open),
+                    "high": q4(candle.high),
+                    "low": q4(candle.low),
+                    "close": q4(candle.close),
+                    "volume": q4(candle.volume),
+                }
+            )
+        deduped = list(deduped_map.values())
+        table = pa.table(
+            {
+                "ticker": pa.array([c.ticker for c in deduped], type=pa.string()),
+                "timeframe": pa.array([base_tf.value for _ in deduped], type=pa.string()),
+                "ts": pa.array([_to_naive_utc(c.ts) for c in deduped], type=_TS_TYPE),
+                "open": pa.array([c.open for c in deduped], type=_PRICE_TYPE),
+                "high": pa.array([c.high for c in deduped], type=_PRICE_TYPE),
+                "low": pa.array([c.low for c in deduped], type=_PRICE_TYPE),
+                "close": pa.array([c.close for c in deduped], type=_PRICE_TYPE),
+                "volume": pa.array([c.volume for c in deduped], type=_VOLUME_TYPE),
+            },
+            schema=_CANDLE_ARROW_SCHEMA,
+        )
+
+        with self._write_lock:
+            self.lazy_cache_dir.mkdir(parents=True, exist_ok=True)
+            target = self.lazy_parquet_path(norm_ticker, base_tf)
+            tmp_path = (
+                self.lazy_cache_dir / f".{norm_ticker}_{base_tf.value}.{uuid4().hex}.tmp.parquet"
+            )
+            tmp_sql = _sql_path(tmp_path).replace("'", "''")
+            con = self._connect()
+            try:
+                con.register("lazy_candles", table)
+                con.execute(
+                    f"""
+                    COPY (
+                        SELECT ticker, timeframe, ts, open, high, low, close, volume
+                        FROM lazy_candles
+                        ORDER BY ts ASC
+                    ) TO '{tmp_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)
+                    """
+                )
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                con.close()
+
+            try:
+                os.replace(tmp_path, target)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+            self._touch_lazy_file(target)
+            with self._cache_lock:
+                v_key = (norm_ticker, base_tf.value)
+                self._lazy_versions[v_key] = self._lazy_versions.get(v_key, 0) + 1
+            if base_tf == Timeframe.M1:
+                self._invalidate_resample_cache()
+            self._enforce_lazy_lru_locked()
+
+    async def ensure_ticker_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        *,
+        moex_client: Any | None = None,
+        board: str | None = None,
+        engine: str | None = None,
+        market: str | None = None,
+        limit: int = 500,
+        allow_live: bool = True,
+    ) -> list[Candle]:
+        """Return cached candles for any ticker, lazily fetching from MOEX ISS when missing."""
+        norm_ticker = ticker.upper().strip()
+        if not norm_ticker or limit <= 0:
+            return []
+
+        existing = self.get_candles(norm_ticker, timeframe, limit=limit)
+        if existing:
+            return existing
+        if not allow_live:
+            return []
+
+        base_tf = Timeframe.M1 if timeframe in _RESAMPLE_MINUTES else timeframe
+        lock = self._get_ticker_lock(norm_ticker, base_tf)
+        async with lock:
+            existing = self.get_candles(norm_ticker, timeframe, limit=limit)
+            if existing:
+                return existing
+
+            meta = DEFAULT_TICKER_META.get(norm_ticker)
+            eff_engine = engine or (meta.engine if meta is not None else "stock")
+            eff_market = market or (meta.market if meta is not None else "shares")
+            eff_board = board or (meta.board if meta is not None else "TQBR")
+
+            lookback_days = _LAZY_LOOKBACK_DAYS.get(base_tf, 365)
+            end_date = datetime.now(tz=UTC).date()
+            start_date = end_date - timedelta(days=lookback_days)
+
+            try:
+                if moex_client is not None:
+                    fetch_board = getattr(moex_client, "fetch_candles_for_board", None)
+                    if callable(fetch_board):
+                        fetched = await fetch_board(
+                            norm_ticker,
+                            base_tf,
+                            start_date,
+                            end_date,
+                            board=eff_board,
+                            engine=eff_engine,
+                            market=eff_market,
+                        )
+                    else:
+                        fetched = await moex_client.fetch_candles(
+                            norm_ticker,
+                            base_tf,
+                            start_date,
+                            end_date,
+                        )
+                else:
+                    from src.market_data.moex import MoexIssClient
+
+                    async with MoexIssClient(timeout=8.0) as client:
+                        fetched = await client.fetch_candles_for_board(
+                            norm_ticker,
+                            base_tf,
+                            start_date,
+                            end_date,
+                            board=eff_board,
+                            engine=eff_engine,
+                            market=eff_market,
+                        )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Lazy MOEX candle fetch failed for %s (%s, %s/%s/%s): %s",
+                    norm_ticker,
+                    base_tf.value,
+                    eff_engine,
+                    eff_market,
+                    eff_board,
+                    redact_secrets(str(exc)),
+                )
+                return []
+
+            if not fetched:
+                return []
+
+            await asyncio.to_thread(self._save_lazy_candles, norm_ticker, base_tf, list(fetched))
+            return self.get_candles(norm_ticker, timeframe, limit=limit)
 
     def _connect(self) -> duckdb.DuckDBPyConnection:
         con = duckdb.connect(database=":memory:")
@@ -372,26 +631,33 @@ class MarketStore:
             by_ticker[ticker_str] = candles
         return by_ticker
 
-    def _get_resampled_candles(
+    def _query_resampled_from_path(
         self,
+        source_path: Path,
         norm_ticker: str,
         timeframe: Timeframe,
         limit: int,
         start: datetime | None,
         end: datetime | None,
+        *,
+        is_lazy: bool,
     ) -> list[Candle]:
-        target = self.parquet_path(Timeframe.M1)
-        if not target.exists():
-            return []
-
         use_cache = start is None and end is None
-        mtime_ns = target.stat().st_mtime_ns
-        cache_key = (norm_ticker, timeframe.value, limit, mtime_ns)
+        if is_lazy:
+            with self._cache_lock:
+                version_token = self._lazy_versions.get((norm_ticker, Timeframe.M1.value), 0)
+            cache_source = f"lazy:{source_path.name}"
+        else:
+            version_token = source_path.stat().st_mtime_ns
+            cache_source = "core"
+        cache_key = (norm_ticker, timeframe.value, limit, cache_source, version_token)
         if use_cache:
             with self._cache_lock:
                 cached = self._resample_cache.get(cache_key)
                 if cached is not None:
                     self._resample_cache.move_to_end(cache_key)
+                    if is_lazy:
+                        self._touch_lazy_file(source_path)
                     return list(cached)
 
         bucket_minutes = _RESAMPLE_MINUTES[timeframe]
@@ -411,7 +677,7 @@ class MarketStore:
                 MIN(low) AS low,
                 LAST(close ORDER BY ts ASC) AS close,
                 SUM(volume) AS volume
-            FROM read_parquet({_sql_literal(target)})
+            FROM read_parquet({_sql_literal(source_path)})
             WHERE {" AND ".join(where_clauses)}
             GROUP BY ticker, bucket_ts
             ORDER BY bucket_ts ASC
@@ -422,6 +688,9 @@ class MarketStore:
 
         if not rows:
             return []
+
+        if is_lazy:
+            self._touch_lazy_file(source_path)
 
         closes = [_format_price_decimal(row[6]) for row in rows]
         ema20_series = compute_ema_series(closes, 20)
@@ -460,25 +729,51 @@ class MarketStore:
 
         return candles
 
-    def get_candles(
+    def _get_resampled_candles(
         self,
-        ticker: str,
+        norm_ticker: str,
         timeframe: Timeframe,
-        limit: int = 500,
-        start: datetime | None = None,
-        end: datetime | None = None,
+        limit: int,
+        start: datetime | None,
+        end: datetime | None,
     ) -> list[Candle]:
-        """Fetch chronological candles with Decimal EMA20/EMA50 warmed over full history."""
-        if limit <= 0:
-            return []
-        norm_ticker = ticker.upper()
-        if timeframe in _RESAMPLE_MINUTES:
-            return self._get_resampled_candles(norm_ticker, timeframe, limit, start, end)
+        core_target = self.parquet_path(Timeframe.M1)
+        if core_target.exists():
+            candles = self._query_resampled_from_path(
+                core_target,
+                norm_ticker,
+                timeframe,
+                limit,
+                start,
+                end,
+                is_lazy=False,
+            )
+            if candles:
+                return candles
 
-        target = self.parquet_path(timeframe)
-        if not target.exists():
-            return []
+        lazy_target = self.lazy_parquet_path(norm_ticker, Timeframe.M1)
+        if lazy_target.exists():
+            return self._query_resampled_from_path(
+                lazy_target,
+                norm_ticker,
+                timeframe,
+                limit,
+                start,
+                end,
+                is_lazy=True,
+            )
+        return []
 
+    def _query_candles_from_path(
+        self,
+        source_path: Path,
+        norm_ticker: str,
+        limit: int,
+        start: datetime | None,
+        end: datetime | None,
+        *,
+        is_lazy: bool,
+    ) -> list[Candle]:
         params: list[Any] = [norm_ticker]
         where_clauses = ["ticker = ?"]
         if end is not None:
@@ -487,7 +782,7 @@ class MarketStore:
 
         query = f"""
             SELECT ticker, timeframe, ts, open, high, low, close, volume
-            FROM read_parquet({_sql_literal(target)})
+            FROM read_parquet({_sql_literal(source_path)})
             WHERE {" AND ".join(where_clauses)}
             ORDER BY ts ASC
         """
@@ -497,6 +792,9 @@ class MarketStore:
 
         if not rows:
             return []
+
+        if is_lazy:
+            self._touch_lazy_file(source_path)
 
         closes = [_format_price_decimal(row[6]) for row in rows]
         ema20_series = compute_ema_series(closes, 20)
@@ -526,6 +824,46 @@ class MarketStore:
         if len(candles) > limit:
             return candles[-limit:]
         return candles
+
+    def get_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        limit: int = 500,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[Candle]:
+        """Fetch chronological candles with Decimal EMA20/EMA50 warmed over full history."""
+        if limit <= 0:
+            return []
+        norm_ticker = ticker.upper()
+        if timeframe in _RESAMPLE_MINUTES:
+            return self._get_resampled_candles(norm_ticker, timeframe, limit, start, end)
+
+        core_target = self.parquet_path(timeframe)
+        if core_target.exists():
+            candles = self._query_candles_from_path(
+                core_target,
+                norm_ticker,
+                limit,
+                start,
+                end,
+                is_lazy=False,
+            )
+            if candles:
+                return candles
+
+        lazy_target = self.lazy_parquet_path(norm_ticker, timeframe)
+        if lazy_target.exists():
+            return self._query_candles_from_path(
+                lazy_target,
+                norm_ticker,
+                limit,
+                start,
+                end,
+                is_lazy=True,
+            )
+        return []
 
     def get_latest_quotes_from_store(self, tickers: list[str] | None = None) -> dict[str, Quote]:
         """Build latest quotes from the last two daily candles per ticker in one query."""

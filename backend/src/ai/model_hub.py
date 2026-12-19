@@ -470,6 +470,7 @@ class ModelHub:
         ollama_transport: httpx.AsyncBaseTransport | None = None,
         download_transport: httpx.AsyncBaseTransport | None = None,
         llama_server_finder: BinaryFinder | None = None,
+        status_ttl_sec: float = 15.0,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory
@@ -479,6 +480,7 @@ class ModelHub:
         self._ollama_transport = ollama_transport
         self._download_transport = download_transport
         self._llama_server_finder = llama_server_finder
+        self._status_ttl_sec = max(0.0, float(status_ttl_sec))
 
         self._process: ProcessHandle | None = None
         self._server_port: int | None = None
@@ -488,7 +490,17 @@ class ModelHub:
         self._download_tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_flags: set[str] = set()
 
+        self._status_cache: ModelHubStatus | None = None
+        self._status_cache_at: float = 0.0
+        self._ollama_cache: dict[str, tuple[float, tuple[bool, list[str]]]] = {}
+
         self._ensure_config()
+
+    def invalidate_status_cache(self) -> None:
+        """Clear cached ModelHubStatus and Ollama probe results."""
+        self._status_cache = None
+        self._status_cache_at = 0.0
+        self._ollama_cache.clear()
 
     def _ensure_config(self) -> None:
         with self._session_factory() as session:
@@ -555,6 +567,7 @@ class ModelHub:
         self._process = None
         self._server_port = None
         self._server_model_id = None
+        self.invalidate_status_cache()
         if proc is None:
             return
         if proc.poll() is not None:
@@ -620,6 +633,7 @@ class ModelHub:
                 existing.updated_at = now
                 session.commit()
                 session.refresh(existing)
+                self.invalidate_status_cache()
                 return _model_to_view(existing)
 
             row = ModelProfile(
@@ -644,6 +658,7 @@ class ModelHub:
             session.add(row)
             session.commit()
             session.refresh(row)
+            self.invalidate_status_cache()
             return _model_to_view(row)
 
     async def start_download(
@@ -680,6 +695,7 @@ class ModelHub:
             sha256_expected=expected_sha,
         )
         self._download_jobs[job_id] = job
+        self.invalidate_status_cache()
         parsed_params = Decimal(params_b) if params_b else None
         task = asyncio.create_task(
             self._run_download(
@@ -785,6 +801,7 @@ class ModelHub:
             job.error = redact_secrets(str(exc)) or type(exc).__name__
         finally:
             self._cancel_flags.discard(job.job_id)
+            self.invalidate_status_cache()
 
     def get_download_job(self, job_id: str) -> DownloadJobView | None:
         return self._download_jobs.get(job_id)
@@ -799,30 +816,47 @@ class ModelHub:
             if task is not None and not task.done():
                 task.cancel()
             job.status = "cancelled"
+        self.invalidate_status_cache()
         return job
 
-    async def detect_ollama(self, ollama_url: str | None = None) -> tuple[bool, list[str]]:
+    async def detect_ollama(
+        self,
+        ollama_url: str | None = None,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[bool, list[str]]:
         with self._session_factory() as session:
             cfg = self._load_config(session)
             target_url = (ollama_url or cfg.ollama_url or self._settings.ollama_url).rstrip("/")
+        now = time.monotonic()
+        if not force_refresh:
+            cached = self._ollama_cache.get(target_url)
+            if cached is not None and (now - cached[0]) < self._status_ttl_sec:
+                return cached[1][0], list(cached[1][1])
         try:
             async with httpx.AsyncClient(
-                timeout=1.5,
+                timeout=0.6,
                 transport=self._ollama_transport,
             ) as client:
                 resp = await client.get(f"{target_url}/api/tags")
                 resp.raise_for_status()
                 payload = resp.json()
         except Exception:  # noqa: BLE001
-            return False, []
+            result: tuple[bool, list[str]] = (False, [])
+            self._ollama_cache[target_url] = (time.monotonic(), result)
+            return result
         raw_models = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(raw_models, list):
-            return True, []
+            result = (True, [])
+            self._ollama_cache[target_url] = (time.monotonic(), result)
+            return result
         names: list[str] = []
         for entry in raw_models:
             if isinstance(entry, dict) and entry.get("name"):
                 names.append(str(entry["name"]))
-        return True, names
+        result = (True, names)
+        self._ollama_cache[target_url] = (time.monotonic(), result)
+        return result[0], list(result[1])
 
     async def select_ollama_model(
         self,
@@ -845,7 +879,8 @@ class ModelHub:
                 row.is_active = False
             cfg.updated_at = utc_now()
             session.commit()
-        return await self.get_status()
+        self.invalidate_status_cache()
+        return await self.get_status(force_refresh=True)
 
     async def load_model(self, model_id: str) -> ModelHubStatus:
         with self._session_factory() as session:
@@ -900,7 +935,8 @@ class ModelHub:
             for m in session.execute(select(ModelProfile)).scalars().all():
                 m.is_active = m.id == model_id
             session.commit()
-        return await self.get_status()
+        self.invalidate_status_cache()
+        return await self.get_status(force_refresh=True)
 
     async def unload_model(self) -> ModelHubStatus:
         self._stop_server_process()
@@ -912,7 +948,8 @@ class ModelHub:
             for m in session.execute(select(ModelProfile)).scalars().all():
                 m.is_active = False
             session.commit()
-        return await self.get_status()
+        self.invalidate_status_cache()
+        return await self.get_status(force_refresh=True)
 
     async def update_cloud_config(
         self,
@@ -973,11 +1010,26 @@ class ModelHub:
                     m.is_active = False
             cfg.updated_at = utc_now()
             session.commit()
-        return await self.get_status()
+        self.invalidate_status_cache()
+        return await self.get_status(force_refresh=True)
 
-    async def get_status(self) -> ModelHubStatus:
-        hw = self._hardware_provider()
-        ollama_running, ollama_models = await self.detect_ollama()
+    async def get_status(self, *, force_refresh: bool = False) -> ModelHubStatus:
+        alive = self._is_process_alive()
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._status_cache is not None
+            and (now - self._status_cache_at) < self._status_ttl_sec
+            and self._status_cache.server_running == alive
+        ):
+            if any(not task.done() for task in self._download_tasks.values()):
+                return self._status_cache.model_copy(
+                    update={"download_jobs": list(self._download_jobs.values())}
+                )
+            return self._status_cache
+
+        hw = await asyncio.to_thread(self._hardware_provider)
+        ollama_running, ollama_models = await self.detect_ollama(force_refresh=force_refresh)
         alive = self._is_process_alive()
         with self._session_factory() as session:
             cfg = self._load_config(session)
@@ -1002,7 +1054,7 @@ class ModelHub:
             server_port = self._server_port if alive else None
             server_url = f"http://127.0.0.1:{server_port}" if server_port else None
 
-            return ModelHubStatus(
+            status = ModelHubStatus(
                 active_mode=cfg.active_mode,  # type: ignore[arg-type]
                 active_model_id=cfg.active_model_id,
                 active_model_name=active_name,
@@ -1028,6 +1080,9 @@ class ModelHub:
                 registered_models=[_model_to_view(m) for m in models],
                 download_jobs=list(self._download_jobs.values()),
             )
+        self._status_cache = status
+        self._status_cache_at = time.monotonic()
+        return status
 
     def get_catalog(self) -> list[ModelCatalogItem]:
         hw = self._hardware_provider()

@@ -8,7 +8,6 @@ import os
 import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
 from typing import Annotated, Any
 
 import httpx
@@ -21,9 +20,11 @@ from src.ai.dataset import LoRADatasetBuilder
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.backtest import create_backtest_router
+from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.copilot import create_copilot_router
 from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
+from src.api.routers.market import create_market_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.modules import create_modules_router
@@ -34,7 +35,6 @@ from src.api.routers.risk_orders import create_risk_orders_router
 from src.api.routers.xray import create_xray_router
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
 from src.core.config import Settings, get_settings
-from src.core.hardware import collect_hardware_telemetry
 from src.core.logging import configure_logging, redact_secrets
 from src.core.modules import ModuleRegistry
 from src.core.storage import StorageManager
@@ -44,14 +44,17 @@ from src.db.blackbox_store import BlackBoxStore
 from src.db.market_store import MarketStore
 from src.db.quik_store import init_quik_db
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
-from src.domain.models import BrokerMode, Candle, Orderbook, PortfolioSummary, Quote, Timeframe
+from src.domain.models import BrokerMode, Orderbook, PortfolioSummary, Quote, Timeframe
 from src.market_data.bonds import BondsService
 from src.market_data.moex import MoexIssClient
+from src.market_data.moex_wide import WideMarketFeed
 from src.ml.diagnostics import MlDiagnosticsService
 from src.ml.meta_model import PersonalMetaModel
 from src.plugins.manager import PluginManager
 from src.services.backtest import BacktestService
+from src.services.bootstrap import BootstrapService
 from src.services.conditional_orders import ConditionalOrderService
+from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
@@ -161,6 +164,13 @@ def create_app(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
     )
+    wide_feed = WideMarketFeed(
+        cfg.resolved_market_dir,
+        moex_base_url=cfg.moex_base_url,
+        bonds_service=bonds_service,
+    )
+    hub.set_wide_feed(wide_feed)
+    hardware_service = HardwareTelemetryService()
     conditional_service = ConditionalOrderService(
         session_factory=session_factory,
         market_hub=hub,
@@ -205,6 +215,7 @@ def create_app(
         market_hub=hub,
         market_store=resolved_store,
         bonds_service=bonds_service,
+        wide_feed=wide_feed,
         news_radar=news_radar,
         plugin_badges_provider=lambda _tickers: plugin_manager.get_screener_badges(),
         is_module_enabled=module_registry.is_enabled,
@@ -213,6 +224,7 @@ def create_app(
         settings=cfg,
         session_factory=session_factory,
         vault=resolved_vault,
+        hardware_provider=hardware_service.get_cached_sync,
     )
     copilot_service = CopilotService(
         session_factory=session_factory,
@@ -235,6 +247,23 @@ def create_app(
         ml_service=ml_service,
     )
     dataset_builder = LoRADatasetBuilder(session_factory=session_factory, settings=cfg)
+    bootstrap_service = BootstrapService(
+        settings=cfg,
+        hub=hub,
+        hardware_service=hardware_service,
+        ml_service=ml_service,
+        model_hub=model_hub,
+        module_registry=module_registry,
+        storage_manager=storage_manager,
+        order_service=order_service,
+        news_radar=news_radar,
+        copilot_service=copilot_service,
+        wide_feed=wide_feed,
+        market_store=resolved_store,
+        bonds_service=bonds_service,
+        allow_live_moex=allow_live_moex,
+        app_version=APP_VERSION,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -244,12 +273,14 @@ def create_app(
                 "API and WebSocket are restricted to loopback hosts only."
             )
         news_radar.ensure_builtin_sources()
+        await bootstrap_service.start_background_warmup()
         if allow_live_moex:
             await news_radar.start()
             await recorder.start()
         try:
             yield
         finally:
+            await bootstrap_service.stop_background_warmup()
             await recorder.stop()
             await news_radar.stop()
             model_hub.shutdown()
@@ -281,7 +312,14 @@ def create_app(
     application.state.screener_service = screener_service
     application.state.conditional_service = conditional_service
     application.state.plugin_manager = plugin_manager
+    application.state.wide_feed = wide_feed
+    application.state.hardware_service = hardware_service
+    application.state.bootstrap_service = bootstrap_service
 
+    application.include_router(
+        create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
+    )
+    application.include_router(create_market_router(hub, resolved_store, wide_feed=wide_feed))
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
@@ -295,7 +333,13 @@ def create_app(
     )
     application.include_router(create_backtest_router(backtest_service))
     application.include_router(
-        create_intraday_router(hub, resolved_store, order_service, ml_service=ml_service)
+        create_intraday_router(
+            hub,
+            resolved_store,
+            order_service,
+            ml_service=ml_service,
+            wide_feed=wide_feed,
+        )
     )
     application.include_router(create_xray_router(xray_service))
     application.include_router(create_news_router(news_radar, recorder))
@@ -329,14 +373,6 @@ def create_app(
             "auth_required": bool(cfg.session_token and cfg.session_token.strip()),
             "market_stats": hub.get_market_stats(),
         }
-
-    @application.get("/api/v1/system/hardware")
-    async def system_hardware() -> dict[str, Any]:
-        telemetry = collect_hardware_telemetry()
-        ml_status = ml_service.get_status()
-        payload = telemetry.model_dump(mode="json")
-        payload["ml_status"] = asdict(ml_status)
-        return payload
 
     @application.post("/api/v1/system/shutdown")
     async def system_shutdown() -> dict[str, str]:
@@ -388,14 +424,6 @@ def create_app(
     @application.get("/api/v1/market/tickers", response_model=list[Quote])
     async def market_tickers() -> list[Quote]:
         return await hub.get_tickers()
-
-    @application.get("/api/v1/market/{ticker}/candles", response_model=list[Candle])
-    async def market_candles(
-        ticker: str,
-        timeframe: Annotated[Timeframe, Query()] = Timeframe.D1,
-        limit: Annotated[int, Query(ge=1, le=2000)] = 500,
-    ) -> list[Candle]:
-        return hub.get_candles(ticker, timeframe, limit=limit)
 
     @application.get("/api/v1/market/{ticker}/orderbook", response_model=Orderbook)
     async def market_orderbook(
