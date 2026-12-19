@@ -197,6 +197,9 @@ export interface WsMarketSnapshot {
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   source?: string;
+  feed_status?: "moex_live" | "market_closed" | "simulator" | "tinvest_live" | "tinvest_sandbox";
+  simulator_enabled?: boolean;
+  session_is_open?: boolean;
   ts?: string;
 }
 
@@ -317,6 +320,7 @@ export interface OrderDiffView {
   friction_pct_of_target?: string | null;
   commission_rate_pct?: string;
   is_short_entry?: boolean;
+  personal_meta?: PersonalMetaPrediction | null;
   checks: RiskCheckItem[];
   execution: OrderExecutionResult | null;
   reason: string | null;
@@ -1048,4 +1052,198 @@ export interface CooldownResetResponse {
   status: string;
   audit_message: string;
   session_status: SessionGuardStatus;
+}
+
+/* ============================================================================
+ * Stage 6 — Cursor Zone AI, Honest Closed-Market Feed & Account X-Ray / Meta-ML
+ * ========================================================================== */
+
+export type FeedStatusCode =
+  | "moex_live"
+  | "market_closed"
+  | "simulator"
+  | "tinvest_live"
+  | "tinvest_sandbox";
+
+export interface FeedStatusResponse {
+  simulator_enabled: boolean;
+  feed_status: FeedStatusCode | string;
+  session: MoexSessionCode;
+  label_ru: string;
+  is_open: boolean;
+}
+
+export interface ZoneAnalysisRequest {
+  timeframe: Timeframe;
+  from_ts?: string | null;
+  to_ts?: string | null;
+}
+
+export type ZonePatternType =
+  | "downtrend"
+  | "impulse_up"
+  | "consolidation"
+  | "dip_buy"
+  | "distribution"
+  | "sharp_gap";
+
+export interface ZoneAnnotation {
+  price: string;
+  label: string;
+  kind: "level" | "poc" | "support" | "resistance";
+  color: string;
+}
+
+export interface ZoneVolumeBin {
+  price_low: string;
+  price_high: string;
+  price_mid: string;
+  volume: string;
+  share_pct: string;
+  is_poc?: string;
+}
+
+export interface ZoneAnalysisResponse {
+  ticker: string;
+  timeframe: Timeframe;
+  from_ts: string | null;
+  to_ts: string | null;
+  bars_count: number;
+  duration_label_ru: string;
+  open: string | null;
+  close: string | null;
+  change_rub: string | null;
+  change_pct: string | null;
+  high: string | null;
+  low: string | null;
+  range_pct: string | null;
+  close_position_pct: string | null;
+  pattern_type: ZonePatternType;
+  pattern_label_ru: string;
+  pattern_facts: string[];
+  total_volume: string;
+  avg_volume: string;
+  baseline_volume: string | null;
+  vol_ratio: string | null;
+  volume_poc_price: string | null;
+  volume_trend: "rising" | "fading" | "flat";
+  volume_trend_label_ru: string;
+  volume_bins: ZoneVolumeBin[];
+  support_level: string | null;
+  resistance_level: string | null;
+  ema20: string | null;
+  ema50: string | null;
+  ema_context_ru: string;
+  vwap: string | null;
+  vwap_dist_pct: string | null;
+  rsi14_start: string | null;
+  rsi14_end: string | null;
+  atr14: string | null;
+  move_in_atr: string | null;
+  chart_annotations: ZoneAnnotation[];
+  cnn_analogues_summary: string | null;
+}
+
+export interface PersonalMetaFactor {
+  key: string;
+  label: string;
+  contribution_pp: number;
+}
+
+export interface PersonalMetaPrediction {
+  win_prob_pct: number;
+  verdict: "STRONG" | "NEUTRAL" | "WEAK";
+  engine: string;
+  top_factors: PersonalMetaFactor[];
+}
+
+export interface XraySegmentRow {
+  key: string;
+  label_ru: string;
+  trades_count: number;
+  win_count: number;
+  win_rate_pct: string;
+  profit_factor: string;
+  gross_pnl_rub: string;
+  commission_rub: string;
+  net_pnl_rub: string;
+  avg_pnl_rub: string;
+}
+
+export interface XrayLeak {
+  id: string;
+  title_ru: string;
+  description_ru: string;
+  segment_type: string;
+  segment_key: string;
+  trades_count: number;
+  win_rate_pct: string;
+  net_pnl_rub: string;
+  commission_rub: string;
+}
+
+export interface XrayEquityPoint {
+  idx: number;
+  ts: string;
+  actual_equity_rub: string;
+  filtered_equity_rub: string;
+}
+
+export interface XrayWhatIf {
+  actual_net_pnl_rub: string;
+  filtered_net_pnl_rub: string;
+  saved_rub: string;
+  excluded_trades_count: number;
+  excluded_leak_ids: string[];
+  equity_curve: XrayEquityPoint[];
+}
+
+export interface XrayModelStatus {
+  status: "trained" | "not_trained" | "not_enough_trades" | string;
+  is_trained: boolean;
+  engine: string;
+  min_trades: number;
+  trades_count: number;
+  train_count: number;
+  val_count: number;
+  train_time_ms: number | null;
+  val_auc: number | null;
+  val_accuracy: number | null;
+  val_precision_top_bucket: number | null;
+  val_pnl_baseline_rub: string;
+  val_pnl_filtered_rub: string;
+  val_pnl_saved_rub: string;
+  model_path: string | null;
+  trained_at: string | null;
+  message?: string;
+}
+
+export interface XraySummaryResponse {
+  total_trades: number;
+  win_count: number;
+  loss_count: number;
+  win_rate_pct: string;
+  profit_factor: string;
+  gross_pnl_rub: string;
+  total_commission_rub: string;
+  actual_net_pnl_rub: string;
+  avg_win_rub: string;
+  avg_loss_rub: string;
+  avg_hold_minutes: number;
+  by_session: XraySegmentRow[];
+  by_hour: XraySegmentRow[];
+  by_ticker: XraySegmentRow[];
+  by_hold_bucket: XraySegmentRow[];
+  by_tilt_reentry: XraySegmentRow[];
+  leaks: XrayLeak[];
+  what_if: XrayWhatIf;
+  has_trades: boolean;
+  source_counts: {
+    demo: number;
+    paper: number;
+    tinvest: number;
+    [key: string]: number;
+  };
+  model_status: XrayModelStatus;
+  train_result?: Record<string, unknown>;
 }

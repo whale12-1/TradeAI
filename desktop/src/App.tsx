@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import {
   ApiError,
+  analyzeChartZone,
   approveOrderDiff,
   buildMarketWsUrl,
   cancelActiveOrder,
@@ -13,6 +14,7 @@ import {
   fetchBrokerStatus,
   fetchCandles,
   fetchCopilotHistory,
+  fetchFeedStatus,
   fetchHardware,
   fetchHealth,
   fetchIntradayOverlays,
@@ -35,12 +37,14 @@ import {
   sendCopilotChat,
   setKillSwitch,
   switchBrokerMode,
+  toggleMarketSimulator,
   updateRiskSettings,
 } from "./lib/api";
+import { formatPrice } from "./lib/format";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
-import { CandleChart } from "./components/CandleChart";
+import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
 import {
   CopilotPanel,
@@ -129,7 +133,7 @@ export function App() {
   const [chartSelection, setChartSelection] = useState<ChartSelection | null>(null);
   const [aiAnnotationsState, setAiAnnotationsState] = useState<{
     ticker: string;
-    items: ChartAnnotation[];
+    items: AnyChartAnnotation[];
   } | null>(null);
   const [backtestOverlay, setBacktestOverlay] = useState<{
     ticker: string;
@@ -153,6 +157,12 @@ export function App() {
   const [sessionStatus, setSessionStatus] = useState<SessionGuardStatus | null>(null);
   const [microstructure, setMicrostructure] = useState<MicrostructureSnapshot | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Stage 6 state — Honest closed-market feed status, simulator toggle & Cursor Zone AI
+  const [feedStatus, setFeedStatus] = useState<string | null>(null);
+  const [simulatorEnabled, setSimulatorEnabled] = useState(false);
+  const [sessionIsOpen, setSessionIsOpen] = useState<boolean | undefined>(undefined);
+  const [zoneLevelsBusy, setZoneLevelsBusy] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeTickerRef = useRef(activeTicker);
@@ -270,6 +280,7 @@ export function App() {
         regRes,
         ordersRes,
         sessRes,
+        feedRes,
       ] = await Promise.allSettled([
         fetchHealth(),
         fetchHardware(),
@@ -285,6 +296,7 @@ export function App() {
         fetchMlRegimes(),
         fetchActiveOrders(),
         fetchSessionStatus(),
+        fetchFeedStatus(),
       ]);
 
       if (cancelled) {
@@ -348,6 +360,12 @@ export function App() {
       }
       if (sessRes.status === "fulfilled") {
         setSessionStatus(sessRes.value);
+        setSessionIsOpen(sessRes.value.is_open);
+      }
+      if (feedRes.status === "fulfilled") {
+        setFeedStatus(feedRes.value.feed_status);
+        setSimulatorEnabled(feedRes.value.simulator_enabled);
+        setSessionIsOpen(feedRes.value.is_open);
       }
       pushEvent("ok", "Терминал инициализирован");
     }
@@ -506,6 +524,15 @@ export function App() {
           }
           if (typeof msg.trading_halted === "boolean") {
             setTradingHalted(msg.trading_halted);
+          }
+          if (typeof msg.feed_status === "string") {
+            setFeedStatus(msg.feed_status);
+          }
+          if (typeof msg.simulator_enabled === "boolean") {
+            setSimulatorEnabled(msg.simulator_enabled);
+          }
+          if (typeof msg.session_is_open === "boolean") {
+            setSessionIsOpen(msg.session_is_open);
           }
           const updates: OrderUpdateEvent[] = [];
           if (msg.order_update) {
@@ -867,10 +894,39 @@ export function App() {
     [pushEvent],
   );
 
+  const handleToggleSimulator = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const res = await toggleMarketSimulator(enabled);
+        setFeedStatus(res.feed_status);
+        setSimulatorEnabled(res.simulator_enabled);
+        setSessionIsOpen(res.is_open);
+        pushEvent(
+          res.simulator_enabled ? "warn" : "info",
+          res.simulator_enabled
+            ? "Симулятор микро-тиков включён (тренировочный поток)"
+            : "Симулятор выключен — котировки и стакан на паузе",
+        );
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось переключить симулятор",
+        );
+      }
+    },
+    [pushEvent],
+  );
+
   const handleSendCopilotMessage = useCallback(
-    async (text: string, mentions: string[]) => {
+    async (text: string, mentions: string[], selectionOverride?: ChartSelection) => {
       setCopilotLoading(true);
       try {
+        const effectiveContext: ChartContext = selectionOverride
+          ? {
+              ...chartContext,
+              selection: selectionOverride,
+            }
+          : chartContext;
         const response = await sendCopilotChat({
           message: text,
           active_ticker: activeTicker,
@@ -878,7 +934,7 @@ export function App() {
           mentions,
           screenshot_base64: pendingAttachment?.base64 ?? null,
           attachment_meta: pendingAttachment?.meta ?? null,
-          chart_context: chartContext,
+          chart_context: effectiveContext,
         });
         setPendingAttachment(null);
         setCopilotMessages((prev) => [
@@ -916,13 +972,48 @@ export function App() {
     (selection: ChartSelection) => {
       setChartSelection(selection);
       setCopilotOpen(true);
-      void handleSendCopilotMessage("разбери @selection", [
-        `@${activeTicker}`,
-        `@${timeframe.toUpperCase()}`,
-        "@selection",
-      ]);
+      void handleSendCopilotMessage(
+        "Что происходит в выделенной зоне @selection?",
+        [`@${activeTicker}`, `@${timeframe.toUpperCase()}`, "@selection"],
+        selection,
+      );
     },
     [activeTicker, handleSendCopilotMessage, timeframe],
+  );
+
+  const handleAnalyzeZoneLevels = useCallback(
+    async (sel: ChartSelection) => {
+      setZoneLevelsBusy(true);
+      try {
+        const res = await analyzeChartZone(activeTicker, {
+          timeframe,
+          from_ts: sel.from,
+          to_ts: sel.to,
+        });
+        if (res.chart_annotations && res.chart_annotations.length > 0) {
+          setAiAnnotationsState({ ticker: activeTicker, items: res.chart_annotations });
+        }
+        if (res.change_pct !== null && res.change_pct !== undefined) {
+          setChartSelection((prev) =>
+            prev && prev.from === sel.from && prev.to === sel.to
+              ? { ...prev, change_pct: res.change_pct }
+              : prev,
+          );
+        }
+        pushEvent(
+          "ok",
+          `Зона ${activeTicker}: POC ${formatPrice(res.volume_poc_price)} · ${res.pattern_label_ru}`,
+        );
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось рассчитать уровни и POC зоны",
+        );
+      } finally {
+        setZoneLevelsBusy(false);
+      }
+    },
+    [activeTicker, pushEvent, timeframe],
   );
 
   const handleClearCopilotHistory = useCallback(async () => {
@@ -1061,6 +1152,10 @@ export function App() {
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        feedStatus={feedStatus}
+        simulatorEnabled={simulatorEnabled}
+        sessionIsOpen={sessionIsOpen ?? sessionStatus?.is_open}
+        onToggleSimulator={handleToggleSimulator}
       />
 
       {backendError && (
@@ -1139,6 +1234,8 @@ export function App() {
             onChangeUserLevels={handleChangeUserLevels}
             onChangeSelection={setChartSelection}
             onAnalyzeSelection={handleAnalyzeSelection}
+            onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
+            zoneLevelsBusy={zoneLevelsBusy}
             onClearAiAnnotations={() => setAiAnnotationsState(null)}
             onClearBacktestTrades={() => setBacktestOverlay(null)}
             overlays={overlays}
@@ -1194,6 +1291,9 @@ export function App() {
             showingBacktestTrades={Boolean(activeBacktestTrades && activeBacktestTrades.length > 0)}
             selectionStartDate={chartSelection?.from ?? null}
             selectionEndDate={chartSelection?.to ?? null}
+            feedStatus={feedStatus}
+            simulatorEnabled={simulatorEnabled}
+            onToggleSimulator={handleToggleSimulator}
           />
         </div>
 

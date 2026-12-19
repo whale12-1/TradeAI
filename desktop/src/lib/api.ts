@@ -20,6 +20,7 @@ import type {
   DatasetPreviewResponse,
   DatasetStats,
   DownloadJobView,
+  FeedStatusResponse,
   HardwareTelemetry,
   HealthResponse,
   IntradayOverlaysResponse,
@@ -52,6 +53,9 @@ import type {
   TickerDiagnosticsResponse,
   Timeframe,
   TradeRecordView,
+  XraySummaryResponse,
+  ZoneAnalysisRequest,
+  ZoneAnalysisResponse,
 } from "../types/api";
 
 interface TauriBackendStatus {
@@ -662,5 +666,69 @@ export async function resetAntiTiltCooldown(reason: string): Promise<CooldownRes
   return requestJson<CooldownResetResponse>("/api/v1/risk/cooldown/reset", {
     method: "POST",
     body: JSON.stringify({ reason }),
+  });
+}
+
+/* ============================================================================
+ * Stage 6 — Cursor Zone AI, Market Simulator & Account X-Ray / Meta-ML
+ * ========================================================================== */
+
+export async function fetchFeedStatus(): Promise<FeedStatusResponse> {
+  return requestJson<FeedStatusResponse>("/api/v1/market/feed-status");
+}
+
+export async function toggleMarketSimulator(enabled: boolean): Promise<FeedStatusResponse> {
+  return requestJson<FeedStatusResponse>("/api/v1/market/simulator", {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function analyzeChartZone(
+  ticker: string,
+  payload: ZoneAnalysisRequest,
+): Promise<ZoneAnalysisResponse> {
+  return requestJson<ZoneAnalysisResponse>(
+    `/api/v1/market/${encodeURIComponent(ticker)}/analyze-zone`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function fetchXraySummary(): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/summary");
+}
+
+export async function importXrayDemo(count = 180): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/import/demo", {
+    method: "POST",
+    body: JSON.stringify({ count }),
+  });
+}
+
+export async function importXrayPaper(): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/import/paper", {
+    method: "POST",
+  });
+}
+
+export async function importXrayTinvest(days = 180): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/import/tinvest", {
+    method: "POST",
+    body: JSON.stringify({ days }),
+  });
+}
+
+export async function trainXrayMetaModel(): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/train", {
+    method: "POST",
+  });
+}
+
+export async function clearXrayTrades(): Promise<XraySummaryResponse> {
+  return requestJson<XraySummaryResponse>("/api/v1/xray/trades", {
+    method: "DELETE",
   });
 }

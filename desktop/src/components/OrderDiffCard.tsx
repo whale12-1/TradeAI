@@ -82,7 +82,32 @@ const CHECK_CODE_LABELS: Record<string, { label: string; cls: string }> = {
     label: "Лимит сделок/день",
     cls: "border-rose-500/50 bg-rose-500/18 text-rose-200",
   },
+  LOW_PERSONAL_EDGE: {
+    label: "Низкий личный edge",
+    cls: "border-rose-500/45 bg-rose-500/15 text-rose-200",
+  },
 };
+
+function formatMetaEngine(engine: string | null | undefined): string {
+  if (!engine) {
+    return "ML";
+  }
+  const lower = engine.toLowerCase();
+  if (lower.includes("catboost")) {
+    return "CatBoost";
+  }
+  if (lower.includes("hgb") || lower.includes("hist")) {
+    return "HGB";
+  }
+  return engine;
+}
+
+function formatMetaProb(probPct: number): string {
+  if (!Number.isFinite(probPct)) {
+    return "—";
+  }
+  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(probPct)}%`;
+}
 
 function formatRatio(value: string | null | undefined): string {
   if (!value) {
@@ -340,6 +365,85 @@ export function OrderDiffCard({
             )}
           </div>
         )}
+
+        {/* Personal Meta-ML Score */}
+        {diff.personal_meta && (() => {
+          const pm = diff.personal_meta;
+          const prob = pm.win_prob_pct;
+          const isStrong = prob >= 58;
+          const isWeak = prob < 42;
+          const hasLowEdgeCheck = diff.checks.some((c) => c.code === "LOW_PERSONAL_EDGE");
+          const toneBox = isStrong
+            ? "border-emerald-500/35 bg-emerald-500/8"
+            : isWeak
+              ? "border-rose-500/40 bg-rose-500/10"
+              : "border-amber-500/35 bg-amber-500/8";
+          const toneScore = isStrong
+            ? "text-emerald-300"
+            : isWeak
+              ? "text-rose-300"
+              : "text-amber-300";
+          const toneVerdict =
+            pm.verdict === "STRONG"
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+              : pm.verdict === "WEAK"
+                ? "border-rose-500/45 bg-rose-500/15 text-rose-300"
+                : "border-amber-500/40 bg-amber-500/15 text-amber-300";
+          const factors = pm.top_factors.slice(0, 3);
+          return (
+            <div
+              data-testid="order-personal-meta"
+              data-tone={isStrong ? "emerald" : isWeak ? "rose" : "amber"}
+              className={`rounded border px-2 py-1.5 space-y-1.5 ${toneBox}`}
+            >
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <span className={`text-[10.5px] font-semibold font-num ${toneScore}`}>
+                  Личный ML-скор: {formatMetaProb(prob)}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="px-1 py-px rounded border border-[#334155] bg-[#141b24] text-[#94a3b8] text-[8.5px] font-mono font-medium">
+                    {formatMetaEngine(pm.engine)}
+                  </span>
+                  <span className={`px-1 py-px rounded border text-[8.5px] font-mono font-semibold ${toneVerdict}`}>
+                    {pm.verdict}
+                  </span>
+                  {hasLowEdgeCheck && (
+                    <span
+                      data-testid="order-personal-meta-low-edge"
+                      className="px-1 py-px rounded border border-rose-500/50 bg-rose-500/20 text-rose-200 text-[8.5px] font-mono font-semibold"
+                    >
+                      LOW_PERSONAL_EDGE
+                    </span>
+                  )}
+                </div>
+              </div>
+              {factors.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {factors.map((factor, idx) => {
+                    const isPos = factor.contribution_pp > 0;
+                    const isNeg = factor.contribution_pp < 0;
+                    const decimals = Number.isInteger(factor.contribution_pp) ? 0 : 1;
+                    return (
+                      <span
+                        key={`${factor.key}-${idx}`}
+                        data-testid="order-personal-meta-factor"
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-num leading-tight ${
+                          isPos
+                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-200"
+                            : isNeg
+                              ? "border-rose-500/35 bg-rose-500/12 text-rose-200"
+                              : "border-[#334155] bg-[#141b24] text-[#8b9bb0]"
+                        }`}
+                      >
+                        {formatPercent(factor.contribution_pp, true, decimals)} {factor.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* RiskEngine Checks */}
         {diff.checks.length > 0 && (

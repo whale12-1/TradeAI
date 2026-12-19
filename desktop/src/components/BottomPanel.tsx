@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronUp, ScrollText, Shield, XCircle } from "lucide-react";
+import { AccountXrayTab } from "./AccountXrayTab";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { TradeJournalView } from "./TradeJournalView";
@@ -32,7 +33,7 @@ import type {
   TradeRecordView,
 } from "../types/api";
 
-type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "journal";
+type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "xray" | "journal";
 type JournalSubTab = "trades" | "diffs" | "events";
 
 export interface SessionEvent {
@@ -70,6 +71,9 @@ interface BottomPanelProps {
   showingBacktestTrades?: boolean;
   selectionStartDate?: string | null;
   selectionEndDate?: string | null;
+  feedStatus?: string | null;
+  simulatorEnabled?: boolean;
+  onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -92,7 +96,27 @@ function barWidthPct(level: OrderbookLevel, maxTotal: number): string {
   return `${pct.toFixed(1)}%`;
 }
 
-function sourceBadgeLabel(source: string | undefined): { label: string; cls: string } {
+function sourceBadgeLabel(
+  source: string | undefined,
+  feedStatus?: string | null,
+  simulatorEnabled?: boolean,
+): { label: string; cls: string } {
+  if (simulatorEnabled || feedStatus === "simulator" || source === "simulator") {
+    return {
+      label: "Симулятор",
+      cls: "text-amber-300 border-amber-500/40 bg-amber-500/12",
+    };
+  }
+  if (
+    feedStatus === "market_closed" ||
+    source === "market_closed" ||
+    source === "moex_replay"
+  ) {
+    return {
+      label: "Биржа закрыта · пауза",
+      cls: "text-[#8b9bb0] border-[#2a384b] bg-[#141b24]",
+    };
+  }
   if (!source) {
     return { label: "—", cls: "text-[#5d6d82] border-[#1e2937] bg-[#090c10]" };
   }
@@ -224,6 +248,9 @@ export function BottomPanel({
   showingBacktestTrades = false,
   selectionStartDate = null,
   selectionEndDate = null,
+  feedStatus = null,
+  simulatorEnabled = false,
+  onToggleSimulator,
 }: BottomPanelProps) {
   const [tab, setTab] = useState<BottomTab>("orderbook");
   const [expanded, setExpanded] = useState(false);
@@ -301,7 +328,16 @@ export function BottomPanel({
     () => calcMaxTotal(orderbook?.bids ?? [], orderbook?.asks ?? []),
     [orderbook],
   );
-  const badge = sourceBadgeLabel(orderbook?.source);
+  const badge = sourceBadgeLabel(orderbook?.source, feedStatus, simulatorEnabled);
+  const showObSimToggle = Boolean(
+    onToggleSimulator &&
+      (feedStatus === "market_closed" ||
+        simulatorEnabled ||
+        feedStatus === "simulator" ||
+        orderbook?.source === "market_closed" ||
+        orderbook?.source === "moex_replay" ||
+        orderbook?.source === "simulator"),
+  );
 
   const handleSaveLimits = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -452,6 +488,7 @@ export function BottomPanel({
               ["orders", "Заявки", "tab-orders"],
               ["ml", "ML-диагностика", "bottom-tab-ml"],
               ["backtest", "Бэктест", "bottom-tab-backtest"],
+              ["xray", "Рентген", "bottom-tab-xray"],
               ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
             ] as [BottomTab, string, string][]
           ).map(([id, label, testId]) => (
@@ -470,6 +507,10 @@ export function BottomPanel({
               {id === "journal" ? (
                 <span>
                   Журнал<span className="hidden 2xl:inline"> и Лимиты</span>
+                </span>
+              ) : id === "ml" ? (
+                <span>
+                  ML<span className="hidden 2xl:inline">-диагностика</span>
                 </span>
               ) : (
                 <span>{label}</span>
@@ -560,15 +601,32 @@ export function BottomPanel({
               </span>
             </div>
 
-            <span
-              className={`shrink-0 px-1.5 py-px rounded border text-[9.5px] font-medium font-num ${
-                walls.length > 0
-                  ? "border-amber-500/40 bg-amber-500/12 text-amber-300"
-                  : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]"
-              }`}
-            >
-              Плотности: {walls.length}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {showObSimToggle && onToggleSimulator && (
+                <button
+                  type="button"
+                  data-testid="orderbook-simulator-toggle"
+                  aria-pressed={simulatorEnabled || feedStatus === "simulator"}
+                  onClick={() => void onToggleSimulator(!(simulatorEnabled || feedStatus === "simulator"))}
+                  className={`px-1.5 py-px rounded border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                    simulatorEnabled || feedStatus === "simulator"
+                      ? "border-amber-500/55 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                      : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0] hover:border-amber-500/45 hover:text-amber-200"
+                  }`}
+                >
+                  Симулятор
+                </button>
+              )}
+              <span
+                className={`shrink-0 px-1.5 py-px rounded border text-[9.5px] font-medium font-num ${
+                  walls.length > 0
+                    ? "border-amber-500/40 bg-amber-500/12 text-amber-300"
+                    : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]"
+                }`}
+              >
+                Плотности: {walls.length}
+              </span>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[#1e2937] overflow-hidden">
@@ -843,6 +901,13 @@ export function BottomPanel({
           marketStats={marketStats}
           onShowBacktestTrades={onShowBacktestTrades}
           showingBacktestTrades={showingBacktestTrades}
+        />
+      )}
+
+      {tab === "xray" && (
+        <AccountXrayTab
+          expanded={expanded}
+          onJournalEvent={onJournalEvent}
         />
       )}
 

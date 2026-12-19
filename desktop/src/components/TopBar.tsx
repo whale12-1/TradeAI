@@ -52,6 +52,10 @@ interface TopBarProps {
   sessionStatus?: SessionGuardStatus | null;
   onResetCooldown?: (reason: string) => Promise<void>;
   onOpenCommandPalette?: () => void;
+  feedStatus?: string | null;
+  simulatorEnabled?: boolean;
+  sessionIsOpen?: boolean;
+  onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -131,6 +135,10 @@ export function TopBar({
   sessionStatus = null,
   onResetCooldown,
   onOpenCommandPalette,
+  feedStatus = null,
+  simulatorEnabled = false,
+  sessionIsOpen,
+  onToggleSimulator,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -175,6 +183,43 @@ export function TopBar({
     : "Обновить свечи MOEX";
 
   const sessionMeta = sessionStatus ? SESSION_BADGE_META[sessionStatus.session] : null;
+  const effectiveIsOpen = sessionIsOpen ?? sessionStatus?.is_open;
+  const isMarketClosed =
+    !simulatorEnabled &&
+    (feedStatus === "market_closed" ||
+      feedStatus === "moex_replay" ||
+      (feedStatus === null && effectiveIsOpen === false));
+  const isSimulatorActive = simulatorEnabled || feedStatus === "simulator";
+  const showSimulatorToggle = Boolean(
+    onToggleSimulator && (isMarketClosed || isSimulatorActive),
+  );
+  const feedBadge = !wsConnected
+    ? {
+        label: "SYNC",
+        dotCls: "bg-amber-400 animate-pulse",
+        cls: "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]",
+        title: "WebSocket переподключается",
+      }
+    : isSimulatorActive
+      ? {
+          label: "Симулятор",
+          dotCls: "bg-amber-400 shadow-[0_0_6px_#f59e0b]",
+          cls: "border-amber-500/45 bg-amber-500/12 text-amber-200",
+          title: "Включён локальный симулятор микро-тиков",
+        }
+      : isMarketClosed
+        ? {
+            label: "Биржа закрыта · пауза",
+            dotCls: "bg-[#5d6d82]",
+            cls: "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]",
+            title: "Торги MOEX закрыты — котировки и стакан на паузе",
+          }
+        : {
+            label: "LIVE",
+            dotCls: "bg-emerald-400 shadow-[0_0_6px_#10b981]",
+            cls: "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]",
+            title: "WebSocket /ws/market подключён (поток активен)",
+          };
   const trimmedReason = cooldownReason.trim();
   const canResetCooldown = Boolean(onResetCooldown && trimmedReason.length >= 3 && !cooldownBusy);
 
@@ -328,18 +373,36 @@ export function TopBar({
             <span className="hidden xl:inline 2xl:hidden">MOEX</span>
           </button>
 
-          {/* WebSocket dot */}
+          {/* Feed status indicator */}
           <div
-            className="flex items-center gap-1 px-1.5 h-7 rounded border border-[#1e2937] bg-[#090c10] text-[10px] font-medium text-[#8b9bb0] whitespace-nowrap"
-            title={wsConnected ? "WebSocket /ws/market подключён" : "WebSocket переподключается"}
+            data-testid="feed-status-badge"
+            className={`flex items-center gap-1.5 px-1.5 h-7 rounded border text-[10px] font-medium whitespace-nowrap ${feedBadge.cls}`}
+            title={feedBadge.title}
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                wsConnected ? "bg-emerald-400 shadow-[0_0_6px_#10b981]" : "bg-amber-400 animate-pulse"
-              }`}
-            />
-            <span>{wsConnected ? "LIVE" : "SYNC"}</span>
+            <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${feedBadge.dotCls}`} />
+            <span>{feedBadge.label}</span>
           </div>
+
+          {showSimulatorToggle && onToggleSimulator && (
+            <button
+              type="button"
+              data-testid="simulator-toggle-btn"
+              aria-pressed={isSimulatorActive}
+              onClick={() => void onToggleSimulator(!isSimulatorActive)}
+              title={
+                isSimulatorActive
+                  ? "Выключить симулятор и вернуть паузу"
+                  : "Включить симулятор микро-тиков для тренировки вне сессии"
+              }
+              className={`h-7 px-2 rounded border text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                isSimulatorActive
+                  ? "border-amber-500/55 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                  : "border-[#1e2937] bg-[#141b24] text-[#8b9bb0] hover:border-amber-500/40 hover:text-amber-200"
+              }`}
+            >
+              <span>Симулятор</span>
+            </button>
+          )}
 
           {/* RAM / GPU Pill & Model Hub Trigger */}
           <button

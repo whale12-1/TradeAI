@@ -273,6 +273,23 @@ async function run() {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: path.join(OUT_DIR, "stage3_chart_copilot_1440.png"), fullPage: false });
 
+    // Stage 6 check (pre-tape): honest closed-market status & simulator toggle
+    await page.waitForSelector('[data-testid="feed-status-badge"]', { timeout: 10000 });
+    const initialFeedBadge = (await page.getByTestId("feed-status-badge").textContent())?.trim() || "";
+    let simulatorToggled = false;
+    const simToggleBtn = page.getByTestId("simulator-toggle-btn");
+    if ((await simToggleBtn.count()) > 0 && initialFeedBadge.includes("закрыта")) {
+      await simToggleBtn.click();
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="feed-status-badge"]');
+          return Boolean(el && el.textContent && el.textContent.includes("Симулятор"));
+        },
+        { timeout: 10000 },
+      );
+      simulatorToggled = true;
+    }
+
     // Stage 4: Check live Tape next to orderbook over WS
     await page.getByTestId("bottom-tab-orderbook").click();
     await page.waitForSelector('[data-testid="tape-panel"]', { timeout: 10000 });
@@ -512,7 +529,151 @@ async function run() {
     await page.screenshot({ path: path.join(OUT_DIR, "stage5_intraday_backtest_1440.png"), fullPage: false });
     await page.getByTestId("bottom-panel-expand-btn").click();
 
-    // Restore Watchlist tab and 5m view for 1280x800 check
+    // ========================================================================
+    // Stage 6 QA: Zoom, Zone AI (POC + 4-point Copilot), Account X-Ray + CatBoost,
+    //             Personal ML Score in OrderDiff, Clickable Fallback -> Model Hub
+    // ========================================================================
+    // 1. Toggle simulator back off if we turned it on (verify closed-market honesty)
+    if (simulatorToggled) {
+      await page.getByTestId("simulator-toggle-btn").click();
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="feed-status-badge"]');
+          return Boolean(el && el.textContent && el.textContent.includes("закрыта"));
+        },
+        { timeout: 10000 },
+      );
+    }
+
+    // 2. Switch to SBER 5m, verify zoom presets, and run Cursor Zone AI
+    await page.getByTestId("tab-watchlist").click();
+    await page.getByTestId("watchlist-row-SBER").click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="chart-ticker"]')?.textContent?.trim() === "SBER",
+      { timeout: 10000 },
+    );
+    await page.getByTestId("tf-5m").click();
+    await page.waitForTimeout(700);
+    for (const zoomId of ["zoom-1d", "zoom-3d", "zoom-1w", "zoom-all"]) {
+      await page.waitForSelector(`[data-testid="${zoomId}"]`, { timeout: 5000 });
+    }
+    await page.getByTestId("zoom-3d").click();
+    await page.waitForTimeout(250);
+    await page.getByTestId("zoom-1d").click();
+    await page.waitForTimeout(250);
+
+    // Clear Copilot history for a clean Zone AI screenshot
+    const clearBtn = page.getByTestId("copilot-clear-btn");
+    if ((await clearBtn.count()) > 0 && (await clearBtn.isEnabled())) {
+      await clearBtn.click();
+      await page.waitForTimeout(300);
+    }
+
+    // Select a chart zone via Shift + drag directly on the 5m candles
+    const zoneCanvasBox = await page.locator('[data-testid="candle-chart-canvas"]').boundingBox();
+    if (!zoneCanvasBox) {
+      throw new Error("candle-chart-canvas bounding box missing for Stage 6 Zone AI");
+    }
+    await page.keyboard.down("Shift");
+    await page.mouse.move(
+      zoneCanvasBox.x + zoneCanvasBox.width * 0.28,
+      zoneCanvasBox.y + zoneCanvasBox.height * 0.5,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      zoneCanvasBox.x + zoneCanvasBox.width * 0.68,
+      zoneCanvasBox.y + zoneCanvasBox.height * 0.5,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await page.waitForSelector('[data-testid="zone-floating-bar"]', { timeout: 10000 });
+    const zoneBarText = (await page.getByTestId("zone-floating-bar").textContent())?.trim() || "";
+
+    // Click "Уровни и POC" -> overlays Volume POC, Support, Resistance
+    await page.getByTestId("zone-poc-btn").click();
+    await page.waitForTimeout(700);
+
+    // Click "Спросить ИИ: что происходит?" -> 4-point analysis in Copilot
+    await page.getByTestId("zone-ask-ai-btn").click();
+    await page.waitForFunction(
+      () => {
+        const panel = document.querySelector('[data-testid="copilot-panel"]');
+        const txt = panel?.textContent || "";
+        return txt.includes("POC") && (txt.includes("1.") || txt.includes("Что происходит"));
+      },
+      { timeout: 15000 },
+    );
+    await page.waitForTimeout(500);
+    const zoneCopilotText = (await page.getByTestId("copilot-panel").textContent())?.trim() || "";
+    await checkOverflow(page, "1440x900-stage6-zone-ai");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage6_zone_ai_1440.png"), fullPage: false });
+
+    // 3. Account X-Ray tab: import 180 demo MOEX trades & train CatBoost personal Meta-Labeler
+    await page.getByTestId("bottom-tab-xray").click();
+    await page.waitForSelector('[data-testid="xray-import-demo-btn"]', { timeout: 10000 });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.waitForTimeout(250);
+    await page.getByTestId("xray-import-demo-btn").click();
+    await page.waitForSelector('[data-testid="xray-equity-svg"]', { timeout: 20000 });
+    await page.waitForSelector('[data-testid="xray-leak-card"]', { timeout: 10000 });
+    const leakCount = await page.getByTestId("xray-leak-card").count();
+
+    await page.getByTestId("xray-train-btn").click();
+    await page.waitForFunction(
+      () => {
+        const tab = document.querySelector('[data-testid="account-xray-tab"]');
+        const txt = tab?.textContent || "";
+        return txt.includes("ROC-AUC") && (txt.includes("CatBoost") || txt.includes("HGB"));
+      },
+      undefined,
+      { timeout: 45000 },
+    );
+    await page.waitForTimeout(400);
+    const xrayText = (await page.getByTestId("account-xray-tab").textContent())?.trim() || "";
+    await checkOverflow(page, "1440x900-stage6-xray");
+    await page.screenshot({ path: path.join(OUT_DIR, "stage6_xray_1440.png"), fullPage: false });
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="account-xray-tab"]');
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(OUT_DIR, "stage6_xray_leaks_1440.png"), fullPage: false });
+    await page.getByTestId("bottom-panel-expand-btn").click();
+    await page.waitForTimeout(250);
+
+    // 4. Personal ML score inside OrderDiffCard via Copilot draft request
+    await page.getByTestId("bottom-tab-orderbook").click();
+    await page.getByTestId("copilot-input").fill("собери заявку купить 1 лот SBER стоп 260");
+    await page.getByTestId("copilot-send-btn").click();
+    await page.waitForFunction(
+      () => {
+        const panel = document.querySelector('[data-testid="copilot-panel"]');
+        const txt = panel?.textContent || "";
+        return !txt.includes("Анализирую контекст");
+      },
+      undefined,
+      { timeout: 20000 },
+    );
+    await page.waitForSelector('[data-testid="order-personal-meta"]', { timeout: 15000 });
+    await page.locator('[data-testid="order-personal-meta"]').last().scrollIntoViewIfNeeded();
+    const personalMetaText =
+      (await page.getByTestId("order-personal-meta").last().textContent())?.trim() || "";
+    await page.waitForTimeout(400);
+    await checkOverflow(page, "1440x900-stage6-orderdiff-meta");
+    await page.screenshot({
+      path: path.join(OUT_DIR, "stage6_orderdiff_meta_1440.png"),
+      fullPage: false,
+    });
+
+    // 5. Clickable Fallback badge opens Model Hub
+    await page.getByTestId("copilot-provider-badge").click();
+    await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "visible", timeout: 5000 });
+    const modelHubOpenedFromFallback = true;
+    await page.getByTestId("model-hub-close-btn").click();
+    await page.waitForSelector('[data-testid="model-hub-modal"]', { state: "detached", timeout: 5000 });
+
+    // Restore Watchlist tab and clean view for 1280x800 check
     await page.getByTestId("tab-watchlist").click();
     await page.getByTestId("bottom-tab-orderbook").click();
 
@@ -549,6 +710,16 @@ async function run() {
         microText: microText.trim().slice(0, 140),
         btCommissionText: btCommissionText.trim(),
         btEodCountText: btEodCountText.trim(),
+      },
+      stage6: {
+        initialFeedBadge,
+        simulatorToggled,
+        zoneBarText,
+        zoneCopilotHasPoc: zoneCopilotText.includes("POC"),
+        leakCount,
+        xraySnippet: xrayText.slice(0, 260),
+        personalMetaText,
+        modelHubOpenedFromFallback,
       },
       consoleErrors,
       pageErrors,

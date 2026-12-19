@@ -107,6 +107,7 @@ const SYSTEM_MENTIONS: MentionCandidate[] = [
   { token: "@intraday", label: "Интрадей-сканер (VWAP/ORB/RVOL)", group: "system" },
   { token: "@micro", label: "Микроструктура, плотности и лента", group: "system" },
   { token: "@session", label: "Сессия MOEX и анти-тильт", group: "system" },
+  { token: "@xray", label: "Рентген счёта и утечки P&L", group: "system" },
 ];
 
 const PINNED_FUTURES_MENTIONS: MentionCandidate[] = [
@@ -683,13 +684,15 @@ export function CopilotPanel({
           <button
             type="button"
             onClick={onOpenModelHub}
-            data-testid="copilot-model-hub-btn"
+            data-testid="copilot-provider-badge"
             title={
-              modelHubStatus?.active_model_name
-                ? `Model Hub · ${modelHubStatus.active_model_name}`
-                : "Открыть Model Hub (1 активный слот)"
+              activeMode === "fallback"
+                ? "Сейчас базовый анализатор — нажмите, чтобы подключить Ollama / GGUF"
+                : modelHubStatus?.active_model_name
+                  ? `Model Hub · ${modelHubStatus.active_model_name}`
+                  : "Открыть Model Hub (1 активный слот)"
             }
-            className={`h-6 px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${slotBadge.className} hover:border-teal-500/50`}
+            className={`h-6 px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${slotBadge.className} hover:border-teal-500/60 hover:text-[#e6edf3] hover:bg-teal-500/10`}
           >
             <Cpu className="h-3 w-3 shrink-0" />
             <span>{slotBadge.label}</span>
@@ -1170,6 +1173,31 @@ export function CopilotPanel({
           data-testid="copilot-quick-chips"
           className="flex items-center gap-1 overflow-x-auto pb-0.5 whitespace-nowrap"
         >
+          <button
+            type="button"
+            data-testid="chip-xray-audit"
+            disabled={loading}
+            onClick={() => {
+              const text = "Где я теряю деньги @xray?";
+              if (onSendMessage) {
+                setSendError(null);
+                setInlineNotice(null);
+                setMentionQuery(null);
+                void onSendMessage(text, collectMentions(text)).catch((err) => {
+                  setSendError(
+                    err instanceof Error ? err.message : "Не удалось отправить запрос Copilot",
+                  );
+                });
+              } else {
+                setPrompt(text);
+                setMentionQuery(null);
+                inputRef.current?.focus();
+              }
+            }}
+            className="shrink-0 px-2 py-0.5 rounded-full border border-teal-500/40 bg-teal-500/10 hover:border-teal-400/70 hover:bg-teal-500/20 text-[10px] text-teal-200 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            Где я теряю деньги @xray?
+          </button>
           {[
             { id: "intraday", text: "Что в игре @intraday?" },
             { id: "micro", text: "Плотности и VWAP @micro" },

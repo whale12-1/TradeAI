@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Crosshair, Minus, Sparkles, X } from "lucide-react";
+import { Camera, Loader2, Minus, Scissors, Sparkles, X } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -33,7 +33,19 @@ import type {
   Quote,
   Timeframe,
   UserChartLevel,
+  ZoneAnnotation,
 } from "../types/api";
+
+export type AnyChartAnnotation = ChartAnnotation | ZoneAnnotation;
+
+type ZoomPreset = "1d" | "3d" | "1w" | "all";
+
+const ZOOM_PRESETS: Array<{ id: ZoomPreset; label: string; title: string }> = [
+  { id: "1d", label: "1Д", title: "Последний торговый день" },
+  { id: "3d", label: "3Д", title: "Последние 3 торговых дня" },
+  { id: "1w", label: "Нед", title: "Последняя неделя" },
+  { id: "all", label: "Все", title: "Показать все загруженные свечи" },
+];
 
 interface CandleChartProps {
   ticker: string;
@@ -47,11 +59,13 @@ interface CandleChartProps {
   onCaptureChart?: (dataBase64: string, meta: AttachmentMeta) => void;
   userLevels?: UserChartLevel[];
   selection?: ChartSelection | null;
-  aiAnnotations?: ChartAnnotation[];
+  aiAnnotations?: AnyChartAnnotation[];
   backtestTrades?: BacktestTrade[] | null;
   onChangeUserLevels?: (levels: UserChartLevel[]) => void;
   onChangeSelection?: (selection: ChartSelection | null) => void;
   onAnalyzeSelection?: (selection: ChartSelection) => void;
+  onAnalyzeZoneLevels?: (selection: ChartSelection) => Promise<void> | void;
+  zoneLevelsBusy?: boolean;
   onClearAiAnnotations?: () => void;
   onClearBacktestTrades?: () => void;
   overlays?: IntradayOverlaysResponse | null;
@@ -91,6 +105,23 @@ function findClosestCandleIndex(indexed: IndexedCandle[], targetDate: string): n
   if (indexed.length === 0) {
     return -1;
   }
+  const isFullTimestamp = targetDate.includes("T") || targetDate.includes(" ");
+  if (isFullTimestamp) {
+    const targetMs = Date.parse(targetDate);
+    if (!Number.isNaN(targetMs)) {
+      const targetSec = Math.floor(targetMs / 1000);
+      let bestIdx = 0;
+      let bestDiff = Math.abs(indexed[0]!.time - targetSec);
+      for (let i = 1; i < indexed.length; i++) {
+        const diff = Math.abs(indexed[i]!.time - targetSec);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+  }
   const datePart = targetDate.slice(0, 10);
   const exactIdx = indexed.findIndex((item) => item.candle.ts.slice(0, 10) === datePart);
   if (exactIdx !== -1) {
@@ -111,6 +142,78 @@ function findClosestCandleIndex(indexed: IndexedCandle[], targetDate: string): n
     }
   }
   return bestIdx;
+}
+
+function buildSelectionFromSlice(slice: IndexedCandle[], timeframe: Timeframe): ChartSelection {
+  let maxHigh = slice[0]!.candle.high;
+  let minLow = slice[0]!.candle.low;
+  let maxHighNum = toChartNumber(maxHigh);
+  let minLowNum = toChartNumber(minLow);
+  for (const item of slice) {
+    const hNum = toChartNumber(item.candle.high);
+    if (hNum !== undefined && (maxHighNum === undefined || hNum > maxHighNum)) {
+      maxHighNum = hNum;
+      maxHigh = item.candle.high;
+    }
+    const lNum = toChartNumber(item.candle.low);
+    if (lNum !== undefined && (minLowNum === undefined || lNum < minLowNum)) {
+      minLowNum = lNum;
+      minLow = item.candle.low;
+    }
+  }
+  const firstTs = slice[0]!.candle.ts;
+  const lastTs = slice[slice.length - 1]!.candle.ts;
+  return {
+    from: timeframe === "1d" ? firstTs.slice(0, 10) : firstTs,
+    to: timeframe === "1d" ? lastTs.slice(0, 10) : lastTs,
+    bars_count: slice.length,
+    high: maxHigh,
+    low: minLow,
+    change_pct: null,
+  };
+}
+
+function formatBarsLabelRu(count: number): string {
+  const abs = Math.abs(count);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `${count} свеча`;
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${count} свечи`;
+  }
+  return `${count} свечей`;
+}
+
+function computePresetStartIndex(indexed: IndexedCandle[], preset: Exclude<ZoomPreset, "all">): number {
+  if (indexed.length <= 1) {
+    return 0;
+  }
+  const lastCandle = indexed[indexed.length - 1]!;
+  if (preset === "1d") {
+    const lastDay = lastCandle.candle.ts.slice(0, 10);
+    for (let i = indexed.length - 1; i >= 0; i--) {
+      if (indexed[i]!.candle.ts.slice(0, 10) !== lastDay) {
+        return Math.min(indexed.length - 1, i + 1);
+      }
+    }
+    return 0;
+  }
+  if (preset === "3d") {
+    const days = new Set<string>();
+    for (let i = indexed.length - 1; i >= 0; i--) {
+      days.add(indexed[i]!.candle.ts.slice(0, 10));
+      if (days.size > 3) {
+        return Math.min(indexed.length - 1, i + 1);
+      }
+    }
+    return 0;
+  }
+  // 1w: last 7 calendar days relative to latest bar
+  const cutoffSec = lastCandle.time - 7 * 86400;
+  const idx = indexed.findIndex((item) => item.time >= cutoffSec);
+  return idx >= 0 ? idx : 0;
 }
 
 function toChartTimestamp(ts: string, timeframe: Timeframe): UTCTimestamp | null {
@@ -152,6 +255,8 @@ export function CandleChart({
   onChangeUserLevels,
   onChangeSelection,
   onAnalyzeSelection,
+  onAnalyzeZoneLevels,
+  zoneLevelsBusy = false,
   onClearAiAnnotations,
   onClearBacktestTrades,
   overlays = null,
@@ -161,6 +266,7 @@ export function CandleChart({
   onToggleOrb,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -182,6 +288,21 @@ export function CandleChart({
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [drawMode, setDrawMode] = useState<DrawMode>("none");
   const [pendingRangeStart, setPendingRangeStart] = useState<UTCTimestamp | null>(null);
+  const [activeZoomPreset, setActiveZoomPreset] = useState<ZoomPreset>(() =>
+    isIntradayTimeframe(timeframe) ? "1d" : "all",
+  );
+  const [overlayRect, setOverlayRect] = useState<{
+    left: number;
+    width: number;
+    containerWidth: number;
+  } | null>(null);
+  const [dragRect, setDragRect] = useState<{ left: number; width: number } | null>(null);
+  const autoZoomedKeyRef = useRef<string | null>(null);
+  const dragStateRef = useRef<{
+    startX: number;
+    startIdx: number;
+    currentIdx: number;
+  } | null>(null);
 
   const isIntraday = isIntradayTimeframe(timeframe);
   const effectiveShowVwap = showVwap ?? internalShowVwap;
@@ -228,11 +349,84 @@ export function CandleChart({
   onChangeUserLevelsRef.current = onChangeUserLevels;
   const onChangeSelectionRef = useRef(onChangeSelection);
   onChangeSelectionRef.current = onChangeSelection;
+  const timeframeRef = useRef<Timeframe>(timeframe);
+  timeframeRef.current = timeframe;
+  const selectionRef = useRef<ChartSelection | null>(selection);
+  selectionRef.current = selection;
+
+  const computeOverlayRect = useRef<() => void>(() => {});
+  computeOverlayRect.current = () => {
+    const chart = chartRef.current;
+    const el = containerRef.current;
+    const sel = selectionRef.current;
+    const indexed = normalizedCandlesRef.current;
+    if (!chart || !el || !sel || indexed.length === 0) {
+      setOverlayRect(null);
+      return;
+    }
+    const ts = chart.timeScale();
+    if (
+      typeof ts.timeToCoordinate !== "function" &&
+      typeof ts.logicalToCoordinate !== "function"
+    ) {
+      setOverlayRect(null);
+      return;
+    }
+    const fromIdx = findClosestCandleIndex(indexed, sel.from);
+    const toIdx = findClosestCandleIndex(indexed, sel.to);
+    if (fromIdx < 0 || toIdx < 0) {
+      setOverlayRect(null);
+      return;
+    }
+    const loIdx = Math.min(fromIdx, toIdx);
+    const hiIdx = Math.max(fromIdx, toIdx);
+    const coordForIdx = (idx: number): number | null => {
+      const item = indexed[idx];
+      if (!item) return null;
+      if (typeof ts.timeToCoordinate === "function") {
+        const c = ts.timeToCoordinate(item.time);
+        if (c !== null && Number.isFinite(c)) return Number(c);
+      }
+      if (typeof ts.logicalToCoordinate === "function") {
+        const c = ts.logicalToCoordinate(idx as unknown as Parameters<typeof ts.logicalToCoordinate>[0]);
+        if (c !== null && Number.isFinite(c)) return Number(c);
+      }
+      return null;
+    };
+    const x1 = coordForIdx(loIdx);
+    const x2 = coordForIdx(hiIdx);
+    if (x1 === null || x2 === null) {
+      setOverlayRect(null);
+      return;
+    }
+    const containerWidth = el.clientWidth || 640;
+    const rawLeft = Math.min(x1, x2) - 4;
+    const rawRight = Math.max(x1, x2) + 4;
+    const clampedLeft = Math.max(0, Math.min(containerWidth, rawLeft));
+    const clampedRight = Math.max(0, Math.min(containerWidth, rawRight));
+    if (clampedRight - clampedLeft <= 0) {
+      setOverlayRect(null);
+      return;
+    }
+    setOverlayRect({
+      left: clampedLeft,
+      width: Math.max(6, clampedRight - clampedLeft),
+      containerWidth,
+    });
+  };
 
   // Reset range anchor when ticker or timeframe changes
   useEffect(() => {
     setPendingRangeStart(null);
+    setDragRect(null);
+    dragStateRef.current = null;
+    setActiveZoomPreset(isIntradayTimeframe(timeframe) ? "1d" : "all");
   }, [ticker, timeframe]);
+
+  // Recompute translucent zone overlay when selection or candles change
+  useEffect(() => {
+    computeOverlayRect.current();
+  }, [selection, normalizedCandles]);
 
   // Create chart once
   useEffect(() => {
@@ -374,10 +568,25 @@ export function CandleChart({
         return;
       }
       if (mode === "select_range") {
-        if (!param.time || typeof param.time !== "number") {
+        let clickedTime: UTCTimestamp | null =
+          typeof param.time === "number" ? (param.time as UTCTimestamp) : null;
+        if (clickedTime === null && param.point && normalizedCandlesRef.current.length > 0) {
+          const tsScale = chart.timeScale();
+          const logical =
+            typeof tsScale.coordinateToLogical === "function"
+              ? tsScale.coordinateToLogical(param.point.x)
+              : null;
+          if (logical !== null && Number.isFinite(logical)) {
+            const clampedIdx = Math.max(
+              0,
+              Math.min(normalizedCandlesRef.current.length - 1, Math.round(Number(logical))),
+            );
+            clickedTime = normalizedCandlesRef.current[clampedIdx]?.time ?? null;
+          }
+        }
+        if (clickedTime === null) {
           return;
         }
-        const clickedTime = param.time as UTCTimestamp;
         const firstTime = pendingRangeRef.current;
         if (firstTime === null) {
           setPendingRangeStart(clickedTime);
@@ -389,35 +598,21 @@ export function CandleChart({
           (item) => item.time >= minTime && item.time <= maxTime,
         );
         if (slice.length > 0) {
-          let maxHigh = slice[0]!.candle.high;
-          let minLow = slice[0]!.candle.low;
-          let maxHighNum = toChartNumber(maxHigh);
-          let minLowNum = toChartNumber(minLow);
-          for (const item of slice) {
-            const hNum = toChartNumber(item.candle.high);
-            if (hNum !== undefined && (maxHighNum === undefined || hNum > maxHighNum)) {
-              maxHighNum = hNum;
-              maxHigh = item.candle.high;
-            }
-            const lNum = toChartNumber(item.candle.low);
-            if (lNum !== undefined && (minLowNum === undefined || lNum < minLowNum)) {
-              minLowNum = lNum;
-              minLow = item.candle.low;
-            }
-          }
-          onChangeSelectionRef.current?.({
-            from: slice[0]!.candle.ts.slice(0, 10),
-            to: slice[slice.length - 1]!.candle.ts.slice(0, 10),
-            bars_count: slice.length,
-            high: maxHigh,
-            low: minLow,
-            change_pct: null,
-          });
+          onChangeSelectionRef.current?.(buildSelectionFromSlice(slice, timeframeRef.current));
         }
         setPendingRangeStart(null);
         setDrawMode("none");
       }
     });
+
+    const ts = chart.timeScale();
+    const handleRangeSync = () => computeOverlayRect.current();
+    if (typeof ts.subscribeVisibleTimeRangeChange === "function") {
+      ts.subscribeVisibleTimeRangeChange(handleRangeSync);
+    }
+    if (typeof ts.subscribeVisibleLogicalRangeChange === "function") {
+      ts.subscribeVisibleLogicalRangeChange(handleRangeSync);
+    }
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
@@ -438,12 +633,19 @@ export function CandleChart({
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
           chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
+          computeOverlayRect.current();
         }
       });
       observer.observe(el);
     }
 
     return () => {
+      if (typeof ts.unsubscribeVisibleTimeRangeChange === "function") {
+        ts.unsubscribeVisibleTimeRangeChange(handleRangeSync);
+      }
+      if (typeof ts.unsubscribeVisibleLogicalRangeChange === "function") {
+        ts.unsubscribeVisibleLogicalRangeChange(handleRangeSync);
+      }
       observer?.disconnect();
       priceLinesRef.current = [];
       userLevelLinesRef.current = [];
@@ -523,10 +725,174 @@ export function CandleChart({
     ema20Series.setData(ema20Data);
     ema50Series.setData(ema50Data);
 
-    if (ohlcData.length > 0) {
-      chart.timeScale().fitContent();
+    const applyPresetToChart = (preset: ZoomPreset) => {
+      const ts = chart.timeScale();
+      if (preset === "all" || typeof ts.setVisibleLogicalRange !== "function") {
+        ts.fitContent();
+        return;
+      }
+      const rawStartIdx = computePresetStartIndex(normalizedCandles, preset);
+      // Guarantee a readable intraday window even early in a session or weekend.
+      const minBars =
+        preset === "1d"
+          ? timeframe === "1m"
+            ? 60
+            : timeframe === "5m"
+              ? 48
+              : timeframe === "15m"
+                ? 32
+                : 24
+          : 12;
+      const startIdx = Math.min(rawStartIdx, Math.max(0, normalizedCandles.length - minBars));
+      ts.setVisibleLogicalRange({
+        from: Math.max(0, startIdx - 1),
+        to: normalizedCandles.length + 1,
+      });
+    };
+
+    const candlesMatchView =
+      normalizedCandles.length > 0 &&
+      normalizedCandles[0]?.candle.timeframe === timeframe &&
+      normalizedCandles[0]?.candle.ticker.toUpperCase() === ticker.toUpperCase();
+    if (ohlcData.length > 0 && candlesMatchView) {
+      const viewKey = `${ticker}:${timeframe}`;
+      if (autoZoomedKeyRef.current !== viewKey) {
+        autoZoomedKeyRef.current = viewKey;
+        if (isIntradayTimeframe(timeframe)) {
+          applyPresetToChart("1d");
+        } else {
+          chart.timeScale().fitContent();
+        }
+      }
+      computeOverlayRect.current();
     }
-  }, [normalizedCandles, timeframe]);
+  }, [normalizedCandles, ticker, timeframe]);
+
+  const handleApplyZoomPreset = (preset: ZoomPreset) => {
+    setActiveZoomPreset(preset);
+    const chart = chartRef.current;
+    if (!chart || normalizedCandles.length === 0) {
+      return;
+    }
+    const ts = chart.timeScale();
+    if (preset === "all" || typeof ts.setVisibleLogicalRange !== "function") {
+      ts.fitContent();
+    } else {
+      const rawStartIdx = computePresetStartIndex(normalizedCandles, preset);
+      const minBars =
+        preset === "1d"
+          ? timeframe === "1m"
+            ? 60
+            : timeframe === "5m"
+              ? 48
+              : timeframe === "15m"
+                ? 32
+                : 24
+          : 12;
+      const startIdx = Math.min(rawStartIdx, Math.max(0, normalizedCandles.length - minBars));
+      ts.setVisibleLogicalRange({
+        from: Math.max(0, startIdx - 1),
+        to: normalizedCandles.length + 1,
+      });
+    }
+    computeOverlayRect.current();
+  };
+
+  // Shift + mouse drag range selection on the chart canvas
+  useEffect(() => {
+    const resolveLogicalIndex = (clientX: number): { x: number; idx: number } | null => {
+      const wrap = canvasWrapRef.current;
+      const chart = chartRef.current;
+      const indexed = normalizedCandlesRef.current;
+      if (!wrap || !chart || indexed.length === 0) {
+        return null;
+      }
+      const rect = wrap.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const ts = chart.timeScale();
+      let idx: number;
+      if (typeof ts.coordinateToLogical === "function") {
+        const logical = ts.coordinateToLogical(x);
+        if (logical !== null && Number.isFinite(logical)) {
+          idx = Math.round(Number(logical));
+        } else {
+          idx = Math.round((x / Math.max(1, rect.width)) * (indexed.length - 1));
+        }
+      } else {
+        idx = Math.round((x / Math.max(1, rect.width)) * (indexed.length - 1));
+      }
+      return {
+        x,
+        idx: Math.max(0, Math.min(indexed.length - 1, idx)),
+      };
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const state = dragStateRef.current;
+      if (!state) return;
+      const pos = resolveLogicalIndex(e.clientX);
+      if (!pos) return;
+      state.currentIdx = pos.idx;
+      setDragRect({
+        left: Math.min(state.startX, pos.x),
+        width: Math.max(4, Math.abs(pos.x - state.startX)),
+      });
+    };
+
+    const handleMouseUp = () => {
+      const state = dragStateRef.current;
+      if (!state) return;
+      dragStateRef.current = null;
+      setDragRect(null);
+      const indexed = normalizedCandlesRef.current;
+      const lo = Math.min(state.startIdx, state.currentIdx);
+      const hi = Math.max(state.startIdx, state.currentIdx);
+      const slice = indexed.slice(lo, hi + 1);
+      if (slice.length >= 2) {
+        onChangeSelectionRef.current?.(buildSelectionFromSlice(slice, timeframeRef.current));
+        setDrawMode("none");
+        setPendingRangeStart(null);
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, []);
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const canDrag = e.shiftKey || drawModeRef.current === "select_range";
+    if (!canDrag || e.button !== 0 || normalizedCandles.length === 0) {
+      return;
+    }
+    const wrap = canvasWrapRef.current;
+    const chart = chartRef.current;
+    if (!wrap || !chart) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = wrap.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const ts = chart.timeScale();
+    let idx: number;
+    if (typeof ts.coordinateToLogical === "function") {
+      const logical = ts.coordinateToLogical(x);
+      if (logical !== null && Number.isFinite(logical)) {
+        idx = Math.round(Number(logical));
+      } else {
+        idx = Math.round((x / Math.max(1, rect.width)) * (normalizedCandles.length - 1));
+      }
+    } else {
+      idx = Math.round((x / Math.max(1, rect.width)) * (normalizedCandles.length - 1));
+    }
+    const clampedIdx = Math.max(0, Math.min(normalizedCandles.length - 1, idx));
+    dragStateRef.current = { startX: x, startIdx: clampedIdx, currentIdx: clampedIdx };
+    setDragRect({ left: x, width: 4 });
+  };
 
   // Toggle EMA visibility without rebuilding series
   useEffect(() => {
@@ -551,20 +917,22 @@ export function CandleChart({
     upperSeries.applyOptions({ visible });
     lowerSeries.applyOptions({ visible });
 
-    if (!isIntraday || !overlays?.points?.length) {
+    if (!isIntraday || !overlays?.points?.length || normalizedCandles.length === 0) {
       vwapSeries.setData([]);
       upperSeries.setData([]);
       lowerSeries.setData([]);
       return;
     }
 
+    const minCandleTime = normalizedCandles[0]!.time;
+    const maxCandleTime = normalizedCandles[normalizedCandles.length - 1]!.time;
     const vwapMap = new Map<number, number>();
     const upperMap = new Map<number, number>();
     const lowerMap = new Map<number, number>();
 
     for (const pt of overlays.points) {
       const t = toChartTimestamp(pt.ts, timeframe);
-      if (t === null) continue;
+      if (t === null || t < minCandleTime || t > maxCandleTime) continue;
       const v = toChartNumber(pt.vwap);
       if (v !== undefined) vwapMap.set(t, v);
       const u = toChartNumber(pt.vwap_upper_1s);
@@ -581,7 +949,7 @@ export function CandleChart({
     vwapSeries.setData(toSortedLine(vwapMap));
     upperSeries.setData(toSortedLine(upperMap));
     lowerSeries.setData(toSortedLine(lowerMap));
-  }, [overlays, timeframe, isIntraday, effectiveShowVwap]);
+  }, [overlays, timeframe, isIntraday, effectiveShowVwap, normalizedCandles]);
 
   // Render ORH / ORL dashed horizontal price lines on intraday timeframes
   useEffect(() => {
@@ -789,15 +1157,35 @@ export function CandleChart({
       if (priceNum === undefined) {
         continue;
       }
-      const lineColor = ann.kind === "noise_bound" ? "#f59e0b" : ann.color || "#38bdf8";
+      const isPoc = ann.kind === "poc";
+      const isSupport = ann.kind === "support";
+      const isResistance = ann.kind === "resistance";
+      const isNoiseBound = ann.kind === "noise_bound";
+      const lineColor = isPoc
+        ? ann.color || "#f59e0b"
+        : isSupport
+          ? ann.color || "#10b981"
+          : isResistance
+            ? ann.color || "#f43f5e"
+            : isNoiseBound
+              ? "#f59e0b"
+              : ann.color || "#38bdf8";
+      const formattedAnnPrice = formatPrice(ann.price);
+      const annTitle = ann.label.includes(formattedAnnPrice)
+        ? ann.label
+        : `${ann.label} · ${formattedAnnPrice}`;
       created.push(
         candleSeries.createPriceLine({
           price: priceNum,
           color: lineColor,
-          lineWidth: 1,
-          lineStyle: ann.kind === "noise_bound" ? LineStyle.Dotted : LineStyle.Dashed,
+          lineWidth: isPoc ? 2 : 1,
+          lineStyle: isPoc
+            ? LineStyle.Solid
+            : isNoiseBound
+              ? LineStyle.Dotted
+              : LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `${ann.label} · ${formatPrice(ann.price)}`,
+          title: annTitle,
         }),
       );
     }
@@ -956,16 +1344,6 @@ export function CandleChart({
           })}
         </div>
 
-        {overlays?.rvol && (
-          <span
-            data-testid="rvol-badge"
-            title="Относительный объём к среднему за ту же минуту сессии"
-            className="h-5 px-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 text-cyan-300 text-[10px] font-num font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
-          >
-            RVOL {formatRvol(overlays.rvol)}
-          </span>
-        )}
-
         <div className="h-4 w-px bg-[#1e2937] shrink-0" />
 
         {/* Drawing / Bidirectional Controls */}
@@ -986,7 +1364,7 @@ export function CandleChart({
             }`}
           >
             <Minus className="h-3 w-3 shrink-0" />
-            <span className="hidden xl:inline">Уровень</span>
+            <span className="hidden 2xl:inline">Уровень</span>
           </button>
           <button
             type="button"
@@ -996,15 +1374,15 @@ export function CandleChart({
               setPendingRangeStart(null);
               setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
             }}
-            title="Кликните 2 бара, чтобы выделить участок графика для Copilot"
+            title="Выделить зону: Shift + мышь или 2 клика по свечам"
             className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
               drawMode === "select_range"
                 ? "border-teal-500/60 bg-teal-500/20 text-teal-200"
                 : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
             }`}
           >
-            <Crosshair className="h-3 w-3 shrink-0" />
-            <span className="hidden 2xl:inline">Участок</span>
+            <Scissors className="h-3 w-3 shrink-0 text-teal-400" />
+            <span>Выделить зону</span>
           </button>
         </div>
 
@@ -1031,7 +1409,7 @@ export function CandleChart({
             disabled={!isIntraday}
             aria-pressed={isIntraday && effectiveShowVwap}
             data-testid="toggle-vwap"
-            title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на таймфреймах 1m/5m/15m"}
+            title={isIntraday ? "Показать/скрыть VWAP и ±1σ (клавиша V)" : "Доступно на 1m / 5m / 15m"}
             className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
               isIntraday && effectiveShowVwap
                 ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
@@ -1047,7 +1425,7 @@ export function CandleChart({
             disabled={!isIntraday}
             aria-pressed={isIntraday && effectiveShowOrb}
             data-testid="toggle-orb"
-            title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на таймфреймах 1m/5m/15m"}
+            title={isIntraday ? "Показать/скрыть уровни Opening Range (ORH/ORL)" : "Доступно на 1m / 5m / 15m"}
             className={`h-6 px-1.5 rounded text-[10px] font-mono border transition-colors flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
               isIntraday && effectiveShowOrb
                 ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
@@ -1170,25 +1548,79 @@ export function CandleChart({
 
       {/* Canvas area */}
       <div
+        ref={canvasWrapRef}
+        onMouseDown={handleCanvasMouseDown}
         className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" ? "cursor-crosshair" : ""}`}
       >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
 
-        {/* Selection Floating Pill */}
+        {/* Live Shift+drag selection rectangle */}
+        {dragRect && (
+          <div
+            data-testid="zone-drag-rect"
+            className="absolute inset-y-0 z-[5] pointer-events-none bg-teal-500/18 border-x border-teal-400/70"
+            style={{ left: dragRect.left, width: dragRect.width }}
+          />
+        )}
+
+        {/* Persisted translucent teal selection overlay */}
+        {selection && overlayRect && !dragRect && (
+          <div
+            data-testid="zone-overlay-rect"
+            className="absolute inset-y-0 z-[5] pointer-events-none bg-teal-500/12 border-x border-teal-400/55"
+            style={{ left: overlayRect.left, width: overlayRect.width }}
+          />
+        )}
+
+        {/* Floating mini-panel over selected zone */}
         {selection && (
-          <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 rounded-full border border-teal-500/50 bg-[#0d1219]/95 px-2.5 py-1 shadow-lg shadow-black/40">
-            <span className="text-[10px] font-num text-[#8b9bb0] mr-1 whitespace-nowrap">
-              {selection.bars_count} баров
+          <div
+            data-testid="zone-floating-bar"
+            style={
+              overlayRect
+                ? {
+                    left: Math.max(
+                      8,
+                      Math.min(
+                        Math.max(8, overlayRect.containerWidth - 360),
+                        overlayRect.left + overlayRect.width / 2 - 170,
+                      ),
+                    ),
+                    top: 34,
+                  }
+                : undefined
+            }
+            className={`absolute z-20 flex items-center gap-1.5 rounded-md border border-teal-500/55 bg-[#0d1219]/95 backdrop-blur-sm px-2 py-1 shadow-xl shadow-black/50 ${
+              overlayRect ? "" : "bottom-8 left-1/2 -translate-x-1/2"
+            }`}
+          >
+            <span className="text-[10px] font-num text-[#d7e0ea] whitespace-nowrap px-0.5">
+              {formatBarsLabelRu(selection.bars_count)}
+              {selection.change_pct !== null && selection.change_pct !== undefined
+                ? ` · ${formatPercent(selection.change_pct, true, 1)}`
+                : ""}
             </span>
             {onAnalyzeSelection && (
               <button
                 type="button"
-                data-testid="chart-analyze-selection-btn"
+                data-testid="zone-ask-ai-btn"
                 onClick={() => onAnalyzeSelection(selection)}
-                className="text-[10.5px] font-medium text-teal-300 hover:text-teal-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="h-5 px-2 rounded bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/50 text-[10px] font-semibold text-teal-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
               >
-                <Sparkles className="h-3 w-3" />
-                <span>Разобрать @selection в Copilot</span>
+                <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                <span>Спросить ИИ: что происходит?</span>
+              </button>
+            )}
+            {onAnalyzeZoneLevels && (
+              <button
+                type="button"
+                data-testid="zone-poc-btn"
+                disabled={zoneLevelsBusy}
+                onClick={() => void onAnalyzeZoneLevels(selection)}
+                className="h-5 px-2 rounded bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/40 text-[10px] font-medium text-amber-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                {zoneLevelsBusy && <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />}
+                <span>Уровни и POC</span>
               </button>
             )}
             {onChangeSelection && (
@@ -1196,7 +1628,7 @@ export function CandleChart({
                 type="button"
                 onClick={() => onChangeSelection(null)}
                 aria-label="Снять выделение"
-                className="ml-1 text-[#8b9bb0] hover:text-white cursor-pointer"
+                className="h-5 w-5 rounded hover:bg-[#1a2430] flex items-center justify-center text-[#8b9bb0] hover:text-white cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1275,6 +1707,48 @@ export function CandleChart({
             Нет локальных свечей для {ticker} ({timeframe.toUpperCase()}). Запустите seed_moex.
           </div>
         )}
+      </div>
+
+      {/* Slim Bottom Zoom & Intraday Status Bar */}
+      <div className="h-[24px] shrink-0 border-t border-[#1e2937] bg-[#0c1017] px-2 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Масштаб графика">
+          {ZOOM_PRESETS.map((preset) => {
+            const active = activeZoomPreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`zoom-${preset.id}`}
+                aria-pressed={active}
+                title={preset.title}
+                onClick={() => handleApplyZoomPreset(preset.id)}
+                className={`h-[18px] px-1.5 rounded text-[9.5px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
+                  active
+                    ? "border-teal-500/50 bg-teal-500/18 text-teal-200"
+                    : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3] hover:bg-[#141b24]"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+          {isIntraday && overlays?.rvol && (
+            <>
+              <div className="h-3 w-px bg-[#1e2937] mx-1 shrink-0" />
+              <span
+                data-testid="rvol-badge"
+                title="Относительный объём к среднему за ту же минуту сессии"
+                className="h-[16px] px-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 text-cyan-300 text-[9.5px] font-num font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
+              >
+                RVOL {formatRvol(overlays.rvol)}
+              </span>
+            </>
+          )}
+        </div>
+
+        <span className="text-[9.5px] text-[#5d6d82] truncate hidden sm:inline">
+          Shift + мышь — выделить зону · 2 клика в режиме ножниц
+        </span>
       </div>
     </section>
   );
