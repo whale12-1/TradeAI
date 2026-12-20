@@ -24,6 +24,7 @@ CORE_COPILOT_TOOLS: tuple[str, ...] = (
     "propose_order_diff",
     "get_trades_journal",
     "inspect_chart_selection",
+    "propose_or_create_alert",
 )
 
 BROKER_ADAPTERS: tuple[dict[str, Any], ...] = (
@@ -153,7 +154,7 @@ MODULES: tuple[ModuleManifest, ...] = (
         ),
         category="quik",
         default_enabled=True,
-        copilot_tools=("get_market_screener",),
+        copilot_tools=("get_market_screener", "run_custom_screener"),
         ui_slots=("nav.market_table", "workspace.market_table"),
         storage_paths=(),
         default_retention_days=30,

@@ -240,6 +240,48 @@ class CopilotChatResponse(BaseModel):
     assistant_message: CopilotMessageView
 
 
+_ALERT_INTENT_RE = re.compile(
+    r"(?:создай|поставь|добавь|настрой|предложи)\w*\s+(?:мне\s+)?алерт|алерт\w*\s+на\s+"
+)
+_ALERT_CREATE_VERB_RE = re.compile(r"создай|поставь|добавь|настрой")
+_SCREENER_INTENT_RE = re.compile(r"покажи|найди|отфильтр|скринер")
+_SCREENER_CRITERIA_RE = re.compile(r"rvol|спред|bps|тренд|ликвидн|vwap|orb|орб|режим")
+
+
+def _format_custom_screener_summary(result: Any) -> str:
+    payload = result.payload
+    if "error" in payload:
+        return str(result.trace.summary)
+    rows = payload.get("rows") or []
+    lines = [f"**Умный скринер:** {result.trace.summary}"]
+    query = payload.get("rule_query") or {}
+    active = {k: v for k, v in query.items() if v not in (None, False, "all", [])}
+    if active:
+        lines.append("Правило: `" + ", ".join(f"{k}={v}" for k, v in active.items()) + "`")
+    if rows:
+        lines += ["", "| Тикер | Цена | RVOL | Спред bps | Режим |", "|---|---|---|---|---|"]
+        for r in rows[:15]:
+            lines.append(
+                f"| {r.get('ticker')} | {r.get('last_price') or '—'} | {r.get('rvol') or '—'} | "
+                f"{r.get('spread_bps') if r.get('spread_bps') is not None else '—'} | "
+                f"{r.get('regime') or '—'} |"
+            )
+    return "\n".join(lines)
+
+
+def _format_alert_summary(result: Any) -> str:
+    payload = result.payload
+    if "error" in payload:
+        return str(result.trace.summary)
+    verb = "Создано" if payload.get("mode") == "created" else "Предложено"
+    lines = [f"**{verb} правил алертов:** {payload.get('count', 0)}"]
+    for a in payload.get("alerts") or []:
+        thr = f" {a['threshold']}" if a.get("threshold") else ""
+        lines.append(f"- {a.get('ticker')} · `{a.get('rule_type')}`{thr} · {a.get('mode')}")
+    lines.append("_Алерты не торгуют и не затрагивают стену AI-to-Money._")
+    return "\n".join(lines)
+
+
 def parse_mentions(text: str, explicit_mentions: list[str] | None = None) -> ParsedMentions:
     """Extract and deduplicate @-mentions including Russian aliases and MOEX tickers."""
     parsed = ParsedMentions()
@@ -1268,6 +1310,7 @@ class CopilotService:
         module_registry: Any | None = None,
         screener_service: Any | None = None,
         bonds_service: Any | None = None,
+        alert_service: Any | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -1297,7 +1340,9 @@ class CopilotService:
             recorder=recorder,
             screener_service=screener_service,
             bonds_service=bonds_service,
+            alert_service=alert_service,
         )
+        self._tools.set_enabled_modules_provider(self._get_enabled_modules)
 
     def _get_enabled_modules(self) -> frozenset[str] | None:
         if self._module_registry is None:
@@ -1646,6 +1691,24 @@ class CopilotService:
             if active_ticker in _UNIVERSE_SET
             else "SBER"
         )
+
+        # 0. Smart screener / NL alert creation (read-only, never trades).
+        if _ALERT_INTENT_RE.search(low):
+            alert_res = await self._tools.execute(
+                "propose_or_create_alert",
+                {"query_text": req.message, "create": bool(_ALERT_CREATE_VERB_RE.search(low))},
+                chart_context=req.chart_context,
+            )
+            trace.append(alert_res.trace)
+            sections.append(_format_alert_summary(alert_res))
+        elif _SCREENER_INTENT_RE.search(low) and _SCREENER_CRITERIA_RE.search(low):
+            scr_res = await self._tools.execute(
+                "run_custom_screener",
+                {"query_text": req.message},
+                chart_context=req.chart_context,
+            )
+            trace.append(scr_res.trace)
+            sections.append(_format_custom_screener_summary(scr_res))
 
         # 1. Order draft intent (including binding SL to user's chart support level)
         order_args = _extract_order_intent(req.message, parsed, active_ticker)

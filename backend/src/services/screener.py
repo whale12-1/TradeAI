@@ -14,6 +14,7 @@ from pydantic import Field
 
 from src.core.logging import redact_secrets
 from src.domain.models import HUNDRED, ZERO, DecimalModel, Timeframe, q2
+from src.domain.screener_rules import ScreenerRuleQuery
 from src.ml.regimes import RegimeId, classify_ticker_regime
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class ScreenerRow(DecimalModel):
     rvol: Decimal | None = None
     vwap_dist_pct: Decimal | None = None
     regime: str | None = None
+    orb_signal: str | None = None
     active_news_shock: dict[str, Any] | None = None
     ytm_pct: Decimal | None = None
     plugin_signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -432,6 +434,84 @@ class ScreenerService:
             "bonds": sum(1 for r in rows if r.asset_class == "bond"),
         }
         return rows, universe_counts
+
+    def _lookup_orb_signal(self, ticker: str, last_price: Decimal | None) -> str | None:
+        """Classify last price vs today's opening range (ORH/ORL) in pure Decimal."""
+        if self._market_store is None or last_price is None or last_price <= ZERO:
+            return None
+        get_candles = getattr(self._market_store, "get_candles", None)
+        if not callable(get_candles):
+            return None
+        try:
+            from src.domain.intraday import compute_opening_range
+
+            candles = list(get_candles(ticker, Timeframe.M5, limit=300))
+            orh, orl = compute_opening_range(candles) if candles else (None, None)
+        except Exception:  # noqa: BLE001
+            return None
+        if orh is None or orl is None:
+            return None
+        if last_price > orh:
+            return "above"
+        if last_price < orl:
+            return "below"
+        return "inside"
+
+    async def run_rule_query(self, query: ScreenerRuleQuery) -> list[ScreenerRow]:
+        """Apply a validated ``ScreenerRuleQuery`` (no eval) to live screener rows."""
+        rows, _counts = await self._build_rows()
+        if query.asset_class != "all":
+            rows = [r for r in rows if r.asset_class == query.asset_class]
+
+        def _spread(r: ScreenerRow) -> Decimal | None:
+            return Decimal(r.spread_bps) if r.spread_bps is not None else None
+
+        def _ge(value: Decimal | None, bound: Decimal | None) -> bool:
+            return bound is None or (value is not None and value >= bound)
+
+        def _le(value: Decimal | None, bound: Decimal | None) -> bool:
+            return bound is None or (value is not None and value <= bound)
+
+        rows = [
+            r
+            for r in rows
+            if _ge(r.rvol, query.min_rvol)
+            and _le(r.rvol, query.max_rvol)
+            and _ge(_spread(r), query.min_spread_bps)
+            and _le(_spread(r), query.max_spread_bps)
+            and _ge(r.change_pct, query.min_change_pct)
+            and _le(r.change_pct, query.max_change_pct)
+            and _ge(r.turnover_rub, query.min_turnover_rub)
+        ]
+        if query.regimes:
+            rows = [r for r in rows if r.regime in query.regimes]
+        if query.vwap_position == "above":
+            rows = [r for r in rows if r.vwap_dist_pct is not None and r.vwap_dist_pct > ZERO]
+        elif query.vwap_position == "below":
+            rows = [r for r in rows if r.vwap_dist_pct is not None and r.vwap_dist_pct < ZERO]
+        if query.only_news_shock:
+            rows = [r for r in rows if r.active_news_shock is not None]
+        if query.search and query.search.strip():
+            needle = query.search.strip().lower()
+            rows = [r for r in rows if needle in r.ticker.lower() or needle in r.name.lower()]
+        if query.orb_position is not None:
+            kept: list[ScreenerRow] = []
+            for r in rows[:300]:
+                sig = self._lookup_orb_signal(r.ticker, r.last_price)
+                if sig == query.orb_position:
+                    r.orb_signal = sig
+                    kept.append(r)
+            rows = kept
+
+        field = query.sort_by
+        reverse = query.sort_dir != "asc"
+
+        def _key(row: ScreenerRow) -> Any:
+            return getattr(row, field)
+
+        non_null = sorted((r for r in rows if _key(r) is not None), key=_key, reverse=reverse)
+        nulls = [r for r in rows if _key(r) is None]
+        return (non_null + nulls)[: query.limit]
 
     async def get_screener_page(
         self,

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from src.ai.copilot import CopilotService
 from src.ai.dataset import LoRADatasetBuilder
+from src.ai.llm_client import chat_once, has_inference_target
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.alerts import create_alerts_router
@@ -65,6 +66,7 @@ from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
 from src.services.orders import OrderDiffService
+from src.services.post_trade import PostTradeService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.screener import ScreenerService
@@ -152,11 +154,50 @@ def create_app(
         market_store=resolved_store,
         ml_service=ml_service,
     )
+    news_llm_holder: dict[str, Any] = {}
+    seen_news_shocks: set[str] = set()
+
+    def _on_news_item(view: Any) -> None:
+        """Push critical (HIGH shock) news into the multi-client WS ring buffer."""
+        if getattr(view, "shock_level", "") != "HIGH" or view.id in seen_news_shocks:
+            return
+        seen_news_shocks.add(view.id)
+        hub.push_news_shock_event(
+            {
+                "id": view.id,
+                "title": view.title,
+                "sentiment": view.sentiment,
+                "impact_score": view.impact_score,
+                "shock_level": view.shock_level,
+                "category": view.category,
+                "tickers": list(view.tickers),
+                "primary_source": view.primary_source,
+                "url": view.url,
+                "classified_by": view.classified_by,
+                "ts_published_utc": view.ts_published_utc.isoformat(),
+            }
+        )
+
+    async def _news_llm_caller(prompt: str) -> str:
+        res = await chat_once(
+            news_llm_holder.get("model_hub"),
+            "Ты классификатор финансовых новостей MOEX. Отвечай только JSON.",
+            prompt,
+            timeout=4.0,
+        )
+        if res is None:
+            raise RuntimeError("LLM unavailable")
+        return res[0]
+
     news_radar = NewsRadarService(
         session_factory=session_factory,
         market_store=resolved_store,
         moex_base_url=cfg.moex_base_url,
         is_enabled_check=lambda: module_registry.is_enabled("news_blackbox"),
+        on_new_item=_on_news_item,
+        llm_caller_provider=lambda: (
+            _news_llm_caller if has_inference_target(news_llm_holder.get("model_hub")) else None
+        ),
     )
     blackbox_store = BlackBoxStore(cfg.resolved_blackbox_dir)
     recorder = BlackBoxRecorder(
@@ -320,6 +361,7 @@ def create_app(
         vault=resolved_vault,
         hardware_provider=hardware_service.get_cached_sync,
     )
+    news_llm_holder["model_hub"] = model_hub
     copilot_service = CopilotService(
         session_factory=session_factory,
         market_hub=hub,
@@ -334,11 +376,18 @@ def create_app(
         module_registry=module_registry,
         screener_service=screener_service,
         bonds_service=bonds_service,
+        alert_service=alert_service,
     )
     journal_service = JournalService(
         session_factory=session_factory,
         model_hub=model_hub,
         ml_service=ml_service,
+    )
+    post_trade_service = PostTradeService(
+        session_factory=session_factory,
+        market_store=resolved_store,
+        xray_service=xray_service,
+        model_hub=model_hub,
     )
     dataset_builder = LoRADatasetBuilder(session_factory=session_factory, settings=cfg)
     bootstrap_service = BootstrapService(
@@ -419,6 +468,7 @@ def create_app(
     application.state.hardware_service = hardware_service
     application.state.bootstrap_service = bootstrap_service
     application.state.bot_runner = bot_runner
+    application.state.post_trade_service = post_trade_service
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -445,7 +495,7 @@ def create_app(
             wide_feed=wide_feed,
         )
     )
-    application.include_router(create_xray_router(xray_service))
+    application.include_router(create_xray_router(xray_service, post_trade_service))
     application.include_router(create_news_router(news_radar, recorder))
     application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
     application.include_router(create_modules_router(module_registry, storage_manager))

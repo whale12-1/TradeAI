@@ -12,6 +12,11 @@ from src.core.logging import redact_secrets
 from src.services.xray import XrayService
 
 
+class CoachRequest(BaseModel):
+    limit: int = Field(default=50, ge=1, le=500)
+    days: int | None = Field(default=None, ge=1, le=1095)
+
+
 class DemoImportRequest(BaseModel):
     count: int = Field(default=180, ge=40, le=500)
 
@@ -20,7 +25,10 @@ class TInvestImportRequest(BaseModel):
     days: int = Field(default=180, ge=1, le=1095)
 
 
-def create_xray_router(xray_service: XrayService) -> APIRouter:
+def create_xray_router(
+    xray_service: XrayService,
+    post_trade_service: Any | None = None,
+) -> APIRouter:
     """Create APIRouter under /api/v1 exposing Account X-Ray & personal Meta-Model endpoints."""
     router = APIRouter(prefix="/api/v1")
 
@@ -75,6 +83,37 @@ def create_xray_router(xray_service: XrayService) -> APIRouter:
     async def clear_xray_trades() -> dict[str, Any]:
         try:
             return xray_service.clear_trades()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/post-trade/trades")
+    async def post_trade_trades(limit: int = 100, days: int | None = None) -> dict[str, Any]:
+        if post_trade_service is None:
+            raise HTTPException(status_code=503, detail="Post-Trade сервис недоступен.")
+        try:
+            items = post_trade_service.list_metrics(limit=limit, days=days)
+            return {"items": [m.model_dump(mode="json") for m in items], "count": len(items)}
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/post-trade/summary")
+    async def post_trade_summary(limit: int = 100, days: int | None = None) -> dict[str, Any]:
+        if post_trade_service is None:
+            raise HTTPException(status_code=503, detail="Post-Trade сервис недоступен.")
+        try:
+            summary: dict[str, Any] = post_trade_service.summary(limit=limit, days=days)
+            return summary
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/post-trade/coach")
+    async def post_trade_coach(body: CoachRequest | None = None) -> dict[str, Any]:
+        if post_trade_service is None:
+            raise HTTPException(status_code=503, detail="Post-Trade сервис недоступен.")
+        req = body if body is not None else CoachRequest()
+        try:
+            result: dict[str, Any] = await post_trade_service.coach(limit=req.limit, days=req.days)
+            return result
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 

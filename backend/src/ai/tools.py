@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -18,6 +19,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, Field
 
 from src.core.logging import redact_secrets
+from src.domain.alerts import AlertCreateRequest
 from src.domain.models import (
     Candle,
     Orderbook,
@@ -26,6 +28,11 @@ from src.domain.models import (
     Quote,
     Timeframe,
     compute_ema_series,
+)
+from src.domain.screener_rules import (
+    ScreenerRuleQuery,
+    parse_nl_alert_specs,
+    parse_nl_screener_query,
 )
 from src.domain.universe import ALL_UNIVERSE_TICKERS
 
@@ -68,6 +75,8 @@ ALLOWED_TOOLS: frozenset[str] = frozenset(
         "get_blackbox_status",
         "get_market_screener",
         "get_bonds_screener",
+        "run_custom_screener",
+        "propose_or_create_alert",
     }
 )
 
@@ -119,12 +128,15 @@ _TOOL_LABELS: dict[str, str] = {
     "get_blackbox_status": "Статус чёрного ящика и Event-Study",
     "get_market_screener": "Таблица текущих торгов MOEX",
     "get_bonds_screener": "Скринер облигаций ОФЗ / ВДО",
+    "run_custom_screener": "Умный скринер (правила)",
+    "propose_or_create_alert": "Алерт (создание/предложение)",
 }
 
 # Mapping of every implemented Copilot tool to its Stage 8 module id (None = Core).
 TOOL_MODULE_MAP: dict[str, str | None] = {
     # Core (always active)
     "get_portfolio_summary": None,
+    "propose_or_create_alert": None,
     "get_ticker_snapshot": None,
     "get_risk_settings": None,
     "propose_order_diff": None,
@@ -139,6 +151,7 @@ TOOL_MODULE_MAP: dict[str, str | None] = {
     "get_blackbox_status": "news_blackbox",
     # Module: market_table
     "get_market_screener": "market_table",
+    "run_custom_screener": "market_table",
     # Module: bonds_yield
     "get_bonds_screener": "bonds_yield",
     # Module: ml_xray
@@ -861,6 +874,79 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_custom_screener",
+            "description": (
+                "Умный скринер по структурированным правилам (без eval): класс инструмента, "
+                "RVOL, спред bps, % дня, режим рынка, положение к VWAP/ORB. Передай rule_query "
+                "или query_text на естественном языке."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query_text": {"type": "string", "description": "Запрос на русском."},
+                    "rule_query": {
+                        "type": "object",
+                        "description": "ScreenerRuleQuery.",
+                        "properties": {
+                            "asset_class": {
+                                "type": "string",
+                                "enum": ["all", "stock", "futures", "bond"],
+                            },
+                            "min_rvol": {"type": "string"},
+                            "max_rvol": {"type": "string"},
+                            "min_spread_bps": {"type": "string"},
+                            "max_spread_bps": {"type": "string"},
+                            "min_change_pct": {"type": "string"},
+                            "max_change_pct": {"type": "string"},
+                            "min_turnover_rub": {"type": "string"},
+                            "regimes": {"type": "array", "items": {"type": "string"}},
+                            "vwap_position": {"type": "string", "enum": ["above", "below"]},
+                            "orb_position": {
+                                "type": "string",
+                                "enum": ["above", "below", "inside"],
+                            },
+                            "only_news_shock": {"type": "boolean"},
+                            "limit": {"type": "integer"},
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_or_create_alert",
+            "description": (
+                "Создать или предложить алерт (price_above/price_below/vwap_cross/rvol_above). "
+                "Алерты не торгуют. Передай alert_spec или query_text на русском."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query_text": {"type": "string"},
+                    "create": {"type": "boolean", "description": "false = только предложить."},
+                    "alert_spec": {
+                        "type": "object",
+                        "properties": {
+                            "ticker": {"type": "string"},
+                            "rule_type": {
+                                "type": "string",
+                                "enum": ["price_above", "price_below", "vwap_cross", "rvol_above"],
+                            },
+                            "threshold": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["one_shot", "repeatable"]},
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -1086,7 +1172,10 @@ class ToolExecutor:
         recorder: Any | None = None,
         screener_service: Any | None = None,
         bonds_service: Any | None = None,
+        alert_service: Any | None = None,
     ) -> None:
+        self._alert_service = alert_service
+        self._enabled_modules_provider: Callable[[], frozenset[str] | None] | None = None
         self._market_hub = market_hub
         self._order_service = order_service
         self._ml_service = ml_service
@@ -1098,6 +1187,13 @@ class ToolExecutor:
         self._screener_service = screener_service
         self._bonds_service = bonds_service
 
+    def set_enabled_modules_provider(
+        self,
+        provider: Callable[[], frozenset[str] | None] | None,
+    ) -> None:
+        """Default module gate applied whenever callers omit ``enabled_modules`` (fallback mode)."""
+        self._enabled_modules_provider = provider
+
     async def execute(
         self,
         tool_name: str,
@@ -1107,6 +1203,8 @@ class ToolExecutor:
         enabled_modules: set[str] | frozenset[str] | None = None,
     ) -> ToolExecutionResult:
         """Dispatch a tool call, enforcing the AI-to-Money Wall and module gating."""
+        if enabled_modules is None and self._enabled_modules_provider is not None:
+            enabled_modules = self._enabled_modules_provider()
         clean_name = tool_name.strip()
         safe_args = _to_json_dict(args) if isinstance(args, dict) else {}
 
@@ -1208,6 +1306,10 @@ class ToolExecutor:
                 return await self._exec_get_market_screener(label, safe_args)
             if clean_name == "get_bonds_screener":
                 return self._exec_get_bonds_screener(label, safe_args)
+            if clean_name == "run_custom_screener":
+                return await self._exec_run_custom_screener(label, safe_args)
+            if clean_name == "propose_or_create_alert":
+                return self._exec_propose_or_create_alert(label, safe_args)
         except Exception as exc:  # noqa: BLE001
             err = redact_secrets(str(exc)) or type(exc).__name__
             logger.warning("Copilot tool %s failed: %s", clean_name, err)
@@ -2712,7 +2814,7 @@ class ToolExecutor:
         asset_class = str(args.get("asset_class") or "all")
         preset = str(args.get("preset") or "all")
         search = args.get("search")
-        rows = await self._screener_service.get_rows(
+        rows = await self._screener_service.get_screener(
             asset_class=asset_class,
             preset=preset,
             search=str(search) if search else None,
@@ -2728,6 +2830,109 @@ class ToolExecutor:
                 summary=summary,
             ),
             payload={"rows": items, "count": len(rows)},
+        )
+
+    async def _exec_run_custom_screener(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        def _err(msg: str) -> ToolExecutionResult:
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="run_custom_screener",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+
+        if self._screener_service is None:
+            return _err("Модуль «Таблица текущих торгов» недоступен.")
+        raw_query = args.get("rule_query")
+        text = args.get("query_text")
+        try:
+            if isinstance(raw_query, dict):
+                query = ScreenerRuleQuery.model_validate(raw_query)
+            elif isinstance(text, str) and text.strip():
+                query = parse_nl_screener_query(text)
+            else:
+                return _err("Укажите rule_query или query_text.")
+        except ValueError as exc:
+            return _err(f"Некорректное правило скринера: {redact_secrets(str(exc))}")
+        rows = await self._screener_service.run_rule_query(query)
+        items = [_to_json_dict(r) for r in rows]
+        summary = f"Умный скринер: найдено {len(items)} инструментов."
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="run_custom_screener",
+                label=label,
+                status="ok",
+                args=args,
+                summary=summary,
+            ),
+            payload={
+                "rule_query": query.model_dump(mode="json"),
+                "rows": items,
+                "count": len(items),
+            },
+        )
+
+    def _exec_propose_or_create_alert(
+        self,
+        label: str,
+        args: dict[str, Any],
+    ) -> ToolExecutionResult:
+        def _err(msg: str) -> ToolExecutionResult:
+            return ToolExecutionResult(
+                trace=ToolTraceEntry(
+                    tool="propose_or_create_alert",
+                    label=label,
+                    status="error",
+                    args=args,
+                    summary=msg,
+                ),
+                payload={"error": msg},
+            )
+
+        raw_spec = args.get("alert_spec")
+        text = args.get("query_text")
+        try:
+            if isinstance(raw_spec, dict):
+                specs = [AlertCreateRequest.model_validate(raw_spec)]
+            elif isinstance(text, str) and text.strip():
+                specs = parse_nl_alert_specs(text)
+            else:
+                return _err("Укажите alert_spec или query_text.")
+        except ValueError as exc:
+            return _err(f"Некорректное правило алерта: {redact_secrets(str(exc))}")
+        alert_service = self._alert_service
+        create = bool(args.get("create", True)) and alert_service is not None
+        items: list[dict[str, Any]] = []
+        for spec in specs:
+            if create and alert_service is not None:
+                view = alert_service.create_alert(spec)
+                items.append(_to_json_dict(view))
+            else:
+                items.append(_to_json_dict(spec))
+        mode = "created" if create else "proposed"
+        parts = [
+            f"{s.ticker} {s.rule_type}" + (f" {format(s.threshold, 'f')}" if s.threshold else "")
+            for s in specs
+        ]
+        verb = "Создан" if create else "Предложен"
+        summary = f"{verb} алерт: " + "; ".join(parts)
+        return ToolExecutionResult(
+            trace=ToolTraceEntry(
+                tool="propose_or_create_alert",
+                label=label,
+                status="ok",
+                args=args,
+                summary=summary,
+            ),
+            payload={"mode": mode, "alerts": items, "count": len(items)},
         )
 
     def _exec_get_bonds_screener(
