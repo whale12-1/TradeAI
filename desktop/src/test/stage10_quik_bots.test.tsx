@@ -5,7 +5,10 @@ import type {
   BotCandidateAdoptResponse,
   BotReplayMetrics,
   BotReplayResponse,
+  BotSearchBreakdowns,
   BotSearchCandidate,
+  BotSearchFilterConfig,
+  BotSearchFunnelSummary,
   BotSearchResponse,
   BotSearchRunResponse,
   BotSearchSummary,
@@ -564,6 +567,245 @@ const EMPTY_SEARCH_RUN: BotSearchRunResponse = {
   total_trials: 0,
 };
 
+const SEARCH_FILTERS_CONSERVATIVE: BotSearchFilterConfig = {
+  min_trades: 12,
+  min_oos_trades: 10,
+  min_distinct_days_oos: 5,
+  min_folds_positive: 2,
+  max_fees_to_gross_pct: "60.00",
+  min_oos_is_ratio: "0.50",
+  max_is_oos_delta: "0.30",
+  exclude_cost_dominated: true,
+  require_positive_stress_2x: true,
+};
+
+const SEARCH_FUNNEL_SUMMARY: BotSearchFunnelSummary = {
+  candidates: 3,
+  raw_signals_count: 23,
+  blocked_by_session: 2,
+  blocked_by_spread_atr: 9,
+  blocked_by_news_shock: 1,
+  blocked_by_ml_gate: 0,
+  blocked_by_risk_or_cooldown: 1,
+  executed_trades_count: 9,
+  by_strategy: {
+    orb_rvol: {
+      raw_signals_count: 18,
+      blocked_by_session: 0,
+      blocked_by_spread_atr: 4,
+      blocked_by_news_shock: 0,
+      blocked_by_ml_gate: 0,
+      blocked_by_risk_or_cooldown: 0,
+      executed_trades_count: 6,
+    },
+    mean_reversion_zscore: {
+      raw_signals_count: 0,
+      blocked_by_session: 0,
+      blocked_by_spread_atr: 0,
+      blocked_by_news_shock: 0,
+      blocked_by_ml_gate: 0,
+      blocked_by_risk_or_cooldown: 0,
+      executed_trades_count: 0,
+    },
+  },
+  top_filter_reasons: [{ code: "MIN_OOS_TRADES", label: "мало OOS-сделок", count: 2 }],
+};
+
+const SEARCH_BREAKDOWNS: BotSearchBreakdowns = {
+  by_strategy: [
+    {
+      key: "orb_rvol",
+      trials: 12,
+      promoted_shadow: 1,
+      candidate_watch: 4,
+      rejected_overfit: 3,
+      rejected_costs: 4,
+      cost_dominated: 4,
+      best_score: "18.40",
+      oos_trades: 48,
+      oos_net_pnl_rub: "16800.00",
+      oos_expectancy_r: "0.42",
+      stress_2x_net_pnl_rub: "5200.00",
+      top_rejection_reasons: [{ code: "MIN_OOS_TRADES", label: "мало OOS-сделок", count: 3 }],
+    },
+  ],
+  by_timeframe: [
+    {
+      key: "15m",
+      trials: 24,
+      promoted_shadow: 1,
+      candidate_watch: 6,
+      rejected_overfit: 6,
+      rejected_costs: 11,
+      cost_dominated: 8,
+      best_score: "18.40",
+      oos_trades: 90,
+      oos_net_pnl_rub: "26000.00",
+      oos_expectancy_r: "0.35",
+      stress_2x_net_pnl_rub: "9800.00",
+      top_rejection_reasons: [],
+    },
+  ],
+  by_ticker: [
+    {
+      key: "LKOH",
+      trials: 12,
+      promoted_shadow: 0,
+      candidate_watch: 2,
+      rejected_overfit: 4,
+      rejected_costs: 6,
+      cost_dominated: 6,
+      best_score: "-4.20",
+      oos_trades: 21,
+      oos_net_pnl_rub: "-12000.00",
+      oos_expectancy_r: "-0.25",
+      stress_2x_net_pnl_rub: "-24000.00",
+      top_rejection_reasons: [],
+    },
+  ],
+  top_rejection_reasons: [
+    { code: "MIN_OOS_TRADES", label: "мало OOS-сделок", count: 5 },
+    { code: "COST_DOMINATED", label: "издержки", count: 3 },
+  ],
+};
+
+const SEARCH_DIAG_CANDIDATE: BotSearchCandidate = makeCandidate({
+  candidate_id: "cand_diag",
+  verdict: "CANDIDATE_WATCH",
+  verdict_reason_ru: "Потенциал есть, но: мало OOS-сделок 6 < 10.",
+  filter_reasons: [
+    "MIN_OOS_TRADES: мало OOS-сделок 6 < 10",
+    "VERDICT_CANDIDATE_WATCH: Потенциал есть, но: мало OOS-сделок 6 < 10.",
+  ],
+  passes_filters: false,
+  is_expectancy_r: "0.52",
+  oos_expectancy_r: "0.44",
+  oos_trades: 6,
+  is_distinct_trading_days: 7,
+  oos_distinct_trading_days: 4,
+  folds_with_trades: 3,
+  folds_positive_net: 2,
+  max_single_fold_pnl_share_pct: "62.50",
+  median_r: "0.41",
+  p25_r: "-0.85",
+  p75_r: "1.20",
+  max_consecutive_losses: 3,
+  max_consecutive_wins: 2,
+  avg_mae_r: "-0.62",
+  avg_mfe_r: "1.45",
+  stress_2x_net_pnl_rub: "5200.00",
+  stress_2x_expectancy_r: "0.16",
+  stress_2x_positive: true,
+  is_funnel: {
+    raw_signals_count: 9,
+    blocked_by_session: 0,
+    blocked_by_spread_atr: 1,
+    blocked_by_news_shock: 0,
+    blocked_by_ml_gate: 0,
+    blocked_by_risk_or_cooldown: 0,
+    executed_trades_count: 8,
+  },
+  oos_funnel: {
+    raw_signals_count: 8,
+    blocked_by_session: 0,
+    blocked_by_spread_atr: 2,
+    blocked_by_news_shock: 0,
+    blocked_by_ml_gate: 0,
+    blocked_by_risk_or_cooldown: 0,
+    executed_trades_count: 6,
+  },
+  folds: [
+    {
+      fold_index: 0,
+      is_trades: 6,
+      oos_trades: 4,
+      is_expectancy_r: "0.52",
+      oos_expectancy_r: "0.44",
+      is_net_pnl_rub: "12000.00",
+      oos_net_pnl_rub: "7800.00",
+      is_gross_pnl_rub: "20000.00",
+      oos_gross_pnl_rub: "14100.00",
+      is_fees_to_gross_pct: "40.00",
+      oos_fees_to_gross_pct: "44.68",
+      is_max_dd_pct: "2.10",
+      oos_max_dd_pct: "1.90",
+      is_cost_dominated: false,
+      oos_cost_dominated: false,
+      is_win_rate_pct: "50.00",
+      oos_win_rate_pct: "50.00",
+      is_days: 5,
+      oos_days: 4,
+      oos_profitable_days: 3,
+      is_distinct_days: 5,
+      oos_distinct_days: 4,
+      is_stress_2x_net_pnl_rub: "4000.00",
+      oos_stress_2x_net_pnl_rub: "-1200.00",
+    },
+  ],
+  fold_boundaries: [
+    {
+      fold_index: 0,
+      train_start: 0,
+      train_end: 240,
+      embargo_bars: 20,
+      test_start: 260,
+      test_end: 500,
+      train_start_ts: "2026-10-01T07:00:00Z",
+      train_end_ts: "2026-10-20T07:00:00Z",
+      test_start_ts: "2026-11-01T07:00:00Z",
+      test_end_ts: "2026-11-20T07:00:00Z",
+    },
+  ],
+});
+
+const SEARCH_STRESS_NEG_CANDIDATE: BotSearchCandidate = makeCandidate({
+  candidate_id: "cand_stress_neg",
+  verdict: "CANDIDATE_WATCH",
+  verdict_reason_ru: "Потенциал есть, но: стресс 2× отрицателен.",
+  filter_reasons: [
+    "STRESS_2X_NEGATIVE: стресс 2× издержек -900.00 ₽ ≤ 0",
+    "VERDICT_CANDIDATE_WATCH: Потенциал есть, но: стресс 2× отрицателен.",
+  ],
+  passes_filters: false,
+  stress_2x_net_pnl_rub: "-900.00",
+  stress_2x_expectancy_r: "-0.05",
+  stress_2x_positive: false,
+});
+
+const SEARCH_RESPONSE_DIAG: BotSearchResponse = {
+  ...SEARCH_RESPONSE,
+  run_id: "search_wf_diag",
+  preset: "conservative_shadow",
+  filter_config: SEARCH_FILTERS_CONSERVATIVE,
+  funnel_summary: SEARCH_FUNNEL_SUMMARY,
+  breakdowns: SEARCH_BREAKDOWNS,
+  candidates: [SEARCH_DIAG_CANDIDATE, SEARCH_CANDIDATE_COSTS, SEARCH_STRESS_NEG_CANDIDATE],
+  summary: {
+    ...SEARCH_SUMMARY,
+    run_id: "search_wf_diag",
+    preset: "conservative_shadow",
+    filter_config: SEARCH_FILTERS_CONSERVATIVE,
+    funnel_summary: SEARCH_FUNNEL_SUMMARY,
+    breakdowns: SEARCH_BREAKDOWNS,
+  },
+};
+
+const SEARCH_RUN_RESPONSE_DIAG: BotSearchRunResponse = {
+  has_data: true,
+  run_id: "search_wf_diag",
+  status: "COMPLETED",
+  created_at: "2026-12-20T11:00:00Z",
+  request: { preset: "conservative_shadow" },
+  summary: SEARCH_RESPONSE_DIAG.summary ?? SEARCH_SUMMARY,
+  preset: "conservative_shadow",
+  filter_config: SEARCH_FILTERS_CONSERVATIVE,
+  funnel_summary: SEARCH_FUNNEL_SUMMARY,
+  breakdowns: SEARCH_BREAKDOWNS,
+  candidates: [SEARCH_DIAG_CANDIDATE, SEARCH_CANDIDATE_COSTS, SEARCH_STRESS_NEG_CANDIDATE],
+  trials: [],
+  total_trials: 3,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.fetchBotsTournament.mockResolvedValue(TOURNAMENT);
@@ -921,4 +1163,181 @@ describe("Stage 11 — BotsTournamentTab layout, honest costs, Walk-Forward sear
     expect(screen.getByTestId("bot-candidate-adopt-cand_costs")).toBeDisabled();
   });
 });
+
+describe("Stage 11.2 — BotsTournamentTab diagnostics, filters and candidate drawer", () => {
+  it("applies presets, sends tunable filters and renders funnel / breakdown diagnostics", async () => {
+    apiMocks.runBotsSearch.mockResolvedValue(SEARCH_RESPONSE_DIAG);
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() => expect(screen.getByTestId("bots-tab-search")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("bots-tab-search"));
+
+    // Presets fill the extended filters and mark themselves as active.
+    fireEvent.click(screen.getByTestId("bots-search-preset-conservative_shadow"));
+    expect(screen.getByTestId("bots-search-preset-conservative_shadow")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("bots-search-filters-toggle"));
+    expect(screen.getByTestId("bots-search-filters")).toBeInTheDocument();
+    expect(screen.getByTestId("bots-search-min-trades")).toHaveValue("12");
+    expect(screen.getByTestId("bots-search-min-oos-trades")).toHaveValue("10");
+    expect(screen.getByTestId("bots-search-min-distinct-days-oos")).toHaveValue("5");
+    expect(screen.getByTestId("bots-search-max-fees-pct")).toHaveValue("60.00");
+    expect(screen.getByTestId("bots-search-min-oos-is-ratio")).toHaveValue("0.50");
+    expect(screen.getByTestId("bots-search-max-is-oos-delta")).toHaveValue("0.30");
+    expect(screen.getByTestId("bots-search-exclude-cost-dominated")).toBeChecked();
+    expect(screen.getByTestId("bots-search-require-stress-2x")).toBeChecked();
+
+    // Editing a field switches to custom filters (preset flag is dropped).
+    fireEvent.change(screen.getByTestId("bots-search-min-oos-trades"), {
+      target: { value: "7" },
+    });
+    expect(screen.getByTestId("bots-search-preset-conservative_shadow")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    fireEvent.click(screen.getByTestId("bots-search-run-btn"));
+    await waitFor(() =>
+      expect(apiMocks.runBotsSearch).toHaveBeenCalledWith({
+        tickers: ["SBER", "LKOH", "T", "GAZP"],
+        timeframes: ["5m", "15m", "1h"],
+        max_trials: 96,
+        folds: 3,
+        embargo_bars: 20,
+        commission_pct_options: ["0.05"],
+        filters: {
+          min_trades: 12,
+          min_oos_trades: 7,
+          min_distinct_days_oos: 5,
+          min_folds_positive: 2,
+          max_fees_to_gross_pct: "60.00",
+          min_oos_is_ratio: "0.50",
+          max_is_oos_delta: "0.30",
+          exclude_cost_dominated: true,
+          require_positive_stress_2x: true,
+        },
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByTestId("bots-search-funnel")).toBeInTheDocument());
+    expect(screen.getByTestId("bots-search-funnel-orb_rvol")).toHaveTextContent("18 → 6");
+    expect(screen.getByTestId("bots-search-funnel-orb_rvol")).toHaveTextContent("spread/ATR 4");
+    expect(screen.getByTestId("bots-search-funnel-mean_reversion_zscore")).toHaveTextContent(
+      "Сигналов не было",
+    );
+    expect(screen.getByTestId("bots-search-top-reasons")).toHaveTextContent("MIN_OOS_TRADES");
+    expect(screen.getByTestId("bots-breakdown-strategy")).toHaveTextContent("ORB + RVOL");
+    expect(screen.getByTestId("bots-breakdown-timeframe")).toHaveTextContent("15m");
+    expect(screen.getByTestId("bots-breakdown-ticker")).toHaveTextContent("LKOH");
+    expect(screen.getByTestId("bots-search-rejection-reasons")).toHaveTextContent("COST_DOMINATED");
+    expect(screen.getByTestId("bots-search-applied-preset")).toHaveTextContent(
+      "conservative_shadow",
+    );
+
+    // Applied filter_config hides COST_DOMINATED and negative stress-2× rows from the table.
+    expect(screen.getByTestId("bot-candidate-row-cand_diag")).toBeInTheDocument();
+    expect(screen.queryByTestId("bot-candidate-row-cand_costs")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("bot-candidate-row-cand_stress_neg")).not.toBeInTheDocument();
+  });
+
+  it("opens the candidate drawer with fold metrics, streak, stress 2× and filter_reasons", async () => {
+    apiMocks.fetchLatestBotsSearch.mockResolvedValue(SEARCH_RUN_RESPONSE_DIAG);
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() => expect(screen.getByTestId("bots-tab-search")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("bots-tab-search"));
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-candidate-row-cand_diag")).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByTestId("bot-candidate-row-cand_diag"));
+    const drawer = await screen.findByTestId("bot-candidate-drawer");
+    expect(drawer).toHaveTextContent("cand_diag");
+    expect(drawer).toHaveTextContent("CANDIDATE_WATCH");
+    expect(screen.getByTestId("bot-candidate-drawer-distinct-days")).toHaveTextContent("4 / 7");
+    expect(screen.getByTestId("bot-candidate-drawer-folds")).toHaveTextContent("3 / 2 / 62,5%");
+    expect(screen.getByTestId("bot-candidate-drawer-median-r")).toHaveTextContent("0,41R");
+    expect(screen.getByTestId("bot-candidate-drawer-median-r")).toHaveTextContent("−0,85R");
+    expect(screen.getByTestId("bot-candidate-drawer-streak")).toHaveTextContent("3 / 2");
+    expect(screen.getByTestId("bot-candidate-drawer-excursions")).toHaveTextContent("−0,62R");
+    expect(screen.getByTestId("bot-candidate-drawer-stress")).toHaveTextContent("+16");
+    expect(screen.getByTestId("bot-candidate-drawer-stress")).toHaveTextContent("+5");
+    expect(screen.getByTestId("bot-candidate-drawer-stress-exp")).toHaveTextContent("0,16R");
+    expect(screen.getByTestId("bot-candidate-drawer-funnel")).toHaveTextContent("8 → 6");
+    expect(screen.getByTestId("bot-candidate-filter-reasons")).toHaveTextContent("MIN_OOS_TRADES");
+    expect(screen.getByTestId("bot-candidate-filter-reasons")).toHaveTextContent(
+      "VERDICT_CANDIDATE_WATCH",
+    );
+    expect(screen.getByTestId("bot-candidate-fold-0")).toHaveTextContent("emb 20");
+    expect(screen.getByTestId("bot-candidate-fold-0")).toHaveTextContent("0,44R");
+    expect(screen.getByTestId("bot-candidate-fold-0")).toHaveTextContent("−1");
+    expect(screen.getByTestId("bot-candidate-folds")).toHaveTextContent("train → embargo → test");
+
+    fireEvent.click(screen.getByTestId("bot-candidate-drawer-close"));
+    expect(screen.queryByTestId("bot-candidate-drawer")).not.toBeInTheDocument();
+  });
+
+  it("keeps the verdict column wide without squeezing the SHADOW action column", async () => {
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() => expect(screen.getByTestId("bots-tab-search")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("bots-tab-search"));
+    fireEvent.click(screen.getByTestId("bots-search-run-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-candidate-row-cand_promoted")).toBeInTheDocument(),
+    );
+
+    const verdictCell = screen.getByTestId("bot-candidate-verdict-cand_promoted");
+    expect(verdictCell.className).toContain("min-w-[280px]");
+    expect(verdictCell.className).toContain("whitespace-normal");
+    expect(verdictCell.className).toContain("align-top");
+    const reason = verdictCell.querySelector("div");
+    expect(reason?.className).toContain("whitespace-normal");
+    expect(reason?.className).toContain("break-words");
+
+    const adoptBtn = screen.getByTestId("bot-candidate-adopt-cand_promoted");
+    const adoptCell = adoptBtn.closest("td");
+    expect(adoptCell?.className).toContain("min-w-[150px]");
+    expect(adoptCell?.className).toContain("whitespace-nowrap");
+    expect(adoptCell?.className).toContain("sticky");
+    // The drawer only opens on a row click, never when the operator clicks the action button.
+    fireEvent.click(adoptBtn);
+    await waitFor(() =>
+      expect(apiMocks.adoptBotCandidate).toHaveBeenCalledWith(
+        "cand_promoted",
+        "Применено из вкладки Walk-Forward",
+      ),
+    );
+    expect(screen.queryByTestId("bot-candidate-drawer")).not.toBeInTheDocument();
+  });
+
+  it("renders the per-bot signal funnel in the tournament table", async () => {
+    apiMocks.fetchBotsTournament.mockResolvedValue({
+      ...TOURNAMENT,
+      bots: TOURNAMENT.bots.map((bot) =>
+        bot.bot_id === "mean_reversion_zscore"
+          ? {
+              ...bot,
+              signal_funnel: {
+                raw_signals_count: 5,
+                blocked_by_session: 0,
+                blocked_by_spread_atr: 5,
+                blocked_by_news_shock: 0,
+                blocked_by_ml_gate: 0,
+                blocked_by_risk_or_cooldown: 0,
+                executed_trades_count: 0,
+              },
+            }
+          : bot,
+      ),
+    });
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-mean_reversion_zscore-funnel")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("bot-mean_reversion_zscore-funnel")).toHaveTextContent(
+      "Сигналы 5 → блок 5 → сделок 0",
+    );
+  });
+});
+
 

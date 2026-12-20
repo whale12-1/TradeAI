@@ -4,12 +4,15 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Grid3x3,
   Loader2,
   Play,
   Search,
   ShieldAlert,
   Square,
+  X,
 } from "lucide-react";
 import {
   adoptBotCandidate,
@@ -28,7 +31,11 @@ import type {
   BotDriftEvent,
   BotMode,
   BotReplayMetrics,
+  BotSearchBreakdownRow,
   BotSearchCandidate,
+  BotSearchFilterConfig,
+  BotSearchPreset,
+  BotSearchRequest,
   BotSearchResponse,
   BotSearchRunResponse,
   BotSearchSummary,
@@ -56,6 +63,144 @@ const SEARCH_TIMEFRAMES: Array<{ id: string; label: string }> = [
   { id: "15m", label: "15m" },
   { id: "1h", label: "1h" },
 ];
+
+const SEARCH_FILTER_DEFAULTS: BotSearchFilterConfig = {
+  min_trades: 5,
+  min_oos_trades: 4,
+  min_distinct_days_oos: 2,
+  min_folds_positive: 1,
+  max_fees_to_gross_pct: "80.00",
+  min_oos_is_ratio: "0.25",
+  max_is_oos_delta: "0.60",
+  exclude_cost_dominated: true,
+  require_positive_stress_2x: false,
+};
+
+const SEARCH_PRESETS: Array<{
+  id: BotSearchPreset;
+  label: string;
+  hint: string;
+  filters: BotSearchFilterConfig;
+}> = [
+  {
+    id: "conservative_shadow",
+    label: "Консервативный SHADOW",
+    hint: "Жёсткие фильтры: ≥12 IS / ≥10 OOS сделок, ≥5 дней, ≥2 прибыльных фолда, стресс 2× > 0",
+    filters: {
+      min_trades: 12,
+      min_oos_trades: 10,
+      min_distinct_days_oos: 5,
+      min_folds_positive: 2,
+      max_fees_to_gross_pct: "60.00",
+      min_oos_is_ratio: "0.50",
+      max_is_oos_delta: "0.30",
+      exclude_cost_dominated: true,
+      require_positive_stress_2x: true,
+    },
+  },
+  {
+    id: "watch_discovery",
+    label: "Поиск WATCH",
+    hint: "Сбалансированный поиск кандидатов для наблюдения",
+    filters: SEARCH_FILTER_DEFAULTS,
+  },
+  {
+    id: "diagnostics",
+    label: "Диагностика",
+    hint: "Все пороги выключены — видны все кандидаты и причины отбраковки",
+    filters: {
+      min_trades: 1,
+      min_oos_trades: 0,
+      min_distinct_days_oos: 0,
+      min_folds_positive: 0,
+      max_fees_to_gross_pct: "500.00",
+      min_oos_is_ratio: "0.00",
+      max_is_oos_delta: "100.00",
+      exclude_cost_dominated: false,
+      require_positive_stress_2x: false,
+    },
+  },
+];
+
+function FilterNumberField({
+  label,
+  testId,
+  value,
+  onChange,
+}: {
+  label: string;
+  testId: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-0.5 min-w-0">
+      <span className="text-[9px] uppercase tracking-wider text-[#64748b] truncate" title={label}>
+        {label}
+      </span>
+      <input
+        data-testid={testId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        inputMode="decimal"
+        className="h-[24px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[11px] text-[#e6edf3] font-num outline-none focus:border-teal-500/50 min-w-0"
+      />
+    </label>
+  );
+}
+
+function BreakdownSection({
+  title,
+  testId,
+  rows,
+  labels,
+}: {
+  title: string;
+  testId: string;
+  rows: BotSearchBreakdownRow[];
+  labels?: Record<string, string>;
+}) {
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div data-testid={testId} className="mb-1.5">
+      <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">{title}</div>
+      <table className="w-full text-[10px] font-num border-collapse">
+        <thead>
+          <tr className="text-[9px] text-[#5d6d82]">
+            <th className="text-left font-medium">Ключ</th>
+            <th className="text-right font-medium">Проб</th>
+            <th className="text-right font-medium">PROMOTED</th>
+            <th className="text-right font-medium">WATCH</th>
+            <th className="text-right font-medium">OOS Net ₽</th>
+            <th className="text-right font-medium">Стресс 2× ₽</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="border-t border-white/[0.04]">
+              <td className="text-left text-[#cbd5e1] truncate max-w-[140px]" title={row.key}>
+                {labels?.[row.key] ?? row.key}
+              </td>
+              <td className="text-right text-[#8b9bb0]">{row.trials}</td>
+              <td className="text-right text-teal-300">{row.promoted_shadow}</td>
+              <td className="text-right text-amber-200">{row.candidate_watch}</td>
+              <td className="text-right text-[#e6edf3]">{formatSignedRub(row.oos_net_pnl_rub)}</td>
+              <td
+                className={`text-right ${
+                  Number(row.stress_2x_net_pnl_rub) < 0 ? "text-rose-300" : "text-[#e6edf3]"
+                }`}
+              >
+                {formatSignedRub(row.stress_2x_net_pnl_rub)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 const DRIFT_EVENT_LABELS: Record<string, string> = {
   DAILY_STOP_LIMIT: "Дневной стоп-лимит",
@@ -241,6 +386,10 @@ function toRunView(res: BotSearchResponse): BotSearchRunResponse {
     cost_dominated_pairs: res.cost_dominated_pairs,
     oos_survivors: res.oos_survivors,
     duration_ms: res.duration_ms,
+    preset: res.preset ?? null,
+    filter_config: res.filter_config ?? null,
+    funnel_summary: res.funnel_summary ?? null,
+    breakdowns: res.breakdowns ?? null,
   };
   return {
     has_data: true,
@@ -249,6 +398,10 @@ function toRunView(res: BotSearchResponse): BotSearchRunResponse {
     created_at: res.created_at,
     request: null,
     summary,
+    preset: res.preset ?? null,
+    filter_config: res.filter_config ?? null,
+    funnel_summary: res.funnel_summary ?? null,
+    breakdowns: res.breakdowns ?? null,
     candidates: res.candidates,
     trials: res.trials,
     total_trials: res.trials.length,
@@ -279,6 +432,36 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResult, setSearchResult] = useState<BotSearchRunResponse | null>(null);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  // Stage 11.2: presets, tunable filters, funnel diagnostics and candidate drawer.
+  const [searchPreset, setSearchPreset] = useState<BotSearchPreset | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filtersDirty, setFiltersDirty] = useState(false);
+  const [filterMinTrades, setFilterMinTrades] = useState(String(SEARCH_FILTER_DEFAULTS.min_trades));
+  const [filterMinOosTrades, setFilterMinOosTrades] = useState(
+    String(SEARCH_FILTER_DEFAULTS.min_oos_trades),
+  );
+  const [filterMinDistinctDays, setFilterMinDistinctDays] = useState(
+    String(SEARCH_FILTER_DEFAULTS.min_distinct_days_oos),
+  );
+  const [filterMaxFees, setFilterMaxFees] = useState(
+    SEARCH_FILTER_DEFAULTS.max_fees_to_gross_pct,
+  );
+  const [filterMinOosIsRatio, setFilterMinOosIsRatio] = useState(
+    SEARCH_FILTER_DEFAULTS.min_oos_is_ratio,
+  );
+  const [filterMaxIsOosDelta, setFilterMaxIsOosDelta] = useState(
+    SEARCH_FILTER_DEFAULTS.max_is_oos_delta,
+  );
+  const [filterMinFoldsPositive, setFilterMinFoldsPositive] = useState(
+    String(SEARCH_FILTER_DEFAULTS.min_folds_positive),
+  );
+  const [filterExcludeCost, setFilterExcludeCost] = useState(
+    SEARCH_FILTER_DEFAULTS.exclude_cost_dominated,
+  );
+  const [filterStress2x, setFilterStress2x] = useState(
+    SEARCH_FILTER_DEFAULTS.require_positive_stress_2x,
+  );
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -402,6 +585,70 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
   );
 
 
+  const applyPreset = useCallback((preset: BotSearchPreset) => {
+    const found = SEARCH_PRESETS.find((item) => item.id === preset);
+    if (!found) {
+      return;
+    }
+    setSearchPreset(preset);
+    setFiltersDirty(false);
+    setFilterMinTrades(String(found.filters.min_trades));
+    setFilterMinOosTrades(String(found.filters.min_oos_trades));
+    setFilterMinDistinctDays(String(found.filters.min_distinct_days_oos));
+    setFilterMinFoldsPositive(String(found.filters.min_folds_positive));
+    setFilterMaxFees(found.filters.max_fees_to_gross_pct);
+    setFilterMinOosIsRatio(found.filters.min_oos_is_ratio);
+    setFilterMaxIsOosDelta(found.filters.max_is_oos_delta);
+    setFilterExcludeCost(found.filters.exclude_cost_dominated);
+    setFilterStress2x(found.filters.require_positive_stress_2x);
+  }, []);
+
+  const markFiltersDirty = useCallback(() => {
+    setFiltersDirty(true);
+    setSearchPreset(null);
+  }, []);
+
+  const buildFilters = useCallback((): BotSearchFilterConfig | null => {
+    const minTrades = Number.parseInt(filterMinTrades, 10);
+    const minOosTrades = Number.parseInt(filterMinOosTrades, 10);
+    const minDays = Number.parseInt(filterMinDistinctDays, 10);
+    const minFolds = Number.parseInt(filterMinFoldsPositive, 10);
+    if (
+      !Number.isFinite(minTrades) ||
+      !Number.isFinite(minOosTrades) ||
+      !Number.isFinite(minDays) ||
+      !Number.isFinite(minFolds) ||
+      minTrades < 1 ||
+      minOosTrades < 0 ||
+      minDays < 0 ||
+      minFolds < 0
+    ) {
+      setSearchError("Пороговые значения фильтров должны быть целыми числами (min_trades ≥ 1).");
+      return null;
+    }
+    return {
+      min_trades: minTrades,
+      min_oos_trades: minOosTrades,
+      min_distinct_days_oos: minDays,
+      min_folds_positive: minFolds,
+      max_fees_to_gross_pct: filterMaxFees.trim(),
+      min_oos_is_ratio: filterMinOosIsRatio.trim(),
+      max_is_oos_delta: filterMaxIsOosDelta.trim(),
+      exclude_cost_dominated: filterExcludeCost,
+      require_positive_stress_2x: filterStress2x,
+    };
+  }, [
+    filterExcludeCost,
+    filterMaxFees,
+    filterMaxIsOosDelta,
+    filterMinDistinctDays,
+    filterMinFoldsPositive,
+    filterMinOosIsRatio,
+    filterMinOosTrades,
+    filterMinTrades,
+    filterStress2x,
+  ]);
+
   const handleSearch = useCallback(async () => {
     const tickers = searchTickers
       .split(",")
@@ -420,20 +667,33 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
       setSearchError("Лимит комбинаций должен быть целым числом ≥ 1.");
       return;
     }
+    const filtersActive = searchPreset !== null || filtersDirty;
+    const filters = filtersActive ? buildFilters() : null;
+    if (filtersActive && filters === null) {
+      return;
+    }
     setSearchBusy(true);
     setSearchNote(null);
     setSearchError(null);
     setError(null);
     try {
-      const res = await runBotsSearch({
+      const payload: BotSearchRequest = {
         tickers,
         timeframes: searchTimeframes,
         max_trials: Math.min(maxTrials, 2000),
         folds: 3,
         embargo_bars: 20,
         commission_pct_options: searchTariff === "both" ? ["0.05", "0.1"] : [searchTariff],
-      });
+      };
+      if (filtersActive && filters) {
+        if (searchPreset) {
+          payload.preset = searchPreset;
+        }
+        payload.filters = filters;
+      }
+      const res = await runBotsSearch(payload);
       setSearchResult(toRunView(res));
+      setSelectedCandidateId(null);
       setSearchNote(
         `Прогон ${res.run_id}: проверено ${res.trials_evaluated} из ${res.trials_total} комбинаций · ` +
           `OOS пережили ${res.oos_survivors} · PROMOTED_SHADOW ${res.promoted_shadow} · ` +
@@ -450,7 +710,17 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
     } finally {
       setSearchBusy(false);
     }
-  }, [onJournalEvent, refresh, searchMaxTrials, searchTariff, searchTickers, searchTimeframes]);
+  }, [
+    buildFilters,
+    filtersDirty,
+    onJournalEvent,
+    refresh,
+    searchMaxTrials,
+    searchPreset,
+    searchTariff,
+    searchTickers,
+    searchTimeframes,
+  ]);
 
   const handleAdopt = useCallback(
     async (candidateId: string) => {
@@ -518,6 +788,49 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
     [correlation],
   );
   const searchSummary = searchResult?.summary ?? null;
+  const appliedFilters =
+    searchResult?.filter_config ?? searchResult?.summary?.filter_config ?? null;
+  const appliedPreset = searchResult?.preset ?? searchResult?.summary?.preset ?? null;
+  const funnelSummary =
+    searchResult?.funnel_summary ?? searchResult?.summary?.funnel_summary ?? null;
+  const breakdowns = searchResult?.breakdowns ?? searchResult?.summary?.breakdowns ?? null;
+  const searchCandidates = useMemo(() => searchResult?.candidates ?? [], [searchResult]);
+  const visibleCandidates = useMemo(() => {
+    if (!appliedFilters) {
+      return searchCandidates;
+    }
+    return searchCandidates.filter((candidate) => {
+      if (
+        appliedFilters.exclude_cost_dominated &&
+        (candidate.cost_dominated || candidate.verdict === "REJECTED_COSTS")
+      ) {
+        return false;
+      }
+      if (appliedFilters.require_positive_stress_2x && candidate.stress_2x_positive === false) {
+        return false;
+      }
+      return true;
+    });
+  }, [appliedFilters, searchCandidates]);
+  const selectedCandidate = useMemo(
+    () =>
+      visibleCandidates.find((candidate) => candidate.candidate_id === selectedCandidateId) ?? null,
+    [selectedCandidateId, visibleCandidates],
+  );
+  const selectedCandidateFolds = useMemo(() => {
+    if (!selectedCandidate) {
+      return [] as Array<{
+        fold: BotSearchCandidate["folds"][number];
+        boundary: BotSearchCandidate["fold_boundaries"][number] | null;
+      }>;
+    }
+    return selectedCandidate.folds.map((fold) => ({
+      fold,
+      boundary:
+        selectedCandidate.fold_boundaries.find((item) => item.fold_index === fold.fold_index) ??
+        null,
+    }));
+  }, [selectedCandidate]);
 
 
   return (
@@ -747,6 +1060,21 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                                 title={bot.note}
                               >
                                 {bot.note}
+                              </span>
+                            )}
+                            {bot.signal_funnel && (
+                              <span
+                                data-testid={`bot-${bot.bot_id}-funnel`}
+                                className="text-[9px] text-[#64748b] font-num truncate max-w-[240px]"
+                                title="Воронка сигналов: сырые сигналы → отрезано сессией/гейтами/риском → исполнено сделок"
+                              >
+                                Сигналы {bot.signal_funnel.raw_signals_count} → блок{" "}
+                                {bot.signal_funnel.blocked_by_session +
+                                  bot.signal_funnel.blocked_by_spread_atr +
+                                  bot.signal_funnel.blocked_by_news_shock +
+                                  bot.signal_funnel.blocked_by_ml_gate +
+                                  bot.signal_funnel.blocked_by_risk_or_cooldown}{" "}
+                                → сделок {bot.signal_funnel.executed_trades_count}
                               </span>
                             )}
                           </div>
@@ -1254,6 +1582,147 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
             </button>
           </div>
 
+          {/* Stage 11.2: presets and tunable promotion filters */}
+          <div
+            className="shrink-0 rounded-xl bg-white/[0.02] px-2 py-1.5 flex flex-col gap-1.5"
+            data-testid="bots-search-filters-bar"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+                Пресеты
+              </span>
+              {SEARCH_PRESETS.map((preset) => {
+                const active = searchPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`bots-search-preset-${preset.id}`}
+                    aria-pressed={active}
+                    title={preset.hint}
+                    onClick={() => applyPreset(preset.id)}
+                    className={`h-[24px] px-2 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      active
+                        ? "border-teal-500/45 bg-teal-500/16 text-teal-200"
+                        : "border-[#22303f] bg-[#0c1117] text-[#8b9bb0] hover:text-[#e6edf3]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {appliedPreset && (
+                <span
+                  data-testid="bots-search-applied-preset"
+                  className="text-[9.5px] text-[#5d6d82] font-num"
+                >
+                  применён: {appliedPreset}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="bots-search-filters-toggle"
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((prev) => !prev)}
+                className="ml-auto h-[24px] px-2 rounded-lg border border-[#22303f] bg-[#0c1117] text-[10.5px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                {filtersOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                Расширенные фильтры
+              </button>
+            </div>
+            {filtersOpen && (
+              <div
+                className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6"
+                data-testid="bots-search-filters"
+              >
+                <FilterNumberField
+                  label="min_trades (IS)"
+                  testId="bots-search-min-trades"
+                  value={filterMinTrades}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMinTrades(value);
+                  }}
+                />
+                <FilterNumberField
+                  label="min_oos_trades"
+                  testId="bots-search-min-oos-trades"
+                  value={filterMinOosTrades}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMinOosTrades(value);
+                  }}
+                />
+                <FilterNumberField
+                  label="min_distinct_days_oos"
+                  testId="bots-search-min-distinct-days-oos"
+                  value={filterMinDistinctDays}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMinDistinctDays(value);
+                  }}
+                />
+                <FilterNumberField
+                  label="max_fees_to_gross_pct"
+                  testId="bots-search-max-fees-pct"
+                  value={filterMaxFees}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMaxFees(value);
+                  }}
+                />
+                <FilterNumberField
+                  label="min_oos_is_ratio"
+                  testId="bots-search-min-oos-is-ratio"
+                  value={filterMinOosIsRatio}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMinOosIsRatio(value);
+                  }}
+                />
+                <FilterNumberField
+                  label="max_is_oos_delta, R"
+                  testId="bots-search-max-is-oos-delta"
+                  value={filterMaxIsOosDelta}
+                  onChange={(value) => {
+                    markFiltersDirty();
+                    setFilterMaxIsOosDelta(value);
+                  }}
+                />
+                <label className="flex items-center gap-1.5 text-[10px] text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="bots-search-exclude-cost-dominated"
+                    checked={filterExcludeCost}
+                    onChange={(event) => {
+                      markFiltersDirty();
+                      setFilterExcludeCost(event.target.checked);
+                    }}
+                    className="accent-teal-500"
+                  />
+                  Скрыть COST_DOMINATED
+                </label>
+                <label className="flex items-center gap-1.5 text-[10px] text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="bots-search-require-stress-2x"
+                    checked={filterStress2x}
+                    onChange={(event) => {
+                      markFiltersDirty();
+                      setFilterStress2x(event.target.checked);
+                    }}
+                    className="accent-teal-500"
+                  />
+                  Стресс 2× издержек &gt; 0
+                </label>
+              </div>
+            )}
+          </div>
+
           {searchError && (
             <div
               data-testid="bots-search-error"
@@ -1314,6 +1783,132 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
             </div>
           )}
 
+          {/* Stage 11.2: signal funnel and strategy / timeframe / ticker breakdowns */}
+          {(funnelSummary || breakdowns) && (
+            <div
+              className="shrink-0 grid gap-2 lg:grid-cols-2 max-h-[220px] overflow-auto"
+              data-testid="bots-search-diagnostics"
+            >
+              {funnelSummary && (
+                <div
+                  className="min-w-0 rounded-xl bg-white/[0.02] p-2"
+                  data-testid="bots-search-funnel"
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <Activity className="h-3.5 w-3.5 text-teal-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-[#f1f5f9]">
+                      Воронка сигналов (OOS · {funnelSummary.candidates} канд.)
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#8b9bb0] font-num mb-1.5 leading-snug">
+                    Сигналы {funnelSummary.raw_signals_count} · сессия{" "}
+                    {funnelSummary.blocked_by_session} · spread/ATR{" "}
+                    {funnelSummary.blocked_by_spread_atr} · news {funnelSummary.blocked_by_news_shock}{" "}
+                    · ML {funnelSummary.blocked_by_ml_gate} · risk{" "}
+                    {funnelSummary.blocked_by_risk_or_cooldown} · сделок{" "}
+                    {funnelSummary.executed_trades_count}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {Object.entries(funnelSummary.by_strategy).map(([strategyId, funnel]) => (
+                      <div
+                        key={strategyId}
+                        data-testid={`bots-search-funnel-${strategyId}`}
+                        className="rounded-lg bg-white/[0.03] px-2 py-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-[#cbd5e1] truncate">
+                            {strategyNames[strategyId] ?? strategyId}
+                          </span>
+                          <span className="text-[9.5px] text-[#8b9bb0] font-num shrink-0">
+                            {funnel.raw_signals_count} → {funnel.executed_trades_count}
+                          </span>
+                        </div>
+                        <div className="text-[9px] text-[#5d6d82] font-num leading-snug">
+                          session {funnel.blocked_by_session} · spread/ATR{" "}
+                          {funnel.blocked_by_spread_atr} · news {funnel.blocked_by_news_shock} · ML{" "}
+                          {funnel.blocked_by_ml_gate} · risk {funnel.blocked_by_risk_or_cooldown}
+                        </div>
+                        {funnel.raw_signals_count === 0 ? (
+                          <div className="text-[9px] text-amber-200/90">
+                            Сигналов не было — стратегия не дала ни одного сигнала на OOS-окнах.
+                          </div>
+                        ) : funnel.executed_trades_count === 0 ? (
+                          <div className="text-[9px] text-amber-200/90">
+                            Сигналы были, но все отрезаны сессией/гейтами/риском.
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                  {funnelSummary.top_filter_reasons.length > 0 && (
+                    <div
+                      className="mt-1.5 flex flex-wrap gap-1"
+                      data-testid="bots-search-top-reasons"
+                    >
+                      {funnelSummary.top_filter_reasons.map((reason) => (
+                        <span
+                          key={reason.code}
+                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#8b9bb0] font-num"
+                          title={reason.label}
+                        >
+                          {reason.code} ×{reason.count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {breakdowns && (
+                <div
+                  className="min-w-0 rounded-xl bg-white/[0.02] p-2"
+                  data-testid="bots-search-breakdowns"
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <Grid3x3 className="h-3.5 w-3.5 text-teal-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-[#f1f5f9]">
+                      Разрез поиска по стратегии / ТФ / тикеру
+                    </span>
+                  </div>
+                  <BreakdownSection
+                    title="По стратегиям"
+                    testId="bots-breakdown-strategy"
+                    rows={breakdowns.by_strategy}
+                    labels={strategyNames}
+                  />
+                  <BreakdownSection
+                    title="По таймфреймам"
+                    testId="bots-breakdown-timeframe"
+                    rows={breakdowns.by_timeframe}
+                  />
+                  <BreakdownSection
+                    title="По тикерам"
+                    testId="bots-breakdown-ticker"
+                    rows={breakdowns.by_ticker}
+                  />
+                  {breakdowns.top_rejection_reasons.length > 0 && (
+                    <div
+                      className="mt-1 flex flex-wrap gap-1"
+                      data-testid="bots-search-rejection-reasons"
+                    >
+                      <span className="text-[9px] uppercase tracking-wider text-[#64748b] self-center">
+                        Топ причин отбраковки
+                      </span>
+                      {breakdowns.top_rejection_reasons.map((reason) => (
+                        <span
+                          key={reason.code}
+                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#8b9bb0] font-num"
+                          title={reason.label}
+                        >
+                          {reason.code} ×{reason.count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Candidates table — own horizontal scroll with sticky adopt column */}
           <div className="flex-1 min-h-0 min-w-0 rounded-xl bg-white/[0.02] overflow-hidden flex flex-col">
             <div className="flex-1 min-h-0 overflow-auto" data-testid="bots-search-scroll">
@@ -1337,7 +1932,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                   </tr>
                 </thead>
                 <tbody>
-                  {!searchResult || searchResult.candidates.length === 0 ? (
+                  {!searchResult || searchCandidates.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="px-3 py-6 text-center text-[#8b9bb0]">
                         {searchBusy
@@ -1345,18 +1940,34 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                           : "Запустите «Запустить поиск (Walk-Forward)» — движок переберёт TP/SL/Time-Exit, пороги RVOL/Z-score, фильтры сессии МСК и тарифы на IS/OOS фолдах с embargo."}
                       </td>
                     </tr>
+                  ) : visibleCandidates.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={9}
+                        data-testid="bots-search-all-hidden"
+                        className="px-3 py-6 text-center text-[#8b9bb0]"
+                      >
+                        Все кандидаты скрыты активными фильтрами (COST_DOMINATED / стресс 2×).
+                        Снимите фильтр, чтобы увидеть «почти дошедших».
+                      </td>
+                    </tr>
                   ) : (
-                    searchResult.candidates.map((candidate) => {
+                    visibleCandidates.map((candidate) => {
                       const params = candidate.params;
                       const rejected =
                         candidate.verdict.startsWith("REJECTED") || candidate.cost_dominated;
                       const busy = adoptingId === candidate.candidate_id;
                       const adopted = Boolean(candidate.adopted);
+                      const filterReasons = candidate.filter_reasons ?? [];
+                      const isSelected = selectedCandidateId === candidate.candidate_id;
                       return (
                         <tr
                           key={candidate.candidate_id}
                           data-testid={`bot-candidate-row-${candidate.candidate_id}`}
-                          className="border-t border-white/[0.04] hover:bg-white/[0.03] transition-colors align-top"
+                          onClick={() => setSelectedCandidateId(candidate.candidate_id)}
+                          className={`border-t border-white/[0.04] hover:bg-white/[0.03] transition-colors align-top cursor-pointer ${
+                            isSelected ? "bg-teal-500/[0.06]" : ""
+                          }`}
                         >
                           <td className="px-2.5 py-1.5 min-w-[240px]">
                             <div className="flex flex-col gap-0.5">
@@ -1448,7 +2059,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                             {formatPercent(candidate.oos_max_dd_pct, false, 2)}
                           </td>
                           <td
-                            className="px-2 py-1.5 max-w-[320px]"
+                            className="px-2 py-1.5 w-[320px] min-w-[280px] whitespace-normal align-top"
                             data-testid={`bot-candidate-verdict-${candidate.candidate_id}`}
                           >
                             <span
@@ -1459,17 +2070,38 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                               {candidate.verdict}
                             </span>
                             <div
-                              className="mt-0.5 text-[9.5px] text-[#8b9bb0] leading-snug break-words"
+                              className="mt-0.5 text-[9.5px] text-[#8b9bb0] leading-snug whitespace-normal break-words"
                               title={candidate.verdict_reason_ru}
                             >
                               {candidate.verdict_reason_ru}
                             </div>
+                            {filterReasons.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {filterReasons.slice(0, 2).map((reason) => (
+                                  <span
+                                    key={reason}
+                                    className="px-1 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[8.5px] text-[#8b9bb0] font-num whitespace-nowrap"
+                                    title={reason}
+                                  >
+                                    {reason.split(":")[0]}
+                                  </span>
+                                ))}
+                                {filterReasons.length > 2 && (
+                                  <span className="text-[8.5px] text-[#5d6d82] font-num">
+                                    +{filterReasons.length - 2}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
-                          <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#0c1117]/95 backdrop-blur border-l border-white/[0.06]">
+                          <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#0c1117]/95 backdrop-blur border-l border-white/[0.06] min-w-[150px] whitespace-nowrap">
                             <button
                               type="button"
                               data-testid={`bot-candidate-adopt-${candidate.candidate_id}`}
-                              onClick={() => void handleAdopt(candidate.candidate_id)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleAdopt(candidate.candidate_id);
+                              }}
                               disabled={rejected || adopted || busy || killSwitchActive}
                               className="shrink-0 whitespace-nowrap px-1.5 h-[22px] rounded-md border border-teal-500/40 bg-teal-500/12 text-teal-200 text-[10px] font-medium hover:bg-teal-500/22 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors inline-flex items-center gap-1"
                               title={
@@ -1494,6 +2126,211 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
               </table>
             </div>
           </div>
+          {selectedCandidate && (
+            <div
+              className="shrink-0 max-h-[46%] overflow-auto rounded-xl bg-white/[0.02] p-2"
+              data-testid="bot-candidate-drawer"
+            >
+              <div className="flex items-start justify-between gap-2 mb-1.5">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-semibold text-[#f1f5f9] truncate">
+                    {strategyNames[selectedCandidate.params.strategy_id] ??
+                      selectedCandidate.params.strategy_id}{" "}
+                    · {selectedCandidate.ticker} {selectedCandidate.timeframe} ·{" "}
+                    <span className="font-num">{selectedCandidate.candidate_id}</span>
+                  </div>
+                  <div className="text-[10px] text-[#8b9bb0] leading-snug">
+                    {selectedCandidate.verdict} · {selectedCandidate.verdict_reason_ru}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="bot-candidate-drawer-close"
+                  onClick={() => setSelectedCandidateId(null)}
+                  className="shrink-0 h-[22px] px-2 rounded-md border border-[#2a384b] bg-[#141b24] text-[10px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <X className="h-3 w-3" />
+                  Закрыть
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-1 text-[10px] text-[#8b9bb0] mb-2">
+                <div data-testid="bot-candidate-drawer-distinct-days">
+                  <span className="text-[#64748b]">Дней OOS / IS: </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {selectedCandidate.oos_distinct_trading_days ?? "—"} /{" "}
+                    {selectedCandidate.is_distinct_trading_days ?? "—"}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-folds">
+                  <span className="text-[#64748b]">Фолды (сделки/+/доля): </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {selectedCandidate.folds_with_trades ?? "—"} /{" "}
+                    {selectedCandidate.folds_positive_net ?? "—"} /{" "}
+                    {formatPercent(selectedCandidate.max_single_fold_pnl_share_pct, false, 1)}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-median-r">
+                  <span className="text-[#64748b]">Median R (p25 / p75): </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {formatR(selectedCandidate.median_r)} ({formatR(selectedCandidate.p25_r)} /{" "}
+                    {formatR(selectedCandidate.p75_r)})
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-streak">
+                  <span className="text-[#64748b]">Серия стопов / профитов: </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {selectedCandidate.max_consecutive_losses ?? "—"} /{" "}
+                    {selectedCandidate.max_consecutive_wins ?? "—"}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-excursions">
+                  <span className="text-[#64748b]">MAE / MFE: </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {formatR(selectedCandidate.avg_mae_r)} / {formatR(selectedCandidate.avg_mfe_r)}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-stress">
+                  <span className="text-[#64748b]">Net vs Stress 2×: </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {formatSignedRub(selectedCandidate.oos_net_pnl_rub)} /{" "}
+                    <span
+                      className={
+                        selectedCandidate.stress_2x_positive === false
+                          ? "text-rose-300"
+                          : "text-emerald-300"
+                      }
+                    >
+                      {formatSignedRub(selectedCandidate.stress_2x_net_pnl_rub ?? "0")}
+                    </span>
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-stress-exp">
+                  <span className="text-[#64748b]">Expectancy → 2× (R): </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {formatSignedR(selectedCandidate.oos_expectancy_r)} →{" "}
+                    {formatSignedR(selectedCandidate.stress_2x_expectancy_r)}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-funnel">
+                  <span className="text-[#64748b]">Воронка OOS: </span>
+                  <span className="font-num text-[#e6edf3]">
+                    {selectedCandidate.oos_funnel
+                      ? `${selectedCandidate.oos_funnel.raw_signals_count} → ${selectedCandidate.oos_funnel.executed_trades_count}`
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+              <div className="mb-2" data-testid="bot-candidate-filter-reasons">
+                <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">
+                  Причины (filter_reasons)
+                </div>
+                {(selectedCandidate.filter_reasons ?? []).length === 0 ? (
+                  <div className="text-[10px] text-[#5d6d82]">—</div>
+                ) : (
+                  <ul className="list-disc pl-4 text-[10px] text-[#cbd5e1] leading-snug">
+                    {(selectedCandidate.filter_reasons ?? []).map((reason) => (
+                      <li key={reason} className="break-words">
+                        {reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              {selectedCandidateFolds.length > 0 && (
+                <div data-testid="bot-candidate-folds">
+                  <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">
+                    Walk-Forward фолды (train → embargo → test)
+                  </div>
+                  <div className="overflow-auto">
+                    <table className="w-full min-w-[760px] text-[10px] font-num border-collapse">
+                      <thead>
+                        <tr className="text-[9px] text-[#5d6d82]">
+                          <th className="text-left font-medium px-1.5 py-0.5">Фолд</th>
+                          <th className="text-left font-medium px-1.5 py-0.5">
+                            Train / Embargo / Test
+                          </th>
+                          <th className="text-right font-medium px-1.5 py-0.5">IS R</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">OOS R</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">OOS Net ₽</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">Издержки %</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">Max DD %</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">Дней OOS</th>
+                          <th className="text-right font-medium px-1.5 py-0.5">
+                            OOS Stress 2× ₽
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedCandidateFolds.map(({ fold, boundary }) => (
+                          <tr
+                            key={fold.fold_index}
+                            data-testid={`bot-candidate-fold-${fold.fold_index}`}
+                            className="border-t border-white/[0.04]"
+                          >
+                            <td className="px-1.5 py-0.5 text-[#cbd5e1]">#{fold.fold_index + 1}</td>
+                            <td className="px-1.5 py-0.5 text-[9.5px] text-[#8b9bb0]">
+                              {boundary
+                                ? `${boundary.train_start}–${boundary.train_end} · emb ${boundary.embargo_bars} · ${boundary.test_start}–${boundary.test_end}`
+                                : "—"}
+                              {boundary?.train_start_ts && boundary?.test_start_ts && (
+                                <span className="text-[#5d6d82]">
+                                  {" "}
+                                  ({formatDateTimeShort(boundary.train_start_ts)} →{" "}
+                                  {formatDateTimeShort(boundary.test_start_ts)})
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                              {formatSignedR(fold.is_expectancy_r)}
+                              <span className="text-[#5d6d82]"> N={fold.is_trades}</span>
+                            </td>
+                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                              {formatSignedR(fold.oos_expectancy_r)}
+                              <span className="text-[#5d6d82]"> N={fold.oos_trades}</span>
+                            </td>
+                            <td
+                              className={`text-right px-1.5 py-0.5 ${
+                                Number(fold.oos_net_pnl_rub) < 0
+                                  ? "text-rose-300"
+                                  : "text-emerald-300"
+                              }`}
+                            >
+                              {formatSignedRub(fold.oos_net_pnl_rub)}
+                            </td>
+                            <td
+                              className={`text-right px-1.5 py-0.5 ${
+                                fold.oos_cost_dominated ? "text-orange-200" : "text-[#e6edf3]"
+                              }`}
+                            >
+                              {formatPercent(fold.oos_fees_to_gross_pct, false, 1)}
+                            </td>
+                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                              {formatPercent(fold.oos_max_dd_pct, false, 2)}
+                            </td>
+                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                              {fold.oos_distinct_days ?? fold.oos_days ?? "—"}
+                            </td>
+                            <td
+                              className={`text-right px-1.5 py-0.5 ${
+                                fold.oos_stress_2x_net_pnl_rub &&
+                                Number(fold.oos_stress_2x_net_pnl_rub) < 0
+                                  ? "text-rose-300"
+                                  : "text-[#e6edf3]"
+                              }`}
+                            >
+                              {fold.oos_stress_2x_net_pnl_rub
+                                ? formatSignedRub(fold.oos_stress_2x_net_pnl_rub)
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>

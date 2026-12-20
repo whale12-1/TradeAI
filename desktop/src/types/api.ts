@@ -1952,6 +1952,19 @@ export interface BotStrategyMeta {
   default_params: Record<string, string>;
 }
 
+export interface BotSignalFunnel {
+  strategy_id?: string;
+  ticker?: string | null;
+  timeframe?: string | null;
+  raw_signals_count: number;
+  blocked_by_session: number;
+  blocked_by_spread_atr: number;
+  blocked_by_news_shock: number;
+  blocked_by_ml_gate: number;
+  blocked_by_risk_or_cooldown: number;
+  executed_trades_count: number;
+}
+
 export interface BotTournamentBot {
   bot_id: string;
   strategy_id: string;
@@ -1976,6 +1989,7 @@ export interface BotTournamentBot {
   cost_flag?: string;
   fees_to_gross_pct?: string | null;
   config?: BotAdoptedConfig | null;
+  signal_funnel?: BotSignalFunnel | null;
 }
 
 export interface BotTournamentLastRun {
@@ -2174,6 +2188,20 @@ export type BotSearchVerdict =
 
 export type BotSessionFilter = "all" | "main_only" | "no_evening";
 
+export type BotSearchPreset = "conservative_shadow" | "watch_discovery" | "diagnostics";
+
+export interface BotSearchFilterConfig {
+  min_trades: number;
+  min_oos_trades: number;
+  min_distinct_days_oos: number;
+  min_folds_positive: number;
+  max_fees_to_gross_pct: string;
+  min_oos_is_ratio: string;
+  max_is_oos_delta: string;
+  exclude_cost_dominated: boolean;
+  require_positive_stress_2x: boolean;
+}
+
 export interface BotSearchRequest {
   tickers: string[];
   timeframes: string[];
@@ -2196,6 +2224,8 @@ export interface BotSearchRequest {
   cost_dominated_pct?: string;
   use_gates?: boolean;
   auto_promote?: boolean;
+  preset?: BotSearchPreset | null;
+  filters?: BotSearchFilterConfig | null;
 }
 
 export interface BotSearchCandidateParams {
@@ -2238,6 +2268,57 @@ export interface BotSearchFoldMetrics {
   oos_max_dd_pct: string;
   is_cost_dominated: boolean;
   oos_cost_dominated: boolean;
+  is_win_rate_pct?: string | null;
+  oos_win_rate_pct?: string | null;
+  is_days?: number;
+  oos_days?: number;
+  oos_profitable_days?: number;
+  is_distinct_days?: number;
+  oos_distinct_days?: number;
+  is_stress_2x_net_pnl_rub?: string;
+  oos_stress_2x_net_pnl_rub?: string;
+}
+
+export interface BotReasonCount {
+  code: string;
+  label: string;
+  count: number;
+}
+
+export interface BotSearchBreakdownRow {
+  key: string;
+  trials: number;
+  promoted_shadow: number;
+  candidate_watch: number;
+  rejected_overfit: number;
+  rejected_costs: number;
+  cost_dominated: number;
+  best_score: string | null;
+  oos_trades: number;
+  oos_net_pnl_rub: string;
+  oos_expectancy_r: string | null;
+  stress_2x_net_pnl_rub: string;
+  top_rejection_reasons: BotReasonCount[];
+}
+
+export interface BotSearchBreakdowns {
+  by_strategy: BotSearchBreakdownRow[];
+  by_timeframe: BotSearchBreakdownRow[];
+  by_ticker: BotSearchBreakdownRow[];
+  top_rejection_reasons: BotReasonCount[];
+}
+
+export interface BotSearchFunnelSummary {
+  candidates: number;
+  raw_signals_count: number;
+  blocked_by_session: number;
+  blocked_by_spread_atr: number;
+  blocked_by_news_shock: number;
+  blocked_by_ml_gate: number;
+  blocked_by_risk_or_cooldown: number;
+  executed_trades_count: number;
+  by_strategy: Record<string, BotSignalFunnel>;
+  top_filter_reasons: BotReasonCount[];
 }
 
 export interface BotSearchCandidate {
@@ -2275,6 +2356,25 @@ export interface BotSearchCandidate {
   adopted?: boolean;
   adopted_bot_id?: string | null;
   adopted_at?: string | null;
+  filter_reasons?: string[];
+  passes_filters?: boolean;
+  is_distinct_trading_days?: number;
+  oos_distinct_trading_days?: number;
+  folds_with_trades?: number;
+  folds_positive_net?: number;
+  max_single_fold_pnl_share_pct?: string | null;
+  median_r?: string | null;
+  p25_r?: string | null;
+  p75_r?: string | null;
+  max_consecutive_losses?: number;
+  max_consecutive_wins?: number;
+  avg_mae_r?: string | null;
+  avg_mfe_r?: string | null;
+  stress_2x_net_pnl_rub?: string;
+  stress_2x_expectancy_r?: string | null;
+  stress_2x_positive?: boolean;
+  is_funnel?: BotSignalFunnel | null;
+  oos_funnel?: BotSignalFunnel | null;
 }
 
 export interface BotSearchTrial {
@@ -2317,6 +2417,10 @@ export interface BotSearchSummary {
   cost_dominated_pairs: string[];
   oos_survivors: number;
   duration_ms: number;
+  preset?: BotSearchPreset | null;
+  filter_config?: BotSearchFilterConfig | null;
+  funnel_summary?: BotSearchFunnelSummary | null;
+  breakdowns?: BotSearchBreakdowns | null;
 }
 
 export interface BotCandidateAdoptResponse {
@@ -2344,6 +2448,10 @@ export interface BotSearchRunResponse {
   created_at: string | null;
   request: Record<string, unknown> | null;
   summary: BotSearchSummary | null;
+  preset?: BotSearchPreset | null;
+  filter_config?: BotSearchFilterConfig | null;
+  funnel_summary?: BotSearchFunnelSummary | null;
+  breakdowns?: BotSearchBreakdowns | null;
   candidates: BotSearchCandidate[];
   trials: BotSearchTrial[];
   total_trials: number;
