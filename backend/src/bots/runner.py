@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import logging
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import Field, field_validator
 from sqlalchemy import select
@@ -27,6 +30,8 @@ from src.bots.search import (
     SearchBreakdowns,
     SearchFunnelSummary,
     SearchReport,
+    build_strategy,
+    run_portfolio_search,
     run_walk_forward_search,
 )
 from src.bots.strategies import (
@@ -35,13 +40,16 @@ from src.bots.strategies import (
     STRATEGIES_BY_ID,
     BarContext,
     BotStrategy,
+    SessionFilter,
     build_bar_contexts,
     list_bot_strategies,
+    session_allowed,
 )
 from src.db.bot_store import (
     BotCandidateRecord,
     BotConfigRecord,
     BotDriftEventRecord,
+    BotLiveSignalRecord,
     BotRunRecord,
     BotSearchRunRecord,
     BotStateRecord,
@@ -49,9 +57,25 @@ from src.db.bot_store import (
     BotTrialRecord,
 )
 from src.db.sqlite import utc_now
+from src.domain.instruments import get_instrument_spec
 from src.domain.models import ZERO, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
+
+logger = logging.getLogger(__name__)
+
+_TIMEFRAME_DURATION: dict[Timeframe, timedelta] = {
+    Timeframe.M1: timedelta(minutes=1),
+    Timeframe.M5: timedelta(minutes=5),
+    Timeframe.M15: timedelta(minutes=15),
+    Timeframe.H1: timedelta(hours=1),
+    Timeframe.H4: timedelta(hours=4),
+    Timeframe.D1: timedelta(days=1),
+}
+_DEFAULT_LIVE_TICKER = "SBER"
+_DEFAULT_LIVE_TIMEFRAME = Timeframe.H1
+_DEFAULT_TP_ATR_MULT = Decimal("3.0")
+_DEFAULT_SL_ATR_MULT = Decimal("2.0")
 
 BotMode = Literal["STOPPED", "SHADOW", "PAPER", "PAUSED", "FROZEN", "KILLED"]
 BOT_MODES: tuple[str, ...] = ("STOPPED", "SHADOW", "PAPER", "PAUSED", "FROZEN", "KILLED")
@@ -255,6 +279,10 @@ class BotRunnerService:
         news_radar: Any | None = None,
         gate_config: GateConfig | None = None,
         ml_score_provider: Callable[[str, BarContext], Decimal | None] | None = None,
+        ml_gate_blocking: bool = False,
+        regime_provider: Callable[[str], dict[str, str] | None] | None = None,
+        signal_callback: Callable[[dict[str, Any]], None] | None = None,
+        paper_order_handler: Callable[[dict[str, Any]], Any] | None = None,
         drift_guard: DriftGuardConfig | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -263,9 +291,16 @@ class BotRunnerService:
         self._news_radar = news_radar
         self._gate_config = gate_config or GateConfig()
         self._ml_score_provider = ml_score_provider
+        self._ml_gate_blocking = ml_gate_blocking
+        self._regime_provider = regime_provider
+        self._signal_callback = signal_callback
+        self._paper_order_handler = paper_order_handler
         self._drift_guard = drift_guard or DriftGuardConfig(
             cost_dominated_pct=self._gate_config.cost_dominated_pct
         )
+        self._live_task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._seen_signal_keys: set[str] = set()
         self._ensure_seeded()
 
     # ------------------------------------------------------------------ seeding
@@ -325,9 +360,19 @@ class BotRunnerService:
         cost_flag = "OK"
         if isinstance(active_metrics, dict):
             cost_dominated = bool(active_metrics.get("cost_dominated", False))
-            fees_to_gross_pct = active_metrics.get(
+            raw_fees_pct = active_metrics.get(
                 "fees_to_gross_pct", active_metrics.get("cost_share_pct")
             )
+            if raw_fees_pct is not None and not isinstance(raw_fees_pct, bool):
+                if isinstance(raw_fees_pct, Decimal):
+                    fees_to_gross_pct = raw_fees_pct
+                else:
+                    try:
+                        fees_to_gross_pct = parse_strict_decimal(
+                            str(raw_fees_pct), field_name="fees_to_gross_pct"
+                        )
+                    except ValueError:
+                        fees_to_gross_pct = None
             cost_flag = str(
                 active_metrics.get("cost_flag", "COST_DOMINATED" if cost_dominated else "OK")
             )
@@ -583,11 +628,31 @@ class BotRunnerService:
 
         return _resolve
 
+    def _build_strategy_for_config(
+        self,
+        strategy_id: str,
+        config_row: BotConfigRecord | None,
+    ) -> BotStrategy:
+        """Instantiate strategy with adopted BotConfigRecord overrides when present."""
+        if config_row is None:
+            return STRATEGIES_BY_ID[strategy_id]
+        params = CandidateParams(
+            strategy_id=strategy_id,
+            tp_atr_mult=config_row.tp_atr_mult,
+            sl_atr_mult=config_row.sl_atr_mult,
+            time_exit_bars=config_row.time_exit_bars,
+            session_filter=cast(SessionFilter, config_row.session_filter or "all"),
+            rvol_min=config_row.rvol_min,
+            zscore_threshold=config_row.zscore_threshold,
+            commission_pct=config_row.commission_pct,
+        )
+        return build_strategy(params)
+
     def run_replay(self, request: BotReplayRequest) -> dict[str, Any]:
         """Run the offline tournament for all requested strategies and persist results."""
         ticker = request.ticker.upper().strip()
         strategy_ids = list(request.strategies) if request.strategies else list(BOT_STRATEGY_IDS)
-        config = ReplayConfig(
+        base_config = ReplayConfig(
             ticker=ticker,
             timeframe=request.timeframe,
             initial_capital_rub=request.initial_capital_rub,
@@ -609,8 +674,9 @@ class BotRunnerService:
             if request.apply_news_gate and self._news_radar is not None
             else None
         )
+        # Stage 12B invariant: ML provider is strictly read-only unless explicitly blocking.
         provider: Callable[[BarContext], Decimal | None] | None = None
-        if self._ml_score_provider is not None:
+        if self._ml_score_provider is not None and self._ml_gate_blocking:
             scorer = self._ml_score_provider
 
             def _provider(ctx: BarContext) -> Decimal | None:
@@ -618,16 +684,50 @@ class BotRunnerService:
 
             provider = _provider
 
+        explicit_fields = set(request.model_fields_set)
         group_id = f"grp_{uuid.uuid4().hex[:12]}"
         now = utc_now()
         outcomes: list[ReplayOutcome] = []
+        configs_applied: list[str] = []
 
         with self._session_factory() as session:
             states = {
                 row.id: row for row in session.execute(select(BotStateRecord)).scalars().all()
             }
+            bot_configs = {
+                row.bot_id: row for row in session.execute(select(BotConfigRecord)).scalars().all()
+            }
             for strategy_id in strategy_ids:
-                strategy = STRATEGIES_BY_ID[strategy_id]
+                cfg_row = bot_configs.get(strategy_id)
+                strategy = self._build_strategy_for_config(strategy_id, cfg_row)
+                config = base_config
+                if cfg_row is not None:
+                    configs_applied.append(strategy_id)
+                    config = base_config.model_copy(
+                        update={
+                            "tp_atr_mult": (
+                                request.tp_atr_mult
+                                if "tp_atr_mult" in explicit_fields
+                                else cfg_row.tp_atr_mult
+                            ),
+                            "sl_atr_mult": (
+                                request.sl_atr_mult
+                                if "sl_atr_mult" in explicit_fields
+                                else cfg_row.sl_atr_mult
+                            ),
+                            "time_exit_bars": (
+                                request.time_exit_bars
+                                if "time_exit_bars" in explicit_fields
+                                else cfg_row.time_exit_bars
+                            ),
+                            "commission_pct": (
+                                request.commission_pct
+                                if "commission_pct" in explicit_fields
+                                else cfg_row.commission_pct
+                            ),
+                            "session_filter": cast(SessionFilter, cfg_row.session_filter or "all"),
+                        }
+                    )
                 outcome = evaluate_strategy_pair(
                     candles,
                     strategy,
@@ -700,6 +800,7 @@ class BotRunnerService:
                             "delta": outcome.delta.model_dump(mode="json"),
                             "status": outcome.status,
                             "status_reason_ru": outcome.status_reason_ru,
+                            "config_applied": cfg_row is not None,
                             "run_at": now.isoformat(),
                         },
                         ensure_ascii=False,
@@ -723,6 +824,8 @@ class BotRunnerService:
             "use_gates": request.use_gates,
             "news_gate_active": resolver is not None,
             "ml_gate_active": provider is not None,
+            "ml_diagnostic_active": self._ml_score_provider is not None,
+            "configs_applied": configs_applied,
             "created_at": now.isoformat(),
             "results": [_outcome_summary(outcome) for outcome in outcomes],
         }
@@ -1361,6 +1464,50 @@ class BotRunnerService:
                 )
                 session.commit()
                 raise CandidateBlockedError(note)
+            if candidate.verdict == "REJECTED_OVERFIT":
+                note = (
+                    f"REJECTED_OVERFIT: кандидат {candidate_id} признан переобученным на OOS "
+                    "— применение в SHADOW заблокировано."
+                )
+                self._log_drift_event(
+                    session,
+                    bot_id=bot_id,
+                    event_type="OVERFIT_BLOCK",
+                    severity="WARN",
+                    action="BLOCKED_PROMOTION",
+                    previous_mode=row.mode,
+                    new_mode=None,
+                    reason_ru=note,
+                    metrics={"candidate_id": candidate_id, "verdict": candidate.verdict},
+                    now=now,
+                )
+                session.commit()
+                raise CandidateBlockedError(note)
+            if not candidate.passes_filters:
+                filter_reasons = self._candidate_filter_reasons(candidate)
+                reason_tail = (
+                    "; ".join(filter_reasons[:3])
+                    if filter_reasons
+                    else "активные фильтры отбора не пройдены"
+                )
+                note = (
+                    f"FILTER_BLOCK: кандидат {candidate_id} не прошёл фильтры ({reason_tail}) "
+                    "— применение в SHADOW заблокировано."
+                )
+                self._log_drift_event(
+                    session,
+                    bot_id=bot_id,
+                    event_type="FILTER_BLOCK",
+                    severity="WARN",
+                    action="BLOCKED_PROMOTION",
+                    previous_mode=row.mode,
+                    new_mode=None,
+                    reason_ru=note,
+                    metrics={"candidate_id": candidate_id, "filter_reasons": filter_reasons},
+                    now=now,
+                )
+                session.commit()
+                raise CandidateBlockedError(note)
             if params is None:
                 raise CandidateBlockedError(
                     f"Кандидат {candidate_id} повреждён: отсутствуют параметры конфигурации."
@@ -1468,6 +1615,320 @@ class BotRunnerService:
             return CandidateParams.model_validate(raw_params)
         except ValueError:
             return None
+
+    def run_portfolio_search(self, request: BotSearchRequest) -> dict[str, Any]:
+        """Run shared-equity cross-instrument Walk-Forward search across a ticker basket."""
+        self._ensure_seeded()
+        report = run_portfolio_search(
+            request,
+            candle_provider=lambda ticker, timeframe, limit: self._market_store.get_candles(
+                ticker, timeframe, limit=limit
+            ),
+            lot_size_provider=self._lot_size_for,
+            gate_config=self._gate_config,
+        )
+        return report.model_dump(mode="json")
+
+    # ------------------------------------------------------------------ live scanner loop
+
+    @staticmethod
+    def _signal_record_to_payload(row: BotLiveSignalRecord) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "dedup_key": row.dedup_key,
+            "bot_id": row.bot_id,
+            "strategy_id": row.strategy_id,
+            "ticker": row.ticker,
+            "timeframe": row.timeframe,
+            "bar_ts": row.bar_ts,
+            "direction": row.direction,
+            "entry_price": _fmt_dec(row.entry_price),
+            "stop_loss": _fmt_dec(row.stop_loss),
+            "take_profit": _fmt_dec(row.take_profit),
+            "atr": _fmt_dec(row.atr),
+            "mode": row.mode,
+            "reason": row.reason,
+            "ml_score": _fmt_dec(row.ml_score),
+            "regime_id": row.regime_id,
+            "regime_label_ru": row.regime_label_ru,
+            "execution_status": row.execution_status,
+            "order_diff_id": row.order_diff_id,
+            "created_at": row.created_at.isoformat(),
+        }
+
+    def list_live_signals(
+        self,
+        *,
+        ticker: str | None = None,
+        bot_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return persisted live bot signals newest first."""
+        self._ensure_seeded()
+        clamped = max(1, min(int(limit), 200))
+        with self._session_factory() as session:
+            stmt = select(BotLiveSignalRecord)
+            if ticker and ticker.strip():
+                stmt = stmt.where(BotLiveSignalRecord.ticker == ticker.upper().strip())
+            if bot_id and bot_id.strip():
+                stmt = stmt.where(BotLiveSignalRecord.bot_id == bot_id.strip())
+            rows = (
+                session.execute(
+                    stmt.order_by(
+                        BotLiveSignalRecord.created_at.desc(), BotLiveSignalRecord.id.desc()
+                    ).limit(clamped)
+                )
+                .scalars()
+                .all()
+            )
+            return [self._signal_record_to_payload(row) for row in rows]
+
+    async def start(self, poll_interval_sec: float = 15.0) -> None:
+        """Start the background causal live scanner loop for SHADOW/PAPER bots."""
+        if self._live_task is not None and not self._live_task.done():
+            return
+        self._stop_event = asyncio.Event()
+        self._live_task = asyncio.create_task(
+            self._live_loop(max(0.5, poll_interval_sec)),
+            name="bot-runner-live-scanner",
+        )
+
+    async def stop(self) -> None:
+        """Stop the background live scanner loop cleanly."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._live_task is not None:
+            self._live_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._live_task
+            self._live_task = None
+
+    async def _live_loop(self, poll_interval_sec: float) -> None:
+        while self._stop_event is not None and not self._stop_event.is_set():
+            try:
+                await self.run_live_cycle(closed_bar_only=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("BotRunner live cycle error: %s", exc)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_sec)
+            except TimeoutError:
+                continue
+
+    @staticmethod
+    def _quantize_for_ticker(ticker: str, value: Decimal) -> Decimal:
+        spec = get_instrument_spec(ticker)
+        step = spec.price_step
+        if step > ZERO and step < Decimal("0.01"):
+            ticks = (value / step).to_integral_value()
+            return (ticks * step).normalize() if ticks != ZERO else ZERO
+        return q2(value)
+
+    async def run_live_cycle(
+        self,
+        *,
+        closed_bar_only: bool = True,
+        now_utc: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Evaluate active SHADOW/PAPER bots on the latest closed bar with dedup."""
+        self._ensure_seeded()
+        if self._is_global_kill_active():
+            return []
+
+        effective_now = (
+            now_utc.replace(tzinfo=UTC)
+            if (now_utc is not None and now_utc.tzinfo is None)
+            else (now_utc.astimezone(UTC) if now_utc is not None else datetime.now(tz=UTC))
+        )
+
+        with self._session_factory() as session:
+            active_bots = (
+                session.execute(
+                    select(BotStateRecord).where(BotStateRecord.mode.in_(tuple(_ACTIVE_MODES)))
+                )
+                .scalars()
+                .all()
+            )
+            if not active_bots:
+                return []
+            bot_configs = {
+                row.bot_id: row for row in session.execute(select(BotConfigRecord)).scalars().all()
+            }
+            bot_specs: list[tuple[str, str, str, BotConfigRecord | None]] = [
+                (b.id, b.strategy_id, b.mode, bot_configs.get(b.id)) for b in active_bots
+            ]
+
+        emitted: list[dict[str, Any]] = []
+        for bot_id, strategy_id, mode, cfg_row in bot_specs:
+            if self._is_global_kill_active():
+                break
+            ticker = (cfg_row.ticker if cfg_row is not None else _DEFAULT_LIVE_TICKER).upper()
+            raw_tf = cfg_row.timeframe if cfg_row is not None else _DEFAULT_LIVE_TIMEFRAME.value
+            try:
+                timeframe = Timeframe(raw_tf)
+            except ValueError:
+                timeframe = _DEFAULT_LIVE_TIMEFRAME
+
+            try:
+                candles = list(self._market_store.get_candles(ticker, timeframe, limit=250))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Live bot candle fetch failed for %s %s: %s", ticker, timeframe, exc)
+                continue
+            if len(candles) < 2:
+                continue
+
+            # Strict causality: never act on an unclosed forming bar.
+            eval_candles = candles
+            if closed_bar_only:
+                last_bar_ts = candles[-1].ts
+                last_ts_utc = (
+                    last_bar_ts.replace(tzinfo=UTC)
+                    if last_bar_ts.tzinfo is None
+                    else last_bar_ts.astimezone(UTC)
+                )
+                duration = _TIMEFRAME_DURATION.get(timeframe, timedelta(hours=1))
+                if effective_now < last_ts_utc + duration:
+                    eval_candles = candles[:-1]
+                if len(eval_candles) < 2:
+                    continue
+
+            contexts = build_bar_contexts(eval_candles)
+            last_ctx = contexts[-1]
+            sess_filter: SessionFilter = cast(
+                SessionFilter, (cfg_row.session_filter if cfg_row is not None else "all")
+            )
+            if not session_allowed(sess_filter, last_ctx.session):
+                continue
+
+            strategy = self._build_strategy_for_config(strategy_id, cfg_row)
+            signal = strategy.on_bar(last_ctx)
+            if signal is None:
+                continue
+
+            bar_ts_iso = last_ctx.ts.isoformat()
+            dedup_key = f"{bot_id}:{ticker}:{timeframe.value}:{bar_ts_iso}"
+            if dedup_key in self._seen_signal_keys:
+                continue
+
+            with self._session_factory() as session:
+                exists = session.execute(
+                    select(BotLiveSignalRecord.id).where(BotLiveSignalRecord.dedup_key == dedup_key)
+                ).scalar_one_or_none()
+                if exists is not None:
+                    self._seen_signal_keys.add(dedup_key)
+                    continue
+
+            entry_px = self._quantize_for_ticker(ticker, last_ctx.bar.close)
+            raw_atr = last_ctx.atr
+            safe_atr = (
+                raw_atr if raw_atr is not None and raw_atr > ZERO else (entry_px * Decimal("0.01"))
+            )
+            sl_mult = cfg_row.sl_atr_mult if cfg_row is not None else _DEFAULT_SL_ATR_MULT
+            tp_mult = cfg_row.tp_atr_mult if cfg_row is not None else _DEFAULT_TP_ATR_MULT
+            if signal.direction == "LONG":
+                stop_loss = self._quantize_for_ticker(
+                    ticker, max(Decimal("0.0001"), entry_px - safe_atr * sl_mult)
+                )
+                take_profit = self._quantize_for_ticker(ticker, entry_px + safe_atr * tp_mult)
+            else:
+                stop_loss = self._quantize_for_ticker(ticker, entry_px + safe_atr * sl_mult)
+                take_profit = self._quantize_for_ticker(
+                    ticker, max(Decimal("0.0001"), entry_px - safe_atr * tp_mult)
+                )
+
+            # Strictly read-only diagnostic ML & regime enrichment (NEVER blocks signal!).
+            ml_score: Decimal | None = None
+            if self._ml_score_provider is not None:
+                try:
+                    ml_score = self._ml_score_provider(ticker, last_ctx)
+                except Exception:  # noqa: BLE001
+                    ml_score = None
+            regime_id: str | None = None
+            regime_label_ru: str | None = None
+            if self._regime_provider is not None:
+                try:
+                    reg = self._regime_provider(ticker)
+                    if isinstance(reg, dict):
+                        regime_id = reg.get("regime_id")
+                        regime_label_ru = reg.get("label_ru")
+                except Exception:  # noqa: BLE001
+                    pass
+
+            execution_status = "SHADOW_LOGGED"
+            order_diff_id: str | None = None
+            sig_id = f"sig_{uuid.uuid4().hex[:12]}"
+            signal_dict: dict[str, Any] = {
+                "id": sig_id,
+                "dedup_key": dedup_key,
+                "bot_id": bot_id,
+                "strategy_id": strategy_id,
+                "ticker": ticker,
+                "timeframe": timeframe.value,
+                "bar_ts": bar_ts_iso,
+                "direction": signal.direction,
+                "entry_price": _fmt_dec(entry_px),
+                "stop_loss": _fmt_dec(stop_loss),
+                "take_profit": _fmt_dec(take_profit),
+                "atr": _fmt_dec(q4(safe_atr)),
+                "mode": mode,
+                "reason": signal.reason,
+                "ml_score": _fmt_dec(ml_score),
+                "regime_id": regime_id,
+                "regime_label_ru": regime_label_ru,
+            }
+
+            # AI-to-Money Wall: SHADOW never executes; PAPER routes ONLY via Paper + RiskEngine.
+            if mode == "PAPER" and self._paper_order_handler is not None:
+                if self._is_global_kill_active():
+                    execution_status = "PAPER_BLOCKED"
+                else:
+                    try:
+                        handler_res = self._paper_order_handler(signal_dict)
+                        if asyncio.iscoroutine(handler_res):
+                            handler_res = await handler_res
+                        if isinstance(handler_res, dict):
+                            execution_status = str(handler_res.get("status") or "PAPER_SUBMITTED")
+                            order_diff_id = handler_res.get("order_diff_id")
+                        else:
+                            execution_status = "PAPER_SUBMITTED"
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("PAPER bot order routing failed for %s: %s", bot_id, exc)
+                        execution_status = "PAPER_ERROR"
+
+            now_save = utc_now()
+            rec = BotLiveSignalRecord(
+                id=sig_id,
+                dedup_key=dedup_key,
+                bot_id=bot_id,
+                strategy_id=strategy_id,
+                ticker=ticker,
+                timeframe=timeframe.value,
+                bar_ts=bar_ts_iso,
+                direction=signal.direction,
+                entry_price=entry_px,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                atr=q4(safe_atr),
+                mode=mode,
+                reason=signal.reason,
+                ml_score=ml_score,
+                regime_id=regime_id,
+                regime_label_ru=regime_label_ru,
+                execution_status=execution_status,
+                order_diff_id=order_diff_id,
+                created_at=now_save,
+            )
+            with self._session_factory() as session:
+                session.add(rec)
+                session.commit()
+                payload = self._signal_record_to_payload(rec)
+            self._seen_signal_keys.add(dedup_key)
+            if self._signal_callback is not None:
+                with contextlib.suppress(Exception):
+                    self._signal_callback(payload)
+            emitted.append(payload)
+        return emitted
 
     # ------------------------------------------------------------------ search reads
 

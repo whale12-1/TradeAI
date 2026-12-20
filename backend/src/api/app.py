@@ -8,6 +8,7 @@ import os
 import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Annotated, Any
 
 import httpx
@@ -47,7 +48,7 @@ from src.db.bot_store import init_bot_db
 from src.db.market_store import MarketStore
 from src.db.quik_store import init_quik_db
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
-from src.domain.models import BrokerMode, Orderbook, PortfolioSummary, Quote, Timeframe
+from src.domain.models import BrokerMode, Orderbook, OrderSide, PortfolioSummary, Quote, Timeframe
 from src.market_data.bonds import BondsService
 from src.market_data.moex import MoexIssClient
 from src.market_data.moex_wide import WideMarketFeed
@@ -183,11 +184,68 @@ def create_app(
     )
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
+
+    def _diagnostic_ml_score_provider(ticker: str, ctx: Any) -> Decimal | None:
+        """Read-only ML probability metadata provider (never blocks bot entries)."""
+        try:
+            pred = meta_model.predict_trade_edge(
+                {
+                    "ticker": ticker.upper(),
+                    "session_phase": getattr(ctx, "session", "main"),
+                    "rvol_at_entry": getattr(ctx, "rvol", None),
+                }
+            )
+            if isinstance(pred, dict) and pred.get("win_prob_pct") is not None:
+                return Decimal(str(pred["win_prob_pct"])) / Decimal("100")
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def _bot_regime_provider(ticker: str) -> dict[str, str] | None:
+        """Read-only causal market regime provider for live bot signal metadata."""
+        try:
+            reg = ml_service.get_ticker_regime(ticker)
+            if reg is None:
+                return None
+            return {"regime_id": str(reg.regime), "label_ru": str(reg.label_ru)}
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _paper_bot_order_handler(signal_payload: dict[str, Any]) -> dict[str, Any]:
+        """AI-to-Money Wall: PAPER bots may route strictly via Paper + RiskEngine."""
+        if hub.is_trading_halted():
+            return {"status": "PAPER_BLOCKED", "order_diff_id": None}
+        if hub.active_mode != BrokerMode.PAPER:
+            return {"status": "PAPER_BLOCKED", "order_diff_id": None}
+        side = OrderSide.BUY if signal_payload.get("direction") == "LONG" else OrderSide.SELL
+        draft = await order_service.create_diff(
+            {
+                "ticker": signal_payload["ticker"],
+                "side": side.value,
+                "order_type": "MARKET",
+                "lots": 1,
+                "entry_price": signal_payload.get("entry_price"),
+                "stop_loss": signal_payload.get("stop_loss"),
+                "take_profit": signal_payload.get("take_profit"),
+                "source": f"bot_paper:{signal_payload['bot_id']}",
+                "reason": str(signal_payload.get("reason") or "Сигнал бота (PAPER)"),
+            }
+        )
+        if draft.verdict == "BLOCK":
+            return {"status": "PAPER_BLOCKED", "order_diff_id": draft.id}
+        executed = await order_service.approve_diff(draft.id)
+        return {"status": "PAPER_SUBMITTED", "order_diff_id": executed.id}
+
     bot_runner = BotRunnerService(
         session_factory=session_factory,
         market_store=resolved_store,
         kill_switch_provider=hub.is_trading_halted,
         news_radar=news_radar,
+        ml_score_provider=_diagnostic_ml_score_provider,
+        ml_gate_blocking=False,
+        regime_provider=_bot_regime_provider,
+        signal_callback=hub.push_bot_signal,
+        paper_order_handler=_paper_bot_order_handler,
     )
 
     def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
@@ -287,12 +345,14 @@ def create_app(
         news_radar.ensure_builtin_sources()
         await bootstrap_service.start_background_warmup()
         await conditional_service.start()
+        await bot_runner.start()
         if allow_live_moex:
             await news_radar.start()
             await recorder.start()
         try:
             yield
         finally:
+            await bot_runner.stop()
             await conditional_service.stop()
             await bootstrap_service.stop_background_warmup()
             await recorder.stop()

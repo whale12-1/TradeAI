@@ -267,6 +267,40 @@ class BotDriftEventRecord(BotBase):
     )
 
 
+class BotLiveSignalRecord(BotBase):
+    """Persisted causal live signal emitted on a closed bar by a SHADOW/PAPER bot."""
+
+    __tablename__ = "bot_live_signals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dedup_key: Mapped[str] = mapped_column(String(180), nullable=False, unique=True, index=True)
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    strategy_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    bar_ts: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    entry_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    stop_loss: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    take_profit: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    atr: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ml_score: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    regime_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    regime_label_ru: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    execution_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="SHADOW_LOGGED"
+    )
+    order_diff_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
 _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "bot_search_runs": [
         ("filter_config_json", "TEXT NOT NULL DEFAULT '{}'"),

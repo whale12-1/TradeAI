@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -51,7 +52,7 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
         if bot_runner is None:
             raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
         try:
-            return dict(bot_runner.run_replay(body))
+            return dict(await asyncio.to_thread(bot_runner.run_replay, body))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
@@ -62,11 +63,36 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
         if bot_runner is None:
             raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
         try:
-            return dict(bot_runner.run_search(body))
+            return dict(await asyncio.to_thread(bot_runner.run_search, body))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/search/portfolio")
+    async def run_portfolio_search_endpoint(body: BotSearchRequest) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(await asyncio.to_thread(bot_runner.run_portfolio_search, body))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/bots/signals")
+    async def get_live_signals(
+        ticker: str | None = Query(default=None, max_length=32),
+        bot_id: str | None = Query(default=None, max_length=64),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            signals = bot_runner.list_live_signals(ticker=ticker, bot_id=bot_id, limit=limit)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+        return {"count": len(signals), "signals": signals}
 
     @router.get("/bots/search/latest")
     async def get_latest_search() -> dict[str, Any]:
