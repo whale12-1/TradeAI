@@ -618,6 +618,18 @@ export async function cancelAllActiveOrders(): Promise<CancelAllOrdersResponse> 
   });
 }
 
+export async function flattenPosition(ticker: string): Promise<OrderDiffView> {
+  return requestJson<OrderDiffView>(`/api/v1/orders/flatten/${encodeURIComponent(ticker)}`, {
+    method: "POST",
+  });
+}
+
+export async function reversePosition(ticker: string): Promise<OrderDiffView> {
+  return requestJson<OrderDiffView>(`/api/v1/orders/reverse/${encodeURIComponent(ticker)}`, {
+    method: "POST",
+  });
+}
+
 export async function fetchMarketTape(ticker: string, limit = 30): Promise<TapePrint[]> {
   return requestJson<TapePrint[]>(
     `/api/v1/market/${encodeURIComponent(ticker)}/tape?limit=${encodeURIComponent(String(limit))}`,

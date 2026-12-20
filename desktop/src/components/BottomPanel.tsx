@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
+import { OrderTicketPanel } from "./OrderTicketPanel";
 import { TradeJournalView } from "./TradeJournalView";
 import {
   cancelAllConditionalOrders,
@@ -100,6 +101,10 @@ export interface BottomPanelProps {
   onOpenConditionalOrderModal?: (ticker?: string) => void;
   conditionalOrdersRefreshKey?: number;
   onOrderbookPriceClick?: (side: "BID" | "ASK", price: string) => void;
+  onFlattenPosition?: (ticker: string) => Promise<void> | void;
+  onReversePosition?: (ticker: string) => Promise<void> | void;
+  onOrderDiffCreated?: (diff: OrderDiffView) => void;
+  brokerError?: string | null;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -141,6 +146,12 @@ function sourceBadgeLabel(
     return {
       label: "Биржа закрыта · пауза",
       cls: "text-[#8b9bb0] border-[#2a384b] bg-[#141b24]",
+    };
+  }
+  if (feedStatus === "broker_degraded") {
+    return {
+      label: "Брокер недоступен",
+      cls: "text-rose-300 border-rose-500/40 bg-rose-500/15",
     };
   }
   if (!source) {
@@ -307,7 +318,13 @@ export function BottomPanel({
   onOpenConditionalOrderModal,
   conditionalOrdersRefreshKey = 0,
   onOrderbookPriceClick,
+  onFlattenPosition,
+  onReversePosition,
+  onOrderDiffCreated,
+  brokerError = null,
 }: BottomPanelProps) {
+  const [ticketOpen, setTicketOpen] = useState(false);
+  const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
   const allModulesEnabled = enabledModules === null || enabledModules === undefined;
   const intradayEnabled = allModulesEnabled || enabledModules.includes("intraday_micro");
   const mlXrayEnabled = allModulesEnabled || enabledModules.includes("ml_xray");
@@ -823,6 +840,98 @@ export function BottomPanel({
             </div>
           </div>
 
+          {/* Execution Pro Action Bar: Manual OrderTicket + Flatten / Reverse / Cancel All */}
+          <div
+            data-testid="execution-pro-bar"
+            className="h-[30px] shrink-0 border-b border-white/[0.06] bg-[#0c1118]/90 px-3 flex items-center justify-between gap-2 text-[10.5px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
+          >
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="toggle-order-ticket-btn"
+                onClick={() => setTicketOpen((prev) => !prev)}
+                className={`h-[22px] px-2.5 rounded border font-medium cursor-pointer flex items-center gap-1 transition-colors ${
+                  ticketOpen
+                    ? "border-teal-400/55 bg-teal-500/22 text-teal-200"
+                    : "border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/18 text-teal-300"
+                }`}
+              >
+                <Plus className="h-3 w-3 shrink-0" />
+                <span>{ticketOpen ? "Скрыть тикет" : `Заявка ${ticker}`}</span>
+              </button>
+
+              {onFlattenPosition && (
+                <button
+                  type="button"
+                  data-testid="btn-flatten-position"
+                  disabled={tradingHalted || execBusy !== null}
+                  onClick={() => {
+                    setExecBusy("flatten");
+                    Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
+                  }}
+                  title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
+                  className="h-[22px] px-2 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  {execBusy === "flatten" ? "Закрытие…" : `Flatten ${ticker}`}
+                </button>
+              )}
+
+              {onReversePosition && (
+                <button
+                  type="button"
+                  data-testid="btn-reverse-position"
+                  disabled={tradingHalted || execBusy !== null}
+                  onClick={() => {
+                    setExecBusy("reverse");
+                    Promise.resolve(onReversePosition(ticker)).finally(() => setExecBusy(null));
+                  }}
+                  title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
+                  className="h-[22px] px-2 rounded border border-indigo-500/40 bg-indigo-500/12 hover:bg-indigo-500/22 text-indigo-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors"
+                >
+                  <ArrowLeftRight className="h-3 w-3 shrink-0" />
+                  <span>{execBusy === "reverse" ? "Разворот…" : "Reverse"}</span>
+                </button>
+              )}
+
+              {onCancelAllOrders && (
+                <button
+                  type="button"
+                  data-testid="btn-exec-cancel-all"
+                  disabled={cancellingAllOrders}
+                  onClick={() => void handleCancelAll()}
+                  title="Отменить все активные лимитные и условные заявки"
+                  className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/22 text-rose-300 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors"
+                >
+                  <XCircle className="h-3 w-3 shrink-0" />
+                  <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
+                </button>
+              )}
+            </div>
+
+            {brokerError && (
+              <span
+                data-testid="broker-degraded-banner"
+                className="text-[10px] text-rose-300 truncate max-w-[320px]"
+                title={brokerError}
+              >
+                Ошибка брокера: {brokerError}
+              </span>
+            )}
+          </div>
+
+          {ticketOpen && onApproveOrderDiff && onRejectOrderDiff && (
+            <OrderTicketPanel
+              ticker={ticker}
+              referencePrice={orderbook?.asks[0]?.price ?? orderbook?.bids[0]?.price ?? null}
+              tradingHalted={tradingHalted}
+              onClose={() => setTicketOpen(false)}
+              onDraftCreated={onOrderDiffCreated}
+              onApproveDiff={onApproveOrderDiff}
+              onRejectDiff={onRejectOrderDiff}
+              onShowDiffOnChart={onSelectOrderDiff}
+            />
+          )}
+
           <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2 p-2 overflow-hidden">
           {/* Left: Dense Bid/Ask Orderbook */}
           <div className="min-w-0 min-h-0 grid grid-cols-2 gap-1.5 rounded-xl bg-white/[0.02] p-1.5 overflow-hidden" data-testid="orderbook-panel">
@@ -1211,6 +1320,14 @@ export function BottomPanel({
                           <td className="py-1 px-2.5 font-sans whitespace-nowrap">
                             <span className="font-mono text-[10px] text-[#e6edf3]">
                               {ord.order_type}
+                            </span>
+                            <span
+                              data-testid="conditional-row-venue-badge"
+                              className="ml-1 px-1 py-px rounded border border-amber-500/35 bg-amber-500/10 text-[8.5px] font-medium text-amber-200"
+                            >
+                              {ord.execution_venue === "BROKER_SERVER"
+                                ? "Серверная (брокер)"
+                                : "Локальная (терминал)"}
                             </span>
                             {ord.oco_leg_role && (
                               <span className="ml-1 px-1 py-px rounded border border-teal-500/35 bg-teal-500/10 text-[9px] font-mono text-teal-300">

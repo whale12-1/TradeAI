@@ -39,10 +39,12 @@ import {
   fetchTickers,
   fetchTrades,
   fetchWorkspaces,
+  flattenPosition,
   refreshMarketData,
   rejectOrderDiff,
   resetAntiTiltCooldown,
   resetPaperAccount,
+  reversePosition,
   searchMarketInstruments,
   sendCopilotChat,
   setKillSwitch,
@@ -254,6 +256,7 @@ export function App() {
   const [feedStatus, setFeedStatus] = useState<string | null>(null);
   const [simulatorEnabled, setSimulatorEnabled] = useState(false);
   const [sessionIsOpen, setSessionIsOpen] = useState<boolean | undefined>(undefined);
+  const [brokerError, setBrokerError] = useState<string | null>(null);
   const [zoneLevelsBusy, setZoneLevelsBusy] = useState(false);
 
   // Stage 7 state — News Radar chart markers & zone related news
@@ -763,6 +766,9 @@ export function App() {
           }
           if (msg.portfolio_summary) {
             setPortfolio(msg.portfolio_summary);
+            setBrokerError(null);
+          } else if (typeof msg.broker_error === "string" && msg.broker_error.trim()) {
+            setBrokerError(msg.broker_error);
           }
           if (typeof msg.trading_halted === "boolean") {
             setTradingHalted(msg.trading_halted);
@@ -1394,7 +1400,8 @@ export function App() {
     try {
       const res = await cancelAllActiveOrders();
       await refreshTradingData();
-      pushEvent("warn", `Отменено активных лимитных заявок: ${res.cancelled_count}`);
+      setConditionalOrdersRefreshKey((k) => k + 1);
+      pushEvent("warn", `Отменено активных и условных заявок: ${res.cancelled_count}`);
     } catch (err) {
       pushEvent(
         "warn",
@@ -1402,6 +1409,52 @@ export function App() {
       );
     }
   }, [pushEvent, refreshTradingData]);
+
+  const handleFlattenPosition = useCallback(
+    async (ticker: string) => {
+      try {
+        const res = await flattenPosition(ticker);
+        await refreshTradingData();
+        setActiveOrderDiff(res);
+        pushEvent("ok", `Flatten ${ticker}: позиция закрыта (${res.lots} лот.)`);
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : `Не удалось закрыть позицию ${ticker}`,
+        );
+      }
+    },
+    [pushEvent, refreshTradingData],
+  );
+
+  const handleReversePosition = useCallback(
+    async (ticker: string) => {
+      try {
+        const res = await reversePosition(ticker);
+        await refreshTradingData();
+        setActiveOrderDiff(res);
+        pushEvent("ok", `Reverse ${ticker}: позиция развёрнута (${res.lots} лот.)`);
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : `Не удалось развернуть позицию ${ticker}`,
+        );
+      }
+    },
+    [pushEvent, refreshTradingData],
+  );
+
+  const handleManualDiffCreated = useCallback(
+    (draft: OrderDiffView) => {
+      setOrderDiffs((prev) => [draft, ...prev.filter((d) => d.id !== draft.id)]);
+      setActiveOrderDiff(draft);
+      pushEvent(
+        "info",
+        `Черновик заявки создан: ${draft.side.toUpperCase()} ${draft.ticker} · ${draft.lots} лот.`,
+      );
+    },
+    [pushEvent],
+  );
 
   const handleResetCooldown = useCallback(
     async (reason: string) => {
@@ -1915,6 +1968,10 @@ export function App() {
                   onOpenConditionalOrderModal={handleOpenConditionalOrder}
                   conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
                   onOrderbookPriceClick={handleOrderbookPriceClick}
+                  onFlattenPosition={handleFlattenPosition}
+                  onReversePosition={handleReversePosition}
+                  onOrderDiffCreated={handleManualDiffCreated}
+                  brokerError={brokerError}
                 />
               </div>
             </>
@@ -2016,6 +2073,8 @@ export function App() {
         onRefreshMoex={() => void handleRefreshMarket()}
         onOpenModelHub={() => setModelHubOpen(true)}
         onCancelAllOrders={() => void handleCancelAllOrders()}
+        onFlattenPosition={() => void handleFlattenPosition(activeTicker)}
+        onReversePosition={() => void handleReversePosition(activeTicker)}
         onExportLora={() => void handleExportLora()}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
         onResetPaper={() => void handleResetPaper()}

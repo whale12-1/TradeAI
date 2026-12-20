@@ -29,6 +29,10 @@ const STATUS_META: Record<
     label: "DRAFT",
     className: "border-teal-500/40 bg-teal-500/10 text-teal-300",
   },
+  EXECUTING: {
+    label: "ИСПОЛНЯЕТСЯ",
+    className: "border-sky-500/40 bg-sky-500/15 text-sky-300",
+  },
   APPROVED_EXECUTED: {
     label: "ИСПОЛНЕНА",
     className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",

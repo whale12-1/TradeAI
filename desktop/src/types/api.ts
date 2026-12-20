@@ -197,7 +197,14 @@ export interface WsMarketSnapshot {
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   source?: string;
-  feed_status?: "moex_live" | "market_closed" | "simulator" | "tinvest_live" | "tinvest_sandbox";
+  feed_status?:
+    | "moex_live"
+    | "market_closed"
+    | "simulator"
+    | "tinvest_live"
+    | "tinvest_sandbox"
+    | "broker_degraded";
+  broker_error?: string | null;
   simulator_enabled?: boolean;
   session_is_open?: boolean;
   ts?: string;
@@ -219,7 +226,7 @@ export type OrderSide = "buy" | "sell";
 export type OrderType = "MARKET" | "LIMIT";
 export type ActiveOrderStatus = "ACTIVE" | "FILLED" | "CANCELLED";
 export type RiskCheckSeverity = "OK" | "WARN" | "BLOCK";
-export type OrderDiffStatus = "DRAFT" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
+export type OrderDiffStatus = "DRAFT" | "EXECUTING" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
 
 export interface RiskLimits {
   trading_halted: boolean;
@@ -1762,6 +1769,7 @@ export interface ConditionalOrderView {
   thesis: string;
   risk_notes: string[];
   broker_order_id: string | null;
+  execution_venue?: "LOCAL_TERMINAL" | "BROKER_SERVER";
   created_at: string;
   updated_at: string;
 }

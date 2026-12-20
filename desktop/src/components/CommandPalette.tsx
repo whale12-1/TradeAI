@@ -51,6 +51,8 @@ interface CommandPaletteProps {
   onRefreshMoex: () => void;
   onOpenModelHub: () => void;
   onCancelAllOrders: () => void;
+  onFlattenPosition?: () => void;
+  onReversePosition?: () => void;
   onExportLora: () => void;
   onToggleKillSwitch: () => void;
   onResetPaper: () => void;
@@ -202,6 +204,8 @@ export function CommandPalette({
   onRefreshMoex,
   onOpenModelHub,
   onCancelAllOrders,
+  onFlattenPosition,
+  onReversePosition,
   onExportLora,
   onToggleKillSwitch,
   onResetPaper,
@@ -355,9 +359,34 @@ export function CommandPalette({
         id: "action-cancel-all",
         group: "actions",
         label: "Отменить все заявки",
-        keywords: "cancel all orders limit отменить заявки",
+        sublabel: "Лимитные + локальные условные",
+        keywords: "cancel all orders limit conditional отменить заявки",
         execute: onCancelAllOrders,
       },
+      ...(onFlattenPosition
+        ? [
+            {
+              id: "action-flatten",
+              group: "actions" as const,
+              label: `Flatten: закрыть позицию ${activeTicker}`,
+              sublabel: "Закрыть всю позицию по рынку (RiskEngine)",
+              keywords: `flatten close position закрыть позицию ${activeTicker}`,
+              execute: onFlattenPosition,
+            },
+          ]
+        : []),
+      ...(onReversePosition
+        ? [
+            {
+              id: "action-reverse",
+              group: "actions" as const,
+              label: `Reverse: развернуть позицию ${activeTicker}`,
+              sublabel: "Переворот позиции 2× по рынку (RiskEngine)",
+              keywords: `reverse flip position развернуть позицию ${activeTicker}`,
+              execute: onReversePosition,
+            },
+          ]
+        : []),
       {
         id: "action-export-lora",
         group: "actions",
@@ -461,6 +490,8 @@ export function CommandPalette({
     onRefreshMoex,
     onOpenModelHub,
     onCancelAllOrders,
+    onFlattenPosition,
+    onReversePosition,
     onExportLora,
     onToggleKillSwitch,
     onResetPaper,

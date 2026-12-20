@@ -253,6 +253,13 @@ export function ConditionalOrdersModal({
             <h2 id="conditional-orders-title" className="text-[13.5px] font-semibold truncate">
               Условная заявка (QUIK-защита)
             </h2>
+            <span
+              data-testid="conditional-venue-badge"
+              title="Отслеживается и исполняется локальным фоновым циклом терминала (не на сервере брокера)"
+              className="shrink-0 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 text-[10px] font-medium text-amber-200 whitespace-nowrap"
+            >
+              Локальная (терминал)
+            </span>
           </div>
           <button
             type="button"
@@ -266,6 +273,9 @@ export function ConditionalOrdersModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          <div className="px-3 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] text-[11px] text-amber-100/85">
+            Исполняется локально в терминале (фоновый монитор работает и без открытого графика), проходит через <span className="font-mono text-amber-200">RiskEngine</span> и автоматически отменяется при активации <span className="font-mono text-rose-300">Kill Switch</span>.
+          </div>
           {tradingHalted && (
             <div
               data-testid="cond-halted-banner"
