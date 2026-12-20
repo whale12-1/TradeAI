@@ -46,8 +46,12 @@ from src.bots.strategies import (
     STRATEGIES_BY_ID,
     BarContext,
     BotStrategy,
+    BreakoutRetestStrategy,
+    CompositeRegimeOrchestratorStrategy,
     DipBuySweepStrategy,
     DonchianBreakoutStrategy,
+    ExhaustionReversionStrategy,
+    KeltnerImpulseStrategy,
     MeanReversionZScoreStrategy,
     OrbRvolStrategy,
     RegimeSwingPullbackStrategy,
@@ -58,6 +62,13 @@ from src.bots.strategies import (
 from src.domain.instruments import FundingPreset
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
+from src.ml.meta_labeling import (
+    MetaLabelMode,
+    MetaModelKind,
+    collect_purged_train_events,
+    make_meta_policy_provider,
+    train_meta_model_from_samples,
+)
 
 SearchVerdict = Literal[
     "PROMOTED_SHADOW",
@@ -281,9 +292,22 @@ class BotSearchRequest(DecimalModel):
     short_borrow_bps_per_day: Decimal | None = None
     max_concurrent_positions: int = Field(default=4, ge=1, le=50)
     max_portfolio_risk_pct: Decimal = Decimal("4.00")
+    enable_meta_labeling: MetaLabelMode = "off"
+    meta_model_kind: MetaModelKind = "l2_logistic"
+    meta_min_prob: Decimal = Decimal("0.50")
     seed: int = Field(default=42, ge=0, le=2_000_000_000)
     filters: SearchFilterConfig | None = None
     preset: SearchPreset | None = None
+
+    @field_validator("meta_min_prob", mode="before")
+    @classmethod
+    def _parse_meta_min_prob(cls, value: object) -> Decimal:
+        parsed = parse_strict_decimal(value, field_name="meta_min_prob")
+        if parsed is None:
+            raise ValueError("meta_min_prob должен быть числом в [0, 1].")
+        if parsed < ZERO or parsed > Decimal("1"):
+            raise ValueError("meta_min_prob должен быть в [0, 1].")
+        return parsed
 
     @field_validator("tickers", mode="before")
     @classmethod
@@ -721,6 +745,14 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         return VolatilitySqueezeStrategy(rvol_min=params.rvol_min or _DEFAULT_SQUEEZE_RVOL_MIN)
     if strategy_id == "regime_swing_pullback":
         return RegimeSwingPullbackStrategy()
+    if strategy_id == "keltner_impulse":
+        return KeltnerImpulseStrategy()
+    if strategy_id == "exhaustion_reversion":
+        return ExhaustionReversionStrategy()
+    if strategy_id == "breakout_retest":
+        return BreakoutRetestStrategy(rvol_min=params.rvol_min or Decimal("1.0"))
+    if strategy_id == "composite_regime_orchestrator":
+        return CompositeRegimeOrchestratorStrategy()
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
 
 
@@ -862,6 +894,8 @@ def _param_sets_for_strategy(
     )
     if request.time_exit_options:
         te_opts = list(request.time_exit_options)
+    elif strategy_id == "exhaustion_reversion":
+        te_opts = [4, 8, 12]
     elif timeframe == Timeframe.D1:
         te_opts = list(DEFAULT_D1_TIME_EXIT_OPTIONS)
     elif timeframe == Timeframe.H4:
@@ -2191,6 +2225,18 @@ class PortfolioCandidateResult(DecimalModel):
     isolated_peak: bool = False
     filter_reasons: list[str] = Field(default_factory=list)
     passes_filters: bool = True
+    # Stage 15B Purged Walk-Forward ML Meta-Labeling honest A/B diagnostics.
+    meta_labeling_mode: MetaLabelMode = "off"
+    meta_model_kind: str | None = None
+    baseline_daily_t_stat: Decimal | None = None
+    ml_daily_t_stat: Decimal | None = None
+    delta_daily_t_stat: Decimal | None = None
+    baseline_max_dd_pct: Decimal | None = None
+    ml_max_dd_pct: Decimal | None = None
+    baseline_oos_net_pnl_rub: Decimal | None = None
+    ml_filtered_signals_count: int = 0
+    ml_purged_train_events: int = 0
+    ml_improved_oos: bool = False
     per_ticker: list[PortfolioTickerSummary] = Field(default_factory=list)
 
 
@@ -2285,6 +2331,13 @@ def evaluate_portfolio_candidate(
     port_max_dd_pct = ZERO
     port_max_dd_rub = ZERO
     rejected_portfolio_heat = 0
+    ml_filtered_signals_count = 0
+    ml_purged_train_events = 0
+    active_meta_kind: str | None = None
+    ml_mode: MetaLabelMode = request.enable_meta_labeling
+    base_pooled_daily_returns: list[Decimal] = []
+    base_max_dd_pct = ZERO
+    base_oos_net = ZERO
     total_active_days = 0
     total_overlap_days = 0
     per_ticker_accum: dict[str, dict[str, Decimal | int]] = {
@@ -2303,6 +2356,8 @@ def evaluate_portfolio_candidate(
 
     for fidx in all_fold_indices:
         fold_ctxs: dict[str, list[BarContext]] = {}
+        train_ctxs: dict[str, list[BarContext]] = {}
+        train_end_timestamps: list[datetime] = []
         for ticker in active_tickers:
             match = next((f for f in folds_by_ticker[ticker] if f.fold_index == fidx), None)
             if match is None:
@@ -2311,8 +2366,54 @@ def evaluate_portfolio_candidate(
             if sliced:
                 fold_ctxs[ticker] = sliced
                 ticker_oos_returns[ticker].update(_ticker_daily_close_returns(sliced))
+            if ml_mode != "off":
+                t_slice = contexts_by_ticker[ticker][match.train_start : match.train_end]
+                if t_slice:
+                    train_ctxs[ticker] = t_slice
+                    train_end_timestamps.append(t_slice[-1].ts)
         if not fold_ctxs:
             continue
+
+        meta_provider = None
+        if ml_mode != "off":
+            baseline_res = run_portfolio_replay(
+                fold_ctxs,
+                strategy,
+                port_cfg,
+                use_gates=request.use_gates,
+                gate_config=gate_cfg,
+                lot_size_provider=lot_size_provider,
+            )
+            base_pooled_daily_returns.extend(baseline_res.daily_returns)
+            base_oos_net = q2(base_oos_net + baseline_res.net_pnl_rub)
+            if baseline_res.max_dd_pct > base_max_dd_pct:
+                base_max_dd_pct = baseline_res.max_dd_pct
+            if train_ctxs and train_end_timestamps:
+                embargo_cutoff_ts = min(train_end_timestamps)
+                samples, purged_cnt = collect_purged_train_events(
+                    train_ctxs,
+                    strategy,
+                    lambda t: port_cfg.to_replay_config(
+                        t,
+                        lot_size=lot_size_provider(t) if lot_size_provider is not None else None,
+                    ),
+                    embargo_cutoff_ts,
+                    use_gates=request.use_gates,
+                    gate_config=gate_cfg,
+                )
+                ml_purged_train_events += purged_cnt
+                meta_model = train_meta_model_from_samples(
+                    samples,
+                    kind=request.meta_model_kind,
+                    random_seed=request.seed + fidx,
+                )
+                active_meta_kind = meta_model.active_kind
+                meta_provider = make_meta_policy_provider(
+                    meta_model,
+                    ml_mode,
+                    min_prob=request.meta_min_prob,
+                )
+
         res = run_portfolio_replay(
             fold_ctxs,
             strategy,
@@ -2320,7 +2421,9 @@ def evaluate_portfolio_candidate(
             use_gates=request.use_gates,
             gate_config=gate_cfg,
             lot_size_provider=lot_size_provider,
+            meta_policy_provider=meta_provider,
         )
+        ml_filtered_signals_count += res.ml_filtered_signals_count
         oos_gross = q2(oos_gross + res.gross_pnl_rub)
         oos_fees = q2(oos_fees + res.fees_rub)
         oos_slip = q2(oos_slip + res.slippage_rub)
@@ -2393,6 +2496,35 @@ def evaluate_portfolio_candidate(
     daily_sharpe, daily_t_stat = compute_daily_equity_stats(pooled_daily_returns)
     avg_pairwise_corr = compute_avg_pairwise_corr(ticker_oos_returns)
     oos_t_stat = _compute_t_stat(all_trades_r)
+
+    baseline_daily_t_stat: Decimal | None = None
+    ml_daily_t_stat: Decimal | None = None
+    delta_daily_t_stat: Decimal | None = None
+    baseline_max_dd_pct_out: Decimal | None = None
+    ml_max_dd_pct_out: Decimal | None = None
+    baseline_oos_net_out: Decimal | None = None
+    ml_improved_oos = False
+    if ml_mode != "off":
+        _b_sharpe, baseline_daily_t_stat = compute_daily_equity_stats(base_pooled_daily_returns)
+        ml_daily_t_stat = daily_t_stat
+        if baseline_daily_t_stat is not None and ml_daily_t_stat is not None:
+            delta_daily_t_stat = q4(ml_daily_t_stat - baseline_daily_t_stat)
+        baseline_max_dd_pct_out = q2(base_max_dd_pct)
+        ml_max_dd_pct_out = q2(port_max_dd_pct)
+        baseline_oos_net_out = q2(base_oos_net)
+        if oos_trades > 0 and stress_net > ZERO:
+            if delta_daily_t_stat is not None and (
+                delta_daily_t_stat > ZERO
+                or (delta_daily_t_stat == ZERO and port_max_dd_pct < base_max_dd_pct)
+            ):
+                ml_improved_oos = True
+        elif (
+            oos_trades > 0
+            and base_oos_net <= ZERO
+            and oos_net > base_oos_net
+            and port_max_dd_pct <= base_max_dd_pct
+        ):
+            ml_improved_oos = True
 
     total_tickers = len(per_ticker)
     profitable_tickers = sum(1 for item in per_ticker if item.profitable)
@@ -2520,6 +2652,17 @@ def evaluate_portfolio_candidate(
         stat_insignificant=stat_insignificant,
         filter_reasons=filter_reasons,
         passes_filters=len(filter_reasons) == 0,
+        meta_labeling_mode=ml_mode,
+        meta_model_kind=active_meta_kind,
+        baseline_daily_t_stat=baseline_daily_t_stat,
+        ml_daily_t_stat=ml_daily_t_stat,
+        delta_daily_t_stat=delta_daily_t_stat,
+        baseline_max_dd_pct=baseline_max_dd_pct_out,
+        ml_max_dd_pct=ml_max_dd_pct_out,
+        baseline_oos_net_pnl_rub=baseline_oos_net_out,
+        ml_filtered_signals_count=ml_filtered_signals_count,
+        ml_purged_train_events=ml_purged_train_events,
+        ml_improved_oos=ml_improved_oos,
         per_ticker=per_ticker,
     )
 

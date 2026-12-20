@@ -63,6 +63,10 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
     - User Python plugins execute inside a warm spawned child process (`multiprocessing.get_context("spawn")`, JSON-only pipe IPC, zero `pickle` of complex/DB objects) instead of `ThreadPoolExecutor`.
     - Exceeding `timeout_sec` triggers hard `terminate()` / `kill()`, records `PLUGIN_TIMEOUT_KILLED` (and `RiskAuditEvent` when `session_factory` is bound), and cleanly respawns a fresh worker on the next run; `shutdown()` runs on FastAPI `lifespan` exit and `system_shutdown`.
     - Plugins receive read-only versioned `ExtensionDataContext` (`schema_version="1.0"`) with string `Decimal`s (quote, candles, microstructure `spread_bps`/`cvd_rub`/`imbalance`, regime, portfolio, news shocks) and can only propose `DRAFT` `OrderDiff`s via `source="plugin:<id>"` behind the `AI-to-Money` wall.
+11. **Purged Walk-Forward ML Meta-Labeling & `float -> Decimal` boundary (Stage 15B):**
+    - All `meta_labeling.py` features are strictly prefix-invariant; scalers and models (`l2_logistic` via pure `numpy`/`scipy` L-BFGS-B and optional `shallow_catboost` with `allow_writing_files=False`) are fit **exclusively inside each `train` fold** on Triple-Barrier events with `exit_ts <= embargo_cutoff_ts` (purging overlapping events).
+    - Every `float64` model output is immediately quantized to `Decimal("0.0001")` via `quantize_proba_to_decimal` before entering `evaluator.py`. A/B diagnostics compare ML vs baseline on identical folds and report honest `delta_daily_t_stat` and `ml_improved_oos`.
+    - Per-instrument asymmetric FORTS funding (`per_instrument_asymmetric`) floors short carry credits at `0.00 bps/day` and never weakens any existing statistical or cost gate.
 
 ## Standard Commands
 ### Backend (`cd backend`)
