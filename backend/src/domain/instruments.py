@@ -28,6 +28,14 @@ FeeModel = Literal["percent_notional", "fixed_rub_per_contract"]
 
 _DEFAULT_EQUITY_COMMISSION_PCT = Decimal("0.05")
 _DEFAULT_EQUITY_MINSTEP = Decimal("0.01")
+FORTS_ASYMMETRIC_LONG_FUNDING_BPS = Decimal("5.00")
+FORTS_ASYMMETRIC_SHORT_FUNDING_BPS = Decimal("0.00")
+FundingPreset = Literal["zero", "asymmetric", "symmetric"]
+FORTS_FUNDING_PRESETS: dict[FundingPreset, tuple[Decimal, Decimal]] = {
+    "zero": (ZERO, ZERO),
+    "asymmetric": (FORTS_ASYMMETRIC_LONG_FUNDING_BPS, FORTS_ASYMMETRIC_SHORT_FUNDING_BPS),
+    "symmetric": (FORTS_ASYMMETRIC_LONG_FUNDING_BPS, FORTS_ASYMMETRIC_LONG_FUNDING_BPS),
+}
 _DEFAULT_FORTS_CLEARING_MSK: tuple[tuple[str, str], ...] = (
     ("14:00", "14:05"),
     ("18:50", "19:05"),
@@ -47,6 +55,8 @@ class InstrumentSpec(DecimalModel):
     price_step: Decimal = _DEFAULT_EQUITY_MINSTEP
     step_price: Decimal = _DEFAULT_EQUITY_MINSTEP
     overnight_funding_bps_per_day: Decimal = ZERO
+    long_funding_bps_per_day: Decimal | None = None
+    short_funding_bps_per_day: Decimal | None = None
     short_borrow_bps_per_day: Decimal = Decimal("5.00")
     short_allowed: bool = False
     sessions: tuple[str, ...] = ("morning", "main", "evening")
@@ -60,6 +70,8 @@ class InstrumentSpec(DecimalModel):
         "price_step",
         "step_price",
         "overnight_funding_bps_per_day",
+        "long_funding_bps_per_day",
+        "short_funding_bps_per_day",
         "short_borrow_bps_per_day",
         "initial_margin_rub",
         mode="before",
@@ -103,6 +115,18 @@ class InstrumentSpec(DecimalModel):
         if self.fee_model == "fixed_rub_per_contract":
             return q2(self.fixed_rub_per_contract * Decimal(lots))
         return compute_commission(notional_rub, self.commission_pct)
+
+    def effective_funding_bps_per_day(self, direction: Literal["LONG", "SHORT"]) -> Decimal:
+        """Return signed funding rate in bps/day (``>0`` = cost paid, ``<0`` = carry credit).
+
+        Honors explicit ``long_funding_bps_per_day`` / ``short_funding_bps_per_day`` overrides
+        and falls back to symmetric ``overnight_funding_bps_per_day`` for backward compatibility.
+        """
+        if direction == "LONG" and self.long_funding_bps_per_day is not None:
+            return self.long_funding_bps_per_day
+        if direction == "SHORT" and self.short_funding_bps_per_day is not None:
+            return self.short_funding_bps_per_day
+        return self.overnight_funding_bps_per_day
 
 
 # Verified TQBR MINSTEP values from MOEX ISS (2026-12-20).
@@ -216,6 +240,8 @@ def get_instrument_spec(
     fee_model_override: FeeModel | None = None,
     fixed_rub_per_contract_override: Decimal | None = None,
     overnight_funding_bps_override: Decimal | None = None,
+    long_funding_bps_override: Decimal | None = None,
+    short_funding_bps_override: Decimal | None = None,
     short_borrow_bps_override: Decimal | None = None,
 ) -> InstrumentSpec:
     """Resolve an :class:`InstrumentSpec` for ``ticker`` with optional caller overrides."""
@@ -278,6 +304,10 @@ def get_instrument_spec(
         updates["fixed_rub_per_contract"] = fixed_rub_per_contract_override
     if overnight_funding_bps_override is not None:
         updates["overnight_funding_bps_per_day"] = overnight_funding_bps_override
+    if long_funding_bps_override is not None:
+        updates["long_funding_bps_per_day"] = long_funding_bps_override
+    if short_funding_bps_override is not None:
+        updates["short_funding_bps_per_day"] = short_funding_bps_override
     if short_borrow_bps_override is not None:
         updates["short_borrow_bps_per_day"] = short_borrow_bps_override
     return base.model_copy(update=updates) if updates else base

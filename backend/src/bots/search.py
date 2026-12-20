@@ -29,10 +29,15 @@ from pydantic import Field, field_validator
 from src.bots.evaluator import (
     ExecutionMode,
     GateConfig,
+    PortfolioReplayConfig,
     ReplayConfig,
     SignalFunnel,
     StrategyReplayResult,
+    compute_avg_pairwise_corr,
+    compute_daily_equity_stats,
+    run_portfolio_replay,
     run_strategy_replay,
+    stress_2x_trade_net,
 )
 from src.bots.strategies import (
     BOT_STRATEGY_IDS,
@@ -50,6 +55,7 @@ from src.bots.strategies import (
     VolatilitySqueezeStrategy,
     build_bar_contexts,
 )
+from src.domain.instruments import FundingPreset
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 
@@ -269,7 +275,12 @@ class BotSearchRequest(DecimalModel):
     limit_offset_atr: Decimal = ZERO
     limit_ttl_bars: int = Field(default=1, ge=1, le=20)
     overnight_funding_bps_per_day: Decimal | None = None
+    long_funding_bps_per_day: Decimal | None = None
+    short_funding_bps_per_day: Decimal | None = None
+    funding_preset: FundingPreset | None = None
     short_borrow_bps_per_day: Decimal | None = None
+    max_concurrent_positions: int = Field(default=4, ge=1, le=50)
+    max_portfolio_risk_pct: Decimal = Decimal("4.00")
     seed: int = Field(default=42, ge=0, le=2_000_000_000)
     filters: SearchFilterConfig | None = None
     preset: SearchPreset | None = None
@@ -344,7 +355,10 @@ class BotSearchRequest(DecimalModel):
         "max_degradation_pct",
         "limit_offset_atr",
         "overnight_funding_bps_per_day",
+        "long_funding_bps_per_day",
+        "short_funding_bps_per_day",
         "short_borrow_bps_per_day",
+        "max_portfolio_risk_pct",
         mode="before",
     )
     @classmethod
@@ -1003,7 +1017,7 @@ class _SideAggregate:
                 self.mae_values.append(trade.mae_r)
             if trade.mfe_r is not None:
                 self.mfe_values.append(trade.mfe_r)
-            stress_net = q2(trade.pnl_gross_rub - _TWO * trade.total_costs_rub)
+            stress_net = stress_2x_trade_net(trade)
             self.stress_pnl_rub = q2(self.stress_pnl_rub + stress_net)
             if trade.risk_rub > ZERO:
                 self.stress_r_sum += stress_net / trade.risk_rub
@@ -1630,6 +1644,9 @@ def evaluate_candidate(
         limit_offset_atr=request.limit_offset_atr,
         limit_ttl_bars=request.limit_ttl_bars,
         overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
+        long_funding_bps_per_day=request.long_funding_bps_per_day,
+        short_funding_bps_per_day=request.short_funding_bps_per_day,
+        funding_preset=request.funding_preset,
         short_borrow_bps_per_day=request.short_borrow_bps_per_day,
     )
     resolved_spec = config.resolved_spec()
@@ -2142,6 +2159,8 @@ class PortfolioCandidateResult(DecimalModel):
     oos_fees_rub: Decimal = ZERO
     oos_slippage_rub: Decimal = ZERO
     oos_funding_rub: Decimal = ZERO
+    oos_funding_debit_rub: Decimal = ZERO
+    oos_funding_credit_rub: Decimal = ZERO
     oos_net_pnl_rub: Decimal = ZERO
     net_pnl_ex_top1_rub: Decimal = ZERO
     top1_trade_share_pct: Decimal | None = None
@@ -2158,6 +2177,11 @@ class PortfolioCandidateResult(DecimalModel):
     total_oos_folds: int = 0
     fold_unstable: bool = False
     oos_t_stat: Decimal | None = None
+    daily_sharpe: Decimal | None = None
+    daily_t_stat: Decimal | None = None
+    avg_pairwise_corr: Decimal | None = None
+    concurrent_overlap_pct: Decimal = ZERO
+    rejected_portfolio_heat: int = 0
     oos_deflated_t_stat: Decimal | None = None
     n_trials_adjusted: int = 1
     stat_insignificant: bool = False
@@ -2186,6 +2210,22 @@ class PortfolioSearchReport(DecimalModel):
     candidates: list[PortfolioCandidateResult] = Field(default_factory=list)
 
 
+def _ticker_daily_close_returns(contexts: Sequence[BarContext]) -> dict[str, Decimal]:
+    """Compute daily close-to-close underlying returns (pure Decimal) keyed by MSK date."""
+    last_close_by_day: dict[str, Decimal] = {}
+    for ctx in contexts:
+        day = ctx.ts.astimezone(MSK_TZ).date().isoformat()
+        last_close_by_day[day] = ctx.bar.close
+    returns: dict[str, Decimal] = {}
+    prev_close: Decimal | None = None
+    for day in sorted(last_close_by_day):
+        close = last_close_by_day[day]
+        if prev_close is not None and prev_close > ZERO:
+            returns[day] = (close - prev_close) / prev_close
+        prev_close = close
+    return returns
+
+
 def evaluate_portfolio_candidate(
     *,
     tickers: Sequence[str],
@@ -2197,90 +2237,162 @@ def evaluate_portfolio_candidate(
     lot_size_provider: Callable[[str], int] | None = None,
     gate_config: GateConfig | None = None,
 ) -> PortfolioCandidateResult:
-    """Evaluate one parameter set simultaneously across a basket of instruments."""
+    """Evaluate one parameter set across a basket using a single shared-equity account."""
     gate_cfg = gate_config or GateConfig(cost_dominated_pct=request.cost_dominated_pct)
     filters = resolve_filter_config(request)
     strategy = build_strategy(params)
     cid = f"port_{uuid.uuid4().hex[:12]}"
 
-    oos_agg = _SideAggregate()
+    active_tickers = [t for t in tickers if t in contexts_by_ticker and t in folds_by_ticker]
+    all_fold_indices = sorted({f.fold_index for t in active_tickers for f in folds_by_ticker[t]})
+    port_cfg = PortfolioReplayConfig(
+        timeframe=timeframe,
+        initial_capital_rub=request.initial_capital_rub,
+        risk_per_trade_pct=request.risk_per_trade_pct,
+        max_concurrent_positions=request.max_concurrent_positions,
+        max_portfolio_risk_pct=request.max_portfolio_risk_pct,
+        tp_atr_mult=params.tp_atr_mult,
+        sl_atr_mult=params.sl_atr_mult,
+        time_exit_bars=params.time_exit_bars,
+        commission_pct=params.commission_pct,
+        base_slippage_pct=request.base_slippage_pct,
+        session_filter=params.session_filter,
+        allow_overnight=request.allow_overnight,
+        allow_short=request.allow_short,
+        execution_mode=request.execution_mode,
+        limit_offset_atr=request.limit_offset_atr,
+        limit_ttl_bars=request.limit_ttl_bars,
+        overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
+        long_funding_bps_per_day=request.long_funding_bps_per_day,
+        short_funding_bps_per_day=request.short_funding_bps_per_day,
+        funding_preset=request.funding_preset,
+        short_borrow_bps_per_day=request.short_borrow_bps_per_day,
+    )
+
     fold_net_by_idx: dict[int, Decimal] = {}
     fold_trades_by_idx: dict[int, int] = {}
-    portfolio_daily_pnl: dict[str, Decimal] = {}
-    per_ticker: list[PortfolioTickerSummary] = []
+    all_trades_pnl: list[Decimal] = []
+    all_trades_r: list[Decimal] = []
+    pooled_daily_returns: list[Decimal] = []
+    oos_gross = ZERO
+    oos_fees = ZERO
+    oos_slip = ZERO
+    oos_funding_debit = ZERO
+    oos_funding_credit = ZERO
+    oos_funding_net = ZERO
+    oos_net = ZERO
+    stress_net = ZERO
+    port_max_dd_pct = ZERO
+    port_max_dd_rub = ZERO
+    rejected_portfolio_heat = 0
+    total_active_days = 0
+    total_overlap_days = 0
+    per_ticker_accum: dict[str, dict[str, Decimal | int]] = {
+        t: {
+            "trades": 0,
+            "gross": ZERO,
+            "fees": ZERO,
+            "slip": ZERO,
+            "funding": ZERO,
+            "net": ZERO,
+            "r_sum": ZERO,
+        }
+        for t in active_tickers
+    }
+    ticker_oos_returns: dict[str, dict[str, Decimal]] = {t: {} for t in active_tickers}
 
-    for ticker in tickers:
-        ctxs = contexts_by_ticker.get(ticker)
-        folds = folds_by_ticker.get(ticker)
-        if not ctxs or not folds:
+    for fidx in all_fold_indices:
+        fold_ctxs: dict[str, list[BarContext]] = {}
+        for ticker in active_tickers:
+            match = next((f for f in folds_by_ticker[ticker] if f.fold_index == fidx), None)
+            if match is None:
+                continue
+            sliced = contexts_by_ticker[ticker][match.test_start : match.test_end]
+            if sliced:
+                fold_ctxs[ticker] = sliced
+                ticker_oos_returns[ticker].update(_ticker_daily_close_returns(sliced))
+        if not fold_ctxs:
             continue
-        lot_size = lot_size_provider(ticker) if lot_size_provider is not None else 1
-        cfg = ReplayConfig(
-            ticker=ticker,
-            timeframe=timeframe,
-            initial_capital_rub=request.initial_capital_rub,
-            risk_per_trade_pct=request.risk_per_trade_pct,
-            tp_atr_mult=params.tp_atr_mult,
-            sl_atr_mult=params.sl_atr_mult,
-            time_exit_bars=params.time_exit_bars,
-            commission_pct=params.commission_pct,
-            base_slippage_pct=request.base_slippage_pct,
-            lot_size=lot_size,
-            session_filter=params.session_filter,
-            allow_overnight=request.allow_overnight,
-            allow_short=request.allow_short,
-            execution_mode=request.execution_mode,
-            limit_offset_atr=request.limit_offset_atr,
-            limit_ttl_bars=request.limit_ttl_bars,
-            overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
-            short_borrow_bps_per_day=request.short_borrow_bps_per_day,
+        res = run_portfolio_replay(
+            fold_ctxs,
+            strategy,
+            port_cfg,
+            use_gates=request.use_gates,
+            gate_config=gate_cfg,
+            lot_size_provider=lot_size_provider,
         )
-        t_agg = _SideAggregate()
-        for fold in folds:
-            oos_res = _replay_slice(
-                ctxs[fold.test_start : fold.test_end],
-                strategy,
-                cfg,
-                gate_cfg,
-                use_gates=request.use_gates,
-            )
-            t_agg.add(oos_res)
-            oos_agg.add(oos_res)
-            fidx = fold.fold_index
-            fold_net_by_idx[fidx] = q2(fold_net_by_idx.get(fidx, ZERO) + oos_res.net_pnl_rub)
-            fold_trades_by_idx[fidx] = fold_trades_by_idx.get(fidx, 0) + oos_res.trades_count
-            for day, pnl in oos_res.daily_pnl.items():
-                portfolio_daily_pnl[day] = q2(portfolio_daily_pnl.get(day, ZERO) + pnl)
+        oos_gross = q2(oos_gross + res.gross_pnl_rub)
+        oos_fees = q2(oos_fees + res.fees_rub)
+        oos_slip = q2(oos_slip + res.slippage_rub)
+        oos_funding_debit = q2(oos_funding_debit + res.funding_debit_rub)
+        oos_funding_credit = q2(oos_funding_credit + res.funding_credit_rub)
+        oos_funding_net = q2(oos_funding_net + res.funding_rub)
+        oos_net = q2(oos_net + res.net_pnl_rub)
+        stress_net = q2(stress_net + res.stress_2x_net_pnl_rub)
+        rejected_portfolio_heat += res.rejected_portfolio_heat
+        total_active_days += res.active_days
+        total_overlap_days += res.overlap_days
+        if res.max_dd_pct > port_max_dd_pct:
+            port_max_dd_pct = res.max_dd_pct
+        if res.max_dd_rub > port_max_dd_rub:
+            port_max_dd_rub = res.max_dd_rub
+        pooled_daily_returns.extend(res.daily_returns)
+        fold_net_by_idx[fidx] = res.net_pnl_rub
+        fold_trades_by_idx[fidx] = res.trades_count
+        for tr in res.trades:
+            all_trades_pnl.append(tr.pnl_rub)
+            all_trades_r.append(tr.pnl_r)
+        for ticker, stats in res.per_ticker.items():
+            acc = per_ticker_accum[ticker]
+            acc["trades"] = int(acc["trades"]) + stats.trades_count
+            acc["gross"] = q2(Decimal(acc["gross"]) + stats.gross_pnl_rub)
+            acc["fees"] = q2(Decimal(acc["fees"]) + stats.fees_rub)
+            acc["slip"] = q2(Decimal(acc["slip"]) + stats.slippage_rub)
+            acc["funding"] = q2(Decimal(acc["funding"]) + stats.funding_rub)
+            acc["net"] = q2(Decimal(acc["net"]) + stats.net_pnl_rub)
+            acc["r_sum"] = Decimal(acc["r_sum"]) + sum((tr.pnl_r for tr in stats.trades), ZERO)
+
+    per_ticker: list[PortfolioTickerSummary] = []
+    for ticker in active_tickers:
+        acc = per_ticker_accum[ticker]
+        t_cnt = int(acc["trades"])
+        t_net = q2(Decimal(acc["net"]))
+        t_exp = q4(Decimal(acc["r_sum"]) / Decimal(t_cnt)) if t_cnt > 0 else None
         per_ticker.append(
             PortfolioTickerSummary(
                 ticker=ticker,
-                oos_trades=t_agg.trades,
-                oos_gross_pnl_rub=t_agg.gross_pnl_rub,
-                oos_fees_rub=t_agg.fees_rub,
-                oos_slippage_rub=t_agg.slippage_rub,
-                oos_funding_rub=t_agg.funding_rub,
-                oos_net_pnl_rub=t_agg.net_pnl_rub,
-                oos_expectancy_r=t_agg.expectancy_r,
-                profitable=t_agg.net_pnl_rub > ZERO,
+                oos_trades=t_cnt,
+                oos_gross_pnl_rub=q2(Decimal(acc["gross"])),
+                oos_fees_rub=q2(Decimal(acc["fees"])),
+                oos_slippage_rub=q2(Decimal(acc["slip"])),
+                oos_funding_rub=q2(Decimal(acc["funding"])),
+                oos_net_pnl_rub=t_net,
+                oos_expectancy_r=t_exp,
+                profitable=t_net > ZERO,
             )
         )
 
-    # Unified portfolio equity curve & true peak-to-trough Max DD.
-    equity = q2(request.initial_capital_rub)
-    peak = equity
-    port_max_dd_pct = ZERO
-    port_max_dd_rub = ZERO
-    for day in sorted(portfolio_daily_pnl):
-        equity = q2(equity + portfolio_daily_pnl[day])
-        if equity > peak:
-            peak = equity
-        if peak > ZERO:
-            dd_rub = q2(peak - equity)
-            dd_pct = q2(dd_rub / peak * HUNDRED)
-            if dd_rub > port_max_dd_rub:
-                port_max_dd_rub = dd_rub
-            if dd_pct > port_max_dd_pct:
-                port_max_dd_pct = dd_pct
+    oos_trades = len(all_trades_pnl)
+    oos_expectancy_r = q4(sum(all_trades_r, ZERO) / Decimal(oos_trades)) if oos_trades > 0 else None
+    net_pnl_ex_top1_rub = q2(oos_net - max(all_trades_pnl)) if all_trades_pnl else ZERO
+    top1_trade_share_pct = (
+        q2(max(all_trades_pnl) / oos_net * HUNDRED) if all_trades_pnl and oos_net > ZERO else None
+    )
+    outlier_dependent = oos_net > ZERO and net_pnl_ex_top1_rub <= ZERO
+    total_costs = q2(oos_fees + oos_slip + oos_funding_net)
+    fees_to_gross_pct = q2(total_costs / abs(oos_gross) * HUNDRED) if oos_gross != ZERO else None
+    cost_dominated = oos_trades > 0 and (
+        oos_gross <= ZERO
+        or (fees_to_gross_pct is not None and fees_to_gross_pct > request.cost_dominated_pct)
+    )
+    concurrent_overlap_pct = (
+        q2(Decimal(total_overlap_days) / Decimal(total_active_days) * HUNDRED)
+        if total_active_days > 0
+        else ZERO
+    )
+    daily_sharpe, daily_t_stat = compute_daily_equity_stats(pooled_daily_returns)
+    avg_pairwise_corr = compute_avg_pairwise_corr(ticker_oos_returns)
+    oos_t_stat = _compute_t_stat(all_trades_r)
 
     total_tickers = len(per_ticker)
     profitable_tickers = sum(1 for item in per_ticker if item.profitable)
@@ -2290,43 +2402,45 @@ def evaluate_portfolio_candidate(
         for fidx, net in fold_net_by_idx.items()
         if fold_trades_by_idx.get(fidx, 0) > 0 and net > ZERO
     )
-    cost_dominated = oos_agg.cost_dominated(request.cost_dominated_pct)
-    outlier_dependent = oos_agg.outlier_dependent
     fold_unstable = (
         len(fold_net_by_idx) >= 2
-        and oos_agg.net_pnl_rub > ZERO
+        and oos_net > ZERO
         and (
             total_oos_folds <= 1
             or positive_oos_folds <= 1
             or positive_oos_folds * 2 < total_oos_folds
         )
     )
-    oos_t_stat = oos_agg.t_stat
+    # Require BOTH daily portfolio t-stat (correlation-safe!) and trade t-stat to pass.
     stat_insignificant = (
         filters.require_stat_guards
         and filters.min_oos_t_stat > ZERO
-        and oos_agg.trades > 0
-        and oos_agg.net_pnl_rub > ZERO
-        and (oos_t_stat is None or oos_t_stat < filters.min_oos_t_stat)
+        and oos_trades > 0
+        and oos_net > ZERO
+        and (
+            daily_t_stat is None
+            or daily_t_stat < filters.min_oos_t_stat
+            or oos_t_stat is None
+            or oos_t_stat < filters.min_oos_t_stat
+        )
     )
     low_oos_sample = (
         filters.min_oos_trades_for_shadow > 0
-        and oos_agg.trades > 0
-        and oos_agg.trades < filters.min_oos_trades_for_shadow
+        and oos_trades > 0
+        and oos_trades < filters.min_oos_trades_for_shadow
     )
-    stress_net = oos_agg.stress_pnl_rub
     filter_reasons: list[str] = []
-    if oos_agg.trades == 0:
+    if oos_trades == 0:
         verdict: SearchVerdict = "CANDIDATE_WATCH"
         reason = "Нет сделок на OOS по портфелю."
         filter_reasons.append("NO_OOS_TRADES: нет OOS-сделок")
-    elif cost_dominated and oos_agg.gross_pnl_rub > ZERO:
+    elif cost_dominated and oos_gross > ZERO:
         verdict = "REJECTED_COSTS"
-        reason = f"COST_DOMINATED: издержки {_fmt_dec(oos_agg.fees_to_gross_pct)}% валового."
+        reason = f"COST_DOMINATED: издержки {_fmt_dec(fees_to_gross_pct)}% валового."
         filter_reasons.append("COST_DOMINATED: издержки съедают валовой результат")
-    elif oos_agg.gross_pnl_rub <= ZERO or oos_agg.net_pnl_rub <= ZERO:
+    elif oos_gross <= ZERO or oos_net <= ZERO:
         verdict = "REJECTED_OVERFIT"
-        reason = f"Портфельный OOS Net {_fmt_dec(oos_agg.net_pnl_rub)} ₽ ≤ 0."
+        reason = f"Портфельный OOS Net {_fmt_dec(oos_net)} ₽ ≤ 0."
         filter_reasons.append("OOS_NET_NOT_POSITIVE: портфельный OOS Net ≤ 0")
     else:
         if outlier_dependent:
@@ -2336,10 +2450,13 @@ def evaluate_portfolio_candidate(
                 f"FOLD_UNSTABLE: {positive_oos_folds}/{total_oos_folds} фолдов в плюсе"
             )
         if stat_insignificant:
-            filter_reasons.append(f"STAT_INSIGNIFICANT: t-stat {_fmt_dec(oos_t_stat)}")
+            filter_reasons.append(
+                f"STAT_INSIGNIFICANT: daily_t={_fmt_dec(daily_t_stat)}, "
+                f"trade_t={_fmt_dec(oos_t_stat)}"
+            )
         if low_oos_sample:
             filter_reasons.append(
-                f"LOW_OOS_SAMPLE: {oos_agg.trades} < {filters.min_oos_trades_for_shadow}"
+                f"LOW_OOS_SAMPLE: {oos_trades} < {filters.min_oos_trades_for_shadow}"
             )
         if total_tickers >= 2 and profitable_tickers * 2 < total_tickers:
             filter_reasons.append(
@@ -2358,8 +2475,8 @@ def evaluate_portfolio_candidate(
             verdict = "PROMOTED_SHADOW"
             reason = (
                 f"Портфель {profitable_tickers}/{total_tickers} тикеров · "
-                f"OOS {oos_agg.trades} сделок · Net {oos_agg.net_pnl_rub} ₽ · "
-                f"t={_fmt_dec(oos_t_stat)} · Max DD {port_max_dd_pct}%."
+                f"OOS {oos_trades} сделок · Net {oos_net} ₽ · "
+                f"daily_t={_fmt_dec(daily_t_stat)} · Max DD {port_max_dd_pct}%."
             )
 
     return PortfolioCandidateResult(
@@ -2369,21 +2486,23 @@ def evaluate_portfolio_candidate(
         tickers=[item.ticker for item in per_ticker],
         verdict=verdict,
         verdict_reason_ru=reason,
-        oos_trades=oos_agg.trades,
-        oos_expectancy_r=oos_agg.expectancy_r,
-        oos_gross_pnl_rub=oos_agg.gross_pnl_rub,
-        oos_fees_rub=oos_agg.fees_rub,
-        oos_slippage_rub=oos_agg.slippage_rub,
-        oos_funding_rub=oos_agg.funding_rub,
-        oos_net_pnl_rub=oos_agg.net_pnl_rub,
-        net_pnl_ex_top1_rub=oos_agg.net_pnl_ex_top1_rub,
-        top1_trade_share_pct=oos_agg.top1_trade_share_pct,
+        oos_trades=oos_trades,
+        oos_expectancy_r=oos_expectancy_r,
+        oos_gross_pnl_rub=oos_gross,
+        oos_fees_rub=oos_fees,
+        oos_slippage_rub=oos_slip,
+        oos_funding_rub=oos_funding_net,
+        oos_funding_debit_rub=oos_funding_debit,
+        oos_funding_credit_rub=oos_funding_credit,
+        oos_net_pnl_rub=oos_net,
+        net_pnl_ex_top1_rub=net_pnl_ex_top1_rub,
+        top1_trade_share_pct=top1_trade_share_pct,
         outlier_dependent=outlier_dependent,
         portfolio_max_dd_pct=port_max_dd_pct,
         portfolio_max_dd_rub=port_max_dd_rub,
         stress_2x_net_pnl_rub=stress_net,
         stress_2x_positive=stress_net > ZERO,
-        fees_to_gross_pct=oos_agg.fees_to_gross_pct,
+        fees_to_gross_pct=fees_to_gross_pct,
         cost_dominated=cost_dominated,
         profitable_tickers=profitable_tickers,
         total_tickers=total_tickers,
@@ -2391,7 +2510,12 @@ def evaluate_portfolio_candidate(
         total_oos_folds=total_oos_folds,
         fold_unstable=fold_unstable,
         oos_t_stat=oos_t_stat,
-        oos_deflated_t_stat=_compute_deflated_t_stat(oos_t_stat, 1),
+        daily_sharpe=daily_sharpe,
+        daily_t_stat=daily_t_stat,
+        avg_pairwise_corr=avg_pairwise_corr,
+        concurrent_overlap_pct=concurrent_overlap_pct,
+        rejected_portfolio_heat=rejected_portfolio_heat,
+        oos_deflated_t_stat=_compute_deflated_t_stat(daily_t_stat, 1),
         n_trials_adjusted=1,
         stat_insignificant=stat_insignificant,
         filter_reasons=filter_reasons,
@@ -2508,7 +2632,7 @@ def run_portfolio_search(
         }
         for cand in group:
             cand.n_trials_adjusted = n_trials
-            cand.oos_deflated_t_stat = _compute_deflated_t_stat(cand.oos_t_stat, n_trials)
+            cand.oos_deflated_t_stat = _compute_deflated_t_stat(cand.daily_t_stat, n_trials)
             ci = (
                 tp_idx[cand.params.tp_atr_mult],
                 sl_idx[cand.params.sl_atr_mult],

@@ -39,7 +39,12 @@ from src.bots.strategies import (
     build_bar_contexts,
     session_allowed,
 )
-from src.domain.instruments import InstrumentSpec, get_instrument_spec
+from src.domain.instruments import (
+    FORTS_FUNDING_PRESETS,
+    FundingPreset,
+    InstrumentSpec,
+    get_instrument_spec,
+)
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -136,6 +141,9 @@ class ReplayConfig(DecimalModel):
     limit_offset_atr: Decimal = ZERO
     limit_ttl_bars: int = Field(default=1, ge=1, le=20)
     overnight_funding_bps_per_day: Decimal | None = None
+    long_funding_bps_per_day: Decimal | None = None
+    short_funding_bps_per_day: Decimal | None = None
+    funding_preset: FundingPreset | None = None
     short_borrow_bps_per_day: Decimal | None = None
     fixed_rub_per_contract: Decimal | None = None
     fee_model: Literal["percent_notional", "fixed_rub_per_contract"] | None = None
@@ -160,6 +168,8 @@ class ReplayConfig(DecimalModel):
         "base_slippage_pct",
         "limit_offset_atr",
         "overnight_funding_bps_per_day",
+        "long_funding_bps_per_day",
+        "short_funding_bps_per_day",
         "short_borrow_bps_per_day",
         "fixed_rub_per_contract",
         mode="before",
@@ -212,8 +222,21 @@ class ReplayConfig(DecimalModel):
         resolved = spec if spec is not None else self.resolved_spec()
         return resolved.short_allowed
 
+    def effective_directional_funding_bps(self) -> tuple[Decimal | None, Decimal | None]:
+        """Resolve ``(long_bps, short_bps)`` honoring explicit fields over ``funding_preset``."""
+        long_bps = self.long_funding_bps_per_day
+        short_bps = self.short_funding_bps_per_day
+        if self.funding_preset is not None:
+            preset_long, preset_short = FORTS_FUNDING_PRESETS[self.funding_preset]
+            if long_bps is None:
+                long_bps = preset_long
+            if short_bps is None:
+                short_bps = preset_short
+        return long_bps, short_bps
+
     def resolved_spec(self) -> InstrumentSpec:
         """Return the active :class:`InstrumentSpec` honoring explicit ReplayConfig overrides."""
+        long_bps, short_bps = self.effective_directional_funding_bps()
         if self.instrument_spec is not None:
             updates: dict[str, object] = {}
             if self.fee_model is not None:
@@ -222,6 +245,10 @@ class ReplayConfig(DecimalModel):
                 updates["fixed_rub_per_contract"] = self.fixed_rub_per_contract
             if self.overnight_funding_bps_per_day is not None:
                 updates["overnight_funding_bps_per_day"] = self.overnight_funding_bps_per_day
+            if long_bps is not None:
+                updates["long_funding_bps_per_day"] = long_bps
+            if short_bps is not None:
+                updates["short_funding_bps_per_day"] = short_bps
             if self.short_borrow_bps_per_day is not None:
                 updates["short_borrow_bps_per_day"] = self.short_borrow_bps_per_day
             return (
@@ -236,6 +263,8 @@ class ReplayConfig(DecimalModel):
             fee_model_override=self.fee_model,
             fixed_rub_per_contract_override=self.fixed_rub_per_contract,
             overnight_funding_bps_override=self.overnight_funding_bps_per_day,
+            long_funding_bps_override=long_bps,
+            short_funding_bps_override=short_bps,
             short_borrow_bps_override=self.short_borrow_bps_per_day,
         )
 
@@ -294,6 +323,8 @@ class TradeSim(DecimalModel):
     commission_rub: Decimal
     slippage_cost_rub: Decimal
     funding_cost_rub: Decimal = ZERO
+    funding_debit_rub: Decimal = ZERO
+    funding_credit_rub: Decimal = ZERO
     total_costs_rub: Decimal
     session: SessionBucket
     tp_price: Decimal
@@ -344,6 +375,8 @@ class StrategyReplayResult(DecimalModel):
     commission_rub: Decimal = ZERO
     slippage_cost_rub: Decimal = ZERO
     funding_rub: Decimal = ZERO
+    funding_debit_rub: Decimal = ZERO
+    funding_credit_rub: Decimal = ZERO
     total_costs_rub: Decimal = ZERO
     fees_rub: Decimal = ZERO
     slippage_rub: Decimal = ZERO
@@ -452,10 +485,22 @@ class _OpenPosition:
     reason: str
     risk_per_unit: Decimal = ZERO
     unit_mult: Decimal = _ONE
-    funding_cost_rub: Decimal = ZERO
+    funding_debit_rub: Decimal = ZERO
+    funding_credit_rub: Decimal = ZERO
     last_msk_date: str = ""
     min_price: Decimal = ZERO
     max_price: Decimal = ZERO
+    ticker: str = ""
+    initial_margin_rub: Decimal | None = None
+    is_futures: bool = False
+    spec: InstrumentSpec | None = None
+    slip_rate_series: list[Decimal] | None = None
+    last_close: Decimal = ZERO
+
+    @property
+    def funding_cost_rub(self) -> Decimal:
+        """Signed net funding cost (``debit - credit``; positive = paid, negative = received)."""
+        return q2(self.funding_debit_rub - self.funding_credit_rub)
 
 
 @dataclass(slots=True)
@@ -705,7 +750,6 @@ def _run_with_contexts(
     lot_unit_mult = spec.unit_multiplier
     is_futures = spec.asset_class == "forts_futures"
     price_step = spec.price_step
-    funding_bps_per_day = spec.overnight_funding_bps_per_day
     short_borrow_bps_per_day = spec.short_borrow_bps_per_day
     planned_risk_rub = config.initial_capital_rub * config.risk_per_trade_pct / HUNDRED
 
@@ -742,24 +786,27 @@ def _run_with_contexts(
             cur_msk_day = cur_msk_date.isoformat()
             intrabar_limit_fill = False
 
-            # 0. Charge overnight funding / equity short-borrow on MSK date rollovers.
+            # 0. Charge/credit directional overnight funding & short-borrow on MSK date rollovers.
             if (
                 pos is not None
                 and allow_overnight
                 and pos.last_msk_date
                 and pos.last_msk_date != cur_msk_day
             ):
-                daily_carry_bps = funding_bps_per_day
+                daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
                 if not is_futures and pos.direction == "SHORT":
                     daily_carry_bps = daily_carry_bps + short_borrow_bps_per_day
-                if daily_carry_bps > ZERO:
+                if daily_carry_bps != ZERO:
                     prev_date = datetime.fromisoformat(pos.last_msk_date).date()
                     days_elapsed = max(1, (cur_msk_date - prev_date).days)
                     ref_notional = q2(bar.open * pos.unit_mult)
                     day_funding = q2(
                         ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
                     )
-                    pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
+                    if day_funding >= ZERO:
+                        pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
+                    else:
+                        pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
                 pos.last_msk_date = cur_msk_day
 
             # 1. Execute the pending entry (signal from a strictly earlier closed bar).
@@ -868,7 +915,8 @@ def _run_with_contexts(
                                 reason=pending_signal.reason,
                                 risk_per_unit=sl_dist,
                                 unit_mult=unit_mult,
-                                funding_cost_rub=ZERO,
+                                funding_debit_rub=ZERO,
+                                funding_credit_rub=ZERO,
                                 last_msk_date=cur_msk_day,
                                 min_price=bar.low,
                                 max_price=bar.high,
@@ -982,6 +1030,8 @@ def _run_with_contexts(
                             commission_rub=total_comm,
                             slippage_cost_rub=total_slip,
                             funding_cost_rub=funding_cost,
+                            funding_debit_rub=q2(pos.funding_debit_rub),
+                            funding_credit_rub=q2(pos.funding_credit_rub),
                             total_costs_rub=total_costs,
                             session=pos.session,
                             tp_price=pos.tp_price,
@@ -1095,6 +1145,8 @@ def _run_with_contexts(
     commission_rub = q2(sum((t.commission_rub for t in trades), ZERO))
     slippage_cost_rub = q2(sum((t.slippage_cost_rub for t in trades), ZERO))
     funding_rub = q2(sum((t.funding_cost_rub for t in trades), ZERO))
+    funding_debit_rub = q2(sum((t.funding_debit_rub for t in trades), ZERO))
+    funding_credit_rub = q2(sum((t.funding_credit_rub for t in trades), ZERO))
     total_costs_rub = q2(commission_rub + slippage_cost_rub + funding_rub)
     fees_to_gross_pct: Decimal | None = None
     if gross_pnl_rub != ZERO:
@@ -1123,13 +1175,14 @@ def _run_with_contexts(
             mfe_values.append(trade.mfe_r)
     avg_mae_r = _mean_or_none(mae_values)
     avg_mfe_r = _mean_or_none(mfe_values)
-    # Stress 2× test: doubles ALL cost legs (fees × 2, slippage × 2, funding/borrow × 2)
-    # so stress_2x_net_pnl_rub = gross_pnl_rub − 2 × (fees + slippage + funding).
-    stress_2x_net_pnl_rub = q2(gross_pnl_rub - _TWO * total_costs_rub)
+    # Stress 2× test: doubles ONLY negative cost legs (fees, slippage, positive funding debit).
+    # Positive carry (funding_credit_rub) is NEVER doubled!
+    negative_costs_rub = q2(commission_rub + slippage_cost_rub + funding_debit_rub)
+    stress_2x_net_pnl_rub = q2(gross_pnl_rub - _TWO * negative_costs_rub + funding_credit_rub)
     stress_r_values: list[Decimal] = []
     for trade in trades:
         if trade.risk_rub > ZERO:
-            trade_stress = q2(trade.pnl_gross_rub - _TWO * trade.total_costs_rub)
+            trade_stress = stress_2x_trade_net(trade)
             stress_r_values.append(q4(trade_stress / trade.risk_rub))
     stress_2x_expectancy_r = _mean_or_none(stress_r_values)
 
@@ -1171,6 +1224,8 @@ def _run_with_contexts(
         commission_rub=commission_rub,
         slippage_cost_rub=slippage_cost_rub,
         funding_rub=funding_rub,
+        funding_debit_rub=funding_debit_rub,
+        funding_credit_rub=funding_credit_rub,
         total_costs_rub=total_costs_rub,
         fees_rub=commission_rub,
         slippage_rub=slippage_cost_rub,
@@ -1308,4 +1363,768 @@ def evaluate_strategy_pair(
         delta=_build_delta(raw, gated),
         status=gated.status,
         status_reason_ru=gated.status_reason_ru,
+    )
+
+
+_ANNUALIZATION_DAYS = Decimal("252")
+
+
+def stress_2x_trade_net(trade: TradeSim) -> Decimal:
+    """Stress 2× net P&L: doubles ONLY negative cost legs; positive carry is NEVER doubled."""
+    neg_costs = q2(trade.commission_rub + trade.slippage_cost_rub + trade.funding_debit_rub)
+    return q2(trade.pnl_gross_rub - _TWO * neg_costs + trade.funding_credit_rub)
+
+
+def compute_daily_equity_stats(
+    daily_returns: Sequence[Decimal],
+) -> tuple[Decimal | None, Decimal | None]:
+    """Return ``(annualized_daily_sharpe, daily_t_stat)`` in pure Decimal from daily returns."""
+    n = len(daily_returns)
+    if n < 2:
+        return None, None
+    with localcontext() as ctx_prec:
+        ctx_prec.prec = _MATH_PRECISION
+        n_dec = Decimal(n)
+        mean_r = sum(daily_returns, ZERO) / n_dec
+        var = sum(((r - mean_r) * (r - mean_r) for r in daily_returns), ZERO) / Decimal(n - 1)
+        if var <= ZERO:
+            return None, None
+        std_r = var.sqrt()
+        if std_r <= ZERO:
+            return None, None
+        sharpe = q4((mean_r / std_r) * _ANNUALIZATION_DAYS.sqrt())
+        t_stat = q4(mean_r / (std_r / n_dec.sqrt()))
+        return sharpe, t_stat
+
+
+def compute_avg_pairwise_corr(
+    ticker_daily_returns: dict[str, dict[str, Decimal]],
+) -> Decimal | None:
+    """Mean pairwise Pearson correlation of daily underlying returns across basket tickers."""
+    tickers = sorted(ticker_daily_returns)
+    if len(tickers) < 2:
+        return None
+    corrs: list[Decimal] = []
+    with localcontext() as ctx_prec:
+        ctx_prec.prec = _MATH_PRECISION
+        for i in range(len(tickers)):
+            r_a = ticker_daily_returns[tickers[i]]
+            for j in range(i + 1, len(tickers)):
+                r_b = ticker_daily_returns[tickers[j]]
+                common = sorted(set(r_a) & set(r_b))
+                if len(common) < 3:
+                    continue
+                xs = [r_a[d] for d in common]
+                ys = [r_b[d] for d in common]
+                n_dec = Decimal(len(common))
+                mx = sum(xs, ZERO) / n_dec
+                my = sum(ys, ZERO) / n_dec
+                cov = sum(((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)), ZERO)
+                vx = sum(((x - mx) * (x - mx) for x in xs), ZERO)
+                vy = sum(((y - my) * (y - my) for y in ys), ZERO)
+                if vx <= ZERO or vy <= ZERO:
+                    continue
+                corr = cov / (vx * vy).sqrt()
+                # Clamp tiny rounding overshoot into [-1, 1].
+                if corr > _ONE:
+                    corr = _ONE
+                elif corr < -_ONE:
+                    corr = -_ONE
+                corrs.append(corr)
+    if not corrs:
+        return None
+    return q4(sum(corrs, ZERO) / Decimal(len(corrs)))
+
+
+class PortfolioReplayConfig(DecimalModel):
+    """Shared-equity multi-ticker Triple-Barrier replay configuration."""
+
+    timeframe: Timeframe = Timeframe.H4
+    initial_capital_rub: Decimal = Decimal("1000000.00")
+    risk_per_trade_pct: Decimal = Decimal("1.00")
+    max_concurrent_positions: int = Field(default=4, ge=1, le=50)
+    max_portfolio_risk_pct: Decimal = Decimal("4.00")
+    tp_atr_mult: Decimal = Decimal("3.0")
+    sl_atr_mult: Decimal = Decimal("2.0")
+    time_exit_bars: int = Field(default=24, ge=1, le=500)
+    commission_pct: Decimal = Decimal("0.05")
+    base_slippage_pct: Decimal = Decimal("0.02")
+    session_filter: SessionFilter = "all"
+    allow_overnight: bool | None = None
+    allow_short: bool | None = None
+    execution_mode: ExecutionMode = "market_next_open"
+    limit_offset_atr: Decimal = ZERO
+    limit_ttl_bars: int = Field(default=1, ge=1, le=20)
+    overnight_funding_bps_per_day: Decimal | None = None
+    long_funding_bps_per_day: Decimal | None = None
+    short_funding_bps_per_day: Decimal | None = None
+    funding_preset: FundingPreset | None = None
+    short_borrow_bps_per_day: Decimal | None = None
+
+    @field_validator(
+        "initial_capital_rub",
+        "risk_per_trade_pct",
+        "max_portfolio_risk_pct",
+        "tp_atr_mult",
+        "sl_atr_mult",
+        "commission_pct",
+        "base_slippage_pct",
+        "limit_offset_atr",
+        "overnight_funding_bps_per_day",
+        "long_funding_bps_per_day",
+        "short_funding_bps_per_day",
+        "short_borrow_bps_per_day",
+        mode="before",
+    )
+    @classmethod
+    def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
+
+    def effective_allow_overnight(self) -> bool:
+        if self.allow_overnight is not None:
+            return self.allow_overnight
+        return self.timeframe in (Timeframe.H4, Timeframe.D1)
+
+    def to_replay_config(self, ticker: str, *, lot_size: int | None = None) -> ReplayConfig:
+        kwargs: dict[str, object] = {
+            "ticker": ticker,
+            "timeframe": self.timeframe,
+            "initial_capital_rub": self.initial_capital_rub,
+            "risk_per_trade_pct": self.risk_per_trade_pct,
+            "tp_atr_mult": self.tp_atr_mult,
+            "sl_atr_mult": self.sl_atr_mult,
+            "time_exit_bars": self.time_exit_bars,
+            "commission_pct": self.commission_pct,
+            "base_slippage_pct": self.base_slippage_pct,
+            "session_filter": self.session_filter,
+            "allow_overnight": self.allow_overnight,
+            "allow_short": self.allow_short,
+            "execution_mode": self.execution_mode,
+            "limit_offset_atr": self.limit_offset_atr,
+            "limit_ttl_bars": self.limit_ttl_bars,
+            "overnight_funding_bps_per_day": self.overnight_funding_bps_per_day,
+            "long_funding_bps_per_day": self.long_funding_bps_per_day,
+            "short_funding_bps_per_day": self.short_funding_bps_per_day,
+            "funding_preset": self.funding_preset,
+            "short_borrow_bps_per_day": self.short_borrow_bps_per_day,
+        }
+        if lot_size is not None and lot_size >= 1:
+            kwargs["lot_size"] = lot_size
+        return ReplayConfig.model_validate(kwargs)
+
+
+class PortfolioTickerReplayStats(DecimalModel):
+    """Per-ticker contribution within a shared-equity portfolio replay."""
+
+    ticker: str
+    trades: list[TradeSim] = Field(default_factory=list)
+    trades_count: int = 0
+    gross_pnl_rub: Decimal = ZERO
+    fees_rub: Decimal = ZERO
+    slippage_rub: Decimal = ZERO
+    funding_rub: Decimal = ZERO
+    funding_debit_rub: Decimal = ZERO
+    funding_credit_rub: Decimal = ZERO
+    net_pnl_rub: Decimal = ZERO
+
+
+class PortfolioReplayResult(DecimalModel):
+    """Complete report of a synchronized shared-equity multi-ticker replay."""
+
+    initial_capital_rub: Decimal
+    final_equity_rub: Decimal
+    trades_count: int = 0
+    wins_count: int = 0
+    gross_pnl_rub: Decimal = ZERO
+    fees_rub: Decimal = ZERO
+    slippage_rub: Decimal = ZERO
+    funding_rub: Decimal = ZERO
+    funding_debit_rub: Decimal = ZERO
+    funding_credit_rub: Decimal = ZERO
+    total_costs_rub: Decimal = ZERO
+    net_pnl_rub: Decimal = ZERO
+    stress_2x_net_pnl_rub: Decimal = ZERO
+    max_dd_pct: Decimal = ZERO
+    max_dd_rub: Decimal = ZERO
+    rejected_portfolio_heat: int = 0
+    unfilled_limit_orders: int = 0
+    active_days: int = 0
+    overlap_days: int = 0
+    concurrent_overlap_pct: Decimal = ZERO
+    daily_returns: list[Decimal] = Field(default_factory=list)
+    daily_pnl: dict[str, Decimal] = Field(default_factory=dict)
+    daily_sharpe: Decimal | None = None
+    daily_t_stat: Decimal | None = None
+    equity_curve: list[EquityPoint] = Field(default_factory=list)
+    trades: list[TradeSim] = Field(default_factory=list)
+    per_ticker: dict[str, PortfolioTickerReplayStats] = Field(default_factory=dict)
+
+
+def run_portfolio_replay(
+    contexts_by_ticker: dict[str, list[BarContext]],
+    strategy: BotStrategy,
+    config: PortfolioReplayConfig,
+    *,
+    use_gates: bool = True,
+    gate_config: GateConfig | None = None,
+    lot_size_provider: Callable[[str], int] | None = None,
+) -> PortfolioReplayResult:
+    """Run a synchronized shared-equity replay across multiple tickers simultaneously.
+
+    Enforces ``max_concurrent_positions``, ``max_portfolio_risk_pct``, and available
+    cash / initial-margin constraints across all open positions in a single account.
+    """
+    gates = gate_config or GateConfig()
+    allow_overnight = config.effective_allow_overnight()
+    active_tickers = [t for t, ctxs in sorted(contexts_by_ticker.items()) if len(ctxs) >= 2]
+    if not active_tickers:
+        return PortfolioReplayResult(
+            initial_capital_rub=q2(config.initial_capital_rub),
+            final_equity_rub=q2(config.initial_capital_rub),
+        )
+
+    specs: dict[str, InstrumentSpec] = {}
+    allow_shorts: dict[str, bool] = {}
+    spread_series: dict[str, list[Decimal]] = {}
+    slip_series: dict[str, list[Decimal]] = {}
+    bar_counts: dict[str, int] = {}
+    # Each event: (ts, ticker, idx) grouped by exact timestamp.
+    events_by_ts: dict[datetime, list[tuple[str, int]]] = {}
+    for ticker in active_tickers:
+        ctxs = contexts_by_ticker[ticker]
+        lot_override = lot_size_provider(ticker) if lot_size_provider is not None else None
+        rcfg = config.to_replay_config(ticker, lot_size=lot_override)
+        spec = rcfg.resolved_spec()
+        specs[ticker] = spec
+        allow_shorts[ticker] = rcfg.effective_allow_short(spec)
+        sp_list = [_estimate_spread_bps(ctx, gates) for ctx in ctxs]
+        spread_series[ticker] = sp_list
+        slip_series[ticker] = [
+            _dynamic_slippage_rate(ctx, rcfg, sp_list[i]) for i, ctx in enumerate(ctxs)
+        ]
+        bar_counts[ticker] = len(ctxs)
+        for idx, ctx in enumerate(ctxs):
+            events_by_ts.setdefault(ctx.ts, []).append((ticker, idx))
+
+    cash = q2(config.initial_capital_rub)
+    peak_equity = cash
+    max_dd_pct = ZERO
+    max_dd_rub = ZERO
+    positions: dict[str, _OpenPosition] = {}
+    pendings: dict[str, _PendingEntry] = {}
+    all_trades: list[TradeSim] = []
+    trades_by_ticker: dict[str, list[TradeSim]] = {t: [] for t in active_tickers}
+    rejected_portfolio_heat = 0
+    unfilled_limit_orders = 0
+    daily_equity: dict[str, Decimal] = {}
+    max_open_by_day: dict[str, int] = {}
+
+    def _current_equity() -> Decimal:
+        eq = cash
+        for p in positions.values():
+            dir_sign = _ONE if p.direction == "LONG" else -_ONE
+            if p.is_futures:
+                eq = q2(
+                    eq
+                    + dir_sign * (p.last_close - p.entry_price) * p.unit_mult
+                    - p.funding_cost_rub
+                )
+            else:
+                eq = q2(eq + dir_sign * p.unit_mult * p.last_close - p.funding_cost_rub)
+        return eq
+
+    def _committed_capital() -> Decimal:
+        total = ZERO
+        for p in positions.values():
+            if p.is_futures and p.initial_margin_rub is not None and p.initial_margin_rub > ZERO:
+                total += p.initial_margin_rub * Decimal(p.lots)
+            else:
+                total += p.entry_price * p.unit_mult
+        return q2(total)
+
+    def _close_position(
+        ticker: str,
+        pos: _OpenPosition,
+        idx: int,
+        ctx: BarContext,
+        exit_reason: ExitReason,
+        exit_ref: Decimal,
+    ) -> None:
+        nonlocal cash
+        spec = specs[ticker]
+        is_futures = pos.is_futures
+        exit_slip = slip_series[ticker][idx]
+        exit_fill = (
+            q4(exit_ref * (_ONE - exit_slip))
+            if pos.direction == "LONG"
+            else q4(exit_ref * (_ONE + exit_slip))
+        )
+        exit_fill = max(ZERO, exit_fill)
+        exit_notional = q2(exit_fill * pos.unit_mult)
+        exit_comm = spec.leg_commission_rub(exit_notional, pos.lots)
+        funding_debit = q2(pos.funding_debit_rub)
+        funding_credit = q2(pos.funding_credit_rub)
+        net_funding = q2(funding_debit - funding_credit)
+        dir_sign = _ONE if pos.direction == "LONG" else -_ONE
+        if is_futures:
+            variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+            cash = q2(cash + variation_margin - exit_comm - net_funding)
+        elif pos.direction == "LONG":
+            cash = q2(cash + exit_notional - exit_comm - net_funding)
+        else:
+            cash = q2(cash - exit_notional - exit_comm - net_funding)
+        total_comm = q2(pos.entry_comm + exit_comm)
+        exit_slip_cost = q2(abs(exit_ref - exit_fill) * pos.unit_mult)
+        total_slip = q2(pos.entry_slip_cost + exit_slip_cost)
+        total_costs = q2(total_comm + total_slip + net_funding)
+        entry_notional = q2(pos.entry_price * pos.unit_mult)
+        if is_futures:
+            price_pnl = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+        else:
+            price_pnl = q2(dir_sign * (exit_notional - entry_notional))
+        pnl_net = q2(price_pnl - total_comm - net_funding)
+        gross = q2(pnl_net + total_costs)
+        pnl_r = q4(pnl_net / pos.risk_rub) if pos.risk_rub > ZERO else ZERO
+        mae_r: Decimal | None = None
+        mfe_r: Decimal | None = None
+        if pos.risk_per_unit > ZERO:
+            if pos.direction == "LONG":
+                mae_r = q4((pos.min_price - pos.entry_price) / pos.risk_per_unit)
+                mfe_r = q4((pos.max_price - pos.entry_price) / pos.risk_per_unit)
+            else:
+                mae_r = q4((pos.entry_price - pos.max_price) / pos.risk_per_unit)
+                mfe_r = q4((pos.entry_price - pos.min_price) / pos.risk_per_unit)
+        trade = TradeSim(
+            entry_ts=pos.entry_ts.isoformat(),
+            exit_ts=ctx.ts.isoformat(),
+            direction=pos.direction,
+            entry_price=pos.entry_price,
+            exit_price=exit_fill,
+            lots=pos.lots,
+            quantity=pos.qty,
+            exit_reason=exit_reason,
+            pnl_gross_rub=gross,
+            pnl_rub=pnl_net,
+            pnl_r=pnl_r,
+            commission_rub=total_comm,
+            slippage_cost_rub=total_slip,
+            funding_cost_rub=net_funding,
+            funding_debit_rub=funding_debit,
+            funding_credit_rub=funding_credit,
+            total_costs_rub=total_costs,
+            session=pos.session,
+            tp_price=pos.tp_price,
+            sl_price=pos.sl_price,
+            bars_held=idx - pos.entry_idx,
+            entry_reason=pos.reason,
+            risk_rub=pos.risk_rub,
+            mae_r=mae_r,
+            mfe_r=mfe_r,
+        )
+        all_trades.append(trade)
+        trades_by_ticker[ticker].append(trade)
+        del positions[ticker]
+
+    def _manage_position_on_bar(
+        ticker: str,
+        idx: int,
+        ctx: BarContext,
+        *,
+        allow_same_bar_tp: bool,
+    ) -> None:
+        pos = positions.get(ticker)
+        if pos is None:
+            return
+        bar = ctx.bar
+        pos.last_close = bar.close
+        if bar.low < pos.min_price:
+            pos.min_price = bar.low
+        if bar.high > pos.max_price:
+            pos.max_price = bar.high
+        exit_reason: ExitReason | None = None
+        exit_ref: Decimal | None = None
+        if pos.direction == "LONG":
+            sl_hit = bar.low <= pos.sl_price
+            tp_hit = allow_same_bar_tp and bar.high >= pos.tp_price
+            if sl_hit:
+                exit_reason = "SL"
+                exit_ref = bar.open if bar.open <= pos.sl_price else pos.sl_price
+            elif tp_hit:
+                exit_reason = "TP"
+                exit_ref = bar.open if bar.open >= pos.tp_price else pos.tp_price
+        else:
+            sl_hit = bar.high >= pos.sl_price
+            tp_hit = allow_same_bar_tp and bar.low <= pos.tp_price
+            if sl_hit:
+                exit_reason = "SL"
+                exit_ref = bar.open if bar.open >= pos.sl_price else pos.sl_price
+            elif tp_hit:
+                exit_reason = "TP"
+                exit_ref = bar.open if bar.open <= pos.tp_price else pos.tp_price
+        if exit_reason is None:
+            cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
+            ctxs = contexts_by_ticker[ticker]
+            is_last_bar = idx == bar_counts[ticker] - 1
+            session_ended = (
+                not allow_overnight
+                and not is_last_bar
+                and ctxs[idx + 1].ts.astimezone(MSK_TZ).date() != cur_msk_date
+            )
+            if idx - pos.entry_idx >= config.time_exit_bars or is_last_bar or session_ended:
+                exit_reason = "TIME_EXIT"
+                exit_ref = bar.close
+        if exit_reason is not None and exit_ref is not None:
+            _close_position(ticker, pos, idx, ctx, exit_reason, exit_ref)
+
+    with localcontext() as ctx_prec:
+        ctx_prec.prec = _MATH_PRECISION
+        for ts in sorted(events_by_ts):
+            batch = sorted(events_by_ts[ts], key=lambda pair: pair[0])
+            cur_msk_date = ts.astimezone(MSK_TZ).date()
+            cur_msk_day = cur_msk_date.isoformat()
+
+            # 0. Directional overnight funding / short-borrow rollover.
+            for ticker, idx in batch:
+                pos = positions.get(ticker)
+                if pos is None:
+                    continue
+                ctx = contexts_by_ticker[ticker][idx]
+                pos.last_close = ctx.bar.close
+                if allow_overnight and pos.last_msk_date and pos.last_msk_date != cur_msk_day:
+                    spec = specs[ticker]
+                    daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
+                    if not pos.is_futures and pos.direction == "SHORT":
+                        daily_carry_bps = daily_carry_bps + spec.short_borrow_bps_per_day
+                    if daily_carry_bps != ZERO:
+                        prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                        days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                        ref_notional = q2(ctx.bar.open * pos.unit_mult)
+                        day_funding = q2(
+                            ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
+                        )
+                        if day_funding >= ZERO:
+                            pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
+                        else:
+                            pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
+                    pos.last_msk_date = cur_msk_day
+
+            # 1. Manage existing open positions first (frees slots, risk budget & capital).
+            for ticker, idx in batch:
+                if ticker in positions:
+                    ctx = contexts_by_ticker[ticker][idx]
+                    _manage_position_on_bar(ticker, idx, ctx, allow_same_bar_tp=True)
+
+            # 2. Process pending entries under shared equity & portfolio-heat caps.
+            for ticker, idx in batch:
+                pending = pendings.get(ticker)
+                if pending is None or ticker in positions:
+                    continue
+                ctx = contexts_by_ticker[ticker][idx]
+                bar = ctx.bar
+                spec = specs[ticker]
+                is_futures = spec.asset_class == "forts_futures"
+                lot_unit_mult = spec.unit_multiplier
+                price_step = spec.price_step
+                signal_ctx = pending.signal_ctx
+                pending_signal = pending.signal
+                atr = signal_ctx.atr
+                same_session_day = signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
+                day_ok = allow_overnight or same_session_day
+                keep_pending = False
+                intrabar_limit_fill = False
+                opened = False
+
+                if atr is not None and atr > ZERO and bar.open > ZERO and day_ok:
+                    entry_price: Decimal | None = None
+                    entry_ref: Decimal = bar.open
+                    if config.execution_mode == "limit_pullback":
+                        limit_px = pending.limit_px
+                        if limit_px is not None and limit_px > ZERO:
+                            if pending_signal.direction == "LONG":
+                                if bar.low <= (limit_px - price_step):
+                                    entry_ref = min(bar.open, limit_px)
+                                    entry_price = q4(entry_ref)
+                                    intrabar_limit_fill = bar.open > limit_px
+                            elif bar.high >= (limit_px + price_step):
+                                entry_ref = max(bar.open, limit_px)
+                                entry_price = q4(entry_ref)
+                                intrabar_limit_fill = bar.open < limit_px
+                        if entry_price is None:
+                            pending.remaining_ttl -= 1
+                            if pending.remaining_ttl > 0:
+                                keep_pending = True
+                            else:
+                                unfilled_limit_orders += 1
+                    else:
+                        slip = slip_series[ticker][idx]
+                        entry_price = (
+                            q4(bar.open * (_ONE + slip))
+                            if pending_signal.direction == "LONG"
+                            else q4(bar.open * (_ONE - slip))
+                        )
+
+                    sl_dist = q4(config.sl_atr_mult * atr)
+                    tp_dist = q4(config.tp_atr_mult * atr)
+                    if (
+                        entry_price is not None
+                        and sl_dist > ZERO
+                        and tp_dist > ZERO
+                        and entry_price > ZERO
+                    ):
+                        # Portfolio heat check 1: max concurrent positions.
+                        if len(positions) >= config.max_concurrent_positions:
+                            rejected_portfolio_heat += 1
+                        else:
+                            eq_now = _current_equity()
+                            planned_risk_rub = eq_now * config.risk_per_trade_pct / HUNDRED
+                            risk_per_lot = sl_dist * lot_unit_mult
+                            lots_by_risk = int(
+                                (planned_risk_rub / risk_per_lot).to_integral_value(
+                                    rounding=ROUND_FLOOR
+                                )
+                            )
+                            # Single-leg notional never exceeds account equity.
+                            single_leg_unit = entry_price * lot_unit_mult
+                            if spec.fee_model == "fixed_rub_per_contract":
+                                single_leg_unit += spec.fixed_rub_per_contract
+                            else:
+                                single_leg_unit *= _ONE + spec.commission_pct / HUNDRED
+                            lots_by_eq = (
+                                int(
+                                    (eq_now / single_leg_unit).to_integral_value(
+                                        rounding=ROUND_FLOOR
+                                    )
+                                )
+                                if single_leg_unit > ZERO
+                                else 0
+                            )
+                            lots = min(lots_by_risk, lots_by_eq)
+                            if lots > 0:
+                                unit_mult = Decimal(lots) * lot_unit_mult
+                                entry_notional = q2(entry_price * unit_mult)
+                                entry_comm = spec.leg_commission_rub(entry_notional, lots)
+                                new_risk_rub = q2(sl_dist * unit_mult)
+                                open_risk_rub = sum((p.risk_rub for p in positions.values()), ZERO)
+                                max_total_risk_rub = q2(
+                                    eq_now * config.max_portfolio_risk_pct / HUNDRED
+                                )
+                                if (
+                                    is_futures
+                                    and spec.initial_margin_rub is not None
+                                    and spec.initial_margin_rub > ZERO
+                                ):
+                                    new_committed = q2(spec.initial_margin_rub * Decimal(lots))
+                                else:
+                                    new_committed = entry_notional
+                                committed_now = _committed_capital()
+                                cash_ok = is_futures or (
+                                    pending_signal.direction == "SHORT"
+                                    or cash >= entry_notional + entry_comm
+                                )
+                                if (
+                                    open_risk_rub + new_risk_rub > max_total_risk_rub
+                                    or committed_now + new_committed > eq_now
+                                    or not cash_ok
+                                ):
+                                    rejected_portfolio_heat += 1
+                                else:
+                                    qty = lots * spec.lot_size
+                                    if pending_signal.direction == "LONG":
+                                        tp_price = q4(entry_price + tp_dist)
+                                        sl_price = q4(entry_price - sl_dist)
+                                        if not is_futures:
+                                            cash = q2(cash - entry_notional - entry_comm)
+                                        else:
+                                            cash = q2(cash - entry_comm)
+                                    else:
+                                        tp_price = q4(entry_price - tp_dist)
+                                        sl_price = q4(entry_price + sl_dist)
+                                        if not is_futures:
+                                            cash = q2(cash + entry_notional - entry_comm)
+                                        else:
+                                            cash = q2(cash - entry_comm)
+                                    entry_slip_cost = q2(abs(entry_price - entry_ref) * unit_mult)
+                                    positions[ticker] = _OpenPosition(
+                                        direction=pending_signal.direction,
+                                        entry_ts=signal_ctx.ts,
+                                        entry_idx=idx,
+                                        entry_price=entry_price,
+                                        cash_before_entry=cash,
+                                        qty=qty,
+                                        lots=lots,
+                                        tp_price=tp_price,
+                                        sl_price=sl_price,
+                                        risk_rub=new_risk_rub,
+                                        entry_comm=entry_comm,
+                                        entry_slip_cost=entry_slip_cost,
+                                        session=ctx.session,
+                                        reason=pending_signal.reason,
+                                        risk_per_unit=sl_dist,
+                                        unit_mult=unit_mult,
+                                        funding_debit_rub=ZERO,
+                                        funding_credit_rub=ZERO,
+                                        last_msk_date=cur_msk_day,
+                                        min_price=bar.low,
+                                        max_price=bar.high,
+                                        ticker=ticker,
+                                        initial_margin_rub=spec.initial_margin_rub,
+                                        is_futures=is_futures,
+                                        spec=spec,
+                                        slip_rate_series=slip_series[ticker],
+                                        last_close=bar.close,
+                                    )
+                                    opened = True
+                                    # Check SL/TP on fill bar (no same-bar TP on limit fill).
+                                    _manage_position_on_bar(
+                                        ticker,
+                                        idx,
+                                        ctx,
+                                        allow_same_bar_tp=not intrabar_limit_fill,
+                                    )
+                elif config.execution_mode == "limit_pullback":
+                    unfilled_limit_orders += 1
+
+                if not keep_pending:
+                    del pendings[ticker]
+                _ = opened
+
+            # 3. Unified MTM equity snapshot, drawdown, and overlap tracking.
+            eq_now = _current_equity()
+            if eq_now > peak_equity:
+                peak_equity = eq_now
+            if peak_equity > ZERO:
+                dd_rub = q2(peak_equity - eq_now)
+                dd_pct = q2(dd_rub / peak_equity * HUNDRED)
+                if dd_rub > max_dd_rub:
+                    max_dd_rub = dd_rub
+                if dd_pct > max_dd_pct:
+                    max_dd_pct = dd_pct
+            daily_equity[cur_msk_day] = eq_now
+            prev_open = max_open_by_day.get(cur_msk_day, 0)
+            if len(positions) > prev_open:
+                max_open_by_day[cur_msk_day] = len(positions)
+
+            # 4. Evaluate signals on flat tickers with no pending order.
+            for ticker, idx in batch:
+                if ticker in positions or ticker in pendings or idx >= bar_counts[ticker] - 1:
+                    continue
+                ctx = contexts_by_ticker[ticker][idx]
+                signal = strategy.on_bar(ctx)
+                if signal is None:
+                    continue
+                if signal.direction == "SHORT" and not allow_shorts[ticker]:
+                    continue
+                if not session_allowed(config.session_filter, ctx.session):
+                    continue
+                if use_gates:
+                    blocked = _gate_block_reason(
+                        ctx,
+                        gates,
+                        spread_series[ticker][idx],
+                        None,
+                        None,
+                    )
+                    if blocked is not None:
+                        continue
+                next_limit_px: Decimal | None = None
+                if (
+                    config.execution_mode == "limit_pullback"
+                    and ctx.atr is not None
+                    and ctx.atr > ZERO
+                ):
+                    offset = q4(config.limit_offset_atr * ctx.atr)
+                    next_limit_px = (
+                        q4(ctx.bar.close - offset)
+                        if signal.direction == "LONG"
+                        else q4(ctx.bar.close + offset)
+                    )
+                pendings[ticker] = _PendingEntry(
+                    signal=signal,
+                    signal_ctx=ctx,
+                    remaining_ttl=config.limit_ttl_bars,
+                    limit_px=next_limit_px,
+                )
+
+    equity_curve: list[EquityPoint] = []
+    daily_pnl: dict[str, Decimal] = {}
+    daily_returns: list[Decimal] = []
+    running_peak = q2(config.initial_capital_rub)
+    prev_eq = q2(config.initial_capital_rub)
+    for day in sorted(daily_equity):
+        eq_val = q2(daily_equity[day])
+        if eq_val > running_peak:
+            running_peak = eq_val
+        day_dd = (
+            q2((eq_val - running_peak) / running_peak * HUNDRED) if running_peak > ZERO else ZERO
+        )
+        equity_curve.append(EquityPoint(date=day, equity_rub=eq_val, drawdown_pct=day_dd))
+        daily_pnl[day] = q2(eq_val - prev_eq)
+        if prev_eq > ZERO:
+            daily_returns.append((eq_val - prev_eq) / prev_eq)
+        prev_eq = eq_val
+
+    active_days = sum(1 for cnt in max_open_by_day.values() if cnt >= 1)
+    overlap_days = sum(1 for cnt in max_open_by_day.values() if cnt >= 2)
+    concurrent_overlap_pct = (
+        q2(Decimal(overlap_days) / Decimal(active_days) * HUNDRED) if active_days > 0 else ZERO
+    )
+
+    trades_count = len(all_trades)
+    wins_count = sum(1 for t in all_trades if t.pnl_rub > ZERO)
+    gross_pnl_rub = q2(sum((t.pnl_gross_rub for t in all_trades), ZERO))
+    fees_rub = q2(sum((t.commission_rub for t in all_trades), ZERO))
+    slippage_rub = q2(sum((t.slippage_cost_rub for t in all_trades), ZERO))
+    funding_debit_rub = q2(sum((t.funding_debit_rub for t in all_trades), ZERO))
+    funding_credit_rub = q2(sum((t.funding_credit_rub for t in all_trades), ZERO))
+    funding_rub = q2(funding_debit_rub - funding_credit_rub)
+    total_costs_rub = q2(fees_rub + slippage_rub + funding_rub)
+    net_pnl_rub = q2(sum((t.pnl_rub for t in all_trades), ZERO))
+    neg_costs = q2(fees_rub + slippage_rub + funding_debit_rub)
+    stress_2x_net = q2(gross_pnl_rub - _TWO * neg_costs + funding_credit_rub)
+
+    per_ticker_stats: dict[str, PortfolioTickerReplayStats] = {}
+    for ticker in active_tickers:
+        t_trades = trades_by_ticker[ticker]
+        per_ticker_stats[ticker] = PortfolioTickerReplayStats(
+            ticker=ticker,
+            trades=t_trades,
+            trades_count=len(t_trades),
+            gross_pnl_rub=q2(sum((t.pnl_gross_rub for t in t_trades), ZERO)),
+            fees_rub=q2(sum((t.commission_rub for t in t_trades), ZERO)),
+            slippage_rub=q2(sum((t.slippage_cost_rub for t in t_trades), ZERO)),
+            funding_rub=q2(sum((t.funding_cost_rub for t in t_trades), ZERO)),
+            funding_debit_rub=q2(sum((t.funding_debit_rub for t in t_trades), ZERO)),
+            funding_credit_rub=q2(sum((t.funding_credit_rub for t in t_trades), ZERO)),
+            net_pnl_rub=q2(sum((t.pnl_rub for t in t_trades), ZERO)),
+        )
+
+    daily_sharpe, daily_t_stat = compute_daily_equity_stats(daily_returns)
+    return PortfolioReplayResult(
+        initial_capital_rub=q2(config.initial_capital_rub),
+        final_equity_rub=q2(cash),
+        trades_count=trades_count,
+        wins_count=wins_count,
+        gross_pnl_rub=gross_pnl_rub,
+        fees_rub=fees_rub,
+        slippage_rub=slippage_rub,
+        funding_rub=funding_rub,
+        funding_debit_rub=funding_debit_rub,
+        funding_credit_rub=funding_credit_rub,
+        total_costs_rub=total_costs_rub,
+        net_pnl_rub=net_pnl_rub,
+        stress_2x_net_pnl_rub=stress_2x_net,
+        max_dd_pct=q2(max_dd_pct),
+        max_dd_rub=q2(max_dd_rub),
+        rejected_portfolio_heat=rejected_portfolio_heat,
+        unfilled_limit_orders=unfilled_limit_orders,
+        active_days=active_days,
+        overlap_days=overlap_days,
+        concurrent_overlap_pct=concurrent_overlap_pct,
+        daily_returns=daily_returns,
+        daily_pnl=daily_pnl,
+        daily_sharpe=daily_sharpe,
+        daily_t_stat=daily_t_stat,
+        equity_curve=equity_curve,
+        trades=all_trades,
+        per_ticker=per_ticker_stats,
     )
