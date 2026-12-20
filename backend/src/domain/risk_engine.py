@@ -24,7 +24,7 @@ from src.domain.models import (
 from src.domain.universe import DEFAULT_TICKER_META
 
 RiskCheckSeverity = Literal["OK", "WARN", "BLOCK"]
-OrderDiffStatus = Literal["DRAFT", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
+OrderDiffStatus = Literal["DRAFT", "EXECUTING", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
 MoexSessionCode = Literal["MORNING", "MAIN", "CLOSING_AUCTION", "EVENING", "WEEKEND", "CLOSED"]
 
 MSK_TZ = timezone(timedelta(hours=3))
@@ -417,12 +417,16 @@ def evaluate_order_diff(
     active_news_shock: dict[str, Any] | None = None,
 ) -> OrderDiffEvaluation:
     """Evaluate exact lot sizing, before/after portfolio exposure, friction, and risk rules."""
+    from src.domain.instruments import get_instrument_spec
+
     checks: list[RiskCheckItem] = []
     symbol = request.ticker.upper().strip()
     meta = DEFAULT_TICKER_META.get(symbol)
+    spec = get_instrument_spec(symbol)
+    point_value = spec.point_value
     ticker_name = meta.name if meta is not None else symbol
     sector = meta.sector if meta is not None else "MOEX"
-    lot_size = meta.lot_size if meta is not None else 1
+    lot_size = spec.lot_size
     is_tradeable = meta is not None and not meta.is_index
     asset_class = meta.asset_class if meta is not None else "stock"
     effective_short_allowed = (
@@ -577,7 +581,7 @@ def evaluate_order_diff(
 
             if risk_budget is not None:
                 per_share_risk = abs(entry_price - stop_loss)
-                lot_risk = per_share_risk * Decimal(lot_size)
+                lot_risk = per_share_risk * Decimal(lot_size) * point_value
                 if lot_risk <= ZERO:
                     sizing_errors.append("Риск на 1 лот равен нулю — проверьте стоп-лосс.")
                 else:
@@ -597,7 +601,7 @@ def evaluate_order_diff(
         elif entry_price <= ZERO:
             pass
         else:
-            lot_cost = entry_price * Decimal(lot_size)
+            lot_cost = entry_price * Decimal(lot_size) * point_value
             computed_lots = int(
                 (request.notional_rub / lot_cost).to_integral_value(rounding=ROUND_FLOOR)
             )
@@ -614,13 +618,18 @@ def evaluate_order_diff(
     safe_lots = max(sized_lots, 0)
     quantity = safe_lots * lot_size
     notional_rub = (
-        q2(entry_price * Decimal(quantity)) if entry_price > ZERO and quantity > 0 else ZERO
+        q2(entry_price * Decimal(quantity) * point_value)
+        if entry_price > ZERO and quantity > 0
+        else ZERO
     )
-    commission_rub = compute_commission(notional_rub, comm_rate)
+    if spec.fee_model == "fixed_rub_per_contract" and commission_rate_pct is None:
+        commission_rub = spec.leg_commission_rub(notional_rub, safe_lots)
+    else:
+        commission_rub = compute_commission(notional_rub, comm_rate)
     round_trip_commission_rub = q2(commission_rub * _TWO)
     if quantity > 0 and notional_rub > ZERO:
         if spread_abs is not None and spread_abs > ZERO:
-            estimated_spread_cost_rub = q2(spread_abs * Decimal(quantity))
+            estimated_spread_cost_rub = q2(spread_abs * Decimal(quantity) * point_value)
         else:
             estimated_spread_cost_rub = q2(notional_rub * DEFAULT_SPREAD_ESTIMATE_RATE)
     else:
@@ -633,14 +642,31 @@ def evaluate_order_diff(
         and quantity > max(0, current_qty)
     )
     short_open_qty = max(0, quantity - max(0, current_qty)) if is_short_entry else 0
-    short_open_notional = q2(Decimal(short_open_qty) * entry_price) if short_open_qty > 0 else ZERO
+    short_open_notional = (
+        q2(Decimal(short_open_qty) * entry_price * point_value) if short_open_qty > 0 else ZERO
+    )
 
     if quantity > 0:
-        total_cash_impact_rub = (
-            q2(-(notional_rub + commission_rub))
-            if request.side == OrderSide.BUY
-            else q2(notional_rub - commission_rub)
-        )
+        if request.side == OrderSide.BUY:
+            if current_qty < 0:
+                close_short_qty = min(quantity, abs(current_qty))
+                open_long_qty = quantity - close_short_qty
+                released_coll = q2(Decimal(close_short_qty) * current_avg_price * point_value)
+                realized_short_gross = q2(
+                    (current_avg_price - entry_price) * Decimal(close_short_qty) * point_value
+                )
+                open_long_cost = q2(Decimal(open_long_qty) * entry_price * point_value)
+                total_cash_impact_rub = q2(
+                    released_coll + realized_short_gross - open_long_cost - commission_rub
+                )
+            else:
+                total_cash_impact_rub = q2(-(notional_rub + commission_rub))
+        elif is_short_entry:
+            close_long_qty = max(0, current_qty)
+            close_long_proceeds = q2(Decimal(close_long_qty) * entry_price * point_value)
+            total_cash_impact_rub = q2(close_long_proceeds - short_open_notional - commission_rub)
+        else:
+            total_cash_impact_rub = q2(notional_rub - commission_rub)
     else:
         total_cash_impact_rub = ZERO
 
@@ -652,7 +678,7 @@ def evaluate_order_diff(
         # Signed relative to entry: long SL below entry is negative (e.g. -11.20%).
         stop_distance_pct = q2((stop_loss - entry_price) / entry_price * HUNDRED)
         if quantity > 0:
-            risk_rub = q2(per_share_risk * Decimal(quantity))
+            risk_rub = q2(per_share_risk * Decimal(quantity) * point_value)
             risk_pct = q2(risk_rub / equity * HUNDRED) if equity > ZERO else None
 
     take_distance_pct: Decimal | None = None
@@ -664,7 +690,7 @@ def evaluate_order_diff(
         # Signed relative to entry: long TP above entry is positive (e.g. +9.12%).
         take_distance_pct = q2((take_profit - entry_price) / entry_price * HUNDRED)
         if quantity > 0:
-            potential_profit_rub = q2(per_share_reward * Decimal(quantity))
+            potential_profit_rub = q2(per_share_reward * Decimal(quantity) * point_value)
             if potential_profit_rub > ZERO:
                 friction_pct_of_target = q2(total_friction_rub / potential_profit_rub * HUNDRED)
             if risk_rub is not None and risk_rub > ZERO:
@@ -677,9 +703,9 @@ def evaluate_order_diff(
         after_qty = current_qty + quantity
         after_lots = after_qty // max(lot_size, 1)
         if current_qty < 0:
-            after_pos_value = q2(Decimal(after_qty) * entry_price)
+            after_pos_value = q2(Decimal(after_qty) * entry_price * point_value)
             after_sector_value = q2(
-                max(ZERO, current_sector_value - current_ticker_value + after_pos_value)
+                max(ZERO, current_sector_value - abs(current_ticker_value)) + abs(after_pos_value)
             )
         else:
             after_pos_value = q2(current_ticker_value + notional_rub)
@@ -688,9 +714,9 @@ def evaluate_order_diff(
         after_qty = current_qty - quantity
         after_lots = after_qty // max(lot_size, 1)
         if is_short_entry:
-            after_pos_value = q2(Decimal(after_qty) * entry_price)
+            after_pos_value = q2(Decimal(after_qty) * entry_price * point_value)
             after_sector_value = q2(
-                max(ZERO, current_sector_value - current_ticker_value) + abs(after_pos_value)
+                max(ZERO, current_sector_value - abs(current_ticker_value)) + abs(after_pos_value)
             )
         else:
             reduced_value = min(notional_rub, current_ticker_value)
@@ -832,15 +858,17 @@ def evaluate_order_diff(
             )
         )
 
-    # 6. Position weight limit
-    if request.side == OrderSide.BUY:
-        if after.ticker_weight_pct > limits.max_position_weight_pct:
+    # 6. Position weight limit (enforced for BOTH long expansion and short entry/expansion)
+    after_weight_abs = abs(after.ticker_weight_pct)
+    increases_exposure = (request.side == OrderSide.BUY and after_qty > 0) or is_short_entry
+    if increases_exposure:
+        if after_weight_abs > limits.max_position_weight_pct:
             checks.append(
                 RiskCheckItem(
                     code="MAX_POSITION_WEIGHT",
                     severity="BLOCK",
                     message=(
-                        f"Вес позиции {symbol} после сделки ({_fmt_dec(after.ticker_weight_pct)}%) "
+                        f"Вес позиции {symbol} после сделки ({_fmt_dec(after_weight_abs)}%) "
                         f"превышает лимит {_fmt_dec(limits.max_position_weight_pct)}%."
                     ),
                 )
@@ -851,7 +879,7 @@ def evaluate_order_diff(
                     code="MAX_POSITION_WEIGHT",
                     severity="OK",
                     message=(
-                        f"Вес позиции {symbol} ({_fmt_dec(after.ticker_weight_pct)}%) "
+                        f"Вес позиции {symbol} ({_fmt_dec(after_weight_abs)}%) "
                         f"в пределах лимита {_fmt_dec(limits.max_position_weight_pct)}%."
                     ),
                 )
@@ -862,8 +890,9 @@ def evaluate_order_diff(
                 code="MAX_POSITION_WEIGHT",
                 severity="OK",
                 message=(
-                    f"Продажа снижает вес позиции {symbol}: "
-                    f"{_fmt_dec(before.ticker_weight_pct)}% → {_fmt_dec(after.ticker_weight_pct)}%."
+                    f"Сделка снижает вес позиции {symbol}: "
+                    f"{_fmt_dec(abs(before.ticker_weight_pct))}% → "
+                    f"{_fmt_dec(after_weight_abs)}%."
                 ),
             )
         )

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import delete, select
@@ -20,6 +20,7 @@ from src.db.sqlite import (
     RiskSetting,
     utc_now,
 )
+from src.domain.instruments import InstrumentSpec, get_instrument_spec
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -42,6 +43,20 @@ from src.domain.universe import DEFAULT_TICKER_META
 
 if TYPE_CHECKING:
     from src.db.market_store import MarketStore
+
+_MSK_TZ = timezone(timedelta(hours=3))
+_TWO_DP_STEP = Decimal("0.01")
+
+
+def _quantize_price(value: Decimal, step: Decimal) -> Decimal:
+    """Quantize price to ``step`` (or 2 dp if step >= 0.01) without losing sub-kopeck ticks."""
+    if step <= ZERO:
+        return q2(value)
+    if step < _TWO_DP_STEP:
+        ticks = (value / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        return (ticks * step).normalize() if ticks != ZERO else ZERO
+    return q2(value)
+
 
 DEFAULT_PAPER_ACCOUNT_ID = "paper-default"
 DEFAULT_PAPER_ACCOUNT_NAME = "Бумажный счёт (1 000 000 ₽)"
@@ -342,6 +357,41 @@ class PaperBrokerAdapter:
             )
             return [q2(v) for v in rows if v is not None]
 
+    def _compute_leg_commission(
+        self,
+        session: Session,
+        spec: InstrumentSpec,
+        notional: Decimal,
+        lots: int,
+        account_rate: Decimal,
+    ) -> Decimal:
+        if spec.fee_model == "fixed_rub_per_contract":
+            return spec.leg_commission_rub(notional, lots)
+        comm_rate = self._commission_rate_for_ticker(session, spec.ticker, account_rate)
+        return compute_commission(notional, comm_rate)
+
+    def _realized_pnl_today_msk(
+        self,
+        session: Session,
+        now_utc: datetime | None = None,
+    ) -> Decimal:
+        """Sum realized P&L of trades executed on the current MSK trading date."""
+        ref_utc = self._ensure_utc(now_utc) if now_utc is not None else utc_now()
+        today_msk = ref_utc.astimezone(_MSK_TZ).date()
+        rows = session.execute(
+            select(PaperTrade.realized_pnl_rub, PaperTrade.executed_at).where(
+                PaperTrade.account_id == self._account_id,
+                PaperTrade.realized_pnl_rub.is_not(None),
+            )
+        ).all()
+        total = ZERO
+        for pnl_val, exec_at in rows:
+            if pnl_val is None or exec_at is None:
+                continue
+            if self._ensure_utc(exec_at).astimezone(_MSK_TZ).date() == today_msk:
+                total += Decimal(pnl_val)
+        return q2(total)
+
     @staticmethod
     def _apply_fill_to_position(
         session: Session,
@@ -359,39 +409,65 @@ class PaperBrokerAdapter:
         short_allowed: bool,
         already_reserved_sell: int,
         now: datetime,
+        point_value: Decimal = Decimal("1"),
+        price_step: Decimal = _TWO_DP_STEP,
     ) -> Decimal | None:
-        """Apply fill to long/short position, update cash, and return realized P&L on closes."""
+        """Apply fill to long/short position with locked short collateral and point_value."""
         realized_pnl: Decimal | None = None
         if side == OrderSide.BUY:
-            total_debit = q2(notional + commission)
-            if account.cash_rub < total_debit:
-                raise BrokerError(
-                    f"Недостаточно средств: нужно {total_debit} ₽, доступно {account.cash_rub} ₽."
-                )
-            account.cash_rub = q2(account.cash_rub - total_debit)
-            if pos is None:
-                session.add(
-                    PaperPosition(
-                        account_id=account_id,
-                        ticker=symbol,
-                        quantity=quantity,
-                        lot_size=lot_size,
-                        avg_price=fill_price,
-                        updated_at=now,
+            if pos is None or pos.quantity >= 0:
+                total_debit = q2(notional + commission)
+                if account.cash_rub < total_debit:
+                    raise BrokerError(
+                        f"Недостаточно средств: нужно {total_debit} ₽, "
+                        f"доступно {account.cash_rub} ₽."
                     )
-                )
-            elif pos.quantity >= 0:
-                new_qty = pos.quantity + quantity
-                total_cost = Decimal(pos.quantity) * pos.avg_price + notional
-                pos.quantity = new_qty
-                pos.avg_price = q2(total_cost / Decimal(new_qty))
-                pos.updated_at = now
+                account.cash_rub = q2(account.cash_rub - total_debit)
+                if pos is None:
+                    session.add(
+                        PaperPosition(
+                            account_id=account_id,
+                            ticker=symbol,
+                            quantity=quantity,
+                            lot_size=lot_size,
+                            avg_price=fill_price,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    new_qty = pos.quantity + quantity
+                    total_cost_quote = Decimal(pos.quantity) * pos.avg_price + (
+                        Decimal(quantity) * fill_price
+                    )
+                    pos.quantity = new_qty
+                    pos.avg_price = _quantize_price(total_cost_quote / Decimal(new_qty), price_step)
+                    pos.updated_at = now
             else:
                 # Covering a short position (possibly flipping to long).
                 short_qty = abs(pos.quantity)
                 close_qty = min(quantity, short_qty)
                 open_long_qty = quantity - close_qty
-                realized_pnl = q2((pos.avg_price - fill_price) * Decimal(close_qty) - commission)
+                released_collateral = q2(Decimal(close_qty) * pos.avg_price * point_value)
+                gross_realized = q2((pos.avg_price - fill_price) * Decimal(close_qty) * point_value)
+                realized_pnl = q2(gross_realized - commission)
+                open_long_notional = (
+                    q2(Decimal(open_long_qty) * fill_price * point_value)
+                    if open_long_qty > 0
+                    else ZERO
+                )
+                new_cash = q2(
+                    account.cash_rub
+                    + released_collateral
+                    + gross_realized
+                    - open_long_notional
+                    - commission
+                )
+                if open_long_qty > 0 and new_cash < ZERO:
+                    raise BrokerError(
+                        f"Недостаточно средств для разворота в лонг {symbol}: "
+                        f"дефицит {abs(new_cash)} ₽."
+                    )
+                account.cash_rub = new_cash
                 if open_long_qty == 0:
                     remaining = pos.quantity + quantity
                     if remaining == 0:
@@ -413,15 +489,25 @@ class PaperBrokerAdapter:
                     )
                 close_qty = min(quantity, current_qty)
                 open_short_qty = quantity - close_qty
-                if open_short_qty > 0:
-                    required_margin = q2(Decimal(open_short_qty) * fill_price + commission)
-                    if account.cash_rub < required_margin:
-                        raise BrokerError(
-                            f"Недостаточно средств для шорта {symbol}: нужно "
-                            f"{required_margin} ₽, доступно {account.cash_rub} ₽."
-                        )
-                realized_pnl = q2((fill_price - pos.avg_price) * Decimal(close_qty) - commission)
-                account.cash_rub = q2(account.cash_rub + notional - commission)
+                close_proceeds = q2(Decimal(close_qty) * fill_price * point_value)
+                open_short_collateral = (
+                    q2(Decimal(open_short_qty) * fill_price * point_value)
+                    if open_short_qty > 0
+                    else ZERO
+                )
+                new_cash = q2(
+                    account.cash_rub + close_proceeds - open_short_collateral - commission
+                )
+                if open_short_qty > 0 and new_cash < ZERO:
+                    raise BrokerError(
+                        f"Недостаточно средств для шорта {symbol}: нужно "
+                        f"{q2(open_short_collateral + commission)} ₽, "
+                        f"доступно {q2(account.cash_rub + close_proceeds)} ₽."
+                    )
+                realized_pnl = q2(
+                    (fill_price - pos.avg_price) * Decimal(close_qty) * point_value - commission
+                )
+                account.cash_rub = new_cash
                 remaining_qty = current_qty - quantity
                 if remaining_qty == 0:
                     session.delete(pos)
@@ -444,7 +530,8 @@ class PaperBrokerAdapter:
                         f"Недостаточно средств для шорта {symbol}: нужно "
                         f"{required_margin} ₽, доступно {account.cash_rub} ₽."
                     )
-                account.cash_rub = q2(account.cash_rub + notional - commission)
+                # Lock collateral out of free cash so shorts cannot pyramid infinitely.
+                account.cash_rub = q2(account.cash_rub - required_margin)
                 if pos is None:
                     session.add(
                         PaperPosition(
@@ -459,9 +546,11 @@ class PaperBrokerAdapter:
                 else:
                     prev_abs = abs(pos.quantity)
                     new_abs = prev_abs + quantity
-                    total_cost = Decimal(prev_abs) * pos.avg_price + notional
+                    total_cost_quote = Decimal(prev_abs) * pos.avg_price + (
+                        Decimal(quantity) * fill_price
+                    )
                     pos.quantity = -new_abs
-                    pos.avg_price = q2(total_cost / Decimal(new_abs))
+                    pos.avg_price = _quantize_price(total_cost_quote / Decimal(new_abs), price_step)
                     pos.updated_at = now
         return realized_pnl
 
@@ -471,6 +560,7 @@ class PaperBrokerAdapter:
         price_overrides: dict[str, Decimal] | None = None,
         prev_close_overrides: dict[str, Decimal] | None = None,
         trading_halted_override: bool | None = None,
+        now_utc: datetime | None = None,
     ) -> PortfolioSummary:
         """Compute current paper portfolio metrics in pure Decimal."""
         with self._session_factory() as session:
@@ -492,6 +582,7 @@ class PaperBrokerAdapter:
                 if trading_halted_override is not None
                 else self._is_trading_halted(session)
             )
+            realized_daily_pnl = self._realized_pnl_today_msk(session, now_utc=now_utc)
             cash_rub = q2(account.cash_rub)
             commission_rate = account.commission_rate_pct
             acc_name = account.name
@@ -501,12 +592,14 @@ class PaperBrokerAdapter:
 
         positions: list[Position] = []
         positions_value = ZERO
+        positions_equity_total = ZERO
         unrealized_total = ZERO
-        daily_total = ZERO
+        daily_total = realized_daily_pnl
 
         for row in rows:
             sym = row.ticker.upper()
             meta = DEFAULT_TICKER_META.get(sym)
+            spec = get_instrument_spec(sym)
             last_price = (
                 price_overrides.get(sym)
                 if price_overrides and sym in price_overrides
@@ -522,9 +615,17 @@ class PaperBrokerAdapter:
                 row.avg_price,
                 last_price,
                 prev_close,
+                point_value=spec.point_value,
             )
             if mv is not None:
                 positions_value += mv
+                if row.quantity >= 0:
+                    positions_equity_total += mv
+                else:
+                    locked_collateral = q2(
+                        Decimal(abs(row.quantity)) * row.avg_price * spec.point_value
+                    )
+                    positions_equity_total += locked_collateral + (unrl_pnl or ZERO)
             if unrl_pnl is not None:
                 unrealized_total += unrl_pnl
             if daily_pnl is not None:
@@ -537,8 +638,12 @@ class PaperBrokerAdapter:
                     quantity=row.quantity,
                     lots=lots,
                     lot_size=row.lot_size,
-                    avg_price=q2(row.avg_price),
-                    last_price=q2(last_price) if last_price is not None else None,
+                    avg_price=_quantize_price(row.avg_price, spec.price_step),
+                    last_price=(
+                        _quantize_price(last_price, spec.price_step)
+                        if last_price is not None
+                        else None
+                    ),
                     market_value=mv,
                     unrealized_pnl=unrl_pnl,
                     unrealized_pnl_pct=unrl_pct,
@@ -547,7 +652,7 @@ class PaperBrokerAdapter:
             )
 
         positions_value = q2(positions_value)
-        total_equity = q2(cash_rub + positions_value)
+        total_equity = q2(cash_rub + positions_equity_total)
         daily_total = q2(daily_total)
         prev_equity = total_equity - daily_total
         daily_pct = q2(daily_total / prev_equity * HUNDRED) if prev_equity > ZERO else ZERO
@@ -684,7 +789,7 @@ class PaperBrokerAdapter:
                     f"Заявка {order_id} не может быть отменена (статус: {row.status})."
                 )
             account = session.get(PaperAccount, self._account_id)
-            if account is not None and row.side == OrderSide.BUY.value:
+            if account is not None and row.reserved_cash_rub > ZERO:
                 account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
                 account.updated_at = now
             row.status = "CANCELLED"
@@ -710,7 +815,7 @@ class PaperBrokerAdapter:
             )
             account = session.get(PaperAccount, self._account_id)
             for row in rows:
-                if account is not None and row.side == OrderSide.BUY.value:
+                if account is not None and row.reserved_cash_rub > ZERO:
                     account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
                 row.status = "CANCELLED"
                 row.cancelled_at = now
@@ -725,11 +830,13 @@ class PaperBrokerAdapter:
         return count
 
     def check_and_fill_limit_orders(self, ticker: str, price: Decimal) -> list[OrderUpdateEvent]:
-        """Auto-fill any ACTIVE paper limit orders for ``ticker`` touched/crossed by ``price``."""
+        """Auto-fill ACTIVE paper limit orders strictly crossed by >= 1 ``price_step``."""
         symbol = ticker.upper().strip()
         if not symbol or price <= ZERO:
             return []
-        tick_price = q2(price)
+        spec = get_instrument_spec(symbol)
+        step = spec.price_step
+        tick_price = _quantize_price(price, step)
         now = utc_now()
         events: list[OrderUpdateEvent] = []
 
@@ -759,19 +866,19 @@ class PaperBrokerAdapter:
 
             for row in rows:
                 side = OrderSide(row.side)
-                limit_px = q2(row.limit_price)
-                triggered = (side == OrderSide.BUY and tick_price <= limit_px) or (
-                    side == OrderSide.SELL and tick_price >= limit_px
+                limit_px = _quantize_price(Decimal(row.limit_price), step)
+                # Conservative fill: price must cross strictly through limit by >= 1 price_step.
+                triggered = (side == OrderSide.BUY and tick_price <= (limit_px - step)) or (
+                    side == OrderSide.SELL and tick_price >= (limit_px + step)
                 )
                 if not triggered:
                     continue
 
                 fill_price = limit_px
-                notional = q2(fill_price * Decimal(row.quantity))
-                comm_rate = self._commission_rate_for_ticker(
-                    session, symbol, account.commission_rate_pct
+                notional = q2(fill_price * Decimal(row.quantity) * spec.point_value)
+                commission = self._compute_leg_commission(
+                    session, spec, notional, row.lots, account.commission_rate_pct
                 )
-                commission = compute_commission(notional, comm_rate)
                 short_allowed = self._is_short_allowed(symbol)
 
                 pos = session.execute(
@@ -783,8 +890,9 @@ class PaperBrokerAdapter:
 
                 realized_pnl: Decimal | None = None
                 if side == OrderSide.BUY:
-                    # Release reserved cash before unified cash debit.
-                    account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
+                    # Release reserved cash before unified cash debit; on error, keep cash released.
+                    if row.reserved_cash_rub > ZERO:
+                        account.cash_rub = q2(account.cash_rub + row.reserved_cash_rub)
                     try:
                         realized_pnl = self._apply_fill_to_position(
                             session,
@@ -801,13 +909,15 @@ class PaperBrokerAdapter:
                             short_allowed=short_allowed,
                             already_reserved_sell=0,
                             now=now,
+                            point_value=spec.point_value,
+                            price_step=step,
                         )
                     except BrokerError:
-                        # Restore reserve and cancel order.
-                        account.cash_rub = q2(account.cash_rub - row.reserved_cash_rub)
+                        # Order cancelled -> reserved cash remains returned to free cash!
                         row.status = "CANCELLED"
                         row.cancelled_at = now
                         row.updated_at = now
+                        account.updated_at = now
                         events.append(
                             OrderUpdateEvent(
                                 event="CANCELLED",
@@ -833,6 +943,7 @@ class PaperBrokerAdapter:
                         row.status = "CANCELLED"
                         row.cancelled_at = now
                         row.updated_at = now
+                        account.updated_at = now
                         events.append(
                             OrderUpdateEvent(
                                 event="CANCELLED",
@@ -867,13 +978,15 @@ class PaperBrokerAdapter:
                             short_allowed=short_allowed,
                             already_reserved_sell=0,
                             now=now,
+                            point_value=spec.point_value,
+                            price_step=step,
                         )
                     except BrokerError:
-                        if row.reserved_cash_rub > ZERO:
-                            account.cash_rub = q2(account.cash_rub - row.reserved_cash_rub)
+                        # Order cancelled -> reserved cash remains returned to free cash!
                         row.status = "CANCELLED"
                         row.cancelled_at = now
                         row.updated_at = now
+                        account.updated_at = now
                         events.append(
                             OrderUpdateEvent(
                                 event="CANCELLED",
@@ -941,10 +1054,13 @@ class PaperBrokerAdapter:
         if order.lots <= 0:
             raise BrokerError("Количество лотов должно быть положительным.")
 
+        spec = get_instrument_spec(symbol)
+        step = spec.price_step
         last_prices, _ = self._load_price_map([symbol])
         market_price = last_prices.get(symbol)
-        quantity = order.lots * meta.lot_size
+        quantity = order.lots * spec.lot_size
         now = utc_now()
+        idempotency_key = (order.client_order_id or order.diff_id or "").strip() or None
 
         is_limit = order.order_type == "LIMIT"
         limit_px: Decimal | None = None
@@ -954,7 +1070,7 @@ class PaperBrokerAdapter:
                 raise BrokerError(
                     "Для лимитной заявки (LIMIT) необходимо указать положительную цену limit_price."
                 )
-            limit_px = q2(raw_limit)
+            limit_px = _quantize_price(raw_limit, step)
             # Determine if crossing the spread vs passive resting order.
             is_crossing = bool(
                 market_price is not None
@@ -966,8 +1082,28 @@ class PaperBrokerAdapter:
             )
 
             if not is_crossing:
-                notional = q2(limit_px * Decimal(quantity))
+                notional = q2(limit_px * Decimal(quantity) * spec.point_value)
                 with self._session_factory() as session:
+                    if idempotency_key is not None:
+                        existing_lmt = session.execute(
+                            select(PaperActiveOrder).where(
+                                PaperActiveOrder.account_id == self._account_id,
+                                PaperActiveOrder.diff_id == idempotency_key,
+                            )
+                        ).scalar_one_or_none()
+                        if existing_lmt is not None:
+                            return OrderResult(
+                                order_id=existing_lmt.id,
+                                ticker=existing_lmt.ticker,
+                                side=OrderSide(existing_lmt.side),
+                                lots=existing_lmt.lots,
+                                quantity=existing_lmt.quantity,
+                                price=_quantize_price(Decimal(existing_lmt.limit_price), step),
+                                commission_rub=ZERO,
+                                status=existing_lmt.status,
+                                executed_at=self._ensure_utc(existing_lmt.created_at),
+                            )
+
                     if self._is_trading_halted(session):
                         raise BrokerError("Торги остановлены (Kill Switch активен).")
 
@@ -975,10 +1111,9 @@ class PaperBrokerAdapter:
                     if account is None:
                         account = self._seed_account_locked(session)
 
-                    comm_rate = self._commission_rate_for_ticker(
-                        session, symbol, account.commission_rate_pct
+                    commission = self._compute_leg_commission(
+                        session, spec, notional, order.lots, account.commission_rate_pct
                     )
-                    commission = compute_commission(notional, comm_rate)
                     short_allowed = self._is_short_allowed(symbol)
                     reserved_cash = ZERO
                     reserved_shares = 0
@@ -1008,7 +1143,9 @@ class PaperBrokerAdapter:
                                     f"нужно {quantity}, доступно {available}."
                                 )
                             open_short_qty = quantity - available
-                            reserved_cash = q2(Decimal(open_short_qty) * limit_px + commission)
+                            reserved_cash = q2(
+                                Decimal(open_short_qty) * limit_px * spec.point_value + commission
+                            )
                             if account.cash_rub < reserved_cash:
                                 raise BrokerError(
                                     f"Недостаточно средств для обеспечения лимитного шорта: "
@@ -1030,12 +1167,12 @@ class PaperBrokerAdapter:
                             order_type="LIMIT",
                             lots=order.lots,
                             quantity=quantity,
-                            lot_size=meta.lot_size,
+                            lot_size=spec.lot_size,
                             limit_price=limit_px,
                             reserved_cash_rub=reserved_cash,
                             reserved_shares=reserved_shares,
                             status="ACTIVE",
-                            diff_id=order.diff_id,
+                            diff_id=idempotency_key,
                             created_at=now,
                             updated_at=now,
                         )
@@ -1055,14 +1192,16 @@ class PaperBrokerAdapter:
                 )
 
             # Crossing LIMIT executes immediately at current market price (price improvement).
-            exec_price = q2(market_price) if market_price is not None else limit_px
+            exec_price = (
+                _quantize_price(market_price, step) if market_price is not None else limit_px
+            )
         else:
             raw_exec = order.price if order.price is not None else market_price
             if raw_exec is None or raw_exec <= ZERO:
                 raise BrokerError(f"Не удалось определить цену для {symbol}.")
-            exec_price = q2(raw_exec)
+            exec_price = _quantize_price(raw_exec, step)
 
-        notional = q2(exec_price * Decimal(quantity))
+        notional = q2(exec_price * Decimal(quantity) * spec.point_value)
 
         with self._session_factory() as session:
             if self._is_trading_halted(session):
@@ -1072,10 +1211,9 @@ class PaperBrokerAdapter:
             if account is None:
                 account = self._seed_account_locked(session)
 
-            comm_rate = self._commission_rate_for_ticker(
-                session, symbol, account.commission_rate_pct
+            commission = self._compute_leg_commission(
+                session, spec, notional, order.lots, account.commission_rate_pct
             )
-            commission = compute_commission(notional, comm_rate)
             short_allowed = self._is_short_allowed(symbol)
             pos = session.execute(
                 select(PaperPosition).where(
@@ -1092,7 +1230,7 @@ class PaperBrokerAdapter:
                 account=account,
                 pos=pos,
                 symbol=symbol,
-                lot_size=meta.lot_size,
+                lot_size=spec.lot_size,
                 side=order.side,
                 quantity=quantity,
                 fill_price=exec_price,
@@ -1101,6 +1239,8 @@ class PaperBrokerAdapter:
                 short_allowed=short_allowed,
                 already_reserved_sell=already_reserved,
                 now=now,
+                point_value=spec.point_value,
+                price_step=step,
             )
 
             account.updated_at = now

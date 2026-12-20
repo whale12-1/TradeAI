@@ -349,7 +349,7 @@ class TInvestAdapter:
         return acc_id, self._account_name
 
     async def find_instrument(self, ticker: str) -> tuple[str, int]:
-        """Resolve a MOEX ticker to ``(instrument_id, lot_size)`` via FindInstrument."""
+        """Resolve a MOEX ticker (share, futures, or bond) to ``(instrument_id, lot_size)``."""
         symbol = ticker.upper().strip()
         cached = self._instrument_cache.get(symbol)
         if cached is not None:
@@ -359,20 +359,23 @@ class TInvestAdapter:
             "InstrumentsService/FindInstrument",
             {
                 "query": symbol,
-                "instrumentKind": "INSTRUMENT_TYPE_SHARE",
                 "apiTradeAvailableFlag": True,
             },
         )
         raw_items = data.get("instruments")
         items = raw_items if isinstance(raw_items, list) else []
         chosen: dict[str, Any] | None = None
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            item_ticker = str(item.get("ticker") or "").upper()
-            class_code = str(item.get("classCode") or "").upper()
-            if item_ticker == symbol and class_code == "TQBR":
-                chosen = item
+        preferred_boards = ("TQBR", "RFUD", "TQOB", "TQCB", "SPBFUT")
+        for board in preferred_boards:
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                item_ticker = str(item.get("ticker") or "").upper()
+                class_code = str(item.get("classCode") or "").upper()
+                if item_ticker == symbol and class_code == board:
+                    chosen = item
+                    break
+            if chosen is not None:
                 break
         if chosen is None:
             for item in items:
@@ -429,7 +432,7 @@ class TInvestAdapter:
             lots_dec = parse_quotation(item.get("quantityLots"))
             meta = DEFAULT_TICKER_META.get(ticker)
             lot_size = meta.lot_size if meta else 1
-            lots = int(lots_dec) if lots_dec is not None else max(1, qty // max(lot_size, 1))
+            lots = int(lots_dec) if lots_dec is not None else (qty // max(lot_size, 1))
             avg_price = parse_quotation(item.get("averagePositionPrice")) or ZERO
             last_price = parse_quotation(item.get("currentPrice"))
             expected_yield = parse_quotation(item.get("expectedYield"))
@@ -439,7 +442,7 @@ class TInvestAdapter:
             unrealized = q2(expected_yield) if expected_yield is not None else None
             if unrealized is None and market_value is not None and avg_price > ZERO:
                 unrealized = q2(market_value - qty_dec * avg_price)
-            cost_basis = qty_dec * avg_price
+            cost_basis = abs(qty_dec * avg_price)
             unrealized_pct = (
                 q2(unrealized / cost_basis * Decimal("100"))
                 if unrealized is not None and cost_basis > ZERO
@@ -916,16 +919,21 @@ class TInvestAdapter:
         self._assert_writable()
         if order.lots <= 0:
             raise BrokerError("Количество лотов должно быть положительным.")
+        is_limit = order.order_type == "LIMIT"
         limit_px = order.limit_price if order.limit_price is not None else order.price
-        is_limit = order.order_type == "LIMIT" or order.limit_price is not None
-        if order.order_type == "LIMIT" and (limit_px is None or limit_px <= ZERO):
+        if is_limit and (limit_px is None or limit_px <= ZERO):
             raise BrokerError(
                 "Для лимитной заявки (LIMIT) необходимо указать положительную цену limit_price."
             )
         account_id, _ = await self._ensure_account()
         instrument_id, lot_size = await self.find_instrument(order.ticker)
 
-        order_uid = str(uuid.uuid4())
+        idem_key = (order.client_order_id or order.diff_id or "").strip()
+        order_uid = (
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"tradecursor:order:{idem_key}"))
+            if idem_key
+            else str(uuid.uuid4())
+        )
         payload: dict[str, Any] = {
             "instrumentId": instrument_id,
             "quantity": str(order.lots),
@@ -933,12 +941,10 @@ class TInvestAdapter:
                 "ORDER_DIRECTION_BUY" if order.side == OrderSide.BUY else "ORDER_DIRECTION_SELL"
             ),
             "accountId": account_id,
-            "orderType": (
-                "ORDER_TYPE_LIMIT" if (is_limit or limit_px is not None) else "ORDER_TYPE_MARKET"
-            ),
+            "orderType": "ORDER_TYPE_LIMIT" if is_limit else "ORDER_TYPE_MARKET",
             "orderId": order_uid,
         }
-        if limit_px is not None and (is_limit or order.price is not None):
+        if is_limit and limit_px is not None:
             payload["price"] = _decimal_to_quotation(limit_px)
 
         resp = await self._post_json(
@@ -949,7 +955,7 @@ class TInvestAdapter:
         exec_price = (
             parse_quotation(resp.get("executedOrderPrice"))
             or parse_quotation(resp.get("initialSecurityPrice"))
-            or limit_px
+            or (limit_px if is_limit else order.price)
             or ZERO
         )
         commission = parse_quotation(resp.get("executedCommission")) or ZERO

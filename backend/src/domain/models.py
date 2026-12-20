@@ -251,16 +251,23 @@ def compute_position_metrics(
     avg_price: Decimal,
     last_price: Decimal | None,
     prev_close: Decimal | None = None,
+    *,
+    point_value: Decimal = Decimal("1"),
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None]:
     """Return (market_value, unrealized_pnl, unrealized_pnl_pct, daily_pnl)."""
     if last_price is None:
         return None, None, None, None
     qty = Decimal(quantity)
-    market_value = q2(qty * last_price)
-    cost_basis = qty * avg_price
+    market_value = q2(qty * last_price * point_value)
+    cost_basis = qty * avg_price * point_value
     unrealized_pnl = q2(market_value - cost_basis)
-    unrealized_pct = q2(unrealized_pnl / cost_basis * HUNDRED) if cost_basis > ZERO else None
-    daily_pnl = q2(qty * (last_price - prev_close)) if prev_close is not None else ZERO
+    abs_cost_basis = abs(cost_basis)
+    unrealized_pct = (
+        q2(unrealized_pnl / abs_cost_basis * HUNDRED) if abs_cost_basis > ZERO else None
+    )
+    daily_pnl = (
+        q2(qty * (last_price - prev_close) * point_value) if prev_close is not None else ZERO
+    )
     return market_value, unrealized_pnl, unrealized_pct, daily_pnl
 
 

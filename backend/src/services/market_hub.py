@@ -333,7 +333,9 @@ class MarketHub:
         self._paper_stream = PaperMarketStreamProvider(self._paper)
         self._tinvest_adapters: dict[BrokerMode, TInvestAdapter] = {}
         self._tinvest_streams: dict[BrokerMode, TInvestAdaptiveStreamProvider] = {}
-        self._pending_order_updates: deque[OrderUpdateEvent] = deque(maxlen=64)
+        self._order_event_log: deque[tuple[int, OrderUpdateEvent]] = deque(maxlen=128)
+        self._order_event_seq: int = 0
+        self._ws_client_cursors: dict[str, int] = {}
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
@@ -346,6 +348,7 @@ class MarketHub:
         self._last_live_fetch_monotonic: float = 0.0
         self._tick_seq: int = 0
         self._conditional_evaluator: Callable[[str, Decimal], Any] | None = None
+        self._conditional_cancel_all: Callable[[], int] | None = None
         self._module_enabled_check: Callable[[str], bool] | None = None
         self._wide_feed: Any | None = None
 
@@ -358,6 +361,10 @@ class MarketHub:
     def set_conditional_evaluator(self, evaluator: Callable[[str, Decimal], Any] | None) -> None:
         """Register Stage 8 callback invoked on ticks to evaluate conditional orders."""
         self._conditional_evaluator = evaluator
+
+    def set_conditional_cancel_all(self, canceller: Callable[[], int] | None) -> None:
+        """Register callback to cancel all ACTIVE conditional orders on Kill Switch / Cancel All."""
+        self._conditional_cancel_all = canceller
 
     def set_module_enabled_check(self, checker: Callable[[str], bool] | None) -> None:
         """Register Stage 8 module checker so disabled modules skip optional work (e.g. tape)."""
@@ -439,14 +446,22 @@ class MarketHub:
         return self._paper_stream
 
     def push_order_update(self, event: OrderUpdateEvent) -> None:
-        """Queue an order lifecycle event for the next /ws/market broadcast."""
-        self._pending_order_updates.append(event)
+        """Append an order lifecycle event to the multi-client ring buffer."""
+        self._order_event_seq += 1
+        self._order_event_log.append((self._order_event_seq, event))
 
-    def _drain_order_updates(self) -> list[OrderUpdateEvent]:
-        drained: list[OrderUpdateEvent] = []
-        while self._pending_order_updates:
-            drained.append(self._pending_order_updates.popleft())
-        return drained
+    def unregister_ws_client(self, client_id: str) -> None:
+        """Clean up per-client event cursor when a WebSocket client disconnects."""
+        self._ws_client_cursors.pop(client_id, None)
+
+    def _drain_order_updates(self, client_id: str = "default") -> list[OrderUpdateEvent]:
+        cursor = self._ws_client_cursors.get(client_id, 0)
+        events = [ev for seq, ev in self._order_event_log if seq > cursor]
+        if self._order_event_log:
+            self._ws_client_cursors[client_id] = self._order_event_log[-1][0]
+        else:
+            self._ws_client_cursors[client_id] = self._order_event_seq
+        return events
 
     async def get_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
         """Return recent anonymized trade prints (up to 30) for ``ticker``."""
@@ -490,8 +505,8 @@ class MarketHub:
             )
         return cancelled
 
-    async def cancel_all_orders(self) -> int:
-        """Cancel all active orders on the active broker and queue CANCELLED events."""
+    async def cancel_all_orders(self, *, include_conditional: bool = True) -> int:
+        """Cancel all active broker orders (and local conditional orders) and queue events."""
         existing = await self.active_broker.get_active_orders()
         count = await self.active_broker.cancel_all_orders()
         if count > 0:
@@ -512,7 +527,16 @@ class MarketHub:
                         message=f"Заявка {item.id} ({item.ticker}) отменена (cancel-all).",
                     )
                 )
-        return count
+        conditional_cancelled = 0
+        if include_conditional and self._conditional_cancel_all is not None:
+            try:
+                conditional_cancelled = int(self._conditional_cancel_all())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to cancel conditional orders in cancel_all_orders: %s",
+                    redact_secrets(str(exc)),
+                )
+        return count + conditional_cancelled
 
     @property
     def active_broker(self) -> BrokerAdapter:
@@ -965,16 +989,36 @@ class MarketHub:
 
     async def set_kill_switch(self, active: bool, reason: str | None = None) -> dict[str, Any]:
         cancelled = 0
+        conditional_cancelled = 0
         notice: str | None = None
         if active:
+            if self._conditional_cancel_all is not None:
+                try:
+                    conditional_cancelled = int(self._conditional_cancel_all())
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Failed to cancel conditional orders on Kill Switch: %s",
+                        redact_secrets(str(exc)),
+                    )
             try:
                 cancelled = await self.active_broker.cancel_all_orders()
-                notice = f"Отменено активных заявок: {cancelled}."
+                total_cancelled = cancelled + conditional_cancelled
+                notice = (
+                    f"Отменено активных заявок: {cancelled}, "
+                    f"условных заявок: {conditional_cancelled}."
+                    if conditional_cancelled > 0
+                    else f"Отменено активных заявок: {total_cancelled}."
+                )
             except ReadOnlyBrokerError:
                 cancelled = 0
                 notice = (
                     "Торговля остановлена локально. "
-                    "В режиме T-Invest Read-Only отмена заявок физически заблокирована."
+                    "В режиме T-Invest Read-Only отмена заявок у брокера заблокирована"
+                    + (
+                        f" (отменено локальных условных: {conditional_cancelled})."
+                        if conditional_cancelled > 0
+                        else "."
+                    )
                 )
             except (BrokerError, BrokerAuthError) as exc:
                 cancelled = 0
@@ -982,6 +1026,7 @@ class MarketHub:
                     "Торговля остановлена локально, но отмена заявок у брокера "
                     f"завершилась ошибкой: {redact_secrets(str(exc))}"
                 )
+            cancelled += conditional_cancelled
         else:
             notice = "Блокировка торговли снята пользователем."
 
@@ -1050,21 +1095,30 @@ class MarketHub:
             )
         return ticked
 
-    async def build_ws_message(self, ticker: str, *, msg_type: str = "tick") -> dict[str, Any]:
-        """Build a real-time WebSocket snapshot or micro-tick payload."""
+    async def build_ws_message(
+        self,
+        ticker: str,
+        *,
+        msg_type: str = "tick",
+        client_id: str = "default",
+    ) -> dict[str, Any]:
+        """Build a real-time WebSocket snapshot or tick payload."""
         symbol = ticker.upper().strip() or "SBER"
         session = self.get_session_status()
         sim_active = self._simulator_enabled
         is_paused_closed = (
             self._active_mode == BrokerMode.PAPER and not session.is_open and not sim_active
         )
+
+        base_quotes, source = await self.refresh_quotes()
+        # Never inject artificial micro-tick jitter on top of live MOEX quotes!
         should_apply_ticks = msg_type == "tick" and (
-            sim_active or (session.is_open and self._active_mode == BrokerMode.PAPER)
+            sim_active
+            or (session.is_open and self._active_mode == BrokerMode.PAPER and source != "moex_live")
         )
         if should_apply_ticks:
             self._tick_seq += 1
 
-        base_quotes, source = await self.refresh_quotes()
         quotes = (
             self._apply_micro_ticks(base_quotes, self._tick_seq)
             if should_apply_ticks
@@ -1159,30 +1213,36 @@ class MarketHub:
                 else:
                     tape = []
 
-        queued_events = self._drain_order_updates()
-        all_order_events = [*queued_events, *fill_events]
+        # Push limit-fill events into the multi-client log so all WS clients receive them.
+        for fill_ev in fill_events:
+            self.push_order_update(fill_ev)
+
+        all_order_events = self._drain_order_updates(client_id=client_id)
         serialized_events = [ev.model_dump(mode="json") for ev in all_order_events]
 
         halted = self.is_trading_halted()
+        broker_error: str | None = None
+        portfolio_payload: dict[str, Any] | None = None
+        feed_status = self.feed_status
         if self._active_mode == BrokerMode.PAPER:
             portfolio = self._paper.build_portfolio_summary(
                 price_overrides=price_overrides,
                 prev_close_overrides=prev_overrides,
                 trading_halted_override=halted,
             )
+            portfolio_payload = portfolio.model_dump(mode="json")
         else:
             try:
                 portfolio = await self.active_broker.get_portfolio()
                 portfolio.trading_halted = halted
-            except (BrokerError, BrokerAuthError):
-                portfolio = self._paper.build_portfolio_summary(
-                    price_overrides=price_overrides,
-                    prev_close_overrides=prev_overrides,
-                    trading_halted_override=halted,
-                )
+                portfolio_payload = portfolio.model_dump(mode="json")
+            except (BrokerError, BrokerAuthError) as exc:
+                # Never silently substitute Paper portfolio when T-Invest fails!
+                broker_error = redact_secrets(str(exc))
+                feed_status = "broker_degraded"
+                portfolio_payload = None
 
         microstructure = analyze_microstructure(orderbook, tape[:_TAPE_MAX_LEN])
-        feed_status = self.feed_status
         if is_paused_closed and ob_source == "moex_live":
             ob_source = "moex_replay" if self._has_store_quotes else "market_closed"
 
@@ -1192,6 +1252,7 @@ class MarketHub:
             "ts": self._clock().isoformat(),
             "source": ob_source,
             "feed_status": feed_status,
+            "broker_error": broker_error,
             "simulator_enabled": sim_active,
             "session_is_open": session.is_open,
             "quotes": [q.model_dump(mode="json") for q in quotes],
@@ -1200,6 +1261,6 @@ class MarketHub:
             "microstructure": microstructure.model_dump(mode="json"),
             "order_update": serialized_events[-1] if serialized_events else None,
             "order_updates": serialized_events,
-            "portfolio_summary": portfolio.model_dump(mode="json"),
+            "portfolio_summary": portfolio_payload,
             "trading_halted": halted,
         }

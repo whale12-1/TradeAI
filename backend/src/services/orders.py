@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import OrderRequest, OrderResult
@@ -935,14 +935,22 @@ class OrderDiffService:
         *,
         now_utc: datetime | None = None,
     ) -> OrderDiffView:
-        """Re-validate a DRAFT Order Diff against live state and execute if not blocked."""
+        """Re-validate a DRAFT Order Diff and execute atomically (DRAFT->EXECUTING->APPROVED)."""
+        claim_now = utc_now()
         with self._session_factory() as session:
+            # Atomic compare-and-swap prevents concurrent double-execution of the same DRAFT.
+            claim_res = session.execute(
+                update(OrderDiffRecord)
+                .where(OrderDiffRecord.id == diff_id, OrderDiffRecord.status == "DRAFT")
+                .values(status="EXECUTING", updated_at=claim_now)
+            )
+            session.commit()
             row = session.get(OrderDiffRecord, diff_id)
             if row is None:
                 raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
-            if row.status != "DRAFT":
+            if getattr(claim_res, "rowcount", 0) != 1:
                 raise OrderDiffConflictError(
-                    f"Черновик {diff_id} уже обработан (статус: {row.status})."
+                    f"Черновик {diff_id} уже обработан или исполняется (статус: {row.status})."
                 )
             recheck_req = OrderDiffRequest(
                 ticker=row.ticker,
@@ -957,90 +965,104 @@ class OrderDiffService:
                 reason=row.reason,
             )
 
-        portfolio = await self._hub.get_portfolio()
-        limits = self.get_risk_settings()
-        portfolio.trading_halted = limits.trading_halted
-        active_mode = self._hub.active_mode
-        portfolio.broker_mode = active_mode
-
-        resolved_price: Decimal | None = None
-        if recheck_req.entry_price is None:
-            resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
-
-        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
-        spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
-        active_news_shock = self._lookup_active_news_shock(recheck_req.ticker)
-        meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
-        with self._session_factory() as session:
-            trades_today = self._count_trades_today_msk(session, effective_now)
-
-        evaluation = evaluate_order_diff(
-            recheck_req,
-            portfolio,
-            limits,
-            resolved_entry_price=resolved_price,
-            now_utc=effective_now,
-            trades_today_count=trades_today,
-            spread_abs=spread_abs,
-            short_allowed=meta.short_allowed if meta is not None else False,
-            active_news_shock=active_news_shock,
-        )
-        checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
-
-        now = utc_now()
-        with self._session_factory() as session:
-            checks, verdict, personal_meta = self._apply_personal_meta(
-                evaluation,
-                effective_now,
-                trades_today,
-                session,
-                checks=checks,
-            )
-            row = session.get(OrderDiffRecord, diff_id)
-            if row is None:
-                raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
-            if row.status != "DRAFT":
-                raise OrderDiffConflictError(
-                    f"Черновик {diff_id} уже обработан (статус: {row.status})."
+        def _release_claim_to_draft() -> None:
+            with self._session_factory() as release_session:
+                release_session.execute(
+                    update(OrderDiffRecord)
+                    .where(OrderDiffRecord.id == diff_id, OrderDiffRecord.status == "EXECUTING")
+                    .values(status="DRAFT", updated_at=utc_now())
                 )
-            row.broker_mode = active_mode.value
-            row.verdict = verdict
-            row.risk_rub = evaluation.risk_rub
-            row.risk_pct = evaluation.risk_pct
-            row.before_after_json = _serialize_before_after(
-                evaluation,
-                stop_noise_metrics=noise_metrics,
-                personal_meta=personal_meta,
-                active_news_shock=evaluation.active_news_shock,
-            )
-            row.checks_json = _serialize_checks(checks)
-            row.updated_at = now
-            session.commit()
-            session.refresh(row)
-            updated_view = _record_to_view(row)
+                release_session.commit()
 
-        if verdict == "BLOCK":
-            first_block = next(
-                (c.message for c in checks if c.severity == "BLOCK"),
-                "Заявка заблокирована риск-контролем.",
-            )
-            raise OrderDiffBlockedError(first_block, updated_view)
+        try:
+            portfolio = await self._hub.get_portfolio()
+            limits = self.get_risk_settings()
+            portfolio.trading_halted = limits.trading_halted
+            active_mode = self._hub.active_mode
+            portfolio.broker_mode = active_mode
 
-        order_result = await self._hub.active_broker.place_order(
-            OrderRequest(
-                ticker=evaluation.ticker,
-                side=evaluation.side,
-                lots=evaluation.lots,
-                order_type=evaluation.order_type,
-                limit_price=evaluation.limit_price,
-                price=(
-                    evaluation.limit_price
-                    if evaluation.order_type == "LIMIT"
-                    else evaluation.entry_price
-                ),
-                diff_id=diff_id,
+            resolved_price: Decimal | None = None
+            if recheck_req.entry_price is None:
+                resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
+
+            effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+            spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
+            active_news_shock = self._lookup_active_news_shock(recheck_req.ticker)
+            meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
+            with self._session_factory() as session:
+                trades_today = self._count_trades_today_msk(session, effective_now)
+
+            evaluation = evaluate_order_diff(
+                recheck_req,
+                portfolio,
+                limits,
+                resolved_entry_price=resolved_price,
+                now_utc=effective_now,
+                trades_today_count=trades_today,
+                spread_abs=spread_abs,
+                short_allowed=meta.short_allowed if meta is not None else False,
+                active_news_shock=active_news_shock,
             )
-        )
+            checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+
+            now = utc_now()
+            with self._session_factory() as session:
+                checks, verdict, personal_meta = self._apply_personal_meta(
+                    evaluation,
+                    effective_now,
+                    trades_today,
+                    session,
+                    checks=checks,
+                )
+                row = session.get(OrderDiffRecord, diff_id)
+                if row is None:
+                    raise OrderDiffNotFoundError(f"Черновик заявки {diff_id} не найден.")
+                row.broker_mode = active_mode.value
+                row.verdict = verdict
+                row.risk_rub = evaluation.risk_rub
+                row.risk_pct = evaluation.risk_pct
+                row.before_after_json = _serialize_before_after(
+                    evaluation,
+                    stop_noise_metrics=noise_metrics,
+                    personal_meta=personal_meta,
+                    active_news_shock=evaluation.active_news_shock,
+                )
+                row.checks_json = _serialize_checks(checks)
+                if verdict == "BLOCK":
+                    row.status = "DRAFT"
+                row.updated_at = now
+                session.commit()
+                session.refresh(row)
+                updated_view = _record_to_view(row)
+
+            if verdict == "BLOCK":
+                first_block = next(
+                    (c.message for c in checks if c.severity == "BLOCK"),
+                    "Заявка заблокирована риск-контролем.",
+                )
+                raise OrderDiffBlockedError(first_block, updated_view)
+
+            order_result = await self._hub.active_broker.place_order(
+                OrderRequest(
+                    ticker=evaluation.ticker,
+                    side=evaluation.side,
+                    lots=evaluation.lots,
+                    order_type=evaluation.order_type,
+                    limit_price=evaluation.limit_price,
+                    price=(
+                        evaluation.limit_price
+                        if evaluation.order_type == "LIMIT"
+                        else evaluation.entry_price
+                    ),
+                    diff_id=diff_id,
+                    client_order_id=diff_id,
+                )
+            )
+        except OrderDiffBlockedError:
+            raise
+        except Exception:
+            _release_claim_to_draft()
+            raise
         if order_result.status == "ACTIVE":
             self._hub.push_order_update(
                 OrderUpdateEvent(
@@ -1140,8 +1162,72 @@ class OrderDiffService:
         return await self._hub.cancel_order(order_id)
 
     async def cancel_all_orders(self) -> int:
-        """Cancel all active orders on the active broker."""
-        return await self._hub.cancel_all_orders()
+        """Cancel all active orders on the active broker AND all active conditional orders."""
+        return await self._hub.cancel_all_orders(include_conditional=True)
+
+    async def flatten_position(
+        self,
+        ticker: str,
+        *,
+        now_utc: datetime | None = None,
+    ) -> OrderDiffView:
+        """Close the entire open position for ``ticker`` at MARKET via RiskEngine + OrderDiff."""
+        symbol = ticker.upper().strip()
+        portfolio = await self._hub.get_portfolio()
+        pos = next((p for p in portfolio.positions if p.ticker.upper() == symbol), None)
+        if pos is None or pos.quantity == 0:
+            raise OrderDiffConflictError(f"Нет открытой позиции по {symbol} для закрытия.")
+        lot_size = max(pos.lot_size, 1)
+        lots = abs(pos.quantity) // lot_size
+        if lots <= 0:
+            raise OrderDiffConflictError(
+                f"Размер позиции {symbol} ({pos.quantity} шт.) меньше 1 лота."
+            )
+        side = OrderSide.SELL if pos.quantity > 0 else OrderSide.BUY
+        draft = await self.create_diff(
+            OrderDiffRequest(
+                ticker=symbol,
+                side=side,
+                order_type="MARKET",
+                lots=lots,
+                source="manual_flatten",
+                reason=f"Flatten: экстренное закрытие позиции {symbol}",
+            ),
+            now_utc=now_utc,
+        )
+        return await self.approve_diff(draft.id, now_utc=now_utc)
+
+    async def reverse_position(
+        self,
+        ticker: str,
+        *,
+        now_utc: datetime | None = None,
+    ) -> OrderDiffView:
+        """Reverse an open position for ``ticker`` (2× opposite MARKET) via RiskEngine."""
+        symbol = ticker.upper().strip()
+        portfolio = await self._hub.get_portfolio()
+        pos = next((p for p in portfolio.positions if p.ticker.upper() == symbol), None)
+        if pos is None or pos.quantity == 0:
+            raise OrderDiffConflictError(f"Нет открытой позиции по {symbol} для разворота.")
+        lot_size = max(pos.lot_size, 1)
+        lots = (abs(pos.quantity) // lot_size) * 2
+        if lots <= 0:
+            raise OrderDiffConflictError(
+                f"Размер позиции {symbol} ({pos.quantity} шт.) меньше 1 лота."
+            )
+        side = OrderSide.SELL if pos.quantity > 0 else OrderSide.BUY
+        draft = await self.create_diff(
+            OrderDiffRequest(
+                ticker=symbol,
+                side=side,
+                order_type="MARKET",
+                lots=lots,
+                source="manual_reverse",
+                reason=f"Reverse: разворот позиции {symbol}",
+            ),
+            now_utc=now_utc,
+        )
+        return await self.approve_diff(draft.id, now_utc=now_utc)
 
     async def get_tape(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
         """Return recent anonymized trade prints (Time & Sales) for ``ticker``."""

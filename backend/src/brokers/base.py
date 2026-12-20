@@ -52,6 +52,7 @@ class OrderRequest(DecimalModel):
     limit_price: Decimal | None = None
     price: Decimal | None = None
     diff_id: str | None = None
+    client_order_id: str | None = None
 
 
 class OrderResult(DecimalModel):
