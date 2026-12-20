@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Columns2 } from "lucide-react";
 import { fetchCandles } from "../lib/api";
 import { formatPrice } from "../lib/format";
-import type { Candle, Timeframe } from "../types/api";
+import type { Candle, LinkGroup, Timeframe } from "../types/api";
 import { CandleChart } from "./CandleChart";
 
 const DEFAULT_COMPANION_TICKERS: readonly string[] = ["IMOEXF", "CNY"];
@@ -15,6 +15,8 @@ export interface MultiChartViewProps {
   companionOptions?: readonly string[];
   onChangeCompanionTicker?: (ticker: string) => void;
   onSelectTicker?: (ticker: string) => void;
+  linkGroup?: LinkGroup;
+  onChangeLinkGroup?: (group: LinkGroup) => void;
 }
 
 /**
@@ -30,6 +32,8 @@ export function MultiChartView({
   companionOptions = DEFAULT_COMPANION_TICKERS,
   onChangeCompanionTicker,
   onSelectTicker,
+  linkGroup = "none",
+  onChangeLinkGroup,
 }: MultiChartViewProps) {
   const [split, setSplit] = useState(false);
   const [companion, setCompanion] = useState(companionTicker);
@@ -95,6 +99,20 @@ export function MultiChartView({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {onChangeLinkGroup && (
+            <select
+              aria-label="Цветовая группа мульти-графика"
+              data-testid="multichart-link-group"
+              value={linkGroup}
+              onChange={(e) => onChangeLinkGroup(e.target.value as LinkGroup)}
+              className="h-[20px] rounded-md bg-[#0b1017] border border-[#2a384b] text-[10px] text-[#e6edf3] px-1 cursor-pointer"
+            >
+              <option value="none">Без группы</option>
+              <option value="blue">Синий</option>
+              <option value="green">Зелёный</option>
+              <option value="amber">Янтар.</option>
+            </select>
+          )}
           <label className="text-[10px] text-[#64748b]" htmlFor="multichart-companion-select">
             Поводырь
           </label>

@@ -33,6 +33,7 @@ import type {
   ConditionalOrderDraftPayload,
   ConditionalOrderMutationResponse,
   ConditionalOrdersListResponse,
+  ConditionalOrderView,
   CooldownResetResponse,
   CopilotChatRequest,
   CopilotChatResponse,
@@ -86,6 +87,7 @@ import type {
   RetentionUpdateResponse,
   RiskLimits,
   RiskLimitsUpdatePayload,
+  RiskAuditResponse,
   RiskSizeRequest,
   RiskSizeResponse,
   RiskStatus,
@@ -1409,4 +1411,76 @@ export async function fetchAlertEvents(params?: {
   }
   const suffix = qs.toString();
   return requestJson<AlertEventView[]>(`/api/v1/alerts/events${suffix ? `?${suffix}` : ""}`);
+}
+
+/* ============================================================================
+ * Stage 13B — DOM Price Drag & Audit Export API
+ * ========================================================================== */
+
+export async function moveActiveOrderPrice(
+  orderId: string,
+  newPrice: string,
+): Promise<ActiveOrder> {
+  return requestJson<ActiveOrder>(`/api/v1/orders/${encodeURIComponent(orderId)}/price`, {
+    method: "PATCH",
+    body: JSON.stringify({ new_price: newPrice }),
+  });
+}
+
+export async function moveConditionalOrderPrice(
+  orderId: string,
+  triggerPrice: string,
+): Promise<{ order: ConditionalOrderView }> {
+  return requestJson<{ order: ConditionalOrderView }>(
+    `/api/v1/conditional-orders/${encodeURIComponent(orderId)}/price`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ trigger_price: triggerPrice }),
+    },
+  );
+}
+
+export async function fetchRiskAudit(params?: {
+  event_type?: string;
+  limit?: number;
+}): Promise<RiskAuditResponse> {
+  const qs = new URLSearchParams();
+  if (params?.event_type) {
+    qs.set("event_type", params.event_type);
+  }
+  if (typeof params?.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  const suffix = qs.toString();
+  return requestJson<RiskAuditResponse>(`/api/v1/risk/audit${suffix ? `?${suffix}` : ""}`);
+}
+
+export async function downloadAuditExport(
+  kind: "trades" | "orders" | "risk_audit",
+  format: "csv" | "json",
+): Promise<string> {
+  const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
+  const headers = new Headers();
+  if (token) {
+    headers.set("X-Session-Token", token);
+  }
+  const qs = new URLSearchParams({ kind, format });
+  const response = await fetch(`${base}/api/v1/audit/export?${qs.toString()}`, { headers });
+  if (!response.ok) {
+    throw new ApiError(response.status, `Не удалось экспортировать журнал (${response.status})`);
+  }
+  const blob = await response.blob();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+  const filename = `audit_${kind}_${stamp}.${format}`;
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+  return filename;
 }

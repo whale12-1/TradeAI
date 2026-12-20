@@ -4,6 +4,7 @@ import {
   Blocks,
   Cpu,
   Flame,
+  Keyboard,
   Link2,
   PanelRightOpen,
   RefreshCw,
@@ -59,6 +60,11 @@ interface TopBarProps {
   onResetCooldown?: (reason: string) => Promise<void>;
   onOpenCommandPalette?: () => void;
   feedStatus?: string | null;
+  wsPingMs?: number | null;
+  quoteAgeSec?: number | null;
+  isFeedStale?: boolean;
+  clockDriftMs?: number | null;
+  onOpenHotkeysModal?: () => void;
   simulatorEnabled?: boolean;
   sessionIsOpen?: boolean;
   onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
@@ -166,6 +172,12 @@ export function TopBar({
   sessionStatus = null,
   onResetCooldown,
   onOpenCommandPalette,
+  feedStatus = null,
+  wsPingMs = null,
+  quoteAgeSec = null,
+  isFeedStale = false,
+  clockDriftMs = null,
+  onOpenHotkeysModal,
   activeModulesCount,
   totalModulesCount,
   onOpenExtensionsHub,
@@ -489,6 +501,49 @@ export function TopBar({
               </span>
             )}
           </button>
+
+          {/* Health Telemetry Pill (ping, STALE feed, clock drift) */}
+          {(wsPingMs !== null || isFeedStale || feedStatus === "STALE" || (clockDriftMs !== null && Math.abs(clockDriftMs) > 2000)) && (
+            <span
+              data-testid="health-telemetry-pill"
+              title={`WS ping: ${wsPingMs ?? "—"} мс · Возраст тика: ${quoteAgeSec ?? "—"} с · Дрейф часов: ${clockDriftMs ?? "—"} мс`}
+              className={`hidden min-[1280px]:inline-flex h-8 px-2 rounded-xl border text-[10px] font-num items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                isFeedStale || feedStatus === "STALE"
+                  ? "border-rose-500/45 bg-rose-500/15 text-rose-200"
+                  : clockDriftMs !== null && Math.abs(clockDriftMs) > 2000
+                    ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                    : "border-white/[0.06] bg-white/[0.03] text-[#8b9bb0]"
+              }`}
+            >
+              {(isFeedStale || feedStatus === "STALE") && (
+                <span data-testid="feed-stale-badge" className="font-semibold text-rose-300">
+                  STALE
+                </span>
+              )}
+              {wsPingMs !== null && (
+                <span data-testid="ws-ping-badge">{Math.round(wsPingMs)} мс</span>
+              )}
+              {clockDriftMs !== null && Math.abs(clockDriftMs) > 2000 && (
+                <span data-testid="clock-drift-badge" className="text-amber-300 font-semibold">
+                  Δ{Math.round(clockDriftMs / 1000)}с
+                </span>
+              )}
+            </span>
+          )}
+
+          {/* Hotkeys Settings Button */}
+          {onOpenHotkeysModal && (
+            <button
+              type="button"
+              onClick={onOpenHotkeysModal}
+              aria-label="Горячие клавиши"
+              title="Настройка горячих клавиш"
+              data-testid="topbar-hotkeys-btn"
+              className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center justify-center transition-all cursor-pointer shrink-0"
+            >
+              <Keyboard className="h-3.5 w-3.5 text-teal-400" />
+            </button>
+          )}
 
           {/* Compact Models Button (always visible & shrink-0) */}
           <button

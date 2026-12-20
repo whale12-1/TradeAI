@@ -954,11 +954,11 @@ describe("Stage 10 — BottomPanel execution_pro & Боты tab", () => {
     const bidRows = screen.getAllByTestId("orderbook-bid-row");
     expect(bidRows.length).toBeGreaterThan(0);
     fireEvent.click(bidRows[0]!);
-    expect(onPriceClick).toHaveBeenCalledWith("BID", "285.30");
+    expect(onPriceClick).toHaveBeenCalledWith("BID", "285.30", 1);
 
     const askRows = screen.getAllByTestId("orderbook-ask-row");
     fireEvent.click(askRows[0]!);
-    expect(onPriceClick).toHaveBeenCalledWith("ASK", "285.60");
+    expect(onPriceClick).toHaveBeenCalledWith("ASK", "285.60", 1);
 
     fireEvent.click(screen.getByTestId("bottom-tab-bots"));
     await waitFor(() => expect(screen.getByTestId("bots-tournament-tab")).toBeInTheDocument());

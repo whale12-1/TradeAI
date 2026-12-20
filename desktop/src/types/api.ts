@@ -205,7 +205,11 @@ export interface WsMarketSnapshot {
     | "simulator"
     | "tinvest_live"
     | "tinvest_sandbox"
-    | "broker_degraded";
+    | "broker_degraded"
+    | "STALE";
+  server_ts_ms?: number;
+  quote_age_sec?: number | null;
+  is_stale?: boolean;
   broker_error?: string | null;
   simulator_enabled?: boolean;
   session_is_open?: boolean;
@@ -218,7 +222,14 @@ export interface WsErrorMessage {
   message?: string;
 }
 
-export type WsMessage = WsMarketSnapshot | WsErrorMessage;
+export interface WsPongMessage {
+  type: "pong";
+  client_ts_ms?: number;
+  server_ts_ms?: number;
+  server_ts?: string;
+}
+
+export type WsMessage = WsMarketSnapshot | WsErrorMessage | WsPongMessage;
 
 /* ============================================================================
  * Stage 2 — RiskEngine, Order Diff, Trades Journal
@@ -1028,6 +1039,8 @@ export interface MicrostructureSnapshot {
   ask_volume: number;
   tape_buy_pressure_pct: string | null;
   tape_prints_per_min: string | null;
+  cvd_lots?: number;
+  cvd_rub?: string;
   median_level_volume: string | null;
   wall_threshold_multiple: string;
   walls: OrderbookWall[];
@@ -2674,5 +2687,24 @@ export interface AlertEventView {
   trigger_value: string;
   message: string;
   triggered_at: string;
+}
+
+/* ============================================================================
+ * Stage 13B — Color Linking & Risk Audit Export
+ * ========================================================================== */
+
+export type LinkGroup = "none" | "blue" | "green" | "amber";
+
+export interface RiskAuditEventView {
+  id: number;
+  event_type: string;
+  reason: string;
+  previous_value: string | null;
+  created_at: string;
+}
+
+export interface RiskAuditResponse {
+  items: RiskAuditEventView[];
+  count: number;
 }
 

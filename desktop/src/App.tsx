@@ -56,9 +56,18 @@ import {
   switchBrokerMode,
   toggleMarketSimulator,
   updateRiskSettings,
+  updateWorkspace,
 } from "./lib/api";
 import { decimalCompare, formatPrice } from "./lib/format";
+import {
+  formatEventCombo,
+  isEditableTarget as isEditableHotkeyTarget,
+  loadHotkeyBindings,
+  saveHotkeyBindings,
+  type HotkeyBindings,
+} from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
+import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -96,6 +105,7 @@ import type {
   HealthResponse,
   IntradayOverlaysResponse,
   IntradayScannerRow,
+  LinkGroup,
   MarketRegimeView,
   MicrostructureSnapshot,
   MlDiagnosticsStatus,
@@ -238,6 +248,18 @@ export function App() {
   const refreshAlertsDataRef = useRef<() => Promise<void>>(async () => undefined);
   const [conditionalOrdersOverlay, setConditionalOrdersOverlay] = useState<ConditionalOrderView[]>(
     [],
+  );
+  // Stage 13B state — Health Telemetry, Color Linking, Hotkeys
+  const [wsPingMs, setWsPingMs] = useState<number | null>(null);
+  const [quoteAgeSec, setQuoteAgeSec] = useState<number | null>(null);
+  const [isFeedStale, setIsFeedStale] = useState<boolean>(false);
+  const [clockDriftMs, setClockDriftMs] = useState<number | null>(null);
+  const [chartLinkGroup, setChartLinkGroup] = useState<LinkGroup>("blue");
+  const [domLinkGroup, setDomLinkGroup] = useState<LinkGroup>("blue");
+  const [companionLinkGroup, setCompanionLinkGroup] = useState<LinkGroup>("none");
+  const [hotkeysModalOpen, setHotkeysModalOpen] = useState(false);
+  const [hotkeyBindings, setHotkeyBindings] = useState<HotkeyBindings>(() =>
+    loadHotkeyBindings(),
   );
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessageView[]>([]);
   const [copilotLoading, setCopilotLoading] = useState(false);
@@ -753,6 +775,7 @@ export function App() {
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
+      let pingTimer: ReturnType<typeof setInterval> | null = null;
       ws.onopen = () => {
         if (disposed) {
           ws.close();
@@ -761,6 +784,13 @@ export function App() {
         setWsConnected(true);
         setBackendError(null);
         ws.send(JSON.stringify({ action: "subscribe", ticker: activeTickerRef.current }));
+        const sendPing = () => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ action: "ping", client_ts_ms: Date.now() }));
+          }
+        };
+        sendPing();
+        pingTimer = setInterval(sendPing, 10_000);
         pushEvent("ok", `WebSocket подключён (${activeTickerRef.current})`);
       };
 
@@ -772,6 +802,23 @@ export function App() {
           const msg = JSON.parse(String(event.data)) as WsMessage;
           if (msg.type === "error") {
             return;
+          }
+          if (msg.type === "pong") {
+            if (typeof msg.client_ts_ms === "number") {
+              const rtt = Math.max(0, Date.now() - msg.client_ts_ms);
+              setWsPingMs(rtt);
+              if (typeof msg.server_ts_ms === "number") {
+                const midpoint = msg.client_ts_ms + rtt / 2;
+                setClockDriftMs(Math.round(msg.server_ts_ms - midpoint));
+              }
+            }
+            return;
+          }
+          if (typeof msg.quote_age_sec === "number") {
+            setQuoteAgeSec(msg.quote_age_sec);
+          }
+          if (typeof msg.is_stale === "boolean") {
+            setIsFeedStale(msg.is_stale);
           }
           if (msg.quotes && Array.isArray(msg.quotes)) {
             setQuotes(msg.quotes);
@@ -868,6 +915,10 @@ export function App() {
       };
 
       ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -1223,23 +1274,24 @@ export function App() {
   );
 
   const handleOrderbookPriceClick = useCallback(
-    async (side: "BID" | "ASK", price: string) => {
+    async (side: "BID" | "ASK", price: string, lots = 1) => {
+      const safeLots = Math.max(1, Math.floor(lots));
       try {
         const created = await createOrderDiff({
           ticker: activeTicker,
           side: side === "BID" ? "buy" : "sell",
           order_type: "LIMIT",
           limit_price: price,
-          lots: 1,
+          lots: safeLots,
           source: "quik_execution_pro",
-          reason: `Привод по стакану: ${side} ${price}`,
+          reason: `Привод по стакану: ${side} ${safeLots} л. @ ${price}`,
         });
         setOrderDiffs((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
         setActiveOrderDiff(created);
         setCopilotOpen(true);
         pushEvent(
           "info",
-          `Привод по стакану: черновик LIMIT ${created.ticker} по ${formatPrice(price)}`,
+          `Привод по стакану: черновик LIMIT ${created.ticker} · ${safeLots} л. по ${formatPrice(price)}`,
         );
       } catch (err) {
         pushEvent(
@@ -1877,6 +1929,143 @@ export function App() {
     [activeQuote?.last_price, pushEvent, refreshAlertsData],
   );
 
+  // Stage 13B — Color-link sync, Workspace.layout persistence, & customizable hotkeys
+  const handleSelectTickerLinked = useCallback(
+    (nextTicker: string, sourceGroup: LinkGroup = chartLinkGroup) => {
+      const sym = nextTicker.trim().toUpperCase();
+      if (!sym) return;
+      setActiveTicker(sym);
+      if (sourceGroup !== "none" && companionLinkGroup === sourceGroup) {
+        setCompanionTicker(sym);
+      }
+    },
+    [chartLinkGroup, companionLinkGroup],
+  );
+
+  // Restore UserWorkspace.layout when switching workspaces
+  const lastRestoredWsRef = useRef<string | null>(null);
+  useEffect(() => {
+    const ws = workspaces.find((item) => item.id === activeWorkspaceId);
+    if (!ws || lastRestoredWsRef.current === ws.id) {
+      return;
+    }
+    lastRestoredWsRef.current = ws.id;
+    let saved: Record<string, unknown> = ws.layout ?? {};
+    if (!saved || Object.keys(saved).length === 0) {
+      try {
+        const raw = window.localStorage.getItem(`tradecursor_ws_layout_${ws.id}`);
+        if (raw) {
+          saved = JSON.parse(raw) as Record<string, unknown>;
+        }
+      } catch {
+        saved = {};
+      }
+    }
+    if (typeof saved.timeframe === "string") {
+      setTimeframe(saved.timeframe as Timeframe);
+    }
+    if (typeof saved.companionTicker === "string" && saved.companionTicker.trim()) {
+      setCompanionTicker(saved.companionTicker.trim().toUpperCase());
+    }
+    if (typeof saved.chartLinkGroup === "string") {
+      setChartLinkGroup(saved.chartLinkGroup as LinkGroup);
+    }
+    if (typeof saved.domLinkGroup === "string") {
+      setDomLinkGroup(saved.domLinkGroup as LinkGroup);
+    }
+    if (typeof saved.companionLinkGroup === "string") {
+      setCompanionLinkGroup(saved.companionLinkGroup as LinkGroup);
+    }
+  }, [activeWorkspaceId, workspaces]);
+
+  // Persist UserWorkspace.layout (debounced) to backend SQLite + localStorage fallback
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    const layoutPayload: Record<string, unknown> = {
+      timeframe,
+      companionTicker,
+      chartLinkGroup,
+      domLinkGroup,
+      companionLinkGroup,
+      leftWidth: layout.leftWidth,
+      bottomHeight: layout.bottomHeight,
+      copilotWidth: layout.copilotWidth,
+    };
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(
+          `tradecursor_ws_layout_${activeWorkspaceId}`,
+          JSON.stringify(layoutPayload),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      if (workspaces.some((w) => w.id === activeWorkspaceId && !w.id.startsWith("local_"))) {
+        void updateWorkspace(activeWorkspaceId, { layout: layoutPayload }).catch(() => undefined);
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeWorkspaceId,
+    workspaces,
+    timeframe,
+    companionTicker,
+    chartLinkGroup,
+    domLinkGroup,
+    companionLinkGroup,
+    layout.leftWidth,
+    layout.bottomHeight,
+    layout.copilotWidth,
+  ]);
+
+  // Customizable hotkeys with strict editable-target guard & confirm on emergency actions
+  useEffect(() => {
+    const onHotkeyDown = (e: KeyboardEvent) => {
+      if (isEditableHotkeyTarget(e.target)) {
+        return;
+      }
+      const combo = formatEventCombo(e);
+      if (!combo) return;
+      if (combo === hotkeyBindings.orderTicket) {
+        e.preventDefault();
+        setCopilotOpen(false);
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="toggle-order-ticket-btn"]');
+        btn?.click();
+      } else if (combo === hotkeyBindings.tf1m) {
+        e.preventDefault();
+        setTimeframe("1m");
+      } else if (combo === hotkeyBindings.tf5m) {
+        e.preventDefault();
+        setTimeframe("5m");
+      } else if (combo === hotkeyBindings.tf15m) {
+        e.preventDefault();
+        setTimeframe("15m");
+      } else if (combo === hotkeyBindings.tf1h) {
+        e.preventDefault();
+        setTimeframe("1h");
+      } else if (combo === hotkeyBindings.tf1d) {
+        e.preventDefault();
+        setTimeframe("1d");
+      } else if (combo === hotkeyBindings.focusPanel) {
+        e.preventDefault();
+        const el = document.querySelector<HTMLElement>('[data-testid="bottom-tab-orderbook"]');
+        el?.focus();
+      } else if (combo === hotkeyBindings.flatten) {
+        e.preventDefault();
+        if (window.confirm(`Экстренно закрыть (Flatten) позицию по ${activeTicker}?`)) {
+          void handleFlattenPosition(activeTicker);
+        }
+      } else if (combo === hotkeyBindings.cancelAll) {
+        e.preventDefault();
+        if (window.confirm("Отменить ВСЕ активные лимитные и условные заявки?")) {
+          void handleCancelAllOrders();
+        }
+      }
+    };
+    window.addEventListener("keydown", onHotkeyDown);
+    return () => window.removeEventListener("keydown", onHotkeyDown);
+  }, [hotkeyBindings, activeTicker, handleFlattenPosition, handleCancelAllOrders]);
+
   const chartNode = (
     <CandleChart
       ticker={activeTicker}
@@ -1959,6 +2148,11 @@ export function App() {
         }}
         onRefreshMarket={() => void handleRefreshMarket()}
         refreshingMarket={refreshingMarket}
+        wsPingMs={wsPingMs}
+        quoteAgeSec={quoteAgeSec}
+        isFeedStale={isFeedStale}
+        clockDriftMs={clockDriftMs}
+        onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
         lastBarTs={lastBarTs}
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
@@ -2073,8 +2267,15 @@ export function App() {
                   ticker={activeTicker}
                   timeframe={timeframe}
                   companionTicker={companionTicker}
-                  onChangeCompanionTicker={setCompanionTicker}
-                  onSelectTicker={setActiveTicker}
+                  linkGroup={companionLinkGroup}
+                  onChangeLinkGroup={setCompanionLinkGroup}
+                  onChangeCompanionTicker={(sym) => {
+                    setCompanionTicker(sym);
+                    if (companionLinkGroup !== "none" && chartLinkGroup === companionLinkGroup) {
+                      setActiveTicker(sym);
+                    }
+                  }}
+                  onSelectTicker={(sym) => handleSelectTickerLinked(sym, companionLinkGroup)}
                   mainChart={chartNode}
                 />
               ) : (
@@ -2150,6 +2351,9 @@ export function App() {
                   onOpenConditionalOrderModal={handleOpenConditionalOrder}
                   conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
                   onOrderbookPriceClick={handleOrderbookPriceClick}
+                  domLinkGroup={domLinkGroup}
+                  onChangeDomLinkGroup={setDomLinkGroup}
+                  onRefreshOrders={refreshTradingData}
                   onFlattenPosition={handleFlattenPosition}
                   onReversePosition={handleReversePosition}
                   onOrderDiffCreated={handleManualDiffCreated}
@@ -2297,6 +2501,17 @@ export function App() {
         tradingHalted={tradingHalted}
         onClose={() => setConditionalModalOpen(false)}
         onChanged={() => setConditionalOrdersRefreshKey((k) => k + 1)}
+      />
+
+      <HotkeysModal
+        open={hotkeysModalOpen}
+        bindings={hotkeyBindings}
+        onSave={(next) => {
+          setHotkeyBindings(next);
+          saveHotkeyBindings(next);
+          pushEvent("ok", "Горячие клавиши сохранены");
+        }}
+        onClose={() => setHotkeysModalOpen(false)}
       />
 
       {alertToasts.length > 0 && (

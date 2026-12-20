@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowLeftRight, ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Plus, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { AlertsPanel } from "./AlertsPanel";
 import { BacktestLabTab } from "./BacktestLabTab";
@@ -11,13 +11,20 @@ import { TradeJournalView } from "./TradeJournalView";
 import {
   cancelAllConditionalOrders,
   cancelConditionalOrder,
+  downloadAuditExport,
   fetchConditionalOrders,
   fetchNews,
+  fetchRiskAudit,
+  moveActiveOrderPrice,
+  moveConditionalOrderPrice,
 } from "../lib/api";
 import {
+  decimalCompare,
+  decimalSign,
   formatPercent,
   formatPrice,
   formatRub,
+  formatSignedRub,
   formatTimeShort,
   formatVolume,
   toChartNumber,
@@ -32,6 +39,7 @@ import type {
   ConditionalOrderStatus,
   ConditionalOrderView,
   HardwareTelemetry,
+  LinkGroup,
   MarketRegimeView,
   MarketStats,
   MicrostructureSnapshot,
@@ -41,6 +49,7 @@ import type {
   Orderbook,
   OrderbookLevel,
   OrderbookWall,
+  RiskAuditEventView,
   RiskCheckSeverity,
   RiskLimits,
   RiskLimitsUpdatePayload,
@@ -58,7 +67,7 @@ type BottomTab =
   | "news"
   | "journal"
   | "bots";
-type JournalSubTab = "trades" | "diffs" | "events";
+type JournalSubTab = "trades" | "diffs" | "risk_audit" | "events";
 type OrdersSubTab = "regular" | "conditional";
 
 export interface SessionEvent {
@@ -105,7 +114,10 @@ export interface BottomPanelProps {
   enabledModules?: string[] | null;
   onOpenConditionalOrderModal?: (ticker?: string) => void;
   conditionalOrdersRefreshKey?: number;
-  onOrderbookPriceClick?: (side: "BID" | "ASK", price: string) => void;
+  onOrderbookPriceClick?: (side: "BID" | "ASK", price: string, lots?: number) => void;
+  domLinkGroup?: LinkGroup;
+  onChangeDomLinkGroup?: (group: LinkGroup) => void;
+  onRefreshOrders?: () => Promise<void> | void;
   onFlattenPosition?: (ticker: string) => Promise<void> | void;
   onReversePosition?: (ticker: string) => Promise<void> | void;
   onOrderDiffCreated?: (diff: OrderDiffView) => void;
@@ -331,6 +343,9 @@ export function BottomPanel({
   onOpenConditionalOrderModal,
   conditionalOrdersRefreshKey = 0,
   onOrderbookPriceClick,
+  domLinkGroup = "blue",
+  onChangeDomLinkGroup,
+  onRefreshOrders,
   onFlattenPosition,
   onReversePosition,
   onOrderDiffCreated,
@@ -346,6 +361,17 @@ export function BottomPanel({
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
+  // Stage 13B — DOM Pro lots, drag-and-drop, Time & Sales filter, Risk Audit
+  const [domLots, setDomLots] = useState<number>(1);
+  const [domCustomLots, setDomCustomLots] = useState<string>("1");
+  const [domDragError, setDomDragError] = useState<string | null>(null);
+  const [draggingOrder, setDraggingOrder] = useState<{
+    kind: "limit" | "conditional";
+    id: string;
+  } | null>(null);
+  const [tapeMinNotional, setTapeMinNotional] = useState<string>("");
+  const [riskAuditItems, setRiskAuditItems] = useState<RiskAuditEventView[]>([]);
+  const [exportBusy, setExportBusy] = useState(false);
   const allModulesEnabled = enabledModules === null || enabledModules === undefined;
   const intradayEnabled = allModulesEnabled || enabledModules.includes("intraday_micro");
   const mlXrayEnabled = allModulesEnabled || enabledModules.includes("ml_xray");
@@ -399,6 +425,82 @@ export function BottomPanel({
       setTab(visibleTabs[0]?.[0] ?? "orders");
     }
   }, [visibleTabs, tab]);
+
+  const loadRiskAudit = useCallback(async () => {
+    try {
+      const res = await fetchRiskAudit({ limit: 150 });
+      setRiskAuditItems(res.items ?? []);
+    } catch {
+      // Ignore transient audit load errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "journal" && journalSubTab === "risk_audit") {
+      void loadRiskAudit();
+    }
+  }, [tab, journalSubTab, loadRiskAudit, orderDiffs.length]);
+
+  const handleDropOrderOnPrice = async (targetPrice: string) => {
+    if (!draggingOrder) return;
+    const dragged = draggingOrder;
+    setDraggingOrder(null);
+    setDomDragError(null);
+    try {
+      if (dragged.kind === "limit") {
+        await moveActiveOrderPrice(dragged.id, targetPrice);
+        onJournalEvent?.("ok", `Заявка ${dragged.id} перенесена на ${formatPrice(targetPrice)}`);
+        await onRefreshOrders?.();
+      } else {
+        await moveConditionalOrderPrice(dragged.id, targetPrice);
+        onJournalEvent?.("ok", `Условный стоп ${dragged.id} перенесён на ${formatPrice(targetPrice)}`);
+        const res = await fetchConditionalOrders();
+        setConditionalOrders(res.orders ?? []);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Не удалось перенести заявку";
+      setDomDragError(msg);
+      onJournalEvent?.("warn", msg);
+    }
+  };
+
+  const handleAuditExport = async (
+    kind: "trades" | "orders" | "risk_audit",
+    fmt: "csv" | "json",
+  ) => {
+    setExportBusy(true);
+    setDiffError(null);
+    try {
+      const filename = await downloadAuditExport(kind, fmt);
+      onJournalEvent?.("ok", `Экспортирован журнал: ${filename}`);
+    } catch (err) {
+      setDiffError(err instanceof Error ? err.message : "Ошибка экспорта журнала");
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const matchingActiveLimits = useMemo(
+    () =>
+      activeOrders.filter(
+        (o) => o.ticker.toUpperCase() === ticker.toUpperCase() && o.status === "ACTIVE",
+      ),
+    [activeOrders, ticker],
+  );
+  const matchingActiveConds = useMemo(
+    () =>
+      conditionalOrders.filter(
+        (c) => c.ticker.toUpperCase() === ticker.toUpperCase() && c.status === "ACTIVE",
+      ),
+    [conditionalOrders, ticker],
+  );
+  const filteredTape = useMemo(() => {
+    if (!tapeMinNotional) return tape;
+    return tape.filter((p) => {
+      const cmp = decimalCompare(p.notional_rub, tapeMinNotional);
+      return cmp !== null && cmp >= 0;
+    });
+  }, [tape, tapeMinNotional]);
 
   useEffect(() => {
     if (!conditionalOrdersEnabled && ordersSubTab === "conditional") {
@@ -840,9 +942,88 @@ export function BottomPanel({
                   · {formatDecimalRu(microstructure?.tape_prints_per_min, 1)} принтов/мин
                 </span>
               </span>
+
+              <span
+                data-testid="tape-cvd-badge"
+                title="Кумулятивная дельта сессии (CVD): покупки минус продажи"
+                className={`px-1.5 py-px rounded border font-num text-[9.5px] font-medium ${
+                  decimalSign(microstructure?.cvd_rub) === 1
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                    : decimalSign(microstructure?.cvd_rub) === -1
+                      ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                      : "border-white/[0.08] bg-white/[0.03] text-[#8b9bb0]"
+                }`}
+              >
+                CVD {microstructure?.cvd_lots ?? 0} л. · {formatSignedRub(microstructure?.cvd_rub ?? "0")}
+              </span>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <div className="inline-flex items-center gap-0.5 rounded bg-[#090c10] border border-[#1e2937] p-0.5" data-testid="dom-lots-selector">
+                {[1, 5, 10].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    data-testid={`dom-lots-${preset}`}
+                    onClick={() => {
+                      setDomLots(preset);
+                      setDomCustomLots(String(preset));
+                    }}
+                    className={`h-4 px-1.5 rounded text-[9.5px] font-num cursor-pointer ${
+                      domLots === preset
+                        ? "bg-teal-500/25 text-teal-200 font-semibold"
+                        : "text-[#64748b] hover:text-[#cbd5e1]"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  data-testid="dom-lots-custom"
+                  value={domCustomLots}
+                  onChange={(e) => {
+                    setDomCustomLots(e.target.value);
+                    const n = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(n) && n >= 1) {
+                      setDomLots(n);
+                    }
+                  }}
+                  title="Пользовательское кол-во лотов для клика по стакану"
+                  className="w-9 h-4 px-1 bg-transparent text-[9.5px] font-num text-[#f1f5f9] text-right focus:outline-none"
+                />
+              </div>
+
+              {onChangeDomLinkGroup && (
+                <select
+                  aria-label="Цветовая группа DOM"
+                  data-testid="dom-link-group"
+                  value={domLinkGroup}
+                  onChange={(e) => onChangeDomLinkGroup(e.target.value as LinkGroup)}
+                  className="h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] text-[9.5px] text-[#cbd5e1]"
+                >
+                  <option value="none">Без</option>
+                  <option value="blue">Синий</option>
+                  <option value="green">Зелёный</option>
+                  <option value="amber">Янтар.</option>
+                </select>
+              )}
+
+              <select
+                aria-label="Фильтр крупных принтов"
+                data-testid="tape-size-filter"
+                value={tapeMinNotional}
+                onChange={(e) => setTapeMinNotional(e.target.value)}
+                className="h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] text-[9.5px] text-[#cbd5e1]"
+              >
+                <option value="">Лента: все</option>
+                <option value="50000">≥ 50 тыс. ₽</option>
+                <option value="250000">≥ 250 тыс. ₽</option>
+                <option value="1000000">≥ 1 млн ₽</option>
+              </select>
+
               {showObSimToggle && onToggleSimulator && (
                 <button
                   type="button"
@@ -980,18 +1161,35 @@ export function BottomPanel({
                 ) : (
                   bids.map((lvl, idx) => {
                     const wall = findMatchingWall(walls, "BID", lvl.price);
+                    const lvlLimits = matchingActiveLimits.filter(
+                      (o) => decimalCompare(o.limit_price, lvl.price) === 0,
+                    );
+                    const lvlConds = matchingActiveConds.filter(
+                      (c) => decimalCompare(c.trigger_price, lvl.price) === 0,
+                    );
                     return (
                       <div
                         key={`b-${idx}-${lvl.price}`}
                         data-testid={orderbookClickable ? "orderbook-bid-row" : undefined}
                         title={
                           orderbookClickable
-                            ? `Привод: черновик LIMIT BUY по ${formatPrice(lvl.price)}`
+                            ? `Привод: черновик LIMIT BUY ${domLots} л. по ${formatPrice(lvl.price)}`
                             : undefined
                         }
+                        onDragOver={(e) => {
+                          if (draggingOrder) {
+                            e.preventDefault();
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (draggingOrder) {
+                            e.preventDefault();
+                            void handleDropOrderOnPrice(lvl.price);
+                          }
+                        }}
                         onClick={
                           orderbookClickable
-                            ? () => onOrderbookPriceClick?.("BID", lvl.price)
+                            ? () => onOrderbookPriceClick?.("BID", lvl.price, domLots)
                             : undefined
                         }
                         className={`relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
@@ -1005,6 +1203,36 @@ export function BottomPanel({
                           style={{ width: barWidthPct(lvl, maxTotal) }}
                         />
                         <span className="relative text-[#8b9bb0] truncate flex items-center gap-1 min-w-0">
+                          {lvlLimits.map((ord) => (
+                            <span
+                              key={ord.id}
+                              draggable
+                              data-testid={`dom-own-limit-${ord.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
+                              onDragEnd={() => setDraggingOrder(null)}
+                              title={`Перетащите на другой уровень · LIMIT ${ord.side.toUpperCase()} ${ord.lots} л.`}
+                              className="px-1 py-px rounded bg-sky-500/25 border border-sky-400/50 text-[8.5px] font-semibold text-sky-200 cursor-grab shrink-0"
+                            >
+                              L {ord.lots}
+                            </span>
+                          ))}
+                          {lvlConds.map((cord) => (
+                            <span
+                              key={cord.id}
+                              draggable
+                              data-testid={`dom-own-cond-${cord.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              onDragStart={() =>
+                                setDraggingOrder({ kind: "conditional", id: cord.id })
+                              }
+                              onDragEnd={() => setDraggingOrder(null)}
+                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л.`}
+                              className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
+                            >
+                              SL {cord.lots}
+                            </span>
+                          ))}
                           {wall ? (
                             <span
                               data-testid="orderbook-wall-badge"
@@ -1044,18 +1272,35 @@ export function BottomPanel({
                 ) : (
                   asks.map((lvl, idx) => {
                     const wall = findMatchingWall(walls, "ASK", lvl.price);
+                    const lvlLimits = matchingActiveLimits.filter(
+                      (o) => decimalCompare(o.limit_price, lvl.price) === 0,
+                    );
+                    const lvlConds = matchingActiveConds.filter(
+                      (c) => decimalCompare(c.trigger_price, lvl.price) === 0,
+                    );
                     return (
                       <div
                         key={`a-${idx}-${lvl.price}`}
                         data-testid={orderbookClickable ? "orderbook-ask-row" : undefined}
                         title={
                           orderbookClickable
-                            ? `Привод: черновик LIMIT SELL по ${formatPrice(lvl.price)}`
+                            ? `Привод: черновик LIMIT SELL ${domLots} л. по ${formatPrice(lvl.price)}`
                             : undefined
                         }
+                        onDragOver={(e) => {
+                          if (draggingOrder) {
+                            e.preventDefault();
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (draggingOrder) {
+                            e.preventDefault();
+                            void handleDropOrderOnPrice(lvl.price);
+                          }
+                        }}
                         onClick={
                           orderbookClickable
-                            ? () => onOrderbookPriceClick?.("ASK", lvl.price)
+                            ? () => onOrderbookPriceClick?.("ASK", lvl.price, domLots)
                             : undefined
                         }
                         className={`relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
@@ -1076,6 +1321,36 @@ export function BottomPanel({
                           <span className="truncate">
                             {formatRub(wall ? wall.notional_rub : lvl.total_rub, 0)}
                           </span>
+                          {lvlLimits.map((ord) => (
+                            <span
+                              key={ord.id}
+                              draggable
+                              data-testid={`dom-own-limit-${ord.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
+                              onDragEnd={() => setDraggingOrder(null)}
+                              title={`Перетащите на другой уровень · LIMIT ${ord.side.toUpperCase()} ${ord.lots} л.`}
+                              className="px-1 py-px rounded bg-sky-500/25 border border-sky-400/50 text-[8.5px] font-semibold text-sky-200 cursor-grab shrink-0"
+                            >
+                              L {ord.lots}
+                            </span>
+                          ))}
+                          {lvlConds.map((cord) => (
+                            <span
+                              key={cord.id}
+                              draggable
+                              data-testid={`dom-own-cond-${cord.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              onDragStart={() =>
+                                setDraggingOrder({ kind: "conditional", id: cord.id })
+                              }
+                              onDragEnd={() => setDraggingOrder(null)}
+                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л.`}
+                              className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
+                            >
+                              SL {cord.lots}
+                            </span>
+                          ))}
                           {wall ? (
                             <span
                               data-testid="orderbook-wall-badge"
@@ -1104,18 +1379,25 @@ export function BottomPanel({
               <span className="text-right truncate">Сумма ₽</span>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
-              {tape.length === 0 ? (
+              {filteredTape.length === 0 ? (
                 <div className="p-3 text-[11px] text-[#64748b] text-center">
-                  Ожидание ленты сделок…
+                  {tapeMinNotional ? "Нет крупных принтов по фильтру" : "Ожидание ленты сделок…"}
                 </div>
               ) : (
-                tape.map((item, idx) => {
+                filteredTape.map((item, idx) => {
                   const isBuy = item.side === "BUY";
+                  const isLarge =
+                    tapeMinNotional !== "" &&
+                    decimalCompare(item.notional_rub, tapeMinNotional) !== null &&
+                    decimalCompare(item.notional_rub, tapeMinNotional)! >= 0;
                   return (
                     <div
                       key={`${item.ts}-${item.price}-${idx}`}
                       data-testid="tape-row"
-                      className="h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 rounded-lg items-center text-[11px] font-num tabular-nums hover:bg-white/[0.04] transition-colors"
+                      data-large-print={isLarge ? "true" : undefined}
+                      className={`h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 rounded-lg items-center text-[11px] font-num tabular-nums hover:bg-white/[0.04] transition-colors ${
+                        isLarge ? "bg-amber-500/10 ring-1 ring-inset ring-amber-400/25" : ""
+                      }`}
                     >
                       <span className="text-[#5d6d82] truncate">{formatTimeShort(item.ts)}</span>
                       <span
@@ -1503,6 +1785,7 @@ export function BottomPanel({
                   [
                     ["trades", `Сделки (${trades.length})`],
                     ["diffs", `Order Diff (${orderDiffs.length})`],
+                    ["risk_audit", `Риск-аудит (${riskAuditItems.length})`],
                     ["events", `Сессия (${events.length})`],
                   ] as [JournalSubTab, string][]
                 ).map(([id, label]) => (
@@ -1521,12 +1804,60 @@ export function BottomPanel({
                   </button>
                 ))}
               </div>
+              {journalSubTab !== "events" && (
+                <div className="ml-auto flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={exportBusy}
+                    data-testid="audit-export-csv"
+                    onClick={() =>
+                      void handleAuditExport(
+                        journalSubTab === "trades"
+                          ? "trades"
+                          : journalSubTab === "diffs"
+                            ? "orders"
+                            : "risk_audit",
+                        "csv",
+                      )
+                    }
+                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                  >
+                    <Download className="h-2.5 w-2.5" />
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportBusy}
+                    data-testid="audit-export-json"
+                    onClick={() =>
+                      void handleAuditExport(
+                        journalSubTab === "trades"
+                          ? "trades"
+                          : journalSubTab === "diffs"
+                            ? "orders"
+                            : "risk_audit",
+                        "json",
+                      )
+                    }
+                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                  >
+                    <Download className="h-2.5 w-2.5" />
+                    <span>JSON</span>
+                  </button>
+                </div>
+              )}
               {diffError && (
-                <span className="ml-auto text-[10px] text-red-300 truncate max-w-[260px]" title={diffError}>
+                <span className="text-[10px] text-red-300 truncate max-w-[220px]" title={diffError}>
                   {diffError}
                 </span>
               )}
             </div>
+
+            {domDragError && (
+              <div className="px-3 py-1 bg-rose-500/12 border-b border-rose-500/30 text-[10px] text-rose-200">
+                {domDragError}
+              </div>
+            )}
 
             {journalSubTab === "trades" && (
               <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
@@ -1641,6 +1972,41 @@ export function BottomPanel({
                       })}
                     </tbody>
                   </table>
+                )}
+              </div>
+            )}
+
+            {journalSubTab === "risk_audit" && (
+              <div
+                className="flex-1 min-h-0 overflow-y-auto px-3 py-1.5 space-y-1 text-[10.5px]"
+                data-testid="risk-audit-list"
+              >
+                {riskAuditItems.length === 0 ? (
+                  <div className="text-[#5d6d82] py-2">Журнал риск-событий пока пуст</div>
+                ) : (
+                  riskAuditItems.map((item) => (
+                    <div
+                      key={item.id}
+                      data-testid={`risk-audit-row-${item.id}`}
+                      className="flex items-baseline gap-2 border-b border-white/[0.03] py-1"
+                    >
+                      <span className="text-[#5d6d82] font-num shrink-0">
+                        {formatTimeShort(item.created_at)}
+                      </span>
+                      <span
+                        className={`px-1 py-px rounded border text-[9px] font-mono shrink-0 ${
+                          item.event_type.includes("block")
+                            ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                            : item.event_type.includes("warn")
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                              : "border-slate-500/30 bg-slate-500/10 text-[#9db0c6]"
+                        }`}
+                      >
+                        {item.event_type}
+                      </span>
+                      <span className="text-[#cbd5e1] break-words">{item.reason}</span>
+                    </div>
+                  ))
                 )}
               </div>
             )}
