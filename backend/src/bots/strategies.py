@@ -29,6 +29,7 @@ from src.domain.models import (
     DecimalModel,
     Timeframe,
     compute_ema_series,
+    q2,
     q4,
 )
 
@@ -37,6 +38,13 @@ MSK_TZ = timezone(timedelta(hours=3))
 SignalDirection = Literal["LONG", "SHORT"]
 SessionBucket = Literal["morning", "main", "evening"]
 SessionFilter = Literal["all", "main_only", "no_evening"]
+CausalRegimeId = Literal[
+    "calm_trend_up",
+    "calm_trend_down",
+    "choppy_range",
+    "high_vol_stress",
+]
+OrchestratorStressMode = Literal["block", "half_risk"]
 
 BOT_STRATEGY_IDS: tuple[str, ...] = (
     "orb_rvol",
@@ -46,6 +54,10 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "donchian_breakout",
     "volatility_squeeze",
     "regime_swing_pullback",
+    "keltner_impulse",
+    "exhaustion_reversion",
+    "breakout_retest",
+    "composite_regime_orchestrator",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -69,8 +81,12 @@ _EMA_FAST = 20
 _EMA_SLOW = 50
 _EMA_REGIME = 100
 _DONCHIAN_PERIOD = 20
+_DONCHIAN_FAST_PERIOD = 10
 _BB_PERIOD = 20
 _RSI_PERIOD = 14
+_RSI_FAST_PERIOD = 3
+_ATR_RANK_WINDOW = 60
+_LOCAL_VOL_WINDOW = 20
 _KC_ATR_MULT = Decimal("1.5")
 _BB_STD_MULT = Decimal("2")
 _PULLBACK_ATR_ZONE = Decimal("0.25")
@@ -81,9 +97,19 @@ _RSI_SHORT_FLOOR = Decimal("32")
 _RVOL_MIN = Decimal("1.5")
 _VOLUME_SPIKE_MULT = Decimal("1.5")
 _TWO = Decimal("2")
+_HALF = Decimal("0.5")
 _WICK_DOMINANCE = Decimal("0.5")
 _MIN_BARS_IN_SESSION = 5
 _HUNDRED = Decimal("100")
+_ONE = Decimal("1")
+_ATR_RANK_LOW_DEFAULT = Decimal("40")
+_IMPULSE_BODY_RATIO_DEFAULT = Decimal("0.45")
+_EXHAUSTION_ATR_MULT_DEFAULT = Decimal("1.8")
+_EXHAUSTION_RSI_LOW_DEFAULT = Decimal("20")
+_EXHAUSTION_RSI_HIGH_DEFAULT = Decimal("80")
+_HIGH_VOL_RANK_THRESHOLD = Decimal("85")
+_HIGH_VOL_ATR_RATIO = Decimal("1.5")
+_STRESS_RISK_MULTIPLIER = Decimal("0.5")
 
 
 def _ensure_utc(ts: datetime) -> datetime:
@@ -130,6 +156,8 @@ class Signal:
     direction: SignalDirection
     reason: str
     meta: dict[str, str] = field(default_factory=dict)
+    risk_multiplier: Decimal = _ONE
+    limit_price_override: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,18 +187,26 @@ class BarContext:
     orb_ready: bool = False
     prev_close: Decimal | None = None
     prev_low: Decimal | None = None
+    prev_high: Decimal | None = None
     # Causal swing indicators (Phase 3): strictly computed from bars <= idx.
     ema100: Decimal | None = None
     atr_sma20: Decimal | None = None
     rsi14: Decimal | None = None
+    rsi3: Decimal | None = None
+    atr_pct_rank_60: Decimal | None = None
     donchian_high_20: Decimal | None = None
     donchian_low_20: Decimal | None = None
+    donchian_high_10: Decimal | None = None
+    donchian_low_10: Decimal | None = None
     bb_mid_20: Decimal | None = None
     bb_std_20: Decimal | None = None
     bb_upper_20: Decimal | None = None
     bb_lower_20: Decimal | None = None
     kc_upper_20: Decimal | None = None
     kc_lower_20: Decimal | None = None
+    bb_kc_ratio: Decimal | None = None
+    local_vol_20: Decimal | None = None
+    regime_id: CausalRegimeId = "choppy_range"
     bb_squeeze: bool = False
     prev_bb_squeeze: bool = False
 
@@ -538,6 +574,292 @@ class RegimeSwingPullbackStrategy(BotStrategy):
         return None
 
 
+class KeltnerImpulseStrategy(BotStrategy):
+    """4h-adapted volatility compression release aligned with EMA100 trend and body impulse."""
+
+    id = "keltner_impulse"
+    name_ru = "Keltner Impulse (4h)"
+    description_ru = (
+        "Выход из сжатия волатильности (BB/KC или низкий перцентиль ATR) по тренду "
+        "EMA100 с подтверждением импульсного тела свечи."
+    )
+    default_params = {
+        "atr_rank_max": "40",
+        "body_ratio_min": "0.45",
+        "ema_regime": "100",
+    }
+
+    def __init__(
+        self,
+        *,
+        atr_rank_max: Decimal = _ATR_RANK_LOW_DEFAULT,
+        body_ratio_min: Decimal = _IMPULSE_BODY_RATIO_DEFAULT,
+    ) -> None:
+        if atr_rank_max <= ZERO or atr_rank_max > _HUNDRED:
+            raise ValueError("atr_rank_max должен быть в (0, 100].")
+        if body_ratio_min <= ZERO or body_ratio_min >= _ONE:
+            raise ValueError("body_ratio_min должен быть в (0, 1).")
+        self._atr_rank_max = atr_rank_max
+        self._body_ratio_min = body_ratio_min
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if (
+            ctx.atr is None
+            or ctx.atr <= ZERO
+            or ctx.ema20 is None
+            or ctx.ema100 is None
+            or ctx.kc_upper_20 is None
+            or ctx.kc_lower_20 is None
+        ):
+            return None
+        bar = ctx.bar
+        bar_range = bar.high - bar.low
+        if bar_range <= ZERO:
+            return None
+        body_ratio = abs(bar.close - bar.open) / bar_range
+        if body_ratio < self._body_ratio_min:
+            return None
+        compressed = (
+            ctx.prev_bb_squeeze
+            or (ctx.bb_kc_ratio is not None and ctx.bb_kc_ratio <= _ONE)
+            or (ctx.atr_pct_rank_60 is not None and ctx.atr_pct_rank_60 <= self._atr_rank_max)
+        )
+        if not compressed:
+            return None
+        # Trend alignment with EMA100 + momentum break beyond KC or EMA20 + 0.5*ATR.
+        long_trigger = (
+            bar.close > bar.open
+            and bar.close >= ctx.ema100
+            and (bar.close > ctx.kc_upper_20 or bar.close >= ctx.ema20 + _HALF * ctx.atr)
+        )
+        short_trigger = (
+            bar.close < bar.open
+            and bar.close <= ctx.ema100
+            and (bar.close < ctx.kc_lower_20 or bar.close <= ctx.ema20 - _HALF * ctx.atr)
+        )
+        if long_trigger and ctx.ema20 >= ctx.ema100:
+            return Signal(
+                direction="LONG",
+                reason=(
+                    f"Импульс вверх из сжатия Keltner (body={_fmt(q2(body_ratio))}, "
+                    f"ATR%={_fmt(ctx.atr_pct_rank_60)})"
+                ),
+                meta={
+                    "body_ratio": _fmt(q4(body_ratio)) or "",
+                    "atr_rank": _fmt(ctx.atr_pct_rank_60) or "",
+                    "bb_kc_ratio": _fmt(ctx.bb_kc_ratio) or "",
+                },
+            )
+        if short_trigger and ctx.ema20 <= ctx.ema100:
+            return Signal(
+                direction="SHORT",
+                reason=(
+                    f"Импульс вниз из сжатия Keltner (body={_fmt(q2(body_ratio))}, "
+                    f"ATR%={_fmt(ctx.atr_pct_rank_60)})"
+                ),
+                meta={
+                    "body_ratio": _fmt(q4(body_ratio)) or "",
+                    "atr_rank": _fmt(ctx.atr_pct_rank_60) or "",
+                    "bb_kc_ratio": _fmt(ctx.bb_kc_ratio) or "",
+                },
+            )
+        return None
+
+
+class ExhaustionReversionStrategy(BotStrategy):
+    """Short-horizon counter-trend mean reversion designed for limit_pullback execution."""
+
+    id = "exhaustion_reversion"
+    name_ru = "Exhaustion Reversion (RSI3/ATR)"
+    description_ru = (
+        "Короткий контртрендовый возврат к EMA20 после перегиба RSI(3) и отклонения "
+        "> k·ATR от EMA20 с коротким time_exit (4–12 баров)."
+    )
+    default_params = {
+        "atr_stretch_mult": "1.8",
+        "rsi3_low": "20",
+        "rsi3_high": "80",
+    }
+
+    def __init__(
+        self,
+        *,
+        atr_stretch_mult: Decimal = _EXHAUSTION_ATR_MULT_DEFAULT,
+        rsi3_low: Decimal = _EXHAUSTION_RSI_LOW_DEFAULT,
+        rsi3_high: Decimal = _EXHAUSTION_RSI_HIGH_DEFAULT,
+    ) -> None:
+        if atr_stretch_mult <= ZERO:
+            raise ValueError("atr_stretch_mult должен быть больше нуля.")
+        if rsi3_low <= ZERO or rsi3_high >= _HUNDRED or rsi3_low >= rsi3_high:
+            raise ValueError("Некорректные пороги rsi3_low / rsi3_high.")
+        self._atr_stretch = atr_stretch_mult
+        self._rsi3_low = rsi3_low
+        self._rsi3_high = rsi3_high
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if (
+            ctx.atr is None
+            or ctx.atr <= ZERO
+            or ctx.ema20 is None
+            or ctx.rsi3 is None
+            or ctx.prev_close is None
+        ):
+            return None
+        bar = ctx.bar
+        stretch = q4(self._atr_stretch * ctx.atr)
+        dist_from_ema = bar.close - ctx.ema20
+        if dist_from_ema <= -stretch and ctx.rsi3 <= self._rsi3_low and bar.close >= bar.open:
+            # Optional conservative pullback limit near the bar midpoint/low cushion.
+            limit_px = q4(bar.close - Decimal("0.15") * ctx.atr)
+            return Signal(
+                direction="LONG",
+                reason=(
+                    f"Истощение продаж: RSI(3)={_fmt(ctx.rsi3)}, "
+                    f"отклонение {_fmt(q2(dist_from_ema / ctx.atr))}·ATR"
+                ),
+                meta={
+                    "rsi3": _fmt(ctx.rsi3) or "",
+                    "dist_atr": _fmt(q4(dist_from_ema / ctx.atr)) or "",
+                },
+                limit_price_override=limit_px if limit_px > ZERO else None,
+            )
+        if dist_from_ema >= stretch and ctx.rsi3 >= self._rsi3_high and bar.close <= bar.open:
+            limit_px = q4(bar.close + Decimal("0.15") * ctx.atr)
+            return Signal(
+                direction="SHORT",
+                reason=(
+                    f"Истощение покупок: RSI(3)={_fmt(ctx.rsi3)}, "
+                    f"отклонение +{_fmt(q2(dist_from_ema / ctx.atr))}·ATR"
+                ),
+                meta={
+                    "rsi3": _fmt(ctx.rsi3) or "",
+                    "dist_atr": _fmt(q4(dist_from_ema / ctx.atr)) or "",
+                },
+                limit_price_override=limit_px if limit_px > ZERO else None,
+            )
+        return None
+
+
+class BreakoutRetestStrategy(BotStrategy):
+    """Breakout of a causal N-bar extreme with deferred limit entry at the broken level."""
+
+    id = "breakout_retest"
+    name_ru = "Breakout Retest (Limit)"
+    description_ru = (
+        "Пробой 10-барного экстремума с отложенным лимитным входом на ретесте "
+        "пробитого уровня (улучшает Gross/Slippage и R:R)."
+    )
+    default_params = {"donchian_period": "10", "rvol_min": "1.0"}
+
+    def __init__(self, *, rvol_min: Decimal = _ONE) -> None:
+        if rvol_min < ZERO:
+            raise ValueError("rvol_min не может быть отрицательным.")
+        self._rvol_min = rvol_min
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if (
+            ctx.donchian_high_10 is None
+            or ctx.donchian_low_10 is None
+            or ctx.prev_close is None
+            or ctx.atr is None
+            or ctx.atr <= ZERO
+        ):
+            return None
+        if self._rvol_min > ZERO and ctx.rvol is not None and ctx.rvol < self._rvol_min:
+            return None
+        close = ctx.bar.close
+        if ctx.prev_close <= ctx.donchian_high_10 < close and close > ctx.bar.open:
+            level = q4(ctx.donchian_high_10)
+            return Signal(
+                direction="LONG",
+                reason=f"Пробой High10 {_fmt(level)} с лимитным ретестом уровня",
+                meta={"retest_level": _fmt(level) or "", "rvol": _fmt(ctx.rvol) or ""},
+                limit_price_override=level,
+            )
+        if close < ctx.donchian_low_10 <= ctx.prev_close and close < ctx.bar.open:
+            level = q4(ctx.donchian_low_10)
+            return Signal(
+                direction="SHORT",
+                reason=f"Пробой Low10 {_fmt(level)} с лимитным ретестом уровня",
+                meta={"retest_level": _fmt(level) or "", "rvol": _fmt(ctx.rvol) or ""},
+                limit_price_override=level,
+            )
+        return None
+
+
+class CompositeRegimeOrchestratorStrategy(BotStrategy):
+    """Multi-tactic causal regime router combining trend, reversion, and stress defense."""
+
+    id = "composite_regime_orchestrator"
+    name_ru = "Composite Regime Orchestrator"
+    description_ru = (
+        "Композитный роутер по каузальному режиму рынка: трендовая ветка "
+        "(Keltner/Donchian/Pullback) в спокойном тренде, возвратная "
+        "(Exhaustion/MeanReversion) в боковике, блокировка или 0.5× риск в стрессе."
+    )
+    default_params = {"stress_mode": "half_risk"}
+
+    def __init__(self, *, stress_mode: OrchestratorStressMode = "half_risk") -> None:
+        self._stress_mode: OrchestratorStressMode = stress_mode
+        self._keltner = KeltnerImpulseStrategy()
+        self._donchian = DonchianBreakoutStrategy()
+        self._swing_pullback = RegimeSwingPullbackStrategy()
+        self._exhaustion = ExhaustionReversionStrategy()
+        self._mean_rev = MeanReversionZScoreStrategy()
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        regime = ctx.regime_id
+        if regime == "high_vol_stress":
+            if self._stress_mode == "block":
+                return None
+            # In stress with half_risk: allow only high-conviction exhaustion reversion at 0.5x.
+            rev = self._exhaustion.on_bar(ctx)
+            if rev is None:
+                return None
+            return Signal(
+                direction=rev.direction,
+                reason=f"[Regime:stress 0.5×] {rev.reason}",
+                meta={**rev.meta, "regime": regime, "branch": "stress_exhaustion"},
+                risk_multiplier=_STRESS_RISK_MULTIPLIER,
+                limit_price_override=rev.limit_price_override,
+            )
+
+        if regime in ("calm_trend_up", "calm_trend_down"):
+            expected_dir: SignalDirection = "LONG" if regime == "calm_trend_up" else "SHORT"
+            for branch_name, strat in (
+                ("keltner_impulse", self._keltner),
+                ("donchian_breakout", self._donchian),
+                ("regime_swing_pullback", self._swing_pullback),
+            ):
+                sig = strat.on_bar(ctx)
+                if sig is not None and sig.direction == expected_dir:
+                    return Signal(
+                        direction=sig.direction,
+                        reason=f"[Regime:{regime}] {sig.reason}",
+                        meta={**sig.meta, "regime": regime, "branch": branch_name},
+                        risk_multiplier=sig.risk_multiplier,
+                        limit_price_override=sig.limit_price_override,
+                    )
+            return None
+
+        # choppy_range -> mean reversion branch
+        rev_branches: tuple[tuple[str, BotStrategy], ...] = (
+            ("exhaustion_reversion", self._exhaustion),
+            ("mean_reversion_zscore", self._mean_rev),
+        )
+        for branch_name, rev_strat in rev_branches:
+            sig = rev_strat.on_bar(ctx)
+            if sig is not None:
+                return Signal(
+                    direction=sig.direction,
+                    reason=f"[Regime:choppy_range] {sig.reason}",
+                    meta={**sig.meta, "regime": regime, "branch": branch_name},
+                    risk_multiplier=sig.risk_multiplier,
+                    limit_price_override=sig.limit_price_override,
+                )
+        return None
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -546,6 +868,10 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     DonchianBreakoutStrategy(),
     VolatilitySqueezeStrategy(),
     RegimeSwingPullbackStrategy(),
+    KeltnerImpulseStrategy(),
+    ExhaustionReversionStrategy(),
+    BreakoutRetestStrategy(),
+    CompositeRegimeOrchestratorStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}
@@ -670,6 +996,76 @@ def _compute_rsi_series(closes: list[Decimal], period: int = _RSI_PERIOD) -> lis
     return result
 
 
+def _compute_atr_pct_rank_series(
+    atr_series: list[Decimal | None],
+    window: int = _ATR_RANK_WINDOW,
+) -> list[Decimal | None]:
+    """Causal percentile rank (0..100) of current ATR over the last ``window`` ATR bars."""
+    n = len(atr_series)
+    result: list[Decimal | None] = [None] * n
+    buf: list[Decimal] = []
+    for idx, val in enumerate(atr_series):
+        if val is None or val < ZERO:
+            continue
+        buf.append(val)
+        if len(buf) > window:
+            buf.pop(0)
+        if len(buf) >= min(20, window):
+            le_count = sum(1 for item in buf if item <= val)
+            result[idx] = q2(Decimal(le_count) / Decimal(len(buf)) * _HUNDRED)
+    return result
+
+
+def _compute_local_vol_series(
+    closes: list[Decimal],
+    window: int = _LOCAL_VOL_WINDOW,
+) -> list[Decimal | None]:
+    """Causal population std of simple bar returns over the last ``window`` returns."""
+    n = len(closes)
+    result: list[Decimal | None] = [None] * n
+    rets: list[Decimal] = []
+    window_dec = Decimal(window)
+    for idx in range(1, n):
+        prev_close = closes[idx - 1]
+        if prev_close <= ZERO:
+            continue
+        rets.append((closes[idx] - prev_close) / prev_close)
+        if len(rets) > window:
+            rets.pop(0)
+        if len(rets) == window:
+            mean = sum(rets, ZERO) / window_dec
+            var = sum(((r - mean) * (r - mean) for r in rets), ZERO) / window_dec
+            result[idx] = q4(var.sqrt()) if var > ZERO else ZERO
+    return result
+
+
+def _classify_causal_regime_decimal(
+    *,
+    close: Decimal,
+    ema20: Decimal | None,
+    ema50: Decimal | None,
+    ema100: Decimal | None,
+    atr: Decimal | None,
+    atr_sma20: Decimal | None,
+    atr_pct_rank_60: Decimal | None,
+) -> CausalRegimeId:
+    """Strictly causal pure-Decimal market regime classifier (no look-ahead)."""
+    is_high_vol = (atr_pct_rank_60 is not None and atr_pct_rank_60 >= _HIGH_VOL_RANK_THRESHOLD) or (
+        atr is not None
+        and atr_sma20 is not None
+        and atr_sma20 > ZERO
+        and atr >= atr_sma20 * _HIGH_VOL_ATR_RATIO
+    )
+    if is_high_vol:
+        return "high_vol_stress"
+    if ema20 is not None and ema50 is not None:
+        if ema20 > ema50 and close >= ema50 and (ema100 is None or ema50 >= ema100):
+            return "calm_trend_up"
+        if ema20 < ema50 and close <= ema50 and (ema100 is None or ema50 <= ema100):
+            return "calm_trend_down"
+    return "choppy_range"
+
+
 def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
     """Build causal :class:`BarContext` snapshots for every bar in ``candles``."""
     ordered = _prepare_ordered(candles)
@@ -687,11 +1083,18 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
     ema50_series = compute_ema_series(closes, _EMA_SLOW)
     ema100_series = compute_ema_series(closes, _EMA_REGIME)
     atr_sma20_series = _compute_atr_sma_series(atr_series, period=_BB_PERIOD)
+    atr_pct_rank_series = _compute_atr_pct_rank_series(atr_series, window=_ATR_RANK_WINDOW)
+    local_vol_series = _compute_local_vol_series(closes, window=_LOCAL_VOL_WINDOW)
     rsi14_series = _compute_rsi_series(closes, period=_RSI_PERIOD)
+    rsi3_series = _compute_rsi_series(closes, period=_RSI_FAST_PERIOD)
     donchian_high, donchian_low = _compute_donchian_series(highs, lows, period=_DONCHIAN_PERIOD)
+    donchian_high_10, donchian_low_10 = _compute_donchian_series(
+        highs, lows, period=_DONCHIAN_FAST_PERIOD
+    )
     bb_mid, bb_std, bb_upper, bb_lower = _compute_bb_series(closes, period=_BB_PERIOD)
     kc_upper: list[Decimal | None] = [None] * n
     kc_lower: list[Decimal | None] = [None] * n
+    bb_kc_ratio: list[Decimal | None] = [None] * n
     squeeze_flags: list[bool] = [False] * n
     for idx in range(n):
         e20 = ema20_series[idx]
@@ -703,8 +1106,12 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
             kc_lower[idx] = kc_l
             bu = bb_upper[idx]
             bl = bb_lower[idx]
-            if bu is not None and bl is not None and bu < kc_u and bl > kc_l:
-                squeeze_flags[idx] = True
+            kc_width = kc_u - kc_l
+            if bu is not None and bl is not None:
+                if kc_width > ZERO:
+                    bb_kc_ratio[idx] = q4((bu - bl) / kc_width)
+                if bu < kc_u and bl > kc_l:
+                    squeeze_flags[idx] = True
     volumes = [c.volume if c.volume > ZERO else ZERO for c in ordered]
     avg_volumes, rvols = _rolling_volume_stats(volumes)
 
@@ -778,17 +1185,33 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
                 orb_ready=orb_ready_by_idx[idx],
                 prev_close=prev.close if prev is not None else None,
                 prev_low=prev.low if prev is not None else None,
+                prev_high=prev.high if prev is not None else None,
                 ema100=ema100_series[idx],
                 atr_sma20=atr_sma20_series[idx],
                 rsi14=rsi14_series[idx],
+                rsi3=rsi3_series[idx],
+                atr_pct_rank_60=atr_pct_rank_series[idx],
                 donchian_high_20=donchian_high[idx],
                 donchian_low_20=donchian_low[idx],
+                donchian_high_10=donchian_high_10[idx],
+                donchian_low_10=donchian_low_10[idx],
                 bb_mid_20=bb_mid[idx],
                 bb_std_20=bb_std[idx],
                 bb_upper_20=bb_upper[idx],
                 bb_lower_20=bb_lower[idx],
                 kc_upper_20=kc_upper[idx],
                 kc_lower_20=kc_lower[idx],
+                bb_kc_ratio=bb_kc_ratio[idx],
+                local_vol_20=local_vol_series[idx],
+                regime_id=_classify_causal_regime_decimal(
+                    close=candle.close,
+                    ema20=ema20_series[idx],
+                    ema50=ema50_series[idx],
+                    ema100=ema100_series[idx],
+                    atr=atr_series[idx],
+                    atr_sma20=atr_sma20_series[idx],
+                    atr_pct_rank_60=atr_pct_rank_series[idx],
+                ),
                 bb_squeeze=squeeze_flags[idx],
                 prev_bb_squeeze=squeeze_flags[idx - 1] if idx > 0 else False,
             )

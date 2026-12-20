@@ -40,10 +40,10 @@ from src.bots.strategies import (
     session_allowed,
 )
 from src.domain.instruments import (
-    FORTS_FUNDING_PRESETS,
     FundingPreset,
     InstrumentSpec,
     get_instrument_spec,
+    resolve_funding_preset_bps,
 )
 from src.domain.models import (
     HUNDRED,
@@ -222,12 +222,15 @@ class ReplayConfig(DecimalModel):
         resolved = spec if spec is not None else self.resolved_spec()
         return resolved.short_allowed
 
-    def effective_directional_funding_bps(self) -> tuple[Decimal | None, Decimal | None]:
+    def effective_directional_funding_bps(
+        self,
+        spec: InstrumentSpec | None = None,
+    ) -> tuple[Decimal | None, Decimal | None]:
         """Resolve ``(long_bps, short_bps)`` honoring explicit fields over ``funding_preset``."""
         long_bps = self.long_funding_bps_per_day
         short_bps = self.short_funding_bps_per_day
         if self.funding_preset is not None:
-            preset_long, preset_short = FORTS_FUNDING_PRESETS[self.funding_preset]
+            preset_long, preset_short = resolve_funding_preset_bps(self.funding_preset, spec)
             if long_bps is None:
                 long_bps = preset_long
             if short_bps is None:
@@ -236,8 +239,8 @@ class ReplayConfig(DecimalModel):
 
     def resolved_spec(self) -> InstrumentSpec:
         """Return the active :class:`InstrumentSpec` honoring explicit ReplayConfig overrides."""
-        long_bps, short_bps = self.effective_directional_funding_bps()
         if self.instrument_spec is not None:
+            long_bps, short_bps = self.effective_directional_funding_bps(self.instrument_spec)
             updates: dict[str, object] = {}
             if self.fee_model is not None:
                 updates["fee_model"] = self.fee_model
@@ -254,7 +257,7 @@ class ReplayConfig(DecimalModel):
             return (
                 self.instrument_spec.model_copy(update=updates) if updates else self.instrument_spec
             )
-        return get_instrument_spec(
+        base_spec = get_instrument_spec(
             self.ticker,
             lot_size_override=(self.lot_size if "lot_size" in self.model_fields_set else None),
             commission_pct_override=(
@@ -263,10 +266,17 @@ class ReplayConfig(DecimalModel):
             fee_model_override=self.fee_model,
             fixed_rub_per_contract_override=self.fixed_rub_per_contract,
             overnight_funding_bps_override=self.overnight_funding_bps_per_day,
-            long_funding_bps_override=long_bps,
-            short_funding_bps_override=short_bps,
             short_borrow_bps_override=self.short_borrow_bps_per_day,
         )
+        long_bps, short_bps = self.effective_directional_funding_bps(base_spec)
+        if long_bps is not None or short_bps is not None:
+            spec_updates: dict[str, object] = {}
+            if long_bps is not None:
+                spec_updates["long_funding_bps_per_day"] = long_bps
+            if short_bps is not None:
+                spec_updates["short_funding_bps_per_day"] = short_bps
+            return base_spec.model_copy(update=spec_updates)
+        return base_spec
 
 
 class SignalFunnel(DecimalModel):
@@ -509,6 +519,7 @@ class _PendingEntry:
     signal_ctx: BarContext
     remaining_ttl: int
     limit_px: Decimal | None = None
+    risk_multiplier: Decimal = _ONE
 
 
 def _quantile(values: Sequence[Decimal], q: Decimal) -> Decimal | None:
@@ -857,9 +868,12 @@ def _run_with_contexts(
                         and tp_dist > ZERO
                         and entry_price > ZERO
                     ):
+                        eff_risk_mult = (
+                            pending.risk_multiplier if pending.risk_multiplier > ZERO else ZERO
+                        )
                         risk_per_lot = sl_dist * lot_unit_mult
                         lots_by_risk = int(
-                            (planned_risk_rub / risk_per_lot).to_integral_value(
+                            (planned_risk_rub * eff_risk_mult / risk_per_lot).to_integral_value(
                                 rounding=ROUND_FLOOR
                             )
                         )
@@ -1098,22 +1112,29 @@ def _run_with_contexts(
                                 blocked_by_ml_gate += 1
                             continue
                     next_limit_px: Decimal | None = None
-                    if (
-                        config.execution_mode == "limit_pullback"
-                        and ctx.atr is not None
-                        and ctx.atr > ZERO
-                    ):
-                        offset = q4(config.limit_offset_atr * ctx.atr)
-                        next_limit_px = (
-                            q4(ctx.bar.close - offset)
-                            if signal.direction == "LONG"
-                            else q4(ctx.bar.close + offset)
-                        )
+                    if config.execution_mode == "limit_pullback":
+                        if (
+                            signal.limit_price_override is not None
+                            and signal.limit_price_override > ZERO
+                        ):
+                            next_limit_px = q4(signal.limit_price_override)
+                        elif ctx.atr is not None and ctx.atr > ZERO:
+                            offset = q4(config.limit_offset_atr * ctx.atr)
+                            next_limit_px = (
+                                q4(ctx.bar.close - offset)
+                                if signal.direction == "LONG"
+                                else q4(ctx.bar.close + offset)
+                            )
+                    eff_mult = signal.risk_multiplier if signal.risk_multiplier > ZERO else ZERO
+                    if eff_mult <= ZERO:
+                        blocked_by_risk_or_cooldown += 1
+                        continue
                     pending = _PendingEntry(
                         signal=signal,
                         signal_ctx=ctx,
                         remaining_ttl=config.limit_ttl_bars,
                         limit_px=next_limit_px,
+                        risk_multiplier=eff_mult,
                     )
 
     equity_curve: list[EquityPoint] = []
@@ -1548,6 +1569,7 @@ class PortfolioReplayResult(DecimalModel):
     max_dd_rub: Decimal = ZERO
     rejected_portfolio_heat: int = 0
     unfilled_limit_orders: int = 0
+    ml_filtered_signals_count: int = 0
     active_days: int = 0
     overlap_days: int = 0
     concurrent_overlap_pct: Decimal = ZERO
@@ -1568,6 +1590,7 @@ def run_portfolio_replay(
     use_gates: bool = True,
     gate_config: GateConfig | None = None,
     lot_size_provider: Callable[[str], int] | None = None,
+    meta_policy_provider: Callable[[BarContext, Signal, Decimal], Decimal | None] | None = None,
 ) -> PortfolioReplayResult:
     """Run a synchronized shared-equity replay across multiple tickers simultaneously.
 
@@ -1616,6 +1639,7 @@ def run_portfolio_replay(
     trades_by_ticker: dict[str, list[TradeSim]] = {t: [] for t in active_tickers}
     rejected_portfolio_heat = 0
     unfilled_limit_orders = 0
+    ml_filtered_signals_count = 0
     daily_equity: dict[str, Decimal] = {}
     max_open_by_day: dict[str, int] = {}
 
@@ -1877,9 +1901,12 @@ def run_portfolio_replay(
                         else:
                             eq_now = _current_equity()
                             planned_risk_rub = eq_now * config.risk_per_trade_pct / HUNDRED
+                            eff_risk_mult = (
+                                pending.risk_multiplier if pending.risk_multiplier > ZERO else ZERO
+                            )
                             risk_per_lot = sl_dist * lot_unit_mult
                             lots_by_risk = int(
-                                (planned_risk_rub / risk_per_lot).to_integral_value(
+                                (planned_risk_rub * eff_risk_mult / risk_per_lot).to_integral_value(
                                     rounding=ROUND_FLOOR
                                 )
                             )
@@ -2026,23 +2053,35 @@ def run_portfolio_replay(
                     )
                     if blocked is not None:
                         continue
+                eff_mult = signal.risk_multiplier if signal.risk_multiplier > ZERO else ZERO
+                if eff_mult <= ZERO:
+                    continue
+                if meta_policy_provider is not None:
+                    ml_mult = meta_policy_provider(ctx, signal, spread_series[ticker][idx])
+                    if ml_mult is None or ml_mult <= ZERO:
+                        ml_filtered_signals_count += 1
+                        continue
+                    eff_mult = eff_mult * ml_mult
                 next_limit_px: Decimal | None = None
-                if (
-                    config.execution_mode == "limit_pullback"
-                    and ctx.atr is not None
-                    and ctx.atr > ZERO
-                ):
-                    offset = q4(config.limit_offset_atr * ctx.atr)
-                    next_limit_px = (
-                        q4(ctx.bar.close - offset)
-                        if signal.direction == "LONG"
-                        else q4(ctx.bar.close + offset)
-                    )
+                if config.execution_mode == "limit_pullback":
+                    if (
+                        signal.limit_price_override is not None
+                        and signal.limit_price_override > ZERO
+                    ):
+                        next_limit_px = q4(signal.limit_price_override)
+                    elif ctx.atr is not None and ctx.atr > ZERO:
+                        offset = q4(config.limit_offset_atr * ctx.atr)
+                        next_limit_px = (
+                            q4(ctx.bar.close - offset)
+                            if signal.direction == "LONG"
+                            else q4(ctx.bar.close + offset)
+                        )
                 pendings[ticker] = _PendingEntry(
                     signal=signal,
                     signal_ctx=ctx,
                     remaining_ttl=config.limit_ttl_bars,
                     limit_px=next_limit_px,
+                    risk_multiplier=eff_mult,
                 )
 
     equity_curve: list[EquityPoint] = []
@@ -2117,6 +2156,7 @@ def run_portfolio_replay(
         max_dd_rub=q2(max_dd_rub),
         rejected_portfolio_heat=rejected_portfolio_heat,
         unfilled_limit_orders=unfilled_limit_orders,
+        ml_filtered_signals_count=ml_filtered_signals_count,
         active_days=active_days,
         overlap_days=overlap_days,
         concurrent_overlap_pct=concurrent_overlap_pct,
