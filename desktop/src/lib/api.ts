@@ -12,9 +12,14 @@ import type {
   BrokerMode,
   BrokerStatus,
   BotAnalyticsResponse,
+  BotCandidateAdoptResponse,
+  BotDriftEventsResponse,
   BotMode,
   BotReplayRequest,
   BotReplayResponse,
+  BotSearchRequest,
+  BotSearchResponse,
+  BotSearchRunResponse,
   BotTournamentBot,
   BotTournamentResponse,
   BotTradesResponse,
@@ -1182,6 +1187,54 @@ export async function fetchBotTrades(
 
 export async function fetchBotsAnalytics(): Promise<BotAnalyticsResponse> {
   return requestJson<BotAnalyticsResponse>("/api/v1/bots/analytics");
+}
+
+// ---------------------------------------------------------------------------
+// Stage 11: mass Walk-Forward strategy search, candidates, Drift Guard
+// ---------------------------------------------------------------------------
+
+export async function runBotsSearch(payload: BotSearchRequest): Promise<BotSearchResponse> {
+  return requestJson<BotSearchResponse>("/api/v1/bots/search", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchBotsSearchRun(runId: string): Promise<BotSearchRunResponse> {
+  return requestJson<BotSearchRunResponse>(
+    `/api/v1/bots/search/${encodeURIComponent(runId)}`,
+  );
+}
+
+export async function fetchLatestBotsSearch(): Promise<BotSearchRunResponse> {
+  return requestJson<BotSearchRunResponse>("/api/v1/bots/search/latest");
+}
+
+export async function adoptBotCandidate(
+  candidateId: string,
+  reason?: string,
+): Promise<BotCandidateAdoptResponse> {
+  return requestJson<BotCandidateAdoptResponse>(
+    `/api/v1/bots/candidates/${encodeURIComponent(candidateId)}/adopt`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  );
+}
+
+export async function fetchBotsDrift(
+  params?: { bot_id?: string; limit?: number },
+): Promise<BotDriftEventsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.bot_id) {
+    qs.set("bot_id", params.bot_id);
+  }
+  if (params?.limit !== undefined) {
+    qs.set("limit", String(params.limit));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<BotDriftEventsResponse>(`/api/v1/bots/drift${suffix}`);
 }
 
 export interface ScreenerCsvExportParams {

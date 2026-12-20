@@ -2,8 +2,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BotAnalyticsResponse,
+  BotCandidateAdoptResponse,
   BotReplayMetrics,
   BotReplayResponse,
+  BotSearchCandidate,
+  BotSearchResponse,
+  BotSearchRunResponse,
+  BotSearchSummary,
   BotTournamentBot,
   BotTournamentResponse,
   BotTradeView,
@@ -17,6 +22,11 @@ const apiMocks = vi.hoisted(() => ({
   runBotsReplay: vi.fn(),
   setBotMode: vi.fn(),
   fetchBotTrades: vi.fn(),
+  runBotsSearch: vi.fn(),
+  fetchBotsSearchRun: vi.fn(),
+  fetchLatestBotsSearch: vi.fn(),
+  adoptBotCandidate: vi.fn(),
+  fetchBotsDrift: vi.fn(),
   fetchCandles: vi.fn(),
   fetchNews: vi.fn(),
   fetchConditionalOrders: vi.fn(),
@@ -86,8 +96,15 @@ function makeMetrics(overrides: Partial<BotReplayMetrics> = {}): BotReplayMetric
     commission_rub: "10000.00",
     slippage_cost_rub: "6000.00",
     total_costs_rub: "16000.00",
+    fees_rub: "10000.00",
+    slippage_rub: "6000.00",
+    fees_to_gross_pct: "57.14",
     cost_share_pct: "57.14",
+    cost_dominated: false,
+    cost_flag: "OK",
     max_dd_pct: "4.20",
+    max_dd_rub: "42000.00",
+    days_traded: 12,
     avg_bars_held: "3.50",
     blocked_signals: 4,
     blocked_reasons: { SPREAD_TO_ATR: 4 },
@@ -167,13 +184,62 @@ const TOURNAMENT_BOT_DIP: BotTournamentBot = {
   strategy_id: "dip_buy_sweep",
   name_ru: "Dip Buy Sweep",
   description_ru: "Выкуп пролива с длинной нижней тенью",
-  raw: makeMetrics({ strategy_id: "dip_buy_sweep", gated: false, trades_count: 13 }),
-  gated: makeMetrics({ strategy_id: "dip_buy_sweep", trades_count: 13 }),
+  raw: makeMetrics({
+    strategy_id: "dip_buy_sweep",
+    gated: false,
+    trades_count: 13,
+    cost_dominated: true,
+    cost_flag: "COST_DOMINATED",
+    fees_to_gross_pct: "263.40",
+    cost_share_pct: "263.40",
+    gross_pnl_rub: "37000.00",
+    net_pnl_rub: "-61000.00",
+  }),
+  gated: makeMetrics({
+    strategy_id: "dip_buy_sweep",
+    trades_count: 13,
+    cost_dominated: true,
+    cost_flag: "COST_DOMINATED",
+    fees_to_gross_pct: "263.40",
+    cost_share_pct: "263.40",
+    gross_pnl_rub: "37000.00",
+    net_pnl_rub: "-61000.00",
+  }),
   delta: null,
   decision: "FROZEN",
   status: "FROZEN",
-  status_reason_ru: "Отрицательное Expectancy.",
+  status_reason_ru: "COST_DOMINATED: издержки 263.40% валового результата.",
+  cost_dominated: true,
+  cost_flag: "COST_DOMINATED",
+  fees_to_gross_pct: "263.40",
 };
+
+const DRIFT_EVENTS = [
+  {
+    id: 2,
+    bot_id: "orb_rvol",
+    event_type: "LOSS_STREAK",
+    severity: "CRITICAL",
+    action: "PAUSED",
+    previous_mode: "SHADOW",
+    new_mode: "PAUSED",
+    reason_ru: "Drift Guard: серия из 3 убыточных сделок подряд (лимит 3).",
+    metrics: { loss_streak: 3 },
+    created_at: "2026-12-20T10:04:00Z",
+  },
+  {
+    id: 1,
+    bot_id: "dip_buy_sweep",
+    event_type: "COST_DOMINATED",
+    severity: "WARN",
+    action: "BLOCKED_PROMOTION",
+    previous_mode: "STOPPED",
+    new_mode: null,
+    reason_ru: "COST_DOMINATED: издержки 263.40% валового результата — авто-промоут заблокирован.",
+    metrics: { fees_to_gross_pct: "263.40" },
+    created_at: "2026-12-20T10:03:00Z",
+  },
+];
 
 const TOURNAMENT: BotTournamentResponse = {
   total_bots: 4,
@@ -186,6 +252,13 @@ const TOURNAMENT: BotTournamentResponse = {
     use_gates: true,
     created_at: "2026-12-20T10:00:00Z",
   },
+  last_search: {
+    run_id: "search_abc123",
+    status: "COMPLETED",
+    created_at: "2026-12-20T10:02:00Z",
+    summary: { trials_evaluated: 48, promoted_shadow: 1 },
+  },
+  drift_events: DRIFT_EVENTS,
   strategies: [
     {
       id: "orb_rvol",
@@ -309,6 +382,188 @@ const SAMPLE_CANDLE: Candle = {
   ema50: null,
 };
 
+const SEARCH_SUMMARY: BotSearchSummary = {
+  run_id: "search_wf_001",
+  created_at: "2026-12-20T11:00:00Z",
+  tickers: ["SBER", "LKOH"],
+  timeframes: ["5m", "15m", "1h"],
+  folds_requested: 3,
+  embargo_bars: 20,
+  trials_total: 9720,
+  trials_evaluated: 48,
+  trials_skipped: 0,
+  skipped_datasets: [],
+  promoted_shadow: 1,
+  candidate_watch: 1,
+  rejected_overfit: 1,
+  rejected_costs: 1,
+  cost_dominated_trials: 1,
+  cost_dominated_pairs: ["LKOH 1h", "SBER 1h"],
+  oos_survivors: 2,
+  duration_ms: 2570,
+};
+
+function makeCandidate(overrides: Partial<BotSearchCandidate>): BotSearchCandidate {
+  return {
+    candidate_id: "cand_promoted",
+    ticker: "SBER",
+    timeframe: "15m",
+    params: {
+      strategy_id: "orb_rvol",
+      tp_atr_mult: "3.0",
+      sl_atr_mult: "2.0",
+      time_exit_bars: 16,
+      session_filter: "main_only",
+      rvol_min: "1.5",
+      zscore_threshold: null,
+      commission_pct: "0.05",
+    },
+    verdict: "PROMOTED_SHADOW",
+    verdict_reason_ru: "IS 0.42R → OOS 0.51R · стабильность 100% · издержки 55.8%.",
+    composite_score: "18.40",
+    penalties: [],
+    folds: [],
+    fold_boundaries: [],
+    is_trades: 12,
+    oos_trades: 9,
+    is_expectancy_r: "0.42",
+    oos_expectancy_r: "0.51",
+    is_net_pnl_rub: "21400.00",
+    oos_net_pnl_rub: "16800.00",
+    is_gross_pnl_rub: "38000.00",
+    oos_gross_pnl_rub: "30100.00",
+    is_fees_to_gross_pct: "43.68",
+    oos_fees_to_gross_pct: "44.19",
+    is_max_dd_pct: "3.10",
+    oos_max_dd_pct: "2.80",
+    cost_dominated: false,
+    is_cost_dominated: false,
+    cost_flag: "OK",
+    stability_pct: "100.00",
+    daily_win_pct: "66.67",
+    degradation_pct: "-21.43",
+    is_days: 8,
+    oos_days: 6,
+    fold_count: 3,
+    adopted: false,
+    adopted_bot_id: null,
+    adopted_at: null,
+    ...overrides,
+  };
+}
+
+const SEARCH_CANDIDATE_COSTS = makeCandidate({
+  candidate_id: "cand_costs",
+  ticker: "LKOH",
+  timeframe: "1h",
+  verdict: "REJECTED_COSTS",
+  verdict_reason_ru: "COST_DOMINATED: издержки 263.49% валового OOS-результата.",
+  composite_score: "-12.10",
+  penalties: ["COST_DOMINATED на OOS (263.49%)"],
+  is_expectancy_r: "-0.85",
+  oos_expectancy_r: "-0.85",
+  oos_net_pnl_rub: "-60881.69",
+  oos_gross_pnl_rub: "37239.86",
+  oos_fees_to_gross_pct: "263.49",
+  is_fees_to_gross_pct: "263.49",
+  cost_dominated: true,
+  is_cost_dominated: true,
+  cost_flag: "COST_DOMINATED",
+  stability_pct: "0.00",
+});
+
+
+const SEARCH_CANDIDATE_WATCH = makeCandidate({
+  candidate_id: "cand_watch",
+  ticker: "SBER",
+  timeframe: "5m",
+  verdict: "CANDIDATE_WATCH",
+  verdict_reason_ru: "Потенциал есть, но: мало OOS-сделок 3 < 8.",
+  composite_score: "-4.20",
+  penalties: ["малая выборка OOS: 3 < 8"],
+  oos_expectancy_r: "0.22",
+  oos_trades: 3,
+  oos_net_pnl_rub: "4200.00",
+  oos_gross_pnl_rub: "6900.00",
+  oos_fees_to_gross_pct: "39.13",
+  stability_pct: "33.33",
+});
+
+const SEARCH_RESPONSE: BotSearchResponse = {
+  run_id: SEARCH_SUMMARY.run_id,
+  created_at: SEARCH_SUMMARY.created_at,
+  tickers: SEARCH_SUMMARY.tickers,
+  timeframes: SEARCH_SUMMARY.timeframes,
+  folds_requested: SEARCH_SUMMARY.folds_requested,
+  embargo_bars: SEARCH_SUMMARY.embargo_bars,
+  trials_total: SEARCH_SUMMARY.trials_total,
+  trials_evaluated: SEARCH_SUMMARY.trials_evaluated,
+  trials_skipped: SEARCH_SUMMARY.trials_skipped,
+  skipped_datasets: SEARCH_SUMMARY.skipped_datasets,
+  promoted_shadow: SEARCH_SUMMARY.promoted_shadow,
+  candidate_watch: SEARCH_SUMMARY.candidate_watch,
+  rejected_overfit: SEARCH_SUMMARY.rejected_overfit,
+  rejected_costs: SEARCH_SUMMARY.rejected_costs,
+  cost_dominated_trials: SEARCH_SUMMARY.cost_dominated_trials,
+  cost_dominated_pairs: SEARCH_SUMMARY.cost_dominated_pairs,
+  oos_survivors: SEARCH_SUMMARY.oos_survivors,
+  duration_ms: SEARCH_SUMMARY.duration_ms,
+  candidates: [makeCandidate({}), SEARCH_CANDIDATE_WATCH, SEARCH_CANDIDATE_COSTS],
+  trials: [],
+  summary: SEARCH_SUMMARY,
+  auto_promoted: [],
+};
+
+const SEARCH_RUN_RESPONSE: BotSearchRunResponse = {
+  has_data: true,
+  run_id: SEARCH_SUMMARY.run_id,
+  status: "COMPLETED",
+  created_at: SEARCH_SUMMARY.created_at,
+  request: { max_trials: 48 },
+  summary: SEARCH_SUMMARY,
+  candidates: [makeCandidate({ adopted: true, adopted_bot_id: "orb_rvol" }), SEARCH_CANDIDATE_COSTS],
+  trials: [],
+  total_trials: 2,
+};
+
+const ADOPT_RESPONSE: BotCandidateAdoptResponse = {
+  candidate_id: "cand_promoted",
+  bot_id: "orb_rvol",
+  mode: "SHADOW",
+  previous_mode: "STOPPED",
+  note: "Применено из вкладки Walk-Forward · SBER 15m · OOS 0.51R · PROMOTED_SHADOW",
+  source: "ADOPTED",
+  config: {
+    bot_id: "orb_rvol",
+    candidate_id: "cand_promoted",
+    strategy_id: "orb_rvol",
+    ticker: "SBER",
+    timeframe: "15m",
+    tp_atr_mult: "3.0",
+    sl_atr_mult: "2.0",
+    time_exit_bars: 16,
+    session_filter: "main_only",
+    rvol_min: "1.5",
+    zscore_threshold: null,
+    commission_pct: "0.05",
+    source: "ADOPTED",
+    adopted_at: "2026-12-20T11:05:00Z",
+  },
+  audit_event_id: 42,
+};
+
+const EMPTY_SEARCH_RUN: BotSearchRunResponse = {
+  has_data: false,
+  run_id: null,
+  status: null,
+  created_at: null,
+  request: null,
+  summary: null,
+  candidates: [],
+  trials: [],
+  total_trials: 0,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.fetchBotsTournament.mockResolvedValue(TOURNAMENT);
@@ -316,6 +571,15 @@ beforeEach(() => {
   apiMocks.runBotsReplay.mockResolvedValue(REPLAY_RESPONSE);
   apiMocks.setBotMode.mockResolvedValue({ ...TOURNAMENT_BOT_ORB, mode: "SHADOW" });
   apiMocks.fetchBotTrades.mockResolvedValue({ bot_id: "orb_rvol", count: 1, trades: [TRADE] });
+  apiMocks.runBotsSearch.mockResolvedValue(SEARCH_RESPONSE);
+  apiMocks.fetchBotsSearchRun.mockResolvedValue(SEARCH_RUN_RESPONSE);
+  apiMocks.fetchLatestBotsSearch.mockResolvedValue(EMPTY_SEARCH_RUN);
+  apiMocks.adoptBotCandidate.mockResolvedValue(ADOPT_RESPONSE);
+  apiMocks.fetchBotsDrift.mockResolvedValue({
+    bot_id: null,
+    count: DRIFT_EVENTS.length,
+    events: DRIFT_EVENTS,
+  });
   apiMocks.fetchCandles.mockResolvedValue([SAMPLE_CANDLE]);
   apiMocks.fetchNews.mockResolvedValue({ items: [], count: 0 });
   apiMocks.fetchConditionalOrders.mockResolvedValue({ orders: [], count: 0 });
@@ -515,3 +779,146 @@ describe("Stage 10 — MultiChartView", () => {
     );
   });
 });
+
+describe("Stage 11 — BotsTournamentTab layout, honest costs, Walk-Forward search", () => {
+  it("fixes the table layout, shows Gross P&L / Комиссии-Спред and the Drift Guard journal", async () => {
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() => expect(screen.getByTestId("bot-row-orb_rvol")).toBeInTheDocument());
+
+    const table = screen.getByTestId("bots-tournament-table");
+    expect(table).toHaveTextContent("Gross P&L ₽");
+    expect(table).toHaveTextContent("Комиссии/Спред ₽");
+    // The table lives in its own horizontal scroll container and the action column is sticky,
+    // so the action buttons can never be squeezed by the correlation panel anymore.
+    const scroll = screen.getByTestId("bots-table-scroll");
+    expect(scroll.className).toContain("overflow-auto");
+    expect(table.className).toContain("min-w-");
+    const shadowBtn = screen.getByTestId("bots-action-shadow-orb_rvol");
+    expect(shadowBtn.closest("td")?.className).toContain("sticky");
+    expect(shadowBtn.closest("div")?.className).toContain("whitespace-nowrap");
+
+    // Gross P&L and costs columns separate "стратегия плохая" from "тариф душит".
+    expect(screen.getByTestId("bot-orb_rvol-gross")).toHaveTextContent("+28");
+    expect(screen.getByTestId("bot-orb_rvol-fees")).toHaveTextContent("16");
+    expect(screen.getByTestId("bot-orb_rvol-fees")).toHaveTextContent("10");
+    expect(screen.getByTestId("bot-orb_rvol-fees")).toHaveTextContent("6");
+    expect(screen.getByTestId("bot-dip_buy_sweep-costflag")).toHaveTextContent("COST_DOMINATED");
+    expect(screen.getByTestId("bot-dip_buy_sweep-costs")).toHaveTextContent("263,4%");
+
+    // The correlation panel lives in a separate responsive insights grid, not next to the table.
+    const insights = screen.getByTestId("bots-insights-grid");
+    expect(insights).toContainElement(screen.getByTestId("bots-correlation-panel"));
+    expect(insights).not.toContainElement(table);
+    expect(insights.className).toContain("grid");
+    expect(insights.className).toContain("lg:grid-cols-2");
+
+    // Drift Guard journal shows the auto-pause and the COST_DOMINATED block reasons.
+    const drift = screen.getByTestId("bots-drift-panel");
+    expect(drift).toHaveTextContent("Drift Guard");
+    const events = screen.getAllByTestId("bot-drift-event");
+    expect(events).toHaveLength(2);
+    expect(drift).toHaveTextContent("Серия стопов");
+    expect(drift).toHaveTextContent("SHADOW → PAUSED");
+    expect(drift).toHaveTextContent("COST_DOMINATED");
+  });
+
+
+  it("runs the mass Walk-Forward search and adopts a PROMOTED_SHADOW candidate", async () => {
+    const onJournalEvent = vi.fn();
+    render(<BotsTournamentTab ticker="SBER" onJournalEvent={onJournalEvent} />);
+    await waitFor(() => expect(screen.getByTestId("bots-tab-search")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("bots-tab-search"));
+    expect(screen.getByTestId("bots-search-table")).toHaveTextContent("IS R");
+    expect(screen.getByTestId("bots-search-table")).toHaveTextContent("OOS R");
+    expect(screen.getByTestId("bots-search-table")).toHaveTextContent("Стабильность %");
+
+    fireEvent.change(screen.getByTestId("bots-search-tickers"), {
+      target: { value: "SBER, lkoh" },
+    });
+    fireEvent.change(screen.getByTestId("bots-search-tariff"), { target: { value: "0.1" } });
+    fireEvent.change(screen.getByTestId("bots-search-max-trials"), {
+      target: { value: "24" },
+    });
+    fireEvent.click(screen.getByTestId("bots-search-tf-1h"));
+    fireEvent.click(screen.getByTestId("bots-search-run-btn"));
+
+    await waitFor(() =>
+      expect(apiMocks.runBotsSearch).toHaveBeenCalledWith({
+        tickers: ["SBER", "LKOH"],
+        timeframes: ["5m", "15m"],
+        max_trials: 24,
+        folds: 3,
+        embargo_bars: 20,
+        commission_pct_options: ["0.1"],
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-candidate-row-cand_promoted")).toBeInTheDocument(),
+    );
+    const summary = screen.getByTestId("bots-search-summary");
+    expect(summary).toHaveTextContent("48");
+    expect(summary).toHaveTextContent("9720");
+    expect(summary).toHaveTextContent("PROMOTED_SHADOW: 1");
+    expect(summary).toHaveTextContent("LKOH 1h");
+    expect(onJournalEvent).toHaveBeenCalledWith(
+      "ok",
+      expect.stringContaining("Walk-Forward поиск"),
+    );
+
+    expect(screen.getByTestId("bot-candidate-verdict-cand_promoted")).toHaveTextContent(
+      "PROMOTED_SHADOW",
+    );
+    expect(screen.getByTestId("bot-candidate-is-cand_promoted")).toHaveTextContent("0,42R");
+    expect(screen.getByTestId("bot-candidate-oos-cand_promoted")).toHaveTextContent("0,51R");
+    expect(screen.getByTestId("bot-candidate-stability-cand_promoted")).toHaveTextContent("100%");
+    expect(screen.getByTestId("bot-candidate-verdict-cand_costs")).toHaveTextContent(
+      "REJECTED_COSTS",
+    );
+    expect(screen.getByTestId("bot-candidate-fees-cand_costs")).toHaveTextContent("COST_DOMINATED");
+    // Rejected candidates can never be pushed to SHADOW from the UI.
+    expect(screen.getByTestId("bot-candidate-adopt-cand_costs")).toBeDisabled();
+    expect(screen.getByTestId("bot-candidate-adopt-cand_watch")).not.toBeDisabled();
+
+    const adoptBtn = screen.getByTestId("bot-candidate-adopt-cand_promoted");
+    expect(adoptBtn).toHaveTextContent("Применить в SHADOW");
+    fireEvent.click(adoptBtn);
+    await waitFor(() =>
+      expect(apiMocks.adoptBotCandidate).toHaveBeenCalledWith(
+        "cand_promoted",
+        "Применено из вкладки Walk-Forward",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-candidate-adopt-cand_promoted")).toHaveTextContent("Применён"),
+    );
+    expect(screen.getByTestId("bots-search-note")).toHaveTextContent("SHADOW");
+    expect(onJournalEvent).toHaveBeenCalledWith("ok", expect.stringContaining("cand_promoted"));
+    // Tournament was refreshed after the adoption.
+    expect(apiMocks.fetchBotsTournament.mock.calls.length).toBeGreaterThan(1);
+  });
+
+
+  it("restores the latest Walk-Forward run and blocks adoption under the global Kill Switch", async () => {
+    apiMocks.fetchLatestBotsSearch.mockResolvedValue(SEARCH_RUN_RESPONSE);
+    apiMocks.fetchBotsTournament.mockResolvedValue({
+      ...TOURNAMENT,
+      global_kill_switch: true,
+    });
+    render(<BotsTournamentTab ticker="SBER" />);
+    await waitFor(() => expect(screen.getByTestId("bots-error")).toHaveTextContent("Kill Switch"));
+
+    fireEvent.click(screen.getByTestId("bots-tab-search"));
+    await waitFor(() =>
+      expect(screen.getByTestId("bot-candidate-row-cand_promoted")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("bots-search-summary")).toHaveTextContent("search_wf_001");
+    // Already adopted candidate shows the adopted state and stays disabled.
+    const adoptedBtn = screen.getByTestId("bot-candidate-adopt-cand_promoted");
+    expect(adoptedBtn).toHaveTextContent("Применён");
+    expect(adoptedBtn).toBeDisabled();
+    expect(screen.getByTestId("bot-candidate-adopt-cand_costs")).toBeDisabled();
+  });
+});
+

@@ -1881,7 +1881,7 @@ export interface PluginOverlaysResponse {
 // Stage 10: trading bots tournament, replay, and analytics
 // ---------------------------------------------------------------------------
 
-export type BotMode = "STOPPED" | "SHADOW" | "PAPER" | "PAUSED" | "KILLED";
+export type BotMode = "STOPPED" | "SHADOW" | "PAPER" | "PAUSED" | "FROZEN" | "KILLED";
 export type BotDecision = "SHADOW_READY" | "HOLD" | "FROZEN";
 
 export interface BotSessionStats {
@@ -1918,7 +1918,14 @@ export interface BotReplayMetrics {
   slippage_cost_rub: string;
   total_costs_rub: string;
   cost_share_pct: string | null;
+  fees_rub?: string;
+  slippage_rub?: string;
+  fees_to_gross_pct?: string | null;
+  cost_dominated?: boolean;
+  cost_flag?: "OK" | "COST_DOMINATED";
   max_dd_pct: string;
+  max_dd_rub?: string;
+  days_traded?: number;
   avg_bars_held: string | null;
   blocked_signals: number;
   blocked_reasons: Record<string, number>;
@@ -1965,6 +1972,10 @@ export interface BotTournamentBot {
   delta: BotGatedRawDelta | null;
   status: BotDecision | null;
   status_reason_ru: string | null;
+  cost_dominated?: boolean;
+  cost_flag?: string;
+  fees_to_gross_pct?: string | null;
+  config?: BotAdoptedConfig | null;
 }
 
 export interface BotTournamentLastRun {
@@ -1976,11 +1987,50 @@ export interface BotTournamentLastRun {
   created_at: string;
 }
 
+export interface BotAdoptedConfig {
+  bot_id: string;
+  candidate_id: string | null;
+  strategy_id: string;
+  ticker: string;
+  timeframe: string;
+  tp_atr_mult: string;
+  sl_atr_mult: string;
+  time_exit_bars: number;
+  session_filter: string;
+  rvol_min: string | null;
+  zscore_threshold: string | null;
+  commission_pct: string;
+  source: string;
+  adopted_at: string;
+}
+
+export interface BotDriftEvent {
+  id: number;
+  bot_id: string;
+  event_type: string;
+  severity: string;
+  action: string;
+  previous_mode: string | null;
+  new_mode: string | null;
+  reason_ru: string;
+  metrics: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface BotLastSearch {
+  run_id: string;
+  status: string;
+  created_at: string;
+  summary: Record<string, unknown>;
+}
+
 export interface BotTournamentResponse {
   bots: BotTournamentBot[];
   strategies: BotStrategyMeta[];
   global_kill_switch: boolean;
   last_run: BotTournamentLastRun | null;
+  last_search?: BotLastSearch | null;
+  drift_events?: BotDriftEvent[];
   total_bots: number;
 }
 
@@ -2069,10 +2119,14 @@ export interface BotAnalyticsBot {
   run_id: string;
   initial_capital_rub: string;
   net_pnl_rub: string;
+  gross_pnl_rub?: string;
   expectancy_r: string | null;
   win_rate_pct: string | null;
   max_dd_pct: string | null;
   cost_share_pct: string | null;
+  fees_to_gross_pct?: string | null;
+  cost_dominated?: boolean;
+  cost_flag?: string;
   total_costs_rub: string;
   status: BotDecision | null;
   daily_pnl: Record<string, string>;
@@ -2094,10 +2148,210 @@ export interface BotAnalyticsResponse {
   created_at: string | null;
   initial_capital_rub: string;
   total_net_pnl_rub: string;
+  total_gross_pnl_rub?: string;
   total_costs_rub: string;
+  total_fees_rub?: string;
+  total_slippage_rub?: string;
   cost_share_pct: string | null;
+  cost_flag?: string;
   combined_max_dd_pct: string;
+  combined_max_dd_rub?: string;
+  combined_end_equity_rub?: string;
   combined_equity_curve: BotEquityPoint[];
   bots: BotAnalyticsBot[];
   correlation: BotCorrelationMatrix;
 }
+
+// ---------------------------------------------------------------------------
+// Stage 11: mass Walk-Forward strategy search, candidates, Drift Guard
+// ---------------------------------------------------------------------------
+
+export type BotSearchVerdict =
+  | "PROMOTED_SHADOW"
+  | "CANDIDATE_WATCH"
+  | "REJECTED_OVERFIT"
+  | "REJECTED_COSTS";
+
+export type BotSessionFilter = "all" | "main_only" | "no_evening";
+
+export interface BotSearchRequest {
+  tickers: string[];
+  timeframes: string[];
+  strategies?: string[] | null;
+  bars?: number;
+  max_trials?: number;
+  folds?: number;
+  embargo_bars?: number;
+  min_train_bars?: number;
+  min_test_bars?: number;
+  initial_capital_rub?: string;
+  risk_per_trade_pct?: string;
+  base_slippage_pct?: string;
+  commission_pct_options?: string[];
+  session_filters?: string[] | null;
+  min_trades?: number;
+  min_days?: number;
+  min_expectancy_r?: string;
+  max_dd_pct?: string;
+  cost_dominated_pct?: string;
+  use_gates?: boolean;
+  auto_promote?: boolean;
+}
+
+export interface BotSearchCandidateParams {
+  strategy_id: string;
+  tp_atr_mult: string;
+  sl_atr_mult: string;
+  time_exit_bars: number;
+  session_filter: BotSessionFilter;
+  rvol_min: string | null;
+  zscore_threshold: string | null;
+  commission_pct: string;
+}
+
+export interface BotSearchFoldBoundary {
+  fold_index: number;
+  train_start: number;
+  train_end: number;
+  embargo_bars: number;
+  test_start: number;
+  test_end: number;
+  train_start_ts: string | null;
+  train_end_ts: string | null;
+  test_start_ts: string | null;
+  test_end_ts: string | null;
+}
+
+export interface BotSearchFoldMetrics {
+  fold_index: number;
+  is_trades: number;
+  oos_trades: number;
+  is_expectancy_r: string | null;
+  oos_expectancy_r: string | null;
+  is_net_pnl_rub: string;
+  oos_net_pnl_rub: string;
+  is_gross_pnl_rub: string;
+  oos_gross_pnl_rub: string;
+  is_fees_to_gross_pct: string | null;
+  oos_fees_to_gross_pct: string | null;
+  is_max_dd_pct: string;
+  oos_max_dd_pct: string;
+  is_cost_dominated: boolean;
+  oos_cost_dominated: boolean;
+}
+
+export interface BotSearchCandidate {
+  candidate_id: string;
+  ticker: string;
+  timeframe: string;
+  params: BotSearchCandidateParams;
+  verdict: BotSearchVerdict;
+  verdict_reason_ru: string;
+  composite_score: string;
+  penalties: string[];
+  folds: BotSearchFoldMetrics[];
+  fold_boundaries: BotSearchFoldBoundary[];
+  is_trades: number;
+  oos_trades: number;
+  is_expectancy_r: string | null;
+  oos_expectancy_r: string | null;
+  is_net_pnl_rub: string;
+  oos_net_pnl_rub: string;
+  is_gross_pnl_rub: string;
+  oos_gross_pnl_rub: string;
+  is_fees_to_gross_pct: string | null;
+  oos_fees_to_gross_pct: string | null;
+  is_max_dd_pct: string;
+  oos_max_dd_pct: string;
+  cost_dominated: boolean;
+  is_cost_dominated: boolean;
+  cost_flag: string;
+  stability_pct: string;
+  daily_win_pct: string | null;
+  degradation_pct: string | null;
+  is_days: number;
+  oos_days: number;
+  fold_count: number;
+  adopted?: boolean;
+  adopted_bot_id?: string | null;
+  adopted_at?: string | null;
+}
+
+export interface BotSearchTrial {
+  candidate_id: string;
+  strategy_id: string;
+  ticker: string;
+  timeframe: string;
+  verdict: BotSearchVerdict;
+  composite_score: string;
+  is_trades: number;
+  oos_trades: number;
+  is_expectancy_r: string | null;
+  oos_expectancy_r: string | null;
+  is_net_pnl_rub: string;
+  oos_net_pnl_rub: string;
+  oos_gross_pnl_rub: string;
+  oos_fees_to_gross_pct: string | null;
+  cost_dominated: boolean;
+  oos_max_dd_pct: string;
+  stability_pct: string;
+  verdict_reason_ru: string;
+}
+
+export interface BotSearchSummary {
+  run_id: string;
+  created_at: string;
+  tickers: string[];
+  timeframes: string[];
+  folds_requested: number;
+  embargo_bars: number;
+  trials_total: number;
+  trials_evaluated: number;
+  trials_skipped: number;
+  skipped_datasets: string[];
+  promoted_shadow: number;
+  candidate_watch: number;
+  rejected_overfit: number;
+  rejected_costs: number;
+  cost_dominated_trials: number;
+  cost_dominated_pairs: string[];
+  oos_survivors: number;
+  duration_ms: number;
+}
+
+export interface BotCandidateAdoptResponse {
+  candidate_id: string;
+  bot_id: string;
+  mode: BotMode;
+  previous_mode: string | null;
+  note: string;
+  source: string;
+  config: BotAdoptedConfig;
+  audit_event_id: number | null;
+}
+
+export interface BotSearchResponse extends BotSearchSummary {
+  candidates: BotSearchCandidate[];
+  trials: BotSearchTrial[];
+  summary?: BotSearchSummary;
+  auto_promoted?: BotCandidateAdoptResponse[];
+}
+
+export interface BotSearchRunResponse {
+  has_data: boolean;
+  run_id: string | null;
+  status: string | null;
+  created_at: string | null;
+  request: Record<string, unknown> | null;
+  summary: BotSearchSummary | null;
+  candidates: BotSearchCandidate[];
+  trials: BotSearchTrial[];
+  total_trials: number;
+}
+
+export interface BotDriftEventsResponse {
+  bot_id: string | null;
+  count: number;
+  events: BotDriftEvent[];
+}
+
