@@ -1,10 +1,10 @@
-"""Stage 10 BotRunnerService: bot states, replay persistence, modes, and kill switch."""
+"""Stage 10/11 BotRunnerService: bot states, replay, Walk-Forward search, and guards."""
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -20,6 +20,13 @@ from src.bots.evaluator import (
     StrategyReplayResult,
     evaluate_strategy_pair,
 )
+from src.bots.search import (
+    BotSearchRequest,
+    CandidateParams,
+    CandidateResult,
+    SearchReport,
+    run_walk_forward_search,
+)
 from src.bots.strategies import (
     BOT_STRATEGY_IDS,
     STRATEGIES,
@@ -29,24 +36,74 @@ from src.bots.strategies import (
     build_bar_contexts,
     list_bot_strategies,
 )
-from src.db.bot_store import BotRunRecord, BotStateRecord, BotTradeRecord
+from src.db.bot_store import (
+    BotCandidateRecord,
+    BotConfigRecord,
+    BotDriftEventRecord,
+    BotRunRecord,
+    BotSearchRunRecord,
+    BotStateRecord,
+    BotTradeRecord,
+    BotTrialRecord,
+)
 from src.db.sqlite import utc_now
-from src.domain.models import ZERO, DecimalModel, Timeframe, q2
+from src.domain.models import ZERO, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
 
-BotMode = Literal["STOPPED", "SHADOW", "PAPER", "PAUSED", "KILLED"]
-BOT_MODES: tuple[str, ...] = ("STOPPED", "SHADOW", "PAPER", "PAUSED", "KILLED")
+BotMode = Literal["STOPPED", "SHADOW", "PAPER", "PAUSED", "FROZEN", "KILLED"]
+BOT_MODES: tuple[str, ...] = ("STOPPED", "SHADOW", "PAPER", "PAUSED", "FROZEN", "KILLED")
 _ACTIVE_MODES: frozenset[str] = frozenset({"SHADOW", "PAPER"})
 _DEFAULT_DAILY_STOP_LIMIT_RUB = Decimal("5000.00")
+_MAX_PERSISTED_CANDIDATES = 24
 
 
 class BotNotFoundError(KeyError):
     """Raised when an operation references an unknown bot id."""
 
 
+class CandidateNotFoundError(KeyError):
+    """Raised when an operation references an unknown Stage 11 candidate id."""
+
+
+class SearchRunNotFoundError(KeyError):
+    """Raised when an operation references an unknown search run id."""
+
+
 class BotBlockedError(ValueError):
-    """Raised when a mode transition violates the global Kill Switch invariant."""
+    """Raised when a mode transition violates the Kill Switch / anti-promotion guards."""
+
+
+class CandidateBlockedError(ValueError):
+    """Raised when an adoption/promotion is blocked (COST_DOMINATED or bad verdict)."""
+
+
+class DriftGuardConfig(DecimalModel):
+    """Thresholds of the Stage 11 Drift & Cost Guard for ``SHADOW`` / ``PAPER`` bots."""
+
+    loss_streak_limit: int = Field(default=3, ge=1, le=100)
+    rolling_expectancy_window: int = Field(default=10, ge=2, le=200)
+    min_trades_for_drift: int = Field(default=4, ge=1, le=200)
+    min_rolling_expectancy_r: Decimal = Decimal("-0.05")
+    max_dd_pct: Decimal = Decimal("12.00")
+    cost_dominated_pct: Decimal = Decimal("80.00")
+
+    @field_validator(
+        "min_rolling_expectancy_r",
+        "max_dd_pct",
+        "cost_dominated_pct",
+        mode="before",
+    )
+    @classmethod
+    def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
+
+    @field_validator("max_dd_pct", "cost_dominated_pct")
+    @classmethod
+    def _validate_positive(cls, value: Decimal, info: object) -> Decimal:
+        if value <= ZERO:
+            raise ValueError(f"{getattr(info, 'field_name', 'value')} должен быть больше нуля.")
+        return value
 
 
 class BotReplayRequest(DecimalModel):
@@ -148,6 +205,7 @@ class BotRunnerService:
         news_radar: Any | None = None,
         gate_config: GateConfig | None = None,
         ml_score_provider: Callable[[str, BarContext], Decimal | None] | None = None,
+        drift_guard: DriftGuardConfig | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._market_store = market_store
@@ -155,6 +213,9 @@ class BotRunnerService:
         self._news_radar = news_radar
         self._gate_config = gate_config or GateConfig()
         self._ml_score_provider = ml_score_provider
+        self._drift_guard = drift_guard or DriftGuardConfig(
+            cost_dominated_pct=self._gate_config.cost_dominated_pct
+        )
         self._ensure_seeded()
 
     # ------------------------------------------------------------------ seeding
@@ -206,7 +267,22 @@ class BotRunnerService:
         strategy: BotStrategy,
         row: BotStateRecord | None,
         metrics: dict[str, Any],
+        config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        active_metrics = metrics.get("gated") if isinstance(metrics.get("gated"), dict) else None
+        cost_dominated = False
+        fees_to_gross_pct: Any = None
+        cost_flag = "OK"
+        if isinstance(active_metrics, dict):
+            cost_dominated = bool(active_metrics.get("cost_dominated", False))
+            fees_to_gross_pct = active_metrics.get(
+                "fees_to_gross_pct", active_metrics.get("cost_share_pct")
+            )
+            cost_flag = str(
+                active_metrics.get(
+                    "cost_flag", "COST_DOMINATED" if cost_dominated else "OK"
+                )
+            )
         return {
             "bot_id": strategy.id,
             "strategy_id": strategy.id,
@@ -226,6 +302,12 @@ class BotRunnerService:
             "last_ticker": row.last_ticker if row is not None else None,
             "last_timeframe": row.last_timeframe if row is not None else None,
             "last_run_at": row.updated_at.isoformat() if row is not None else None,
+            "cost_dominated": cost_dominated,
+            "cost_flag": cost_flag,
+            "fees_to_gross_pct": (
+                _fmt_dec(fees_to_gross_pct) if isinstance(fees_to_gross_pct, Decimal) else None
+            ),
+            "config": config,
             "raw": metrics.get("raw"),
             "gated": metrics.get("gated"),
             "delta": metrics.get("delta"),
@@ -278,6 +360,27 @@ class BotRunnerService:
                 .scalars()
                 .first()
             )
+            configs = {
+                row.bot_id: row for row in session.execute(select(BotConfigRecord)).scalars().all()
+            }
+            drift_rows = (
+                session.execute(
+                    select(BotDriftEventRecord)
+                    .order_by(BotDriftEventRecord.created_at.desc(), BotDriftEventRecord.id.desc())
+                    .limit(30)
+                )
+                .scalars()
+                .all()
+            )
+            latest_search = (
+                session.execute(
+                    select(BotSearchRunRecord)
+                    .order_by(BotSearchRunRecord.created_at.desc(), BotSearchRunRecord.id.desc())
+                    .limit(1)
+                )
+                .scalars()
+                .first()
+            )
 
         bots: list[dict[str, Any]] = []
         for strategy in STRATEGIES:
@@ -290,7 +393,14 @@ class BotRunnerService:
                         metrics = loaded
                 except ValueError:
                     metrics = {}
-            bots.append(self._bot_payload(strategy, row, metrics))
+            bots.append(
+                self._bot_payload(
+                    strategy,
+                    row,
+                    metrics,
+                    config=self._config_payload(configs.get(strategy.id)),
+                )
+            )
 
         last_run: dict[str, Any] | None = None
         if latest_run is not None:
@@ -302,13 +412,89 @@ class BotRunnerService:
                 "use_gates": bool(latest_run.use_gates),
                 "created_at": latest_run.created_at.isoformat(),
             }
+        last_search_payload: dict[str, Any] | None = None
+        if latest_search is not None:
+            try:
+                summary = json.loads(latest_search.summary_json)
+            except ValueError:
+                summary = {}
+            last_search_payload = {
+                "run_id": latest_search.id,
+                "status": latest_search.status,
+                "created_at": latest_search.created_at.isoformat(),
+                "summary": summary,
+            }
         return {
             "bots": bots,
             "strategies": [m.model_dump(mode="json") for m in list_bot_strategies()],
             "global_kill_switch": self._is_global_kill_active(),
             "last_run": last_run,
+            "last_search": last_search_payload,
+            "drift_events": [self._drift_event_payload(row) for row in drift_rows],
             "total_bots": len(bots),
         }
+
+    def _config_payload(self, row: BotConfigRecord | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {
+            "bot_id": row.bot_id,
+            "candidate_id": row.candidate_id,
+            "strategy_id": row.strategy_id,
+            "ticker": row.ticker,
+            "timeframe": row.timeframe,
+            "tp_atr_mult": _fmt_dec(row.tp_atr_mult),
+            "sl_atr_mult": _fmt_dec(row.sl_atr_mult),
+            "time_exit_bars": row.time_exit_bars,
+            "session_filter": row.session_filter,
+            "rvol_min": _fmt_dec(row.rvol_min),
+            "zscore_threshold": _fmt_dec(row.zscore_threshold),
+            "commission_pct": _fmt_dec(row.commission_pct),
+            "source": row.source,
+            "adopted_at": row.adopted_at.isoformat(),
+        }
+
+    def _drift_event_payload(self, row: BotDriftEventRecord) -> dict[str, Any]:
+        try:
+            metrics = json.loads(row.metrics_json)
+        except ValueError:
+            metrics = {}
+        return {
+            "id": row.id,
+            "bot_id": row.bot_id,
+            "event_type": row.event_type,
+            "severity": row.severity,
+            "action": row.action,
+            "previous_mode": row.previous_mode,
+            "new_mode": row.new_mode,
+            "reason_ru": row.reason_ru,
+            "metrics": metrics if isinstance(metrics, dict) else {},
+            "created_at": row.created_at.isoformat(),
+        }
+
+    def get_drift_events(
+        self,
+        *,
+        bot_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return the Drift & Cost Guard journal (newest first)."""
+        self._ensure_seeded()
+        clamped = max(1, min(int(limit), 200))
+        with self._session_factory() as session:
+            stmt = select(BotDriftEventRecord)
+            if bot_id:
+                stmt = stmt.where(BotDriftEventRecord.bot_id == bot_id)
+            rows = (
+                session.execute(
+                    stmt.order_by(
+                        BotDriftEventRecord.created_at.desc(), BotDriftEventRecord.id.desc()
+                    ).limit(clamped)
+                )
+                .scalars()
+                .all()
+            )
+        return [self._drift_event_payload(row) for row in rows]
 
     # ------------------------------------------------------------------ replay
 
@@ -459,9 +645,11 @@ class BotRunnerService:
                         },
                         ensure_ascii=False,
                     )
-                    self._apply_daily_stop_limit(
+                    self._apply_drift_guard(
+                        session,
                         row,
                         outcome.gated if request.use_gates else outcome.raw,
+                        now=now,
                     )
                     row.updated_at = now
             session.commit()
@@ -538,6 +726,213 @@ class BotRunnerService:
                 f"Дневной стоп-лимит бота: {_fmt_dec(day_pnl)} ₽ "
                 f"≤ −{_fmt_dec(row.daily_stop_limit_rub)} ₽ ({last_day})."
             )
+
+    # ------------------------------------------------------------------ drift guard
+
+    def _log_drift_event(
+        self,
+        session: Session,
+        *,
+        bot_id: str,
+        event_type: str,
+        severity: str,
+        action: str,
+        previous_mode: str | None,
+        new_mode: str | None,
+        reason_ru: str,
+        metrics: dict[str, Any],
+        now: datetime,
+    ) -> BotDriftEventRecord | None:
+        """Persist a Drift Guard event, skipping an identical newest record."""
+        last = (
+            session.execute(
+                select(BotDriftEventRecord)
+                .where(BotDriftEventRecord.bot_id == bot_id)
+                .order_by(BotDriftEventRecord.created_at.desc(), BotDriftEventRecord.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .first()
+        )
+        if (
+            last is not None
+            and last.event_type == event_type
+            and last.action == action
+            and last.reason_ru == reason_ru
+        ):
+            return None
+        event = BotDriftEventRecord(
+            bot_id=bot_id,
+            event_type=event_type,
+            severity=severity,
+            action=action,
+            previous_mode=previous_mode,
+            new_mode=new_mode,
+            reason_ru=reason_ru,
+            metrics_json=json.dumps(metrics, ensure_ascii=False),
+            created_at=now,
+        )
+        session.add(event)
+        return event
+
+    def _apply_drift_guard(
+        self,
+        session: Session,
+        row: BotStateRecord,
+        result: StrategyReplayResult,
+        *,
+        now: datetime,
+    ) -> None:
+        """Drift & Cost Guard: auto-PAUSED / auto-FROZEN for SHADOW/PAPER bots.
+
+        * daily stop-limit breach → ``PAUSED``;
+        * ``loss_streak_limit`` consecutive losing trades → ``PAUSED``;
+        * rolling ``Expectancy (R)`` below ``min_rolling_expectancy_r`` → ``FROZEN``;
+        * ``Max DD`` above ``max_dd_pct`` → ``FROZEN``;
+        * ``COST_DOMINATED`` → promotion is blocked and recorded in the journal.
+        """
+        guard = self._drift_guard
+        previous_mode = row.mode
+        active = previous_mode in _ACTIVE_MODES
+        trades = sorted(result.trades, key=lambda trade: (trade.exit_ts, trade.entry_ts))
+        base_metrics: dict[str, Any] = {
+            "trades_count": result.trades_count,
+            "expectancy_r": _fmt_dec(result.expectancy_r),
+            "max_dd_pct": _fmt_dec(result.max_dd_pct),
+            "fees_to_gross_pct": _fmt_dec(result.fees_to_gross_pct),
+            "net_pnl_rub": _fmt_dec(result.net_pnl_rub),
+            "gross_pnl_rub": _fmt_dec(result.gross_pnl_rub),
+            "cost_flag": result.cost_flag,
+        }
+
+        # 1. Daily stop-limit (Stage 10 behaviour, now journaled).
+        if result.daily_pnl:
+            last_day = max(result.daily_pnl)
+            day_pnl = q2(result.daily_pnl[last_day])
+            row.daily_date = last_day
+            row.daily_pnl_rub = day_pnl
+            if active and day_pnl <= -row.daily_stop_limit_rub:
+                row.mode = "PAUSED"
+                row.note = (
+                    f"Дневной стоп-лимит бота: {_fmt_dec(day_pnl)} ₽ "
+                    f"≤ −{_fmt_dec(row.daily_stop_limit_rub)} ₽ ({last_day})."
+                )
+                self._log_drift_event(
+                    session,
+                    bot_id=row.id,
+                    event_type="DAILY_STOP_LIMIT",
+                    severity="CRITICAL",
+                    action="PAUSED",
+                    previous_mode=previous_mode,
+                    new_mode="PAUSED",
+                    reason_ru=row.note,
+                    metrics={**base_metrics, "day_pnl_rub": _fmt_dec(day_pnl)},
+                    now=now,
+                )
+                previous_mode = "PAUSED"
+                active = False
+
+        # 2. Consecutive losing trades streak.
+        streak = 0
+        for trade in reversed(trades):
+            if trade.pnl_rub <= ZERO:
+                streak += 1
+            else:
+                break
+        if active and streak >= guard.loss_streak_limit:
+            row.mode = "PAUSED"
+            row.note = (
+                f"Drift Guard: серия из {streak} убыточных сделок подряд "
+                f"(лимит {guard.loss_streak_limit})."
+            )
+            self._log_drift_event(
+                session,
+                bot_id=row.id,
+                event_type="LOSS_STREAK",
+                severity="CRITICAL",
+                action="PAUSED",
+                previous_mode=previous_mode,
+                new_mode="PAUSED",
+                reason_ru=row.note,
+                metrics={**base_metrics, "loss_streak": streak},
+                now=now,
+            )
+            previous_mode = "PAUSED"
+            active = False
+
+
+        # 3. Rolling Expectancy (R) over the last N closed trades.
+        window = trades[-guard.rolling_expectancy_window :]
+        rolling_expectancy: Decimal | None = None
+        if len(window) >= guard.min_trades_for_drift:
+            rolling_expectancy = q4(
+                sum((trade.pnl_r for trade in window), ZERO) / Decimal(len(window))
+            )
+        if (
+            active
+            and rolling_expectancy is not None
+            and rolling_expectancy < guard.min_rolling_expectancy_r
+        ):
+            row.mode = "FROZEN"
+            row.note = (
+                f"Drift Guard: скользящая Expectancy {_fmt_dec(rolling_expectancy)}R "
+                f"< {_fmt_dec(guard.min_rolling_expectancy_r)}R — заморозка."
+            )
+            self._log_drift_event(
+                session,
+                bot_id=row.id,
+                event_type="EXPECTANCY_DROP",
+                severity="CRITICAL",
+                action="FROZEN",
+                previous_mode=previous_mode,
+                new_mode="FROZEN",
+                reason_ru=row.note,
+                metrics={**base_metrics, "rolling_expectancy_r": _fmt_dec(rolling_expectancy)},
+                now=now,
+            )
+            previous_mode = "FROZEN"
+            active = False
+
+        # 4. Max DD breach.
+        if active and result.max_dd_pct > guard.max_dd_pct:
+            row.mode = "FROZEN"
+            row.note = (
+                f"Drift Guard: Max DD {_fmt_dec(result.max_dd_pct)}% "
+                f"> {_fmt_dec(guard.max_dd_pct)}% — заморозка."
+            )
+            self._log_drift_event(
+                session,
+                bot_id=row.id,
+                event_type="MAX_DD_BREACH",
+                severity="CRITICAL",
+                action="FROZEN",
+                previous_mode=previous_mode,
+                new_mode="FROZEN",
+                reason_ru=row.note,
+                metrics=base_metrics,
+                now=now,
+            )
+
+        # 5. Cost-dominated configurations can never be promoted.
+        if result.cost_dominated:
+            self._log_drift_event(
+                session,
+                bot_id=row.id,
+                event_type="COST_DOMINATED",
+                severity="WARN",
+                action="BLOCKED_PROMOTION",
+                previous_mode=row.mode,
+                new_mode=None,
+                reason_ru=(
+                    f"COST_DOMINATED: издержки {_fmt_dec(result.fees_to_gross_pct)}% валового "
+                    f"результата при gross {_fmt_dec(result.gross_pnl_rub)} ₽ — "
+                    "авто-промоут в SHADOW заблокирован."
+                ),
+                metrics=base_metrics,
+                now=now,
+            )
+
+    # ------------------------------------------------------------------ modes
 
     # ------------------------------------------------------------------ modes
 
@@ -624,6 +1019,482 @@ class BotRunnerService:
             session.commit()
         return {"active": True, "killed_bots": killed}
 
+    # ------------------------------------------------------------------ search
+
+    def _search_summary(self, report: SearchReport) -> dict[str, Any]:
+        return {
+            "run_id": report.run_id,
+            "created_at": report.created_at,
+            "tickers": report.tickers,
+            "timeframes": report.timeframes,
+            "folds_requested": report.folds_requested,
+            "embargo_bars": report.embargo_bars,
+            "trials_total": report.trials_total,
+            "trials_evaluated": report.trials_evaluated,
+            "trials_skipped": report.trials_skipped,
+            "skipped_datasets": report.skipped_datasets,
+            "promoted_shadow": report.promoted_shadow,
+            "candidate_watch": report.candidate_watch,
+            "rejected_overfit": report.rejected_overfit,
+            "rejected_costs": report.rejected_costs,
+            "cost_dominated_trials": report.cost_dominated_trials,
+            "cost_dominated_pairs": report.cost_dominated_pairs,
+            "oos_survivors": report.oos_survivors,
+            "duration_ms": report.duration_ms,
+        }
+
+    def run_search(self, request: BotSearchRequest) -> dict[str, Any]:
+        """Run the mass Walk-Forward search, persist trials/candidates, optionally promote."""
+        self._ensure_seeded()
+        report = run_walk_forward_search(
+            request,
+            candle_provider=lambda ticker, timeframe, limit: self._market_store.get_candles(
+                ticker, timeframe, limit=limit
+            ),
+            lot_size_provider=self._lot_size_for,
+            gate_config=self._gate_config,
+        )
+        now = utc_now()
+        with self._session_factory() as session:
+            session.add(
+                BotSearchRunRecord(
+                    id=report.run_id,
+                    status="COMPLETED",
+                    request_json=request.model_dump_json(),
+                    summary_json=json.dumps(self._search_summary(report), ensure_ascii=False),
+                    created_at=now,
+                )
+            )
+            for trial in report.trials:
+                session.add(
+                    BotTrialRecord(
+                        run_id=report.run_id,
+                        candidate_id=trial.candidate_id,
+                        strategy_id=trial.strategy_id,
+                        ticker=trial.ticker,
+                        timeframe=trial.timeframe.value,
+                        verdict=trial.verdict,
+                        composite_score=trial.composite_score,
+                        is_expectancy_r=trial.is_expectancy_r,
+                        oos_expectancy_r=trial.oos_expectancy_r,
+                        is_trades=trial.is_trades,
+                        oos_trades=trial.oos_trades,
+                        is_net_pnl_rub=trial.is_net_pnl_rub,
+                        oos_net_pnl_rub=trial.oos_net_pnl_rub,
+                        oos_gross_pnl_rub=trial.oos_gross_pnl_rub,
+                        oos_fees_to_gross_pct=trial.oos_fees_to_gross_pct,
+                        cost_dominated=trial.cost_dominated,
+                        oos_max_dd_pct=trial.oos_max_dd_pct,
+                        stability_pct=trial.stability_pct,
+                        verdict_reason_ru=trial.verdict_reason_ru,
+                        params_json=json.dumps(
+                            {
+                                "tp_atr_mult": _fmt_dec(trial.tp_atr_mult),
+                                "sl_atr_mult": _fmt_dec(trial.sl_atr_mult),
+                                "time_exit_bars": trial.time_exit_bars,
+                                "session_filter": trial.session_filter,
+                                "rvol_min": _fmt_dec(trial.rvol_min),
+                                "zscore_threshold": _fmt_dec(trial.zscore_threshold),
+                                "commission_pct": _fmt_dec(trial.commission_pct),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        created_at=now,
+                    )
+                )
+            for candidate in report.candidates[:_MAX_PERSISTED_CANDIDATES]:
+                session.add(
+                    BotCandidateRecord(
+                        id=candidate.candidate_id,
+                        run_id=report.run_id,
+                        strategy_id=candidate.params.strategy_id,
+                        ticker=candidate.ticker,
+                        timeframe=candidate.timeframe.value,
+                        verdict=candidate.verdict,
+                        composite_score=candidate.composite_score,
+                        is_expectancy_r=candidate.is_expectancy_r,
+                        oos_expectancy_r=candidate.oos_expectancy_r,
+                        oos_net_pnl_rub=candidate.oos_net_pnl_rub,
+                        oos_fees_to_gross_pct=candidate.oos_fees_to_gross_pct,
+                        cost_dominated=candidate.cost_dominated,
+                        oos_max_dd_pct=candidate.oos_max_dd_pct,
+                        stability_pct=candidate.stability_pct,
+                        verdict_reason_ru=candidate.verdict_reason_ru,
+                        payload_json=candidate.model_dump_json(),
+                        adopted=False,
+                        created_at=now,
+                    )
+                )
+            session.commit()
+        auto_promoted: list[dict[str, Any]] = []
+        if request.auto_promote:
+            auto_promoted = self._auto_promote_candidates(report.candidates)
+        payload = report.model_dump(mode="json")
+        payload["summary"] = self._search_summary(report)
+        payload["auto_promoted"] = auto_promoted
+        return payload
+
+
+    def _auto_promote_candidates(
+        self,
+        candidates: Sequence[CandidateResult],
+    ) -> list[dict[str, Any]]:
+        """Auto-promote ``PROMOTED_SHADOW`` candidates (never ``COST_DOMINATED``) to SHADOW."""
+        promotions: list[dict[str, Any]] = []
+        kill_active = self._is_global_kill_active()
+        promoted_bots: set[str] = set()
+        for candidate in candidates:
+            bot_id = candidate.params.strategy_id
+            if candidate.cost_dominated or candidate.verdict == "REJECTED_COSTS":
+                now = utc_now()
+                with self._session_factory() as session:
+                    reason = (
+                        f"COST_DOMINATED: издержки {_fmt_dec(candidate.oos_fees_to_gross_pct)}% "
+                        "валового OOS-результата — авто-промоут заблокирован."
+                    )
+                    self._log_drift_event(
+                        session,
+                        bot_id=bot_id,
+                        event_type="COST_DOMINATED",
+                        severity="WARN",
+                        action="BLOCKED_PROMOTION",
+                        previous_mode=None,
+                        new_mode=None,
+                        reason_ru=reason,
+                        metrics={
+                            "candidate_id": candidate.candidate_id,
+                            "ticker": candidate.ticker,
+                            "timeframe": candidate.timeframe.value,
+                            "oos_gross_pnl_rub": _fmt_dec(candidate.oos_gross_pnl_rub),
+                            "oos_net_pnl_rub": _fmt_dec(candidate.oos_net_pnl_rub),
+                            "oos_fees_to_gross_pct": _fmt_dec(candidate.oos_fees_to_gross_pct),
+                        },
+                        now=now,
+                    )
+                    session.commit()
+                continue
+            if candidate.verdict != "PROMOTED_SHADOW":
+                continue
+            if bot_id in promoted_bots:
+                continue
+            if kill_active:
+                now = utc_now()
+                with self._session_factory() as session:
+                    self._log_drift_event(
+                        session,
+                        bot_id=bot_id,
+                        event_type="KILL_SWITCH_BLOCK",
+                        severity="CRITICAL",
+                        action="BLOCKED_PROMOTION",
+                        previous_mode=None,
+                        new_mode=None,
+                        reason_ru=(
+                            "Глобальный Kill Switch активен — авто-промоут кандидата "
+                            f"{candidate.candidate_id} в SHADOW запрещён."
+                        ),
+                        metrics={"candidate_id": candidate.candidate_id},
+                        now=now,
+                    )
+                    session.commit()
+                continue
+            try:
+                adopted = self.adopt_candidate(
+                    candidate.candidate_id,
+                    reason=(
+                        f"Авто-промоут Walk-Forward: {candidate.ticker} "
+                        f"{candidate.timeframe.value} · OOS {_fmt_dec(candidate.oos_expectancy_r)}R"
+                    ),
+                    source="AUTO_PROMOTED",
+                )
+            except (BotBlockedError, CandidateBlockedError, CandidateNotFoundError):
+                continue
+            promoted_bots.add(bot_id)
+            promotions.append(adopted)
+        return promotions
+
+    def adopt_candidate(
+        self,
+        candidate_id: str,
+        *,
+        reason: str | None = None,
+        source: str = "ADOPTED",
+    ) -> dict[str, Any]:
+        """Apply a Walk-Forward candidate to its bot in ``SHADOW`` with an audit trail."""
+        self._ensure_seeded()
+        now = utc_now()
+        with self._session_factory() as session:
+            candidate = session.get(BotCandidateRecord, candidate_id)
+            if candidate is None:
+                raise CandidateNotFoundError(f"Кандидат не найден: {candidate_id}")
+            bot_id = candidate.strategy_id
+            row = session.get(BotStateRecord, bot_id)
+            if row is None:
+                raise BotNotFoundError(f"Бот не найден: {bot_id}")
+            params = self._candidate_params(candidate)
+            if candidate.cost_dominated or candidate.verdict == "REJECTED_COSTS":
+                note = (
+                    f"COST_DOMINATED: издержки {_fmt_dec(candidate.oos_fees_to_gross_pct)}% "
+                    f"валового OOS-результата — кандидат {candidate_id} не применяется."
+                )
+                self._log_drift_event(
+                    session,
+                    bot_id=bot_id,
+                    event_type="COST_DOMINATED",
+                    severity="WARN",
+                    action="BLOCKED_PROMOTION",
+                    previous_mode=row.mode,
+                    new_mode=None,
+                    reason_ru=note,
+                    metrics={"candidate_id": candidate_id},
+                    now=now,
+                )
+                session.commit()
+                raise CandidateBlockedError(note)
+            if params is None:
+                raise CandidateBlockedError(
+                    f"Кандидат {candidate_id} повреждён: отсутствуют параметры конфигурации."
+                )
+            if self._is_global_kill_active():
+                raise BotBlockedError(
+                    "Глобальный Kill Switch активен — применение кандидата в SHADOW запрещено."
+                )
+            if row.mode == "KILLED":
+                raise BotBlockedError(
+                    "Бот остановлен через Kill Switch: сначала переведите его в STOPPED."
+                )
+            previous_mode = row.mode
+            row.mode = "SHADOW"
+            base_reason = reason.strip() if reason else "Кандидат Walk-Forward применён в SHADOW"
+            row.note = (
+                f"{base_reason} · {candidate.ticker} {candidate.timeframe} · "
+                f"OOS {_fmt_dec(candidate.oos_expectancy_r)}R · {candidate.verdict}"
+            )
+            row.updated_at = now
+            config = session.get(BotConfigRecord, bot_id)
+            if config is None:
+                config = BotConfigRecord(
+                    bot_id=bot_id,
+                    candidate_id=candidate_id,
+                    strategy_id=bot_id,
+                    ticker=candidate.ticker,
+                    timeframe=candidate.timeframe,
+                    tp_atr_mult=params.tp_atr_mult,
+                    sl_atr_mult=params.sl_atr_mult,
+                    time_exit_bars=params.time_exit_bars,
+                    session_filter=params.session_filter,
+                    rvol_min=params.rvol_min,
+                    zscore_threshold=params.zscore_threshold,
+                    commission_pct=params.commission_pct,
+                    source=source,
+                    adopted_at=now,
+                    updated_at=now,
+                )
+                session.add(config)
+            else:
+                config.candidate_id = candidate_id
+                config.ticker = candidate.ticker
+                config.timeframe = candidate.timeframe
+                config.tp_atr_mult = params.tp_atr_mult
+                config.sl_atr_mult = params.sl_atr_mult
+                config.time_exit_bars = params.time_exit_bars
+                config.session_filter = params.session_filter
+                config.rvol_min = params.rvol_min
+                config.zscore_threshold = params.zscore_threshold
+                config.commission_pct = params.commission_pct
+                config.source = source
+                config.adopted_at = now
+                config.updated_at = now
+            candidate.adopted = True
+            candidate.adopted_bot_id = bot_id
+            candidate.adopted_at = now
+            event = self._log_drift_event(
+                session,
+                bot_id=bot_id,
+                event_type="AUTO_PROMOTED_SHADOW" if source == "AUTO_PROMOTED" else "ADOPTED",
+                severity="INFO",
+                action="SHADOW",
+                previous_mode=previous_mode,
+                new_mode="SHADOW",
+                reason_ru=row.note,
+                metrics={
+                    "candidate_id": candidate_id,
+                    "ticker": candidate.ticker,
+                    "timeframe": candidate.timeframe,
+                    "oos_expectancy_r": _fmt_dec(candidate.oos_expectancy_r),
+                    "is_expectancy_r": _fmt_dec(candidate.is_expectancy_r),
+                    "oos_fees_to_gross_pct": _fmt_dec(candidate.oos_fees_to_gross_pct),
+                    "source": source,
+                },
+                now=now,
+            )
+            session.flush()
+            event_id = event.id if event is not None else None
+            session.commit()
+            config_payload = self._config_payload(config)
+            payload = {
+                "candidate_id": candidate_id,
+                "bot_id": bot_id,
+                "mode": "SHADOW",
+                "previous_mode": previous_mode,
+                "note": row.note,
+                "source": source,
+                "config": config_payload,
+                "audit_event_id": event_id,
+            }
+        return payload
+
+    def _candidate_params(self, candidate: BotCandidateRecord) -> CandidateParams | None:
+        try:
+            loaded = json.loads(candidate.payload_json or "{}")
+        except ValueError:
+            return None
+        if not isinstance(loaded, dict):
+            return None
+        raw_params = loaded.get("params")
+        if not isinstance(raw_params, dict):
+            return None
+        try:
+            return CandidateParams.model_validate(raw_params)
+        except ValueError:
+            return None
+
+    # ------------------------------------------------------------------ search reads
+
+    def _empty_search_run(self) -> dict[str, Any]:
+        return {
+            "has_data": False,
+            "run_id": None,
+            "status": None,
+            "created_at": None,
+            "request": None,
+            "summary": None,
+            "candidates": [],
+            "trials": [],
+            "total_trials": 0,
+        }
+
+    def _search_run_payload(
+        self,
+        run: BotSearchRunRecord,
+        candidates: Sequence[BotCandidateRecord],
+        trials: Sequence[BotTrialRecord],
+    ) -> dict[str, Any]:
+        try:
+            request_payload = json.loads(run.request_json)
+        except ValueError:
+            request_payload = {}
+        try:
+            summary_payload = json.loads(run.summary_json)
+        except ValueError:
+            summary_payload = {}
+        candidates_payload: list[dict[str, Any]] = []
+        for candidate_row in candidates:
+            try:
+                payload = json.loads(candidate_row.payload_json)
+            except ValueError:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            payload["candidate_id"] = candidate_row.id
+            payload["adopted"] = bool(candidate_row.adopted)
+            payload["adopted_bot_id"] = candidate_row.adopted_bot_id
+            payload["adopted_at"] = (
+                candidate_row.adopted_at.isoformat()
+                if candidate_row.adopted_at is not None
+                else None
+            )
+            candidates_payload.append(payload)
+        trials_payload: list[dict[str, Any]] = []
+        for trial_row in trials:
+            trials_payload.append(
+                {
+                    "candidate_id": trial_row.candidate_id,
+                    "strategy_id": trial_row.strategy_id,
+                    "ticker": trial_row.ticker,
+                    "timeframe": trial_row.timeframe,
+                    "verdict": trial_row.verdict,
+                    "composite_score": _fmt_dec(trial_row.composite_score),
+                    "is_trades": trial_row.is_trades,
+                    "oos_trades": trial_row.oos_trades,
+                    "is_expectancy_r": _fmt_dec(trial_row.is_expectancy_r),
+                    "oos_expectancy_r": _fmt_dec(trial_row.oos_expectancy_r),
+                    "is_net_pnl_rub": _fmt_dec(trial_row.is_net_pnl_rub),
+                    "oos_net_pnl_rub": _fmt_dec(trial_row.oos_net_pnl_rub),
+                    "oos_gross_pnl_rub": _fmt_dec(trial_row.oos_gross_pnl_rub),
+                    "oos_fees_to_gross_pct": _fmt_dec(trial_row.oos_fees_to_gross_pct),
+                    "cost_dominated": bool(trial_row.cost_dominated),
+                    "oos_max_dd_pct": _fmt_dec(trial_row.oos_max_dd_pct),
+                    "stability_pct": _fmt_dec(trial_row.stability_pct),
+                    "verdict_reason_ru": trial_row.verdict_reason_ru,
+                }
+            )
+        return {
+            "has_data": True,
+            "run_id": run.id,
+            "status": run.status,
+            "created_at": run.created_at.isoformat(),
+            "request": request_payload if isinstance(request_payload, dict) else {},
+            "summary": summary_payload if isinstance(summary_payload, dict) else {},
+            "candidates": candidates_payload,
+            "trials": trials_payload,
+            "total_trials": len(trials_payload),
+        }
+
+    def _load_search_run(self, run_id: str | None) -> dict[str, Any]:
+        with self._session_factory() as session:
+            if run_id is None:
+                run = (
+                    session.execute(
+                        select(BotSearchRunRecord)
+                        .order_by(
+                            BotSearchRunRecord.created_at.desc(), BotSearchRunRecord.id.desc()
+                        )
+                        .limit(1)
+                    )
+                    .scalars()
+                    .first()
+                )
+                if run is None:
+                    return self._empty_search_run()
+            else:
+                run = session.get(BotSearchRunRecord, run_id)
+                if run is None:
+                    raise SearchRunNotFoundError(f"Поиск не найден: {run_id}")
+            candidates = (
+                session.execute(
+                    select(BotCandidateRecord)
+                    .where(BotCandidateRecord.run_id == run.id)
+                    .order_by(
+                        BotCandidateRecord.composite_score.desc(),
+                        BotCandidateRecord.id.asc(),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            trials = (
+                session.execute(
+                    select(BotTrialRecord)
+                    .where(BotTrialRecord.run_id == run.id)
+                    .order_by(BotTrialRecord.composite_score.desc(), BotTrialRecord.id.asc())
+                    .limit(60)
+                )
+                .scalars()
+                .all()
+            )
+        return self._search_run_payload(run, candidates, trials)
+
+    def get_search_run(self, run_id: str) -> dict[str, Any]:
+        """Return a persisted Walk-Forward run: top candidates, IS/OOS, rejection reasons."""
+        self._ensure_seeded()
+        return self._load_search_run(run_id)
+
+    def latest_search_run(self) -> dict[str, Any]:
+        """Return the most recent Walk-Forward run (or ``has_data: False``)."""
+        self._ensure_seeded()
+        return self._load_search_run(None)
+
+    # ------------------------------------------------------------------ trades
     # ------------------------------------------------------------------ trades
 
     def list_trades(
@@ -677,9 +1548,15 @@ class BotRunnerService:
             "created_at": None,
             "initial_capital_rub": "0.00",
             "total_net_pnl_rub": "0.00",
+            "total_gross_pnl_rub": "0.00",
             "total_costs_rub": "0.00",
+            "total_fees_rub": "0.00",
+            "total_slippage_rub": "0.00",
             "cost_share_pct": None,
+            "cost_flag": "OK",
             "combined_max_dd_pct": "0.00",
+            "combined_max_dd_rub": "0.00",
+            "combined_end_equity_rub": "0.00",
             "combined_equity_curve": [],
             "bots": [],
             "correlation": {"bot_ids": [], "bot_names": [], "dates": [], "matrix": []},
@@ -722,6 +1599,8 @@ class BotRunnerService:
         total_net = ZERO
         total_costs = ZERO
         total_gross = ZERO
+        total_fees = ZERO
+        total_slippage = ZERO
         all_dates: set[str] = set()
 
         for run in ordered_runs:
@@ -751,9 +1630,16 @@ class BotRunnerService:
             net = Decimal(str(gated.get("net_pnl_rub", "0")))
             costs = Decimal(str(gated.get("total_costs_rub", "0")))
             gross = Decimal(str(gated.get("gross_pnl_rub", "0")))
+            fees = Decimal(str(gated.get("fees_rub", gated.get("commission_rub", "0"))))
+            slippage = Decimal(
+                str(gated.get("slippage_rub", gated.get("slippage_cost_rub", "0")))
+            )
             total_net += net
             total_costs += costs
             total_gross += gross
+            total_fees += fees
+            total_slippage += slippage
+            fees_to_gross = gated.get("fees_to_gross_pct", gated.get("cost_share_pct"))
             bots_payload.append(
                 {
                     "bot_id": run.bot_id,
@@ -763,10 +1649,14 @@ class BotRunnerService:
                     "run_id": run.id,
                     "initial_capital_rub": _fmt_dec(initial),
                     "net_pnl_rub": _fmt_dec(net),
+                    "gross_pnl_rub": _fmt_dec(gross),
                     "expectancy_r": gated.get("expectancy_r"),
                     "win_rate_pct": gated.get("win_rate_pct"),
                     "max_dd_pct": gated.get("max_dd_pct"),
                     "cost_share_pct": gated.get("cost_share_pct"),
+                    "fees_to_gross_pct": fees_to_gross,
+                    "cost_dominated": bool(gated.get("cost_dominated", False)),
+                    "cost_flag": gated.get("cost_flag", "OK"),
                     "total_costs_rub": _fmt_dec(costs),
                     "status": gated.get("status"),
                     "daily_pnl": {day: _fmt_dec(value) for day, value in daily_map.items()},
@@ -792,13 +1682,16 @@ class BotRunnerService:
         initial_total = sum(initial_by_bot, ZERO)
         running_peak = initial_total
         combined_max_dd = ZERO
+        combined_max_dd_rub = ZERO
         last_equity = list(initial_by_bot)
+        combined_end_equity = initial_total
         for day in dates:
             day_equity = ZERO
             for idx, equity_map in enumerate(equity_series):
                 if day in equity_map:
                     last_equity[idx] = equity_map[day]
                 day_equity += last_equity[idx]
+            combined_end_equity = day_equity
             if day_equity > running_peak:
                 running_peak = day_equity
             dd = (
@@ -808,6 +1701,9 @@ class BotRunnerService:
             )
             if dd < ZERO and (-dd) > combined_max_dd:
                 combined_max_dd = -dd
+            dd_rub = q2(running_peak - day_equity)
+            if dd_rub > combined_max_dd_rub:
+                combined_max_dd_rub = dd_rub
             combined_curve.append(
                 {
                     "date": day,
@@ -819,6 +1715,11 @@ class BotRunnerService:
         cost_share_pct: str | None = None
         if total_gross != ZERO:
             cost_share_pct = _fmt_dec(q2(total_costs / abs(total_gross) * Decimal("100")))
+        cost_flag = "OK"
+        fees_pct = Decimal(cost_share_pct) if cost_share_pct is not None else ZERO
+        cost_limit_pct = self._gate_config.cost_dominated_pct
+        if (total_gross <= ZERO and total_net != ZERO) or fees_pct > cost_limit_pct:
+            cost_flag = "COST_DOMINATED"
 
         return {
             "has_data": True,
@@ -828,9 +1729,15 @@ class BotRunnerService:
             "created_at": latest.created_at.isoformat(),
             "initial_capital_rub": _fmt_dec(q2(initial_total)),
             "total_net_pnl_rub": _fmt_dec(q2(total_net)),
+            "total_gross_pnl_rub": _fmt_dec(q2(total_gross)),
             "total_costs_rub": _fmt_dec(q2(total_costs)),
+            "total_fees_rub": _fmt_dec(q2(total_fees)),
+            "total_slippage_rub": _fmt_dec(q2(total_slippage)),
             "cost_share_pct": cost_share_pct,
+            "cost_flag": cost_flag,
             "combined_max_dd_pct": _fmt_dec(q2(combined_max_dd)),
+            "combined_max_dd_rub": _fmt_dec(q2(combined_max_dd_rub)),
+            "combined_end_equity_rub": _fmt_dec(q2(combined_end_equity)),
             "combined_equity_curve": combined_curve,
             "bots": bots_payload,
             "correlation": {

@@ -1,4 +1,4 @@
-"""FastAPI router for Stage 10 trading bots, tournament replay, and analytics."""
+"""FastAPI router for Stage 10/11 bots: tournament, replay, Walk-Forward search, guards."""
 
 from __future__ import annotations
 
@@ -7,7 +7,15 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from src.bots.runner import BotBlockedError, BotNotFoundError, BotReplayRequest
+from src.bots.runner import (
+    BotBlockedError,
+    BotNotFoundError,
+    BotReplayRequest,
+    CandidateBlockedError,
+    CandidateNotFoundError,
+    SearchRunNotFoundError,
+)
+from src.bots.search import BotSearchRequest
 from src.core.logging import redact_secrets
 
 
@@ -17,6 +25,12 @@ class BotModeRequest(BaseModel):
     mode: str = Field(min_length=1, max_length=16)
     reason: str | None = None
     daily_stop_limit_rub: str | None = None
+
+
+class CandidateAdoptRequest(BaseModel):
+    """Optional body for ``POST /api/v1/bots/candidates/{candidate_id}/adopt``."""
+
+    reason: str | None = None
 
 
 def create_bots_router(bot_runner: Any) -> APIRouter:
@@ -42,6 +56,73 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/search")
+    async def run_search(body: BotSearchRequest) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.run_search(body))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/bots/search/latest")
+    async def get_latest_search() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.latest_search_run())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/bots/search/{run_id}")
+    async def get_search_run(run_id: str) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.get_search_run(run_id))
+        except SearchRunNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/candidates/{candidate_id}/adopt")
+    async def adopt_candidate(
+        candidate_id: str,
+        body: CandidateAdoptRequest | None = None,
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(
+                bot_runner.adopt_candidate(
+                    candidate_id,
+                    reason=body.reason if body is not None else None,
+                )
+            )
+        except (CandidateNotFoundError, BotNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except (CandidateBlockedError, BotBlockedError) as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/bots/drift")
+    async def get_drift_events(
+        bot_id: str | None = Query(default=None, max_length=64),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            events = bot_runner.get_drift_events(bot_id=bot_id, limit=limit)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+        return {"bot_id": bot_id, "count": len(events), "events": events}
 
     @router.post("/bots/{bot_id}/mode")
     async def set_bot_mode(bot_id: str, body: BotModeRequest) -> dict[str, Any]:

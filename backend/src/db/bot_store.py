@@ -117,6 +117,142 @@ class BotTradeRecord(BotBase):
     )
 
 
+class BotSearchRunRecord(BotBase):
+    """One Stage 11 mass Walk-Forward search run (request + summary)."""
+
+    __tablename__ = "bot_search_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="COMPLETED")
+    request_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
+class BotTrialRecord(BotBase):
+    """Flat journal row of every evaluated trial (IS vs OOS + verdict)."""
+
+    __tablename__ = "bot_trials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    candidate_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    strategy_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    composite_score: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    is_expectancy_r: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    oos_expectancy_r: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    is_trades: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    oos_trades: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_net_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    oos_net_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    oos_gross_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    oos_fees_to_gross_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    cost_dominated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    oos_max_dd_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    stability_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    verdict_reason_ru: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
+class BotCandidateRecord(BotBase):
+    """Best found Walk-Forward candidate with its full IS/OOS payload and adoption state."""
+
+    __tablename__ = "bot_candidates"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    strategy_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    composite_score: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    is_expectancy_r: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    oos_expectancy_r: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    oos_net_pnl_rub: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    oos_fees_to_gross_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    cost_dominated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    oos_max_dd_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    stability_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    verdict_reason_ru: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    adopted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    adopted_bot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    adopted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
+class BotConfigRecord(BotBase):
+    """Adopted Stage 11 candidate config currently attached to a bot."""
+
+    __tablename__ = "bot_configs"
+
+    bot_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    candidate_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    strategy_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    tp_atr_mult: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    sl_atr_mult: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    time_exit_bars: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_filter: Mapped[str] = mapped_column(String(16), nullable=False, default="all")
+    rvol_min: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    zscore_threshold: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    commission_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="ADOPTED")
+    adopted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class BotDriftEventRecord(BotBase):
+    """Drift & Cost Guard journal: auto-pauses, freezes, blocked promotions, adoptions."""
+
+    __tablename__ = "bot_drift_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="WARN")
+    action: Mapped[str] = mapped_column(String(24), nullable=False, default="INFO")
+    previous_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    new_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    reason_ru: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    metrics_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
 def init_bot_db(engine: Engine) -> None:
-    """Create all Stage 10 bot tables idempotently on ``engine``."""
+    """Create all Stage 10/11 bot tables idempotently on ``engine``."""
     BotBase.metadata.create_all(engine)

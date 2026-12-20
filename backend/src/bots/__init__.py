@@ -1,4 +1,4 @@
-"""Stage 10 trading-bot contour built on top of the thin Core."""
+"""Stage 10/11 trading-bot contour built on top of the thin Core."""
 
 from src.bots.evaluator import (
     GateConfig,
@@ -8,7 +8,27 @@ from src.bots.evaluator import (
     evaluate_strategy_pair,
     run_strategy_replay,
 )
-from src.bots.runner import BotBlockedError, BotNotFoundError, BotReplayRequest, BotRunnerService
+from src.bots.runner import (
+    BotBlockedError,
+    BotNotFoundError,
+    BotReplayRequest,
+    BotRunnerService,
+    CandidateBlockedError,
+    CandidateNotFoundError,
+    DriftGuardConfig,
+    SearchRunNotFoundError,
+)
+from src.bots.search import (
+    BotSearchRequest,
+    CandidateParams,
+    CandidateResult,
+    FoldMetrics,
+    SearchReport,
+    WalkForwardFold,
+    build_walk_forward_folds,
+    evaluate_candidate,
+    run_walk_forward_search,
+)
 from src.bots.strategies import (
     BOT_STRATEGY_IDS,
     STRATEGIES,
@@ -29,14 +49,27 @@ __all__ = [
     "BotNotFoundError",
     "BotReplayRequest",
     "BotRunnerService",
+    "BotSearchRequest",
     "BotStrategy",
+    "CandidateBlockedError",
+    "CandidateNotFoundError",
+    "CandidateParams",
+    "CandidateResult",
+    "DriftGuardConfig",
+    "FoldMetrics",
     "GateConfig",
     "ReplayConfig",
     "ReplayOutcome",
+    "SearchReport",
+    "SearchRunNotFoundError",
     "Signal",
     "StrategyReplayResult",
+    "WalkForwardFold",
     "build_bar_contexts",
+    "build_walk_forward_folds",
+    "evaluate_candidate",
     "evaluate_strategy_pair",
     "list_bot_strategies",
     "run_strategy_replay",
+    "run_walk_forward_search",
 ]
