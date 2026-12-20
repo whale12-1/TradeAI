@@ -95,6 +95,17 @@ class OrderDiffConflictError(Exception):
     """Raised when an Order Diff state transition is invalid."""
 
 
+_NON_HUMAN_SOURCE_PREFIXES = ("bot_", "bot:", "ai_", "ai:", "copilot", "plugin", "auto_")
+
+
+def is_human_order_source(source: str | None) -> bool:
+    """Return True only when an order diff originated from an explicit human operator action."""
+    norm = (source or "").strip().lower()
+    if not norm:
+        return True
+    return not norm.startswith(_NON_HUMAN_SOURCE_PREFIXES)
+
+
 class OrderDiffBlockedError(OrderDiffConflictError):
     """Raised when live re-validation blocks execution of a DRAFT Order Diff."""
 
@@ -1071,6 +1082,33 @@ class OrderDiffService:
             active_mode = self._hub.active_mode
             portfolio.broker_mode = active_mode
 
+            # AI-to-Money Wall: in tinvest_live only explicit human orders are ever permitted.
+            if active_mode == BrokerMode.TINVEST_LIVE and not is_human_order_source(
+                recheck_req.source
+            ):
+                block_msg = (
+                    f"AI-to-Money: в режиме tinvest_live запрещено исполнение заявок "
+                    f"из источника '{recheck_req.source}'."
+                )
+                with self._session_factory() as block_session:
+                    row_blk = block_session.get(OrderDiffRecord, diff_id)
+                    if row_blk is not None:
+                        row_blk.status = "DRAFT"
+                        row_blk.updated_at = utc_now()
+                    block_session.add(
+                        RiskAuditEvent(
+                            event_type="ai_to_money_blocked",
+                            reason=block_msg,
+                            previous_value=diff_id,
+                            created_at=utc_now(),
+                        )
+                    )
+                    block_session.commit()
+                    blk_view = _record_to_view(row_blk) if row_blk is not None else None
+                if blk_view is not None:
+                    raise OrderDiffBlockedError(block_msg, blk_view)
+                raise OrderDiffConflictError(block_msg)
+
             resolved_price: Decimal | None = None
             if recheck_req.entry_price is None:
                 resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
@@ -1523,6 +1561,10 @@ class OrderDiffService:
     async def cancel_all_orders(self) -> int:
         """Cancel all active orders on the active broker AND all active conditional orders."""
         return await self._hub.cancel_all_orders(include_conditional=True)
+
+    async def cancel_all_orders_breakdown(self) -> dict[str, int]:
+        """Cancel active limit orders, broker server stops, and local conditional orders."""
+        return await self._hub.cancel_all_orders_breakdown(include_conditional=True)
 
     async def flatten_position(
         self,

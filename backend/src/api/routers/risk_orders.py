@@ -190,6 +190,10 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
     @router.post("/api/v1/orders/cancel-all")
     async def cancel_all_orders() -> dict[str, int]:
         try:
+            breakdown_fn = getattr(order_service, "cancel_all_orders_breakdown", None)
+            if callable(breakdown_fn):
+                raw_breakdown = await breakdown_fn()
+                return {str(k): int(v) for k, v in dict(raw_breakdown).items()}
             cancelled_count = await order_service.cancel_all_orders()
             return {"cancelled_count": cancelled_count}
         except ReadOnlyBrokerError as exc:

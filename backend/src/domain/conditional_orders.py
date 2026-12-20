@@ -9,9 +9,13 @@ from typing import Literal
 
 from src.domain.models import HUNDRED, ZERO, BrokerMode, DecimalModel, OrderSide, q2, q4
 
+ExecutionVenue = Literal["LOCAL_TERMINAL", "BROKER_SERVER"]
+
 
 class ConditionalOrderType(StrEnum):
     STOP_LIMIT = "STOP_LIMIT"
+    STOP_LOSS = "STOP_LOSS"
+    TAKE_PROFIT = "TAKE_PROFIT"
     OCO = "OCO"
     TRAILING_STOP = "TRAILING_STOP"
 
@@ -63,7 +67,8 @@ class ConditionalOrderView(DecimalModel):
     executed_order_id: str | None = None
     executed_price: Decimal | None = None
     reason: str | None = None
-    execution_venue: Literal["LOCAL_TERMINAL", "BROKER_SERVER"] = "LOCAL_TERMINAL"
+    execution_venue: ExecutionVenue = "LOCAL_TERMINAL"
+    broker_stop_order_id: str | None = None
     created_at: datetime
     updated_at: datetime
     triggered_at: datetime | None = None
@@ -168,10 +173,19 @@ def is_trigger_crossed(
             return last_price >= trigger_price
         return last_price <= trigger_price
 
-    if order_type in (ConditionalOrderType.STOP_LIMIT, ConditionalOrderType.TRAILING_STOP):
+    if order_type in (
+        ConditionalOrderType.STOP_LIMIT,
+        ConditionalOrderType.STOP_LOSS,
+        ConditionalOrderType.TRAILING_STOP,
+    ):
         if side == OrderSide.SELL:
             return last_price <= trigger_price
         return last_price >= trigger_price
+
+    if order_type == ConditionalOrderType.TAKE_PROFIT:
+        if side == OrderSide.SELL:
+            return last_price >= trigger_price
+        return last_price <= trigger_price
 
     # OCO STOP_LOSS leg follows standard stop semantics.
     if side == OrderSide.SELL:

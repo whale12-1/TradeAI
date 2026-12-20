@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.brokers.base import BrokerError, OrderRequest, ReadOnlyBrokerError
+from src.brokers.base import BrokerError, OrderRequest, ReadOnlyBrokerError, StopOrderRequest
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.quik_store import ConditionalOrderRecord, init_quik_db
@@ -25,6 +25,7 @@ from src.domain.conditional_orders import (
     ConditionalOrderStatus,
     ConditionalOrderType,
     ConditionalOrderView,
+    ExecutionVenue,
     OcoLeg,
     advance_trailing_stop,
     compute_conditional_estimates,
@@ -87,6 +88,13 @@ def _record_to_view(row: ConditionalOrderRecord) -> ConditionalOrderView:
         executed_order_id=row.executed_order_id,
         executed_price=row.executed_price,
         reason=row.reason,
+        execution_venue=cast(
+            ExecutionVenue,
+            row.execution_venue
+            if row.execution_venue in ("LOCAL_TERMINAL", "BROKER_SERVER")
+            else "LOCAL_TERMINAL",
+        ),
+        broker_stop_order_id=row.broker_stop_order_id,
         created_at=_ensure_utc(row.created_at),
         updated_at=_ensure_utc(row.updated_at),
         triggered_at=_ensure_utc(row.triggered_at) if row.triggered_at else None,
@@ -148,7 +156,10 @@ class ConditionalOrderService:
             active_tickers = list(
                 session.execute(
                     select(ConditionalOrderRecord.ticker)
-                    .where(ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value)
+                    .where(
+                        ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
+                        ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
+                    )
                     .distinct()
                 )
                 .scalars()
@@ -250,11 +261,13 @@ class ConditionalOrderService:
         reference_price: Decimal | None = None,
         take_profit_price: Decimal | None = None,
         stop_loss_price: Decimal | None = None,
+        execution_venue: ExecutionVenue | None = None,
     ) -> list[ConditionalOrderView]:
         """Validate, compute exact Decimal bounds, and persist DRAFT conditional order(s).
 
-        Returns a 1-element list for ``STOP_LIMIT`` / ``TRAILING_STOP``, or a 2-element
-        linked list ``[take_profit_leg, stop_loss_leg]`` for ``OCO``.
+        Returns a 1-element list for ``STOP_LIMIT`` / ``STOP_LOSS`` / ``TAKE_PROFIT`` /
+        ``TRAILING_STOP``, or a 2-element linked list ``[take_profit_leg, stop_loss_leg]``
+        for ``OCO``.
         """
         symbol = ticker.strip().upper().lstrip("@")
         if not symbol:
@@ -269,6 +282,34 @@ class ConditionalOrderService:
         quantity = lots * lot_size
 
         mode = self._get_mode()
+        server_eligible = order_type in (
+            ConditionalOrderType.STOP_LIMIT,
+            ConditionalOrderType.STOP_LOSS,
+            ConditionalOrderType.TAKE_PROFIT,
+        )
+        if execution_venue is None:
+            resolved_venue: ExecutionVenue = (
+                "BROKER_SERVER"
+                if (
+                    server_eligible
+                    and mode in (BrokerMode.TINVEST_SANDBOX, BrokerMode.TINVEST_LIVE)
+                )
+                else "LOCAL_TERMINAL"
+            )
+        else:
+            resolved_venue = execution_venue
+            if resolved_venue == "BROKER_SERVER":
+                if not server_eligible:
+                    raise ValueError(
+                        f"Тип {order_type.value} не поддерживается сервером брокера — "
+                        "выберите LOCAL_TERMINAL."
+                    )
+                if mode == BrokerMode.PAPER:
+                    raise ValueError(
+                        "Серверные стоп-заявки (BROKER_SERVER) доступны только в режимах "
+                        "T-Invest Sandbox / LIVE."
+                    )
+
         warnings: list[str] = []
         if self._is_halted():
             warnings.append("Kill Switch активен — активация будет заблокирована.")
@@ -279,11 +320,22 @@ class ConditionalOrderService:
         now = utc_now()
         records: list[ConditionalOrderRecord] = []
 
-        if order_type == ConditionalOrderType.STOP_LIMIT:
+        if order_type in (
+            ConditionalOrderType.STOP_LIMIT,
+            ConditionalOrderType.STOP_LOSS,
+            ConditionalOrderType.TAKE_PROFIT,
+        ):
             if trigger_price is None or trigger_price <= ZERO:
-                raise ValueError("Для STOP_LIMIT требуется положительная trigger_price.")
+                raise ValueError(f"Для {order_type.value} требуется положительная trigger_price.")
             norm_trigger = quantize_price(trigger_price, trigger_price)
-            limit_price = compute_protective_limit_price(norm_trigger, side, protective_spread_pct)
+            if order_type == ConditionalOrderType.STOP_LIMIT:
+                limit_price = compute_protective_limit_price(
+                    norm_trigger, side, protective_spread_pct
+                )
+                effective_spread = protective_spread_pct
+            else:
+                limit_price = norm_trigger
+                effective_spread = ZERO
             notional, commission, slippage = compute_conditional_estimates(
                 norm_trigger, limit_price, quantity, commission_pct
             )
@@ -301,11 +353,12 @@ class ConditionalOrderService:
                     lot_size=lot_size,
                     trigger_price=norm_trigger,
                     limit_price=limit_price,
-                    protective_spread_pct=protective_spread_pct,
+                    protective_spread_pct=effective_spread,
                     estimated_notional_rub=notional,
                     estimated_commission_rub=commission,
                     max_slippage_rub=slippage,
                     reason=warning_reason,
+                    execution_venue=resolved_venue,
                     created_at=now,
                     updated_at=now,
                 )
@@ -485,6 +538,113 @@ class ConditionalOrderService:
             for row in rows:
                 session.refresh(row)
             return [_record_to_view(row) for row in rows]
+
+    async def approve_async(self, order_id: str) -> list[ConditionalOrderView]:
+        """Activate a DRAFT conditional order; post to broker API if ``BROKER_SERVER``."""
+        if self._is_halted():
+            raise ConditionalOrderBlockedError(
+                "Активация заблокирована: включён Kill Switch (торговля остановлена)."
+            )
+        if self._get_mode() == BrokerMode.TINVEST_READONLY:
+            raise ConditionalOrderBlockedError(
+                "Активация заблокирована: режим T-Invest Read-Only запрещает заявки."
+            )
+
+        with self._session_factory() as session:
+            target = session.get(ConditionalOrderRecord, order_id)
+            if target is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            if target.status != ConditionalOrderStatus.DRAFT.value:
+                raise ConditionalOrderConflictError(
+                    f"Заявка '{order_id}' имеет статус {target.status}; активация невозможна."
+                )
+            venue = target.execution_venue
+            ticker = target.ticker
+            side = OrderSide(target.side)
+            lots = int(target.lots)
+            order_type = target.order_type
+            trigger_price = target.trigger_price
+            limit_price = target.limit_price
+
+        if venue != "BROKER_SERVER":
+            return self.approve(order_id)
+
+        broker = self._get_broker()
+        post_stop = getattr(broker, "post_stop_order", None)
+        if not callable(post_stop):
+            raise ConditionalOrderBlockedError(
+                "Активный брокер не поддерживает серверные стоп-заявки (BROKER_SERVER)."
+            )
+        stop_kind = (
+            "TAKE_PROFIT"
+            if order_type == "TAKE_PROFIT"
+            else ("STOP_LOSS" if order_type == "STOP_LOSS" else "STOP_LIMIT")
+        )
+        stop_res = await post_stop(
+            StopOrderRequest(
+                ticker=ticker,
+                side=side,
+                lots=lots,
+                stop_order_type=cast(Any, stop_kind),
+                stop_price=trigger_price,
+                price=(limit_price if stop_kind == "STOP_LIMIT" else None),
+                client_order_id=order_id,
+            )
+        )
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.get(ConditionalOrderRecord, order_id)
+            if row is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            row.status = ConditionalOrderStatus.ACTIVE.value
+            row.broker_stop_order_id = stop_res.stop_order_id
+            row.reason = None
+            row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return [_record_to_view(row)]
+
+    async def cancel_async(self, order_id: str) -> list[ConditionalOrderView]:
+        """Cancel a conditional order (cancelling broker server stop order first when present)."""
+        with self._session_factory() as session:
+            target = session.get(ConditionalOrderRecord, order_id)
+            if target is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            venue = target.execution_venue
+            broker_stop_id = target.broker_stop_order_id
+            status = target.status
+
+        if (
+            venue == "BROKER_SERVER"
+            and broker_stop_id
+            and status == ConditionalOrderStatus.ACTIVE.value
+        ):
+            broker = self._get_broker()
+            cancel_stop = getattr(broker, "cancel_stop_order", None)
+            if callable(cancel_stop):
+                await cancel_stop(broker_stop_id)
+        return self.cancel(order_id)
+
+    def mark_missing_from_broker(
+        self,
+        order_id: str,
+        *,
+        reason: str,
+        now_utc: datetime | None = None,
+    ) -> ConditionalOrderView | None:
+        """Safely mark an ACTIVE ``BROKER_SERVER`` order as CANCELLED without re-submitting."""
+        ts = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        with self._session_factory() as session:
+            row = session.get(ConditionalOrderRecord, order_id)
+            if row is None or row.status != ConditionalOrderStatus.ACTIVE.value:
+                return None
+            row.status = ConditionalOrderStatus.CANCELLED.value
+            row.cancelled_at = ts
+            row.updated_at = ts
+            row.reason = reason
+            session.commit()
+            session.refresh(row)
+            return _record_to_view(row)
 
     def cancel(self, order_id: str) -> list[ConditionalOrderView]:
         """Cancel a DRAFT or ACTIVE order (and mark linked OCO sibling CANCELLED_BY_OCO)."""
@@ -684,6 +844,7 @@ class ConditionalOrderService:
                     .where(
                         ConditionalOrderRecord.ticker == symbol,
                         ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
+                        ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
                     )
                     .order_by(ConditionalOrderRecord.created_at.asc())
                 )

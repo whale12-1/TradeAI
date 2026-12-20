@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import Literal, Protocol
 
 from src.domain.models import (
     ActiveOrder,
@@ -67,6 +67,55 @@ class OrderResult(DecimalModel):
     commission_rub: Decimal
     status: str
     executed_at: datetime
+
+
+StopOrderKind = Literal["STOP_LIMIT", "STOP_LOSS", "TAKE_PROFIT"]
+
+
+class StopOrderRequest(DecimalModel):
+    """Validated server-side stop order request passed to broker adapters."""
+
+    ticker: str
+    side: OrderSide
+    lots: int
+    stop_order_type: StopOrderKind = "STOP_LIMIT"
+    stop_price: Decimal
+    price: Decimal | None = None
+    client_order_id: str | None = None
+    expiration_type: str = "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL"
+
+
+class StopOrderResult(DecimalModel):
+    """Creation result returned after posting a broker server-side stop order."""
+
+    stop_order_id: str
+    ticker: str
+    side: OrderSide
+    stop_order_type: StopOrderKind
+    lots: int
+    quantity: int
+    stop_price: Decimal
+    limit_price: Decimal | None = None
+    status: str = "ACTIVE"
+    execution_venue: Literal["BROKER_SERVER"] = "BROKER_SERVER"
+    created_at: datetime
+
+
+class BrokerStopOrder(DecimalModel):
+    """Active server-side stop order reported by the broker."""
+
+    id: str
+    ticker: str
+    side: OrderSide
+    stop_order_type: StopOrderKind
+    lots: int
+    quantity: int
+    lot_size: int = 1
+    stop_price: Decimal
+    limit_price: Decimal | None = None
+    status: str = "ACTIVE"
+    execution_venue: Literal["BROKER_SERVER"] = "BROKER_SERVER"
+    created_at: datetime
 
 
 class BrokerAdapter(Protocol):

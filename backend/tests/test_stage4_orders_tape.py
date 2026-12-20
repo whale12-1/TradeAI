@@ -421,7 +421,7 @@ def test_rest_endpoints_and_ws_tape_and_order_update(tmp_path: Path) -> None:
         # 6. POST /api/v1/orders/cancel-all returns cancelled_count.
         cancel_all_resp = client.post("/api/v1/orders/cancel-all", headers=headers)
         assert cancel_all_resp.status_code == 200
-        assert cancel_all_resp.json() == {"cancelled_count": 0}
+        assert cancel_all_resp.json()["cancelled_count"] == 0
 
 
 def test_copilot_fallback_recognizes_limit_order_phrases() -> None:

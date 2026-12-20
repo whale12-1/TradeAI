@@ -33,6 +33,7 @@ class Settings(BaseSettings):
 
     # Broker defaults.
     default_broker_mode: str = "paper"
+    allow_live_trading: bool = False
 
     # Hardware budget policy (single active LLM slot on 32 GB DDR5 laptop).
     max_active_llm_slots: int = 1

@@ -17,6 +17,7 @@ from src.domain.bonds import DEFAULT_BOND_COMMISSION_PCT
 from src.domain.conditional_orders import (
     DEFAULT_PROTECTIVE_SPREAD_PCT,
     ConditionalOrderType,
+    ExecutionVenue,
 )
 from src.domain.models import OrderSide
 from src.services.conditional_orders import (
@@ -111,6 +112,7 @@ class ConditionalOrderDraftRequest(BaseModel):
     reference_price: str | None = None
     take_profit_price: str | None = None
     stop_loss_price: str | None = None
+    execution_venue: ExecutionVenue | None = None
 
 
 class MoveConditionalPriceRequest(BaseModel):
@@ -359,6 +361,7 @@ def create_quik_router(
                 reference_price=ref_dec,
                 take_profit_price=tp_dec,
                 stop_loss_price=sl_dec,
+                execution_venue=body.execution_venue,
             )
             serialized = [o.model_dump(mode="json") for o in created]
             return {
@@ -379,7 +382,11 @@ def create_quik_router(
         if conditional_service is None:
             raise HTTPException(status_code=503, detail="Модуль условных заявок недоступен.")
         try:
-            activated = conditional_service.approve(order_id)
+            approve_async = getattr(conditional_service, "approve_async", None)
+            if callable(approve_async):
+                activated = await approve_async(order_id)
+            else:
+                activated = conditional_service.approve(order_id)
             serialized = [o.model_dump(mode="json") for o in activated]
             return {
                 "order": serialized[0],
@@ -398,7 +405,11 @@ def create_quik_router(
         if conditional_service is None:
             raise HTTPException(status_code=503, detail="Модуль условных заявок недоступен.")
         try:
-            cancelled = conditional_service.cancel(order_id)
+            cancel_async = getattr(conditional_service, "cancel_async", None)
+            if callable(cancel_async):
+                cancelled = await cancel_async(order_id)
+            else:
+                cancelled = conditional_service.cancel(order_id)
             serialized = [o.model_dump(mode="json") for o in cancelled]
             return {
                 "order": serialized[0],

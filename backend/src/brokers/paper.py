@@ -593,6 +593,9 @@ class PaperBrokerAdapter:
         positions: list[Position] = []
         positions_value = ZERO
         positions_equity_total = ZERO
+        gross_exposure = ZERO
+        starting_margin_rub = ZERO
+        variation_margin_rub = ZERO
         unrealized_total = ZERO
         daily_total = realized_daily_pnl
 
@@ -617,8 +620,10 @@ class PaperBrokerAdapter:
                 prev_close,
                 point_value=spec.point_value,
             )
+            lots = row.quantity // max(row.lot_size, 1)
             if mv is not None:
                 positions_value += mv
+                gross_exposure += abs(mv)
                 if row.quantity >= 0:
                     positions_equity_total += mv
                 else:
@@ -626,11 +631,25 @@ class PaperBrokerAdapter:
                         Decimal(abs(row.quantity)) * row.avg_price * spec.point_value
                     )
                     positions_equity_total += locked_collateral + (unrl_pnl or ZERO)
+            if spec.asset_class == "forts_futures":
+                abs_lots = max(abs(lots), 1 if row.quantity != 0 else 0)
+                if spec.initial_margin_rub and spec.initial_margin_rub > ZERO:
+                    starting_margin_rub += spec.initial_margin_rub * Decimal(abs_lots)
+                elif mv is not None:
+                    starting_margin_rub += abs(mv) * Decimal("0.15")
+                if unrl_pnl is not None:
+                    variation_margin_rub += unrl_pnl
+            elif row.quantity < 0:
+                short_ref = (
+                    abs(mv)
+                    if mv is not None
+                    else (Decimal(abs(row.quantity)) * row.avg_price * spec.point_value)
+                )
+                starting_margin_rub += short_ref
             if unrl_pnl is not None:
                 unrealized_total += unrl_pnl
             if daily_pnl is not None:
                 daily_total += daily_pnl
-            lots = row.quantity // max(row.lot_size, 1)
             positions.append(
                 Position(
                     ticker=sym,
@@ -653,6 +672,15 @@ class PaperBrokerAdapter:
 
         positions_value = q2(positions_value)
         total_equity = q2(cash_rub + positions_equity_total)
+        starting_margin_rub = q2(starting_margin_rub)
+        minimal_margin_rub = q2(starting_margin_rub * Decimal("0.5"))
+        free_margin_rub = q2(total_equity - starting_margin_rub)
+        leverage_ratio = (
+            q2(gross_exposure / total_equity)
+            if total_equity > ZERO and gross_exposure > ZERO
+            else ZERO
+        )
+        variation_margin_rub = q2(variation_margin_rub)
         daily_total = q2(daily_total)
         prev_equity = total_equity - daily_total
         daily_pct = q2(daily_total / prev_equity * HUNDRED) if prev_equity > ZERO else ZERO
@@ -669,6 +697,14 @@ class PaperBrokerAdapter:
             unrealized_pnl_rub=q2(unrealized_total),
             commission_rate_pct=commission_rate,
             trading_halted=halted,
+            liquid_portfolio_rub=total_equity,
+            starting_margin_rub=starting_margin_rub,
+            minimal_margin_rub=minimal_margin_rub,
+            free_margin_rub=free_margin_rub,
+            leverage_ratio=leverage_ratio,
+            variation_margin_rub=variation_margin_rub,
+            accrued_interest_rub=ZERO,
+            margin_enabled=starting_margin_rub > ZERO,
             positions=positions,
             updated_at=datetime.now(tz=UTC),
         )

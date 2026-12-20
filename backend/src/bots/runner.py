@@ -58,7 +58,7 @@ from src.db.bot_store import (
 )
 from src.db.sqlite import utc_now
 from src.domain.instruments import get_instrument_spec
-from src.domain.models import ZERO, DecimalModel, Timeframe, q2, q4
+from src.domain.models import ZERO, BrokerMode, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
 
@@ -276,6 +276,7 @@ class BotRunnerService:
         session_factory: sessionmaker[Session],
         market_store: Any,
         kill_switch_provider: Callable[[], bool] | None = None,
+        broker_mode_provider: Callable[[], BrokerMode] | None = None,
         news_radar: Any | None = None,
         gate_config: GateConfig | None = None,
         ml_score_provider: Callable[[str, BarContext], Decimal | None] | None = None,
@@ -288,6 +289,7 @@ class BotRunnerService:
         self._session_factory = session_factory
         self._market_store = market_store
         self._kill_switch_provider = kill_switch_provider
+        self._broker_mode_provider = broker_mode_provider
         self._news_radar = news_radar
         self._gate_config = gate_config or GateConfig()
         self._ml_score_provider = ml_score_provider
@@ -1097,6 +1099,52 @@ class BotRunnerService:
 
     # ------------------------------------------------------------------ modes
 
+    def _is_live_broker_mode(self) -> bool:
+        if self._broker_mode_provider is None:
+            return False
+        try:
+            return self._broker_mode_provider() == BrokerMode.TINVEST_LIVE
+        except Exception:  # noqa: BLE001
+            return True  # fail-closed
+
+    def demote_paper_bots_for_live(self, reason: str | None = None) -> int:
+        """AI-to-Money Wall: force all PAPER bots to SHADOW when terminal enters tinvest_live."""
+        self._ensure_seeded()
+        now = utc_now()
+        msg = (
+            str(reason).strip()
+            if reason
+            else "AI-to-Money: автоматический перевод в SHADOW при входе в tinvest_live."
+        )
+        demoted = 0
+        with self._session_factory() as session:
+            rows = (
+                session.execute(select(BotStateRecord).where(BotStateRecord.mode == "PAPER"))
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                row.mode = "SHADOW"
+                row.note = msg
+                row.updated_at = now
+                session.add(
+                    BotDriftEventRecord(
+                        bot_id=row.id,
+                        event_type="AUTO_DEMOTE_LIVE_WALL",
+                        severity="WARN",
+                        action="DEMOTED",
+                        previous_mode="PAPER",
+                        new_mode="SHADOW",
+                        reason_ru=msg,
+                        metrics_json="{}",
+                        created_at=now,
+                    )
+                )
+                demoted += 1
+            if demoted > 0:
+                session.commit()
+        return demoted
+
     def set_mode(
         self,
         bot_id: str,
@@ -1125,6 +1173,11 @@ class BotRunnerService:
             row = session.get(BotStateRecord, bot_id)
             if row is None:
                 raise BotNotFoundError(f"Бот не найден: {bot_id}")
+            if norm_mode == "PAPER" and self._is_live_broker_mode():
+                raise BotBlockedError(
+                    "AI-to-Money: в режиме tinvest_live запуск PAPER-ботов и авто-исполнение "
+                    "жёстко заблокированы."
+                )
             if norm_mode in _ACTIVE_MODES and self._is_global_kill_active():
                 raise BotBlockedError(
                     "Глобальный Kill Switch активен — перевод бота в SHADOW/PAPER запрещён."
@@ -1878,9 +1931,11 @@ class BotRunnerService:
                 "regime_label_ru": regime_label_ru,
             }
 
-            # AI-to-Money Wall: SHADOW never executes; PAPER routes ONLY via Paper + RiskEngine.
+            # AI-to-Money Wall: SHADOW never executes; PAPER is hard-blocked in tinvest_live.
             if mode == "PAPER" and self._paper_order_handler is not None:
-                if self._is_global_kill_active():
+                if self._is_live_broker_mode():
+                    execution_status = "LIVE_WALL_BLOCKED"
+                elif self._is_global_kill_active():
                     execution_status = "PAPER_BLOCKED"
                 else:
                     try:

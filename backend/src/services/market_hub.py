@@ -62,6 +62,7 @@ _MODE_LABELS: dict[BrokerMode, str] = {
     BrokerMode.PAPER: "Paper (виртуальный счёт)",
     BrokerMode.TINVEST_SANDBOX: "T-Invest Sandbox",
     BrokerMode.TINVEST_READONLY: "T-Invest Read-Only",
+    BrokerMode.TINVEST_LIVE: "T-Invest LIVE (реальные деньги)",
 }
 
 _MICRO_TICK_OFFSETS_BPS: tuple[Decimal, ...] = (
@@ -383,8 +384,29 @@ class MarketHub:
         self._conditional_cancel_all: Callable[[], int] | None = None
         self._module_enabled_check: Callable[[str], bool] | None = None
         self._wide_feed: Any | None = None
+        self._reconciliation_status: dict[str, Any] = {
+            "status": "OK",
+            "last_reconciled_at": None,
+            "discrepancies_count": 0,
+            "trigger": None,
+        }
+        self._was_broker_degraded: bool = False
+        self._on_broker_recovered: Callable[[], Any] | None = None
+        self._on_enter_live_mode: Callable[[], Any] | None = None
 
         self._bootstrap_state()
+
+    def set_reconciliation_status(self, payload: dict[str, Any]) -> None:
+        self._reconciliation_status = dict(payload)
+
+    def get_reconciliation_status(self) -> dict[str, Any]:
+        return dict(self._reconciliation_status)
+
+    def set_on_broker_recovered(self, callback: Callable[[], Any] | None) -> None:
+        self._on_broker_recovered = callback
+
+    def set_on_enter_live_mode(self, callback: Callable[[], Any] | None) -> None:
+        self._on_enter_live_mode = callback
 
     def set_wide_feed(self, wide_feed: Any | None) -> None:
         """Register Stage 9 WideMarketFeed for full MOEX quote/lot resolution."""
@@ -590,11 +612,31 @@ class MarketHub:
             )
         return cancelled
 
-    async def cancel_all_orders(self, *, include_conditional: bool = True) -> int:
-        """Cancel all active broker orders (and local conditional orders) and queue events."""
-        existing = await self.active_broker.get_active_orders()
-        count = await self.active_broker.cancel_all_orders()
-        if count > 0:
+    async def cancel_all_orders_breakdown(
+        self,
+        *,
+        include_conditional: bool = True,
+    ) -> dict[str, int]:
+        """Cancel active limit orders, server-side stop orders, and local conditional orders."""
+        broker = self.active_broker
+        existing = await broker.get_active_orders()
+        active_cancelled = 0
+        stops_cancelled = 0
+        cancel_active_only = getattr(broker, "cancel_all_active_only", None)
+        cancel_all_stops = getattr(broker, "cancel_all_stop_orders", None)
+        if callable(cancel_active_only):
+            active_cancelled = int(await cancel_active_only())
+        else:
+            active_cancelled = int(await broker.cancel_all_orders())
+        if callable(cancel_all_stops):
+            try:
+                stops_cancelled = int(await cancel_all_stops())
+            except (BrokerError, BrokerAuthError) as exc:
+                logger.warning(
+                    "Failed to cancel broker stop orders: %s",
+                    redact_secrets(str(exc)),
+                )
+        if active_cancelled > 0:
             now = datetime.now(tz=UTC)
             for item in existing:
                 self.push_order_update(
@@ -621,7 +663,18 @@ class MarketHub:
                     "Failed to cancel conditional orders in cancel_all_orders: %s",
                     redact_secrets(str(exc)),
                 )
-        return count + conditional_cancelled
+        total = active_cancelled + stops_cancelled + conditional_cancelled
+        return {
+            "cancelled_count": total,
+            "active_orders_cancelled": active_cancelled,
+            "broker_stops_cancelled": stops_cancelled,
+            "conditional_orders_cancelled": conditional_cancelled,
+        }
+
+    async def cancel_all_orders(self, *, include_conditional: bool = True) -> int:
+        """Cancel all active broker orders (and local conditional orders) and queue events."""
+        breakdown = await self.cancel_all_orders_breakdown(include_conditional=include_conditional)
+        return breakdown["cancelled_count"]
 
     @property
     def active_broker(self) -> BrokerAdapter:
@@ -949,9 +1002,12 @@ class MarketHub:
         return {
             "mode": self._active_mode.value,
             "available_modes": [m.value for m in BrokerMode],
+            "allow_live_trading": bool(self._settings.allow_live_trading),
+            "is_live": self._active_mode == BrokerMode.TINVEST_LIVE,
             "trading_halted": self.is_trading_halted(),
             "connections": [c.model_dump(mode="json") for c in connections],
             "tinvest": tinvest_info.model_dump(mode="json") if tinvest_info else None,
+            "reconciliation_status": self.get_reconciliation_status(),
         }
 
     async def connect_tinvest(
@@ -1015,7 +1071,30 @@ class MarketHub:
         logger.info("Connected T-Invest mode=%s masked=%s", info.mode.value, info.token_masked)
         return info
 
-    def switch_mode(self, mode: BrokerMode) -> dict[str, Any]:
+    def switch_mode(
+        self,
+        mode: BrokerMode,
+        *,
+        confirm_phrase: str | None = None,
+        reconciliation_ok: bool | None = None,
+    ) -> dict[str, Any]:
+        if mode == BrokerMode.TINVEST_LIVE:
+            if not self._settings.allow_live_trading:
+                raise BrokerError(
+                    "Режим tinvest_live заблокирован политикой безопасности "
+                    "(TRADECURSOR_ALLOW_LIVE_TRADING=false)."
+                )
+            if (confirm_phrase or "").strip() != "LIVE":
+                raise BrokerError(
+                    "Для переключения в tinvest_live требуется точное "
+                    "подтверждение confirm_phrase='LIVE'."
+                )
+            if reconciliation_ok is not True:
+                raise BrokerError(
+                    "Для переключения в tinvest_live требуется успешный "
+                    "проход ReconciliationService."
+                )
+
         if mode != BrokerMode.PAPER:
             token = self._vault.get_token(vault_key_for_mode(mode))
             if not token:
@@ -1041,6 +1120,11 @@ class MarketHub:
             session.commit()
 
         self._active_mode = mode
+        if mode == BrokerMode.TINVEST_LIVE and self._on_enter_live_mode is not None:
+            try:
+                self._on_enter_live_mode()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("on_enter_live_mode hook failed: %s", redact_secrets(str(exc)))
         return self.get_broker_status()
 
     def get_risk_status(self) -> dict[str, Any]:
@@ -1074,6 +1158,7 @@ class MarketHub:
 
     async def set_kill_switch(self, active: bool, reason: str | None = None) -> dict[str, Any]:
         cancelled = 0
+        broker_stops_cancelled = 0
         conditional_cancelled = 0
         notice: str | None = None
         if active:
@@ -1086,16 +1171,31 @@ class MarketHub:
                         redact_secrets(str(exc)),
                     )
             try:
-                cancelled = await self.active_broker.cancel_all_orders()
-                total_cancelled = cancelled + conditional_cancelled
-                notice = (
-                    f"Отменено активных заявок: {cancelled}, "
-                    f"условных заявок: {conditional_cancelled}."
-                    if conditional_cancelled > 0
-                    else f"Отменено активных заявок: {total_cancelled}."
-                )
+                broker = self.active_broker
+                cancel_active_only = getattr(broker, "cancel_all_active_only", None)
+                cancel_all_stops = getattr(broker, "cancel_all_stop_orders", None)
+                if callable(cancel_active_only):
+                    cancelled = int(await cancel_active_only())
+                else:
+                    cancelled = int(await broker.cancel_all_orders())
+                if callable(cancel_all_stops):
+                    try:
+                        broker_stops_cancelled = int(await cancel_all_stops())
+                    except (BrokerError, BrokerAuthError) as stop_exc:
+                        logger.warning(
+                            "Failed to cancel broker stop orders on Kill Switch: %s",
+                            redact_secrets(str(stop_exc)),
+                        )
+                total_cancelled = cancelled + broker_stops_cancelled + conditional_cancelled
+                parts = [f"активных: {cancelled}"]
+                if broker_stops_cancelled > 0:
+                    parts.append(f"серверных стопов: {broker_stops_cancelled}")
+                if conditional_cancelled > 0:
+                    parts.append(f"локальных условных: {conditional_cancelled}")
+                notice = f"Отменено заявок ({total_cancelled}): " + ", ".join(parts) + "."
             except ReadOnlyBrokerError:
                 cancelled = 0
+                broker_stops_cancelled = 0
                 notice = (
                     "Торговля остановлена локально. "
                     "В режиме T-Invest Read-Only отмена заявок у брокера заблокирована"
@@ -1107,11 +1207,12 @@ class MarketHub:
                 )
             except (BrokerError, BrokerAuthError) as exc:
                 cancelled = 0
+                broker_stops_cancelled = 0
                 notice = (
                     "Торговля остановлена локально, но отмена заявок у брокера "
                     f"завершилась ошибкой: {redact_secrets(str(exc))}"
                 )
-            cancelled += conditional_cancelled
+            cancelled += broker_stops_cancelled + conditional_cancelled
         else:
             notice = "Блокировка торговли снята пользователем."
 
@@ -1323,8 +1424,21 @@ class MarketHub:
                 portfolio = await self.active_broker.get_portfolio()
                 portfolio.trading_halted = halted
                 portfolio_payload = portfolio.model_dump(mode="json")
+                if self._was_broker_degraded:
+                    self._was_broker_degraded = False
+                    if self._on_broker_recovered is not None:
+                        try:
+                            rec_res = self._on_broker_recovered()
+                            if inspect.isawaitable(rec_res):
+                                await rec_res
+                        except Exception as rec_exc:  # noqa: BLE001
+                            logger.debug(
+                                "Broker recovery reconciliation hook failed: %s",
+                                redact_secrets(str(rec_exc)),
+                            )
             except (BrokerError, BrokerAuthError) as exc:
                 # Never silently substitute Paper portfolio when T-Invest fails!
+                self._was_broker_degraded = True
                 broker_error = redact_secrets(str(exc))
                 feed_status = "broker_degraded"
                 portfolio_payload = None
@@ -1380,4 +1494,5 @@ class MarketHub:
             "alert_events": alert_events,
             "portfolio_summary": portfolio_payload,
             "trading_halted": halted,
+            "reconciliation_status": self.get_reconciliation_status(),
         }

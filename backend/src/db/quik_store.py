@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Engine, Integer, String, Text
+from sqlalchemy import DateTime, Engine, Integer, String, Text, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.db.sqlite import ExactDecimal, utc_now
@@ -47,6 +47,16 @@ class ConditionalOrderRecord(QuikBase):
     executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     executed_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_venue: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default="LOCAL_TERMINAL",
+    )
+    broker_stop_order_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -113,6 +123,49 @@ class AlertEventRecord(QuikBase):
     )
 
 
+class ReconciliationReportRecord(QuikBase):
+    """Persisted broker reconciliation report (Stage 14A)."""
+
+    __tablename__ = "reconciliation_reports"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    broker_mode: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    discrepancies_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    discrepancies_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    positions_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    synced_actions_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reconciled_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
+def _ensure_conditional_columns(engine: Engine) -> None:
+    """Idempotently add Stage 14A columns to existing SQLite ``conditional_orders`` tables."""
+    inspector = inspect(engine)
+    if "conditional_orders" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("conditional_orders")}
+    stmts: list[str] = []
+    if "execution_venue" not in existing:
+        stmts.append(
+            "ALTER TABLE conditional_orders "
+            "ADD COLUMN execution_venue VARCHAR(24) NOT NULL DEFAULT 'LOCAL_TERMINAL'"
+        )
+    if "broker_stop_order_id" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN broker_stop_order_id VARCHAR(64)")
+    if stmts:
+        with engine.begin() as conn:
+            for stmt in stmts:
+                conn.execute(text(stmt))
+
+
 def init_quik_db(engine: Engine) -> None:
-    """Create all Stage 8 QUIK and Stage 13A alert tables idempotently on ``engine``."""
+    """Create all Stage 8 QUIK, Stage 13A alert, and Stage 14A reconciliation tables."""
     QuikBase.metadata.create_all(engine)
+    _ensure_conditional_columns(engine)

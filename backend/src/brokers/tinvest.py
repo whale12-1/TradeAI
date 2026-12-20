@@ -8,7 +8,7 @@ import logging
 import ssl
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 import httpx
@@ -17,12 +17,17 @@ from src.brokers.base import (
     BrokerAuthError,
     BrokerConnectionInfo,
     BrokerError,
+    BrokerStopOrder,
     OrderRequest,
     OrderResult,
     ReadOnlyBrokerError,
+    StopOrderKind,
+    StopOrderRequest,
+    StopOrderResult,
 )
 from src.core.logging import mask_token, redact_secrets
 from src.core.tls import create_ssl_context
+from src.domain.instruments import get_instrument_spec
 from src.domain.models import (
     ZERO,
     ActiveOrder,
@@ -108,8 +113,17 @@ def parse_quotation(q: dict[str, Any] | None) -> Decimal | None:
 def _decimal_to_quotation(value: Decimal) -> dict[str, Any]:
     """Encode an exact ``Decimal`` as a T-Invest ``Quotation`` payload."""
     units = int(value)
-    nano = int((value - Decimal(units)) * _NANO_SCALE)
+    nano = int(((value - Decimal(units)) * _NANO_SCALE).quantize(Decimal("1"), ROUND_HALF_UP))
     return {"units": str(units), "nano": nano}
+
+
+def _snap_to_price_step(value: Decimal, price_step: Decimal) -> Decimal:
+    """Snap a ``Decimal`` price to the instrument's ``price_step`` tick grid."""
+    if price_step <= ZERO:
+        return q4(value)
+    ticks = (value / price_step).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    snapped = ticks * price_step
+    return snapped if snapped > ZERO else price_step
 
 
 def _build_headers(token: str) -> dict[str, str]:
@@ -146,7 +160,7 @@ def _pick_first_account(accounts: list[dict[str, Any]]) -> tuple[str | None, str
 
 
 class TInvestAdapter:
-    """T-Investments REST adapter supporting ``tinvest_sandbox`` and ``tinvest_readonly``."""
+    """T-Investments REST adapter (``tinvest_sandbox``, ``tinvest_readonly``, ``tinvest_live``)."""
 
     def __init__(
         self,
@@ -161,7 +175,11 @@ class TInvestAdapter:
         transport: httpx.AsyncBaseTransport | None = None,
         candle_page_delay_sec: float = 0.05,
     ) -> None:
-        if mode not in (BrokerMode.TINVEST_SANDBOX, BrokerMode.TINVEST_READONLY):
+        if mode not in (
+            BrokerMode.TINVEST_SANDBOX,
+            BrokerMode.TINVEST_READONLY,
+            BrokerMode.TINVEST_LIVE,
+        ):
             raise ValueError(f"Unsupported T-Invest mode: {mode}")
         clean_token = token.strip()
         if not clean_token:
@@ -440,7 +458,10 @@ class TInvestAdapter:
 
         cash_rub = parse_quotation(data.get("totalAmountCurrencies")) or ZERO
         positions_value = ZERO
+        gross_exposure = ZERO
         unrealized_total = ZERO
+        variation_margin_total = ZERO
+        accrued_interest_total = ZERO
         positions: list[Position] = []
 
         raw_positions = data.get("positions")
@@ -469,6 +490,12 @@ class TInvestAdapter:
             last_price = parse_quotation(item.get("currentPrice"))
             expected_yield = parse_quotation(item.get("expectedYield"))
             daily_yield = parse_quotation(item.get("dailyYield"))
+            var_margin = parse_quotation(item.get("varMargin"))
+            current_nkd = parse_quotation(item.get("currentNkd"))
+            if var_margin is not None:
+                variation_margin_total += var_margin
+            if current_nkd is not None and inst_type == "bond":
+                accrued_interest_total += current_nkd * abs(qty_dec)
 
             market_value = q2(qty_dec * last_price) if last_price is not None else None
             unrealized = q2(expected_yield) if expected_yield is not None else None
@@ -483,6 +510,7 @@ class TInvestAdapter:
 
             if market_value is not None:
                 positions_value += market_value
+                gross_exposure += abs(market_value)
             if unrealized is not None:
                 unrealized_total += unrealized
 
@@ -518,6 +546,51 @@ class TInvestAdapter:
             q2(daily_pnl_rub / prev_equity * Decimal("100")) if prev_equity > ZERO else ZERO
         )
 
+        # Real margin attributes via UsersService/GetMarginAttributes (fail-safe if disabled).
+        liquid_portfolio_rub: Decimal | None = None
+        starting_margin_rub = ZERO
+        minimal_margin_rub = ZERO
+        free_margin_rub: Decimal | None = q2(cash_rub)
+        margin_enabled = False
+        if self._mode != BrokerMode.TINVEST_SANDBOX:
+            try:
+                margin_data = await self._post_json(
+                    "UsersService/GetMarginAttributes",
+                    {"accountId": account_id},
+                    mutating=False,
+                )
+                lp = parse_quotation(margin_data.get("liquidPortfolio"))
+                sm = parse_quotation(margin_data.get("startingMargin"))
+                mm = parse_quotation(margin_data.get("minimalMargin"))
+                if lp is not None:
+                    liquid_portfolio_rub = q2(lp)
+                    margin_enabled = True
+                if sm is not None:
+                    starting_margin_rub = q2(sm)
+                    margin_enabled = True
+                if mm is not None:
+                    minimal_margin_rub = q2(mm)
+                if liquid_portfolio_rub is not None:
+                    free_margin_rub = q2(liquid_portfolio_rub - starting_margin_rub)
+            except (BrokerError, BrokerAuthError) as exc:
+                logger.debug(
+                    "GetMarginAttributes unavailable for account %s: %s",
+                    account_id,
+                    redact_secrets(str(exc)),
+                )
+        else:
+            liquid_portfolio_rub = total_equity
+            free_margin_rub = q2(cash_rub)
+
+        denom = (
+            liquid_portfolio_rub
+            if liquid_portfolio_rub is not None and liquid_portfolio_rub > ZERO
+            else total_equity
+        )
+        leverage_ratio = (
+            q2(gross_exposure / denom) if denom > ZERO and gross_exposure > ZERO else ZERO
+        )
+
         return PortfolioSummary(
             broker_mode=self._mode,
             account_id=account_id,
@@ -530,6 +603,14 @@ class TInvestAdapter:
             unrealized_pnl_rub=q2(unrealized_total),
             commission_rate_pct=Decimal("0.05"),
             trading_halted=False,
+            liquid_portfolio_rub=liquid_portfolio_rub,
+            starting_margin_rub=starting_margin_rub,
+            minimal_margin_rub=minimal_margin_rub,
+            free_margin_rub=free_margin_rub,
+            leverage_ratio=leverage_ratio,
+            variation_margin_rub=q2(variation_margin_total),
+            accrued_interest_rub=q2(accrued_interest_total),
+            margin_enabled=margin_enabled,
             positions=positions,
             updated_at=now,
         )
@@ -1033,8 +1114,13 @@ class TInvestAdapter:
         if not clean_id:
             raise BrokerError("Не указан идентификатор заявки для отмены.")
         account_id, _ = await self._ensure_account()
+        endpoint = (
+            "SandboxService/CancelSandboxOrder"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/CancelOrder"
+        )
         await self._post_json(
-            "SandboxService/CancelSandboxOrder",
+            endpoint,
             {"accountId": account_id, "orderId": clean_id},
             mutating=True,
         )
@@ -1055,14 +1141,165 @@ class TInvestAdapter:
             cancelled_at=now,
         )
 
-    async def cancel_all_orders(self) -> int:
-        # Must raise BEFORE any HTTP request when in read-only mode.
-        self._assert_writable()
+    async def get_stop_orders(self) -> list[BrokerStopOrder]:
+        """Fetch active server-side stop orders via StopOrdersService/GetStopOrders."""
         account_id, _ = await self._ensure_account()
         data = await self._post_json(
-            "SandboxService/GetSandboxOrders",
+            "StopOrdersService/GetStopOrders",
             {"accountId": account_id},
+            mutating=False,
         )
+        raw_stops = data.get("stopOrders")
+        entries = raw_stops if isinstance(raw_stops, list) else []
+        result: list[BrokerStopOrder] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            stop_id = str(item.get("stopOrderId") or "").strip()
+            if not stop_id:
+                continue
+            ticker = str(item.get("ticker") or item.get("figi") or "").upper()
+            meta = DEFAULT_TICKER_META.get(ticker)
+            lot_size = meta.lot_size if meta else 1
+            raw_lots = item.get("lotsRequested", 1)
+            try:
+                lots = max(1, int(raw_lots))
+            except (TypeError, ValueError):
+                lots = 1
+            raw_dir = str(item.get("direction") or "").upper()
+            side = OrderSide.SELL if "SELL" in raw_dir else OrderSide.BUY
+            raw_type = str(item.get("orderType") or "").upper()
+            if "TAKE_PROFIT" in raw_type:
+                stop_kind: StopOrderKind = "TAKE_PROFIT"
+            elif "STOP_LOSS" in raw_type:
+                stop_kind = "STOP_LOSS"
+            else:
+                stop_kind = "STOP_LIMIT"
+            stop_px = parse_quotation(item.get("stopPrice")) or ZERO
+            limit_px = parse_quotation(item.get("price"))
+            result.append(
+                BrokerStopOrder(
+                    id=stop_id,
+                    ticker=ticker or "UNKNOWN",
+                    side=side,
+                    stop_order_type=stop_kind,
+                    lots=lots,
+                    quantity=lots * lot_size,
+                    lot_size=lot_size,
+                    stop_price=stop_px,
+                    limit_price=limit_px,
+                    status=str(item.get("status") or "ACTIVE"),
+                    created_at=_parse_iso_ts(item.get("createDate")),
+                )
+            )
+        return result
+
+    async def post_stop_order(self, order: StopOrderRequest) -> StopOrderResult:
+        """Place a server-side stop order via StopOrdersService/PostStopOrder."""
+        self._assert_writable()
+        if order.lots <= 0:
+            raise BrokerError("Количество лотов для стоп-заявки должно быть положительным.")
+        if order.stop_price <= ZERO:
+            raise BrokerError("Стоп-цена должна быть положительной.")
+        symbol = order.ticker.upper().strip()
+        spec = get_instrument_spec(symbol)
+        snapped_stop = _snap_to_price_step(order.stop_price, spec.price_step)
+        snapped_limit: Decimal | None = None
+        if order.stop_order_type == "STOP_LIMIT":
+            if order.price is None or order.price <= ZERO:
+                raise BrokerError(
+                    "Для серверного STOP_LIMIT требуется положительная лимитная цена."
+                )
+            snapped_limit = _snap_to_price_step(order.price, spec.price_step)
+
+        account_id, _ = await self._ensure_account()
+        instrument_id, lot_size = await self.find_instrument(symbol)
+        idem_key = (order.client_order_id or "").strip()
+        order_uid = (
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"tradecursor:stop:{idem_key}"))
+            if idem_key
+            else str(uuid.uuid4())
+        )
+        type_map = {
+            "STOP_LIMIT": "STOP_ORDER_TYPE_STOP_LIMIT",
+            "STOP_LOSS": "STOP_ORDER_TYPE_STOP_LOSS",
+            "TAKE_PROFIT": "STOP_ORDER_TYPE_TAKE_PROFIT",
+        }
+        payload: dict[str, Any] = {
+            "instrumentId": instrument_id,
+            "quantity": str(order.lots),
+            "stopPrice": _decimal_to_quotation(snapped_stop),
+            "direction": (
+                "STOP_ORDER_DIRECTION_BUY"
+                if order.side == OrderSide.BUY
+                else "STOP_ORDER_DIRECTION_SELL"
+            ),
+            "accountId": account_id,
+            "expirationType": order.expiration_type,
+            "stopOrderType": type_map[order.stop_order_type],
+            "orderId": order_uid,
+        }
+        if snapped_limit is not None:
+            payload["price"] = _decimal_to_quotation(snapped_limit)
+
+        resp = await self._post_json(
+            "StopOrdersService/PostStopOrder",
+            payload,
+            mutating=True,
+        )
+        stop_order_id = str(resp.get("stopOrderId") or order_uid)
+        return StopOrderResult(
+            stop_order_id=stop_order_id,
+            ticker=symbol,
+            side=order.side,
+            stop_order_type=order.stop_order_type,
+            lots=order.lots,
+            quantity=order.lots * lot_size,
+            stop_price=snapped_stop,
+            limit_price=snapped_limit,
+            status="ACTIVE",
+            created_at=datetime.now(tz=UTC),
+        )
+
+    async def cancel_stop_order(self, stop_order_id: str) -> bool:
+        """Cancel a single server-side stop order via StopOrdersService/CancelStopOrder."""
+        self._assert_writable()
+        clean_id = stop_order_id.strip()
+        if not clean_id:
+            raise BrokerError("Не указан идентификатор серверной стоп-заявки.")
+        account_id, _ = await self._ensure_account()
+        await self._post_json(
+            "StopOrdersService/CancelStopOrder",
+            {"accountId": account_id, "stopOrderId": clean_id},
+            mutating=True,
+        )
+        return True
+
+    async def cancel_all_stop_orders(self) -> int:
+        """Cancel all active server-side stop orders on the broker account."""
+        self._assert_writable()
+        stops = await self.get_stop_orders()
+        cancelled = 0
+        for stop in stops:
+            await self.cancel_stop_order(stop.id)
+            cancelled += 1
+        return cancelled
+
+    async def cancel_all_active_only(self) -> int:
+        """Cancel only active resting limit orders (excluding server stop orders)."""
+        self._assert_writable()
+        account_id, _ = await self._ensure_account()
+        list_endpoint = (
+            "SandboxService/GetSandboxOrders"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/GetOrders"
+        )
+        cancel_endpoint = (
+            "SandboxService/CancelSandboxOrder"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/CancelOrder"
+        )
+        data = await self._post_json(list_endpoint, {"accountId": account_id})
         raw_orders = data.get("orders")
         orders = raw_orders if isinstance(raw_orders, list) else []
         cancelled = 0
@@ -1073,11 +1310,24 @@ class TInvestAdapter:
             if not order_id:
                 continue
             await self._post_json(
-                "SandboxService/CancelSandboxOrder",
+                cancel_endpoint,
                 {"accountId": account_id, "orderId": order_id},
                 mutating=True,
             )
             cancelled += 1
+        return cancelled
+
+    async def cancel_all_orders(self) -> int:
+        # Must raise BEFORE any HTTP request when in read-only mode.
+        self._assert_writable()
+        cancelled = await self.cancel_all_active_only()
+        try:
+            cancelled += await self.cancel_all_stop_orders()
+        except BrokerError as exc:
+            logger.warning(
+                "Failed to cancel broker stop orders during cancel_all_orders: %s",
+                redact_secrets(str(exc)),
+            )
         return cancelled
 
     async def place_order(self, order: OrderRequest) -> OrderResult:
@@ -1113,8 +1363,13 @@ class TInvestAdapter:
         if is_limit and limit_px is not None:
             payload["price"] = _decimal_to_quotation(limit_px)
 
+        endpoint = (
+            "SandboxService/PostSandboxOrder"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/PostOrder"
+        )
         resp = await self._post_json(
-            "SandboxService/PostSandboxOrder",
+            endpoint,
             payload,
             mutating=True,
         )

@@ -19,6 +19,7 @@ class BrokerMode(StrEnum):
     PAPER = "paper"
     TINVEST_SANDBOX = "tinvest_sandbox"
     TINVEST_READONLY = "tinvest_readonly"
+    TINVEST_LIVE = "tinvest_live"
 
 
 class Timeframe(StrEnum):
@@ -215,6 +216,14 @@ class PortfolioSummary(DecimalModel):
     unrealized_pnl_rub: Decimal
     commission_rate_pct: Decimal = Decimal("0.05")
     trading_halted: bool = False
+    liquid_portfolio_rub: Decimal | None = None
+    starting_margin_rub: Decimal = ZERO
+    minimal_margin_rub: Decimal = ZERO
+    free_margin_rub: Decimal | None = None
+    leverage_ratio: Decimal = ZERO
+    variation_margin_rub: Decimal = ZERO
+    accrued_interest_rub: Decimal = ZERO
+    margin_enabled: bool = False
     positions: list[Position] = Field(default_factory=list)
     updated_at: datetime
 

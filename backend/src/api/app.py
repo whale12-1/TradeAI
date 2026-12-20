@@ -65,6 +65,7 @@ from src.services.journal import JournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
 from src.services.orders import OrderDiffService
+from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.screener import ScreenerService
 from src.services.xray import XrayService
@@ -87,6 +88,7 @@ class BrokerConnectRequest(BaseModel):
 
 class BrokerModeRequest(BaseModel):
     mode: BrokerMode
+    confirm_phrase: str | None = None
 
 
 class KillSwitchRequest(BaseModel):
@@ -196,6 +198,14 @@ def create_app(
         market_store=resolved_store,
         event_callback=hub.push_alert_event,
     )
+    reconciliation_service = ReconciliationService(
+        session_factory=session_factory,
+        market_hub=hub,
+        conditional_service=conditional_service,
+    )
+    hub.set_on_broker_recovered(
+        lambda: reconciliation_service.reconcile(trigger="broker_recovered")
+    )
 
     def _diagnostic_ml_score_provider(ticker: str, ctx: Any) -> Decimal | None:
         """Read-only ML probability metadata provider (never blocks bot entries)."""
@@ -252,6 +262,7 @@ def create_app(
         session_factory=session_factory,
         market_store=resolved_store,
         kill_switch_provider=hub.is_trading_halted,
+        broker_mode_provider=lambda: hub.active_mode,
         news_radar=news_radar,
         ml_score_provider=_diagnostic_ml_score_provider,
         ml_gate_blocking=False,
@@ -259,6 +270,7 @@ def create_app(
         signal_callback=hub.push_bot_signal,
         paper_order_handler=_paper_bot_order_handler,
     )
+    hub.set_on_enter_live_mode(lambda: bot_runner.demote_paper_bots_for_live())
 
     def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
         sym = ticker.upper().strip()
@@ -359,6 +371,7 @@ def create_app(
         await conditional_service.start()
         await alert_service.start()
         await bot_runner.start()
+        await reconciliation_service.reconcile(trigger="startup")
         if allow_live_moex:
             await news_radar.start()
             await recorder.start()
@@ -400,6 +413,7 @@ def create_app(
     application.state.screener_service = screener_service
     application.state.conditional_service = conditional_service
     application.state.alert_service = alert_service
+    application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
     application.state.wide_feed = wide_feed
     application.state.hardware_service = hardware_service
@@ -491,10 +505,49 @@ def create_app(
         except VaultError as exc:
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
+    @application.get("/api/v1/broker/reconcile/status")
+    async def broker_reconcile_status() -> dict[str, Any]:
+        return reconciliation_service.get_status()
+
+    @application.post("/api/v1/broker/reconcile")
+    async def broker_reconcile() -> dict[str, Any]:
+        report = await reconciliation_service.reconcile(trigger="manual")
+        return report.model_dump(mode="json")
+
     @application.post("/api/v1/broker/mode")
     async def broker_mode(body: BrokerModeRequest) -> dict[str, Any]:
+        prev_mode = hub.active_mode
+        reconciliation_ok: bool | None = None
+        if body.mode == BrokerMode.TINVEST_LIVE:
+            # Verify policy & confirm phrase before running pre-flight reconciliation.
+            if not cfg.allow_live_trading:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Режим tinvest_live заблокирован политикой безопасности "
+                        "(TRADECURSOR_ALLOW_LIVE_TRADING=false)."
+                    ),
+                )
+            if (body.confirm_phrase or "").strip() != "LIVE":
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Для переключения в tinvest_live требуется точное "
+                        "подтверждение confirm_phrase='LIVE'."
+                    ),
+                )
+            rec_report = await reconciliation_service.reconcile(trigger="mode_switch_live")
+            reconciliation_ok = rec_report.status != "ERROR"
         try:
-            return hub.switch_mode(body.mode)
+            result = hub.switch_mode(
+                body.mode,
+                confirm_phrase=body.confirm_phrase,
+                reconciliation_ok=reconciliation_ok,
+            )
+            if body.mode != prev_mode:
+                await reconciliation_service.reconcile(trigger="mode_switch")
+                result["reconciliation_status"] = reconciliation_service.get_status()
+            return result
         except BrokerAuthError as exc:
             raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
         except BrokerError as exc:
