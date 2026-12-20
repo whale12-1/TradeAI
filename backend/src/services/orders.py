@@ -1124,6 +1124,32 @@ class OrderDiffService:
                 row.checks_json = _serialize_checks(checks)
                 if verdict == "BLOCK":
                     row.status = "DRAFT"
+                    block_msgs = [c.message for c in checks if c.severity == "BLOCK"]
+                    session.add(
+                        RiskAuditEvent(
+                            event_type="order_blocked",
+                            reason=(
+                                f"{evaluation.ticker} {evaluation.side.value.upper()} "
+                                f"({evaluation.lots} л.): "
+                                + "; ".join(block_msgs or ["Заявка заблокирована риск-контролем."])
+                            ),
+                            previous_value=diff_id,
+                            created_at=now,
+                        )
+                    )
+                elif verdict == "WARN":
+                    warn_msgs = [c.message for c in checks if c.severity == "WARN"]
+                    session.add(
+                        RiskAuditEvent(
+                            event_type="order_warn",
+                            reason=(
+                                f"{evaluation.ticker} {evaluation.side.value.upper()} "
+                                f"({evaluation.lots} л.): " + "; ".join(warn_msgs)
+                            ),
+                            previous_value=diff_id,
+                            created_at=now,
+                        )
+                    )
                 row.updated_at = now
                 session.commit()
                 session.refresh(row)
@@ -1254,6 +1280,245 @@ class OrderDiffService:
     async def cancel_order(self, order_id: str) -> ActiveOrder | None:
         """Cancel a single active LIMIT order and release reserved funds/shares."""
         return await self._hub.cancel_order(order_id)
+
+    def _record_risk_audit(
+        self,
+        event_type: str,
+        reason: str,
+        *,
+        previous_value: str | None = None,
+        created_at: datetime | None = None,
+    ) -> None:
+        with self._session_factory() as session:
+            session.add(
+                RiskAuditEvent(
+                    event_type=event_type,
+                    reason=redact_secrets(reason),
+                    previous_value=previous_value,
+                    created_at=created_at or utc_now(),
+                )
+            )
+            session.commit()
+
+    async def move_order_price(
+        self,
+        order_id: str,
+        new_price: Decimal,
+        *,
+        now_utc: datetime | None = None,
+    ) -> ActiveOrder | None:
+        """Safely move a resting LIMIT order to ``new_price`` after RiskEngine & Kill Switch."""
+        from src.brokers.base import ReadOnlyBrokerError
+        from src.domain.instruments import get_instrument_spec
+
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        limits = self.get_risk_settings()
+        if limits.trading_halted or self._hub.is_trading_halted():
+            msg = f"Kill Switch активен — перенос заявки {order_id} заблокирован."
+            self._record_risk_audit(
+                "order_move_blocked",
+                msg,
+                previous_value=order_id,
+                created_at=effective_now,
+            )
+            raise OrderDiffConflictError(msg)
+
+        if self._hub.active_mode == BrokerMode.TINVEST_READONLY:
+            msg = f"Режим T-Invest Read-Only — перенос заявки {order_id} запрещён."
+            self._record_risk_audit(
+                "order_move_blocked",
+                msg,
+                previous_value=order_id,
+                created_at=effective_now,
+            )
+            raise ReadOnlyBrokerError(msg)
+
+        if new_price <= ZERO:
+            raise ValueError("Новая цена заявки должна быть больше нуля.")
+
+        if self._hub.active_mode != BrokerMode.PAPER:
+            raise OrderDiffConflictError(
+                "Прямой перенос цены поддерживается для Paper-заявок; "
+                "для брокерского счёта используйте отмену и новую заявку."
+            )
+
+        active = await self._hub.paper_broker.get_active_orders()
+        target = next((o for o in active if o.id == order_id), None)
+        if target is None:
+            return None
+
+        spec = get_instrument_spec(target.ticker)
+        step = spec.price_step
+        snapped = max(step, (new_price / step).quantize(Decimal("1")) * step)
+
+        # Validate new price through RiskEngine (excluding old reserved cash for BUY delta check).
+        portfolio = await self._hub.get_portfolio()
+        portfolio.trading_halted = limits.trading_halted
+        if target.side == OrderSide.BUY and target.reserved_cash_rub > ZERO:
+            portfolio.cash_rub = q2(portfolio.cash_rub + target.reserved_cash_rub)
+        with self._session_factory() as session:
+            trades_today = self._count_trades_today_msk(session, effective_now)
+        evaluation = evaluate_order_diff(
+            OrderDiffRequest(
+                ticker=target.ticker,
+                side=target.side,
+                order_type="LIMIT",
+                limit_price=snapped,
+                entry_price=snapped,
+                lots=target.lots,
+                source="dom_drag",
+            ),
+            portfolio,
+            limits,
+            resolved_entry_price=snapped,
+            now_utc=effective_now,
+            trades_today_count=trades_today,
+        )
+        hard_blocks = [
+            c
+            for c in evaluation.checks
+            if c.severity == "BLOCK"
+            and c.code
+            in (
+                "KILL_SWITCH",
+                "READONLY_BROKER",
+                "SIZING_INVALID",
+                "INSUFFICIENT_CASH",
+                "DAILY_LOSS_LIMIT",
+                "ANTITILT_COOLDOWN",
+            )
+        ]
+        if hard_blocks:
+            msg = "; ".join(c.message for c in hard_blocks)
+            self._record_risk_audit(
+                "order_move_blocked",
+                f"{target.ticker} {order_id}: {msg}",
+                previous_value=format(target.limit_price, "f"),
+                created_at=effective_now,
+            )
+            raise OrderDiffConflictError(msg)
+
+        old_price = target.limit_price
+        updated = await self._hub.paper_broker.update_order_price(order_id, snapped)
+        if updated is None:
+            return None
+        self._hub.push_order_update(
+            OrderUpdateEvent(
+                event="PLACED",
+                order_id=updated.id,
+                ticker=updated.ticker,
+                side=updated.side,
+                order_type=updated.order_type,
+                lots=updated.lots,
+                quantity=updated.quantity,
+                status=updated.status,
+                price=updated.limit_price,
+                ts=effective_now,
+                message=(
+                    f"Перенесена с {format(old_price, 'f')} → {format(updated.limit_price, 'f')}"
+                ),
+            )
+        )
+        return updated
+
+    def list_risk_audit(
+        self,
+        *,
+        event_type: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return RiskAuditEvent rows newest first."""
+        clamped = min(max(int(limit), 1), 1000)
+        stmt = select(RiskAuditEvent)
+        if event_type and event_type.strip():
+            stmt = stmt.where(RiskAuditEvent.event_type == event_type.strip())
+        stmt = stmt.order_by(RiskAuditEvent.created_at.desc(), RiskAuditEvent.id.desc()).limit(
+            clamped
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+            return [
+                {
+                    "id": int(r.id),
+                    "event_type": r.event_type,
+                    "reason": r.reason,
+                    "previous_value": r.previous_value,
+                    "created_at": _ensure_utc(r.created_at).isoformat(),
+                }
+                for r in rows
+            ]
+
+    def export_audit(
+        self,
+        *,
+        kind: Literal["trades", "orders", "risk_audit"],
+        fmt: Literal["csv", "json"] = "csv",
+        limit: int = 1000,
+    ) -> tuple[bytes, str, str]:
+        """Export trades, order diffs, or risk audit events as UTF-8 BOM CSV or JSON."""
+        import csv
+        import io
+
+        if kind == "trades":
+            rows = [t.model_dump(mode="json") for t in self.list_trades(limit=limit)]
+            columns = [
+                "id",
+                "account_id",
+                "ticker",
+                "side",
+                "lots",
+                "quantity",
+                "price",
+                "notional_rub",
+                "commission_rub",
+                "executed_at",
+            ]
+        elif kind == "orders":
+            rows = [d.model_dump(mode="json") for d in self.list_diffs(limit=min(limit, 200))]
+            columns = [
+                "id",
+                "ticker",
+                "side",
+                "order_type",
+                "lots",
+                "entry_price",
+                "limit_price",
+                "stop_loss",
+                "take_profit",
+                "status",
+                "verdict",
+                "risk_rub",
+                "risk_pct",
+                "created_at",
+            ]
+        else:
+            rows = self.list_risk_audit(limit=limit)
+            columns = ["id", "event_type", "reason", "previous_value", "created_at"]
+
+        stamp = utc_now().astimezone(MSK_TZ).strftime("%Y%m%d_%H%M%S")
+        if fmt == "json":
+            content = json.dumps(
+                {"kind": kind, "count": len(rows), "items": rows},
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+            return content, "application/json; charset=utf-8", f"audit_{kind}_{stamp}.json"
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+        writer.writerow(columns)
+        for item in rows:
+            writer.writerow(
+                [
+                    str(item.get(col) if item.get(col) is not None else "")
+                    .replace("\r", " ")
+                    .replace("\n", " ")
+                    .replace(";", ",")
+                    for col in columns
+                ]
+            )
+        payload = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return payload, "text/csv; charset=utf-8", f"audit_{kind}_{stamp}.csv"
 
     async def cancel_all_orders(self) -> int:
         """Cancel all active orders on the active broker AND all active conditional orders."""

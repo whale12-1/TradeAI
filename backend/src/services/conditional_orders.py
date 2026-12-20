@@ -536,6 +536,82 @@ class ConditionalOrderService:
                 session.refresh(row)
             return [_record_to_view(row) for row in updated]
 
+    def move_trigger_price(
+        self,
+        order_id: str,
+        new_trigger_price: Decimal,
+    ) -> ConditionalOrderView:
+        """Safely move trigger price of an ACTIVE or DRAFT conditional order (fail-closed)."""
+        if self._is_halted():
+            raise ConditionalOrderBlockedError(
+                "Kill Switch активен — изменение условных заявок заблокировано."
+            )
+        mode = self._get_mode()
+        if mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError(
+                "Режим T-Invest Read-Only — изменение условных заявок запрещено."
+            )
+        if new_trigger_price <= ZERO:
+            raise ValueError("Новая цена активации (trigger_price) должна быть больше нуля.")
+
+        from src.domain.instruments import get_instrument_spec
+
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.get(ConditionalOrderRecord, order_id)
+            if row is None:
+                raise ConditionalOrderNotFoundError(f"Условная заявка {order_id} не найдена.")
+            if row.status not in (
+                ConditionalOrderStatus.ACTIVE.value,
+                ConditionalOrderStatus.DRAFT.value,
+            ):
+                raise ConditionalOrderConflictError(
+                    f"Нельзя изменить цену заявки {order_id} в статусе {row.status}."
+                )
+            spec = get_instrument_spec(row.ticker)
+            step = spec.price_step
+            steps = (new_trigger_price / step).quantize(Decimal("1"))
+            snapped = max(step, steps * step)
+            side = OrderSide(row.side)
+
+            # Validate OCO leg ordering against linked sibling.
+            if row.linked_order_id:
+                sibling = session.get(ConditionalOrderRecord, row.linked_order_id)
+                if sibling is not None and sibling.status in (
+                    ConditionalOrderStatus.ACTIVE.value,
+                    ConditionalOrderStatus.DRAFT.value,
+                ):
+                    if row.oco_leg == "TAKE_PROFIT":
+                        if side == OrderSide.SELL and snapped <= sibling.trigger_price:
+                            raise ValueError("SELL OCO TAKE_PROFIT должен быть выше STOP_LOSS.")
+                        if side == OrderSide.BUY and snapped >= sibling.trigger_price:
+                            raise ValueError("BUY OCO TAKE_PROFIT должен быть ниже STOP_LOSS.")
+                    elif row.oco_leg == "STOP_LOSS":
+                        if side == OrderSide.SELL and snapped >= sibling.trigger_price:
+                            raise ValueError("SELL OCO STOP_LOSS должен быть ниже TAKE_PROFIT.")
+                        if side == OrderSide.BUY and snapped <= sibling.trigger_price:
+                            raise ValueError("BUY OCO STOP_LOSS должен быть выше TAKE_PROFIT.")
+
+            meta = DEFAULT_TICKER_META.get(row.ticker.upper())
+            comm_pct = meta.default_commission_pct if meta is not None else Decimal("0.05")
+            new_limit = compute_protective_limit_price(snapped, side, row.protective_spread_pct)
+            notional, comm, slippage = compute_conditional_estimates(
+                snapped, new_limit, int(row.quantity), comm_pct
+            )
+            row.trigger_price = snapped
+            row.limit_price = new_limit
+            row.estimated_notional_rub = notional
+            row.estimated_commission_rub = comm
+            row.max_slippage_rub = slippage
+            if row.oco_leg == "TAKE_PROFIT":
+                row.take_profit_price = snapped
+            elif row.oco_leg == "STOP_LOSS":
+                row.stop_loss_price = snapped
+            row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return _record_to_view(row)
+
     def cancel_all(self) -> int:
         """Cancel all DRAFT and ACTIVE conditional orders and return the count cancelled."""
         now = utc_now()

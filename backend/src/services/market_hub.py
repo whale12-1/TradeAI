@@ -78,6 +78,7 @@ _MICRO_TICK_OFFSETS_BPS: tuple[Decimal, ...] = (
 )
 _TEN_THOUSAND = Decimal("10000")
 _LIVE_QUOTE_TTL_SEC = 15.0
+_STALE_FEED_THRESHOLD_SEC = 30.0
 _TAPE_MAX_LEN = 30
 
 
@@ -121,7 +122,10 @@ def _make_simulated_print(
     else:
         lots = 80 + (raw_lots_extra % 250)
 
-    notional = q2(price * Decimal(lots * max(lot_size, 1)))
+    from src.domain.instruments import get_instrument_spec
+
+    spec = get_instrument_spec(ticker)
+    notional = q2(price * Decimal(lots * max(lot_size, 1)) * spec.point_value)
     return TapePrint(
         ts=ts,
         price=price,
@@ -137,7 +141,26 @@ class PaperMarketStreamProvider:
     def __init__(self, paper: PaperBrokerAdapter) -> None:
         self._paper = paper
         self._tapes: dict[str, deque[TapePrint]] = {}
+        self._session_cvd_lots: dict[str, int] = {}
+        self._session_cvd_rub: dict[str, Decimal] = {}
         self._tape_seq: int = 0
+
+    def _accumulate_cvd(self, symbol: str, pr: TapePrint) -> None:
+        prev_lots = self._session_cvd_lots.get(symbol, 0)
+        prev_rub = self._session_cvd_rub.get(symbol, ZERO)
+        if pr.side == "BUY":
+            self._session_cvd_lots[symbol] = prev_lots + pr.lots
+            self._session_cvd_rub[symbol] = q2(prev_rub + pr.notional_rub)
+        else:
+            self._session_cvd_lots[symbol] = prev_lots - pr.lots
+            self._session_cvd_rub[symbol] = q2(prev_rub - pr.notional_rub)
+
+    def get_session_cvd(self, ticker: str) -> tuple[int, Decimal]:
+        symbol = ticker.upper().strip()
+        return (
+            self._session_cvd_lots.get(symbol, 0),
+            self._session_cvd_rub.get(symbol, ZERO),
+        )
 
     def _ensure_seeded_tape(
         self,
@@ -153,9 +176,9 @@ class PaperMarketStreamProvider:
             for idx in range(20):
                 self._tape_seq += 1
                 ts = now - timedelta(seconds=(20 - idx) * 2)
-                buf.appendleft(
-                    _make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts)
-                )
+                pr = _make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts)
+                buf.appendleft(pr)
+                self._accumulate_cvd(symbol, pr)
             self._tapes[symbol] = buf
         return buf
 
@@ -175,7 +198,9 @@ class PaperMarketStreamProvider:
         for i in range(max(count, 1)):
             self._tape_seq += 1
             ts = now + timedelta(milliseconds=i * 150)
-            buf.appendleft(_make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts))
+            pr = _make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts)
+            buf.appendleft(pr)
+            self._accumulate_cvd(symbol, pr)
         return list(buf)
 
     async def fetch_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
@@ -352,6 +377,7 @@ class MarketHub:
         self._last_paper_orderbooks: dict[str, Orderbook] = {}
         self._last_paper_tapes: dict[str, list[TapePrint]] = {}
         self._last_live_fetch_monotonic: float = 0.0
+        self._stale_threshold_sec: float = _STALE_FEED_THRESHOLD_SEC
         self._tick_seq: int = 0
         self._conditional_evaluator: Callable[[str, Decimal], Any] | None = None
         self._conditional_cancel_all: Callable[[], int] | None = None
@@ -1304,13 +1330,41 @@ class MarketHub:
                 portfolio_payload = None
 
         microstructure = analyze_microstructure(orderbook, tape[:_TAPE_MAX_LEN])
+        if self._active_mode == BrokerMode.PAPER and symbol in self._paper_stream._session_cvd_lots:
+            sess_lots, sess_rub = self._paper_stream.get_session_cvd(symbol)
+            microstructure = microstructure.model_copy(
+                update={"cvd_lots": sess_lots, "cvd_rub": sess_rub}
+            )
         if is_paused_closed and ob_source == "moex_live":
             ob_source = "moex_replay" if self._has_store_quotes else "market_closed"
+
+        now_dt = self._clock()
+        active_q = quote_map.get(symbol)
+        quote_age_sec: float | None = None
+        is_stale = False
+        if active_q is not None and active_q.updated_at is not None:
+            q_dt = (
+                active_q.updated_at
+                if active_q.updated_at.tzinfo is not None
+                else active_q.updated_at.replace(tzinfo=UTC)
+            )
+            quote_age_sec = round(max(0.0, (now_dt - q_dt).total_seconds()), 1)
+            if (
+                session.is_open
+                and not sim_active
+                and quote_age_sec > self._stale_threshold_sec
+                and feed_status == "moex_live"
+            ):
+                is_stale = True
+                feed_status = "STALE"
 
         return {
             "type": msg_type,
             "ticker": symbol,
-            "ts": self._clock().isoformat(),
+            "ts": now_dt.isoformat(),
+            "server_ts_ms": int(now_dt.timestamp() * 1000),
+            "quote_age_sec": quote_age_sec,
+            "is_stale": is_stale,
             "source": ob_source,
             "feed_status": feed_status,
             "broker_error": broker_error,

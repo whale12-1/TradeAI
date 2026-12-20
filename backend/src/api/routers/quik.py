@@ -113,6 +113,10 @@ class ConditionalOrderDraftRequest(BaseModel):
     stop_loss_price: str | None = None
 
 
+class MoveConditionalPriceRequest(BaseModel):
+    trigger_price: str = Field(min_length=1, max_length=64)
+
+
 def create_quik_router(
     screener_service: Any,
     bonds_service: Any,
@@ -407,6 +411,31 @@ def create_quik_router(
             raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.patch("/conditional-orders/{order_id}/price")
+    async def move_conditional_order_price(
+        order_id: str,
+        body: MoveConditionalPriceRequest,
+    ) -> dict[str, Any]:
+        if conditional_service is None:
+            raise HTTPException(status_code=503, detail="Модуль условных заявок недоступен.")
+        parsed_price = _parse_decimal(body.trigger_price, "trigger_price")
+        if parsed_price is None or parsed_price <= Decimal("0"):
+            raise HTTPException(
+                status_code=400,
+                detail="trigger_price должен быть положительным числом.",
+            )
+        try:
+            moved = conditional_service.move_trigger_price(order_id, parsed_price)
+            return {"order": moved.model_dump(mode="json")}
+        except ConditionalOrderNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ConditionalOrderBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ConditionalOrderConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
 
     @router.post("/orders/conditional/cancel-all")
     async def cancel_all_conditional_orders() -> dict[str, Any]:

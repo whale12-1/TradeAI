@@ -556,7 +556,21 @@ def create_app(
                         websocket.receive_json(),
                         timeout=cfg.ws_tick_interval_sec,
                     )
-                    if isinstance(incoming, dict) and incoming.get("action") == "subscribe":
+                    if isinstance(incoming, dict) and incoming.get("action") == "ping":
+                        import time as _time
+                        from datetime import UTC as _UTC
+                        from datetime import datetime as _dt
+
+                        now_utc = _dt.now(tz=_UTC)
+                        await websocket.send_json(
+                            {
+                                "type": "pong",
+                                "client_ts_ms": incoming.get("client_ts_ms"),
+                                "server_ts_ms": int(_time.time() * 1000),
+                                "server_ts": now_utc.isoformat(),
+                            }
+                        )
+                    elif isinstance(incoming, dict) and incoming.get("action") == "subscribe":
                         raw_ticker = incoming.get("ticker")
                         if isinstance(raw_ticker, str) and raw_ticker.strip():
                             active_ticker = raw_ticker.upper().strip()

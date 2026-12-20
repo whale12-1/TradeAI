@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, field_validator
 
 from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError
@@ -61,6 +61,17 @@ class RejectDiffRequest(BaseModel):
     """Optional rejection reason for a DRAFT Order Diff."""
 
     reason: str | None = None
+
+
+class MoveOrderPriceRequest(DecimalModel):
+    """Payload to move an active LIMIT order to a new price (strict Decimal)."""
+
+    new_price: Decimal
+
+    @field_validator("new_price", mode="before")
+    @classmethod
+    def _validate_new_price(cls, value: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name="new_price")
 
 
 def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
@@ -243,6 +254,49 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         if cancelled is None:
             raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
         return cancelled
+
+    @router.patch("/api/v1/orders/{order_id}/price", response_model=ActiveOrder)
+    async def move_order_price(order_id: str, body: MoveOrderPriceRequest) -> ActiveOrder:
+        try:
+            moved = await order_service.move_order_price(order_id, body.new_price)
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        if moved is None:
+            raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
+        return moved
+
+    @router.get("/api/v1/risk/audit")
+    async def list_risk_audit(
+        event_type: Annotated[str | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    ) -> dict[str, Any]:
+        items = order_service.list_risk_audit(event_type=event_type, limit=limit)
+        return {"items": items, "count": len(items)}
+
+    @router.get("/api/v1/audit/export")
+    async def export_audit(
+        kind: Annotated[Literal["trades", "orders", "risk_audit"], Query()] = "trades",
+        fmt: Annotated[Literal["csv", "json"], Query(alias="format")] = "csv",
+        limit: Annotated[int, Query(ge=1, le=1000)] = 500,
+    ) -> Response:
+        content, media_type, filename = order_service.export_audit(
+            kind=kind,
+            fmt=fmt,
+            limit=limit,
+        )
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @router.get("/api/v1/market/{ticker}/tape", response_model=list[TapePrint])
     async def get_market_tape(

@@ -284,7 +284,6 @@ def _win_search_request(**overrides: Any) -> BotSearchRequest:
     return BotSearchRequest(**defaults)
 
 
-
 # ---------------------------------------------------------------------------
 # Walk-Forward geometry & anti-leakage
 # ---------------------------------------------------------------------------
@@ -427,7 +426,6 @@ def test_is_window_ignores_future_candles_and_embargo_gap() -> None:
     )
 
 
-
 # ---------------------------------------------------------------------------
 # Honest costs & COST_DOMINATED
 # ---------------------------------------------------------------------------
@@ -521,7 +519,6 @@ def test_evaluator_cost_dominated_flag_and_frozen_status() -> None:
     assert loss.cost_flag == "COST_DOMINATED"
 
 
-
 # ---------------------------------------------------------------------------
 # Candidate verdicts: PROMOTED_SHADOW / CANDIDATE_WATCH / REJECTED_*
 # ---------------------------------------------------------------------------
@@ -603,7 +600,6 @@ def _evaluate_signals(
         request=request,
         strategy=_SignalOnBarStrategy(_SIGNAL_BARS),
     )
-
 
 
 def test_candidate_verdicts_cover_promotion_watch_overfit_and_costs() -> None:
@@ -709,7 +705,6 @@ def test_mass_search_report_aggregates_verdicts_and_cost_pairs() -> None:
     assert "TEST 5m" in loss_report.cost_dominated_pairs
     worst = next(item for item in loss_report.candidates if item.cost_dominated)
     assert worst.verdict in ("REJECTED_COSTS", "REJECTED_OVERFIT")
-
 
 
 # ---------------------------------------------------------------------------
@@ -950,8 +945,6 @@ def test_drift_guard_journals_cost_dominated_and_blocks_adoption(tmp_path: Path)
         engine.dispose()
 
 
-
-
 # ---------------------------------------------------------------------------
 # REST API: /bots/search/*, /bots/candidates/*/adopt, /bots/drift
 # ---------------------------------------------------------------------------
@@ -1091,4 +1084,3 @@ def test_bots_search_router_endpoints(tmp_path: Path) -> None:
         assert "COST_DOMINATED" in r.json()["detail"]
     finally:
         engine.dispose()
-

@@ -38,6 +38,8 @@ class MicrostructureSnapshot(DecimalModel):
     ask_volume: int = 0
     tape_buy_pressure_pct: Decimal | None = None
     tape_prints_per_min: Decimal | None = None
+    cvd_lots: int = 0
+    cvd_rub: Decimal = ZERO
     median_level_volume: Decimal | None = None
     wall_threshold_multiple: Decimal = Decimal("2.8")
     walls: list[OrderbookWall] = Field(default_factory=list)
@@ -85,14 +87,26 @@ def analyze_microstructure(
     if total_book_volume > 0:
         imbalance_ratio = q4(Decimal(bid_volume - ask_volume) / Decimal(total_book_volume))
 
-    # Trade tape pressure & arrival rate (clamped >= 1s window to avoid div-by-zero).
+    # Trade tape pressure, CVD, & arrival rate (clamped >= 1s window to avoid div-by-zero).
     tape_buy_pressure_pct: Decimal | None = None
     tape_prints_per_min: Decimal | None = None
+    cvd_lots = 0
+    cvd_rub = ZERO
     if tape:
         total_tape_lots = sum(p.lots for p in tape if p.lots > 0)
         buy_tape_lots = sum(p.lots for p in tape if p.lots > 0 and p.side == "BUY")
         if total_tape_lots > 0:
             tape_buy_pressure_pct = q2(Decimal(buy_tape_lots) / Decimal(total_tape_lots) * HUNDRED)
+        for p in tape:
+            if p.lots <= 0:
+                continue
+            if p.side == "BUY":
+                cvd_lots += p.lots
+                cvd_rub += p.notional_rub
+            else:
+                cvd_lots -= p.lots
+                cvd_rub -= p.notional_rub
+        cvd_rub = q2(cvd_rub)
 
         timestamps = [_ensure_utc(p.ts) for p in tape]
         span = max(timestamps) - min(timestamps)
@@ -141,6 +155,8 @@ def analyze_microstructure(
         ask_volume=ask_volume,
         tape_buy_pressure_pct=tape_buy_pressure_pct,
         tape_prints_per_min=tape_prints_per_min,
+        cvd_lots=cvd_lots,
+        cvd_rub=cvd_rub,
         median_level_volume=q2(median_level_volume) if median_level_volume is not None else None,
         wall_threshold_multiple=q2(wall_multiple),
         walls=walls,

@@ -373,7 +373,11 @@ async def test_antitilt_cooldown_trigger_block_and_reset_audit(tmp_path: Path) -
             .scalars()
             .all()
         )
-    assert [e.event_type for e in events] == ["cooldown_triggered", "cooldown_reset"]
+    assert [e.event_type for e in events] == [
+        "cooldown_triggered",
+        "order_blocked",
+        "cooldown_reset",
+    ]
     assert events[-1].reason == "Осознанный перерыв завершён"
 
 

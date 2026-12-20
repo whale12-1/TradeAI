@@ -799,6 +799,52 @@ class PaperBrokerAdapter:
             session.refresh(row)
             return self._active_order_to_model(row)
 
+    async def update_order_price(self, order_id: str, new_price: Decimal) -> ActiveOrder | None:
+        """Atomically move an ACTIVE paper LIMIT order to ``new_price`` adjusting cash reserve."""
+        if new_price <= ZERO:
+            raise BrokerError("Новая цена заявки должна быть больше нуля.")
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.execute(
+                select(PaperActiveOrder).where(
+                    PaperActiveOrder.id == order_id,
+                    PaperActiveOrder.account_id == self._account_id,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            if row.status != "ACTIVE":
+                raise BrokerError(
+                    f"Заявка {order_id} не может быть изменена (статус: {row.status})."
+                )
+            spec = get_instrument_spec(row.ticker)
+            snapped = _quantize_price(new_price, spec.price_step)
+            if snapped <= ZERO:
+                raise BrokerError("Цена после округления к шагу цены должна быть больше нуля.")
+
+            if row.side == OrderSide.BUY.value:
+                account = session.get(PaperAccount, self._account_id)
+                if account is None:
+                    raise BrokerError("Виртуальный счёт Paper не найден.")
+                new_notional = q2(snapped * Decimal(row.quantity) * spec.point_value)
+                new_comm = spec.leg_commission_rub(new_notional, row.lots)
+                new_reserved = q2(new_notional + new_comm)
+                delta = q2(new_reserved - row.reserved_cash_rub)
+                if delta > account.cash_rub:
+                    raise BrokerError(
+                        f"Недостаточно средств для переноса BUY-заявки: требуется дополнительно "
+                        f"{format(delta, 'f')} ₽, доступно {format(account.cash_rub, 'f')} ₽."
+                    )
+                account.cash_rub = q2(account.cash_rub - delta)
+                account.updated_at = now
+                row.reserved_cash_rub = new_reserved
+
+            row.limit_price = snapped
+            row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return self._active_order_to_model(row)
+
     async def cancel_all_orders(self) -> int:
         now = utc_now()
         cancelled_db = 0
