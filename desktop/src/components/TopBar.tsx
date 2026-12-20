@@ -31,6 +31,7 @@ import type {
   ProfilePreset,
   ReconciliationStatus,
   SessionGuardStatus,
+  TerminalPresetId,
   UserWorkspace,
   WorkspaceViewType,
 } from "../types/api";
@@ -91,6 +92,10 @@ interface TopBarProps {
   }) => Promise<void> | void;
   onDeleteWorkspace?: (workspaceId: string) => Promise<void> | void;
   onOpenProfilesModal?: () => void;
+  activePresetId?: string | null;
+  onApplyPreset?: (presetId: TerminalPresetId) => Promise<void> | void;
+  presetBusy?: boolean;
+  copilotAllowed?: boolean;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -203,6 +208,10 @@ export function TopBar({
   onCreateWorkspace,
   onDeleteWorkspace,
   onOpenProfilesModal,
+  activePresetId = null,
+  onApplyPreset,
+  presetBusy = false,
+  copilotAllowed = true,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -373,12 +382,15 @@ export function TopBar({
               onOpenProfilesModal={
                 onOpenProfilesModal ?? onOpenExtensionsHub ?? (() => undefined)
               }
+              activePresetId={activePresetId}
+              onApplyPreset={onApplyPreset}
+              presetBusy={presetBusy}
             />
           )}
         </div>
 
         {/* Center: Signature Cursor / Antigravity Command Bar */}
-        <div className="flex-1 min-w-[120px] flex justify-center px-1">
+        <div className="flex-1 min-w-[80px] flex justify-center px-1">
           <button
             type="button"
             onClick={onOpenCommandPalette}
@@ -653,7 +665,7 @@ export function TopBar({
             </span>
           </button>
 
-          {!copilotOpen && (
+          {!copilotOpen && copilotAllowed && (
             <button
               type="button"
               onClick={handleCopilotOpen}

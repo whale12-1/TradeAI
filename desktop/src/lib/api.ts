@@ -87,6 +87,11 @@ import type {
   RegisteredModelView,
   RegisterLocalModelPayload,
   ReindexStatus,
+  ReplayCreatePayload,
+  ReplayFinishReport,
+  ReplayOrderPayload,
+  ReplayOrderResponse,
+  ReplaySessionState,
   RetentionUpdateResponse,
   RiskLimits,
   RiskLimitsUpdatePayload,
@@ -952,6 +957,81 @@ export async function applyModuleProfile(profileId: string): Promise<ModulesStat
   return requestJson<ModulesStatusResponse>(
     `/api/v1/modules/profile/${encodeURIComponent(profileId)}`,
     { method: "POST" },
+  );
+}
+
+export async function applyModulePreset(presetId: string): Promise<ModulesStatusResponse> {
+  return requestJson<ModulesStatusResponse>(
+    `/api/v1/modules/preset/${encodeURIComponent(presetId)}`,
+    { method: "POST" },
+  );
+}
+
+// ============================================================================
+// Stage 15A: Isolated Bar Replay Simulator
+// ============================================================================
+
+export async function createReplaySession(
+  payload: ReplayCreatePayload,
+): Promise<ReplaySessionState> {
+  return requestJson<ReplaySessionState>("/api/v1/replay/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchReplaySession(sessionId: string): Promise<ReplaySessionState> {
+  return requestJson<ReplaySessionState>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function stepReplaySession(
+  sessionId: string,
+  steps = 1,
+): Promise<ReplaySessionState> {
+  return requestJson<ReplaySessionState>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}/step`,
+    {
+      method: "POST",
+      body: JSON.stringify({ steps }),
+    },
+  );
+}
+
+export async function placeReplayOrder(
+  sessionId: string,
+  payload: ReplayOrderPayload,
+): Promise<ReplayOrderResponse> {
+  return requestJson<ReplayOrderResponse>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}/orders`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function flattenReplaySession(sessionId: string): Promise<ReplaySessionState> {
+  return requestJson<ReplaySessionState>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}/flatten`,
+    { method: "POST" },
+  );
+}
+
+export async function finishReplaySession(sessionId: string): Promise<ReplayFinishReport> {
+  return requestJson<ReplayFinishReport>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}/finish`,
+    { method: "POST" },
+  );
+}
+
+export async function deleteReplaySession(
+  sessionId: string,
+): Promise<{ deleted: boolean; session_id: string }> {
+  return requestJson<{ deleted: boolean; session_id: string }>(
+    `/api/v1/replay/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
   );
 }
 

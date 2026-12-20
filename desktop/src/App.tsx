@@ -3,6 +3,7 @@ import { AlertTriangle, Bell, X } from "lucide-react";
 import {
   ApiError,
   analyzeChartZone,
+  applyModulePreset,
   applyModuleProfile,
   approveOrderDiff,
   buildMarketWsUrl,
@@ -71,6 +72,7 @@ import { playAlertChime } from "./lib/sound";
 import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
+import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
@@ -123,11 +125,14 @@ import type {
   PluginOverlay,
   PortfolioSummary,
   ReconciliationStatus,
+  ReplayFinishReport,
+  ReplaySessionState,
   Quote,
   RiskLimits,
   RiskLimitsUpdatePayload,
   SessionGuardStatus,
   TapePrint,
+  TerminalPresetId,
   Timeframe,
   TradeRecordView,
   UniverseCounts,
@@ -340,6 +345,12 @@ export function App() {
   const [pluginOverlays, setPluginOverlays] = useState<PluginOverlay[]>([]);
   const [showPluginOverlays, setShowPluginOverlays] = useState(true);
   const [pluginOverlaysVersion, setPluginOverlaysVersion] = useState(0);
+
+  // Stage 15A state — Bar Replay Simulator & Modular Preset Switcher
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replaySession, setReplaySession] = useState<ReplaySessionState | null>(null);
+  const [replayReport, setReplayReport] = useState<ReplayFinishReport | null>(null);
+  const [presetBusy, setPresetBusy] = useState(false);
 
   // Stage 9 state — Universe counts & wide-market active quote fallback
   const [universeCounts, setUniverseCounts] = useState<UniverseCounts | null>(null);
@@ -1697,6 +1708,8 @@ export function App() {
   const intradayEnabled = enabledModules === null || enabledModules.includes("intraday_micro");
   const pythonSdkEnabled = enabledModules === null || enabledModules.includes("python_sdk");
   const multiChartEnabled = enabledModules === null || enabledModules.includes("multi_chart");
+  const copilotAllowed = modulesStatus?.copilot_enabled ?? true;
+  const barReplayAllowed = modulesStatus?.bar_replay_enabled ?? true;
   const activeModulesCount = useMemo(
     () => (modulesStatus ? modulesStatus.modules.filter((m) => m.enabled).length : undefined),
     [modulesStatus],
@@ -1762,6 +1775,37 @@ export function App() {
           "warn",
           err instanceof Error ? err.message : "Не удалось применить профиль",
         );
+      }
+    },
+    [pushEvent],
+  );
+
+  const handleApplyPreset = useCallback(
+    async (presetId: TerminalPresetId) => {
+      setPresetBusy(true);
+      try {
+        const next = await applyModulePreset(presetId);
+        setModulesStatus(next);
+        setPluginOverlaysVersion((v) => v + 1);
+        if (next.copilot_enabled === false) {
+          setCopilotOpen(false);
+        } else {
+          setCopilotOpen(true);
+        }
+        if (next.bar_replay_enabled === false) {
+          setReplayOpen(false);
+          setReplaySession(null);
+          setReplayReport(null);
+        }
+        const preset = next.presets?.find((p) => p.id === presetId);
+        pushEvent("ok", `Режим терминала: ${preset?.name_ru ?? presetId}`);
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось переключить режим терминала",
+        );
+      } finally {
+        setPresetBusy(false);
       }
     },
     [pushEvent],
@@ -2148,61 +2192,89 @@ export function App() {
   }, [hotkeyBindings, activeTicker, handleFlattenPosition, handleCancelAllOrders]);
 
   const chartNode = (
-    <CandleChart
-      ticker={activeTicker}
-      quote={activeQuote}
-      timeframe={timeframe}
-      candles={candles}
-      loading={candlesLoading}
-      error={candlesError}
-      onChangeTimeframe={setTimeframe}
-      activeOrderDiff={activeOrderDiff}
-      onCaptureChart={handleCaptureChart}
-      userLevels={activeUserLevels}
-      selection={chartSelection}
-      aiAnnotations={activeAiAnnotations}
-      backtestTrades={activeBacktestTrades}
-      onChangeUserLevels={handleChangeUserLevels}
-      onChangeSelection={(next) => {
-        setChartSelection(next);
-        if (!next) {
-          setZoneAnalysisState(null);
+    <div className="flex-1 min-h-0 flex flex-col gap-1.5 min-w-0">
+      {replayOpen && (
+        <BarReplayBar
+          ticker={activeTicker}
+          initialTimeframe={timeframe}
+          session={replaySession}
+          report={replayReport}
+          onSessionChange={setReplaySession}
+          onReportChange={setReplayReport}
+          onClose={() => {
+            setReplayOpen(false);
+            setReplaySession(null);
+            setReplayReport(null);
+          }}
+        />
+      )}
+      <CandleChart
+        ticker={replaySession ? replaySession.ticker : activeTicker}
+        quote={activeQuote}
+        timeframe={replaySession ? replaySession.timeframe : timeframe}
+        candles={replaySession ? replaySession.bars : candles}
+        loading={replaySession ? false : candlesLoading}
+        error={replaySession ? null : candlesError}
+        onChangeTimeframe={setTimeframe}
+        activeOrderDiff={replaySession ? null : activeOrderDiff}
+        onCaptureChart={handleCaptureChart}
+        userLevels={activeUserLevels}
+        selection={chartSelection}
+        aiAnnotations={activeAiAnnotations}
+        backtestTrades={activeBacktestTrades}
+        onChangeUserLevels={handleChangeUserLevels}
+        onChangeSelection={(next) => {
+          setChartSelection(next);
+          if (!next) {
+            setZoneAnalysisState(null);
+          }
+        }}
+        onAnalyzeSelection={handleAnalyzeSelection}
+        onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
+        zoneLevelsBusy={zoneLevelsBusy}
+        zoneAnalysis={
+          zoneAnalysisState?.ticker === activeTicker && chartSelection
+            ? zoneAnalysisState.data
+            : null
         }
-      }}
-      onAnalyzeSelection={handleAnalyzeSelection}
-      onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
-      zoneLevelsBusy={zoneLevelsBusy}
-      zoneAnalysis={
-        zoneAnalysisState?.ticker === activeTicker && chartSelection
-          ? zoneAnalysisState.data
-          : null
-      }
-      newsMarkers={newsMarkers}
-      botSignals={botSignals}
-      onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
-      regime={regimesMap[activeTicker] ?? null}
-      positions={portfolio?.positions}
-      activeOrders={activeOrders}
-      conditionalOrders={conditionalOrdersOverlay}
-      onRiskOrderCreated={(diff) => {
-        setActiveOrderDiff(diff);
-        setOrderDiffs((prev) => [diff, ...prev.filter((d) => d.id !== diff.id)]);
-        pushEvent("ok", `Risk-First черновик OrderDiff создан: ${diff.ticker} ${diff.lots} лот.`);
-      }}
-      onQuickAlert={(tk, px) => void handleQuickAlert(tk, px)}
-      onAskCopilotNews={handleAskCopilotNewsFromChart}
-      onClearAiAnnotations={() => setAiAnnotationsState(null)}
-      onClearBacktestTrades={() => setBacktestOverlay(null)}
-      overlays={overlays}
-      showVwap={showVwap}
-      onToggleVwap={() => setShowVwap((v) => !v)}
-      showOrb={showOrb}
-      onToggleOrb={() => setShowOrb((v) => !v)}
-      intradayEnabled={intradayEnabled}
-      pluginOverlays={pluginOverlays}
-      showPluginOverlays={showPluginOverlays}
-      onTogglePluginOverlays={() => setShowPluginOverlays((v) => !v)}
-    />
+        newsMarkers={replaySession ? [] : newsMarkers}
+        botSignals={replaySession ? [] : botSignals}
+        onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
+        regime={replaySession ? replaySession.regime : (regimesMap[activeTicker] ?? null)}
+        positions={replaySession ? replaySession.positions : portfolio?.positions}
+        activeOrders={replaySession ? replaySession.active_orders : activeOrders}
+        conditionalOrders={replaySession ? [] : conditionalOrdersOverlay}
+        onRiskOrderCreated={(diff) => {
+          setActiveOrderDiff(diff);
+          setOrderDiffs((prev) => [diff, ...prev.filter((d) => d.id !== diff.id)]);
+          pushEvent("ok", `Risk-First черновик OrderDiff создан: ${diff.ticker} ${diff.lots} лот.`);
+        }}
+        onQuickAlert={(tk, px) => void handleQuickAlert(tk, px)}
+        onAskCopilotNews={handleAskCopilotNewsFromChart}
+        onClearAiAnnotations={() => setAiAnnotationsState(null)}
+        onClearBacktestTrades={() => setBacktestOverlay(null)}
+        overlays={replaySession ? null : overlays}
+        showVwap={showVwap}
+        onToggleVwap={() => setShowVwap((v) => !v)}
+        showOrb={showOrb}
+        onToggleOrb={() => setShowOrb((v) => !v)}
+        intradayEnabled={intradayEnabled}
+        pluginOverlays={replaySession ? [] : pluginOverlays}
+        showPluginOverlays={showPluginOverlays}
+        onTogglePluginOverlays={() => setShowPluginOverlays((v) => !v)}
+        replayMode={Boolean(replaySession) || replayOpen}
+        showReplayButton={barReplayAllowed}
+        onToggleReplay={() => {
+          setReplayOpen((prev) => {
+            if (prev) {
+              setReplaySession(null);
+              setReplayReport(null);
+            }
+            return !prev;
+          });
+        }}
+      />
+    </div>
   );
 
   return (
@@ -2258,6 +2330,10 @@ export function App() {
         onCreateWorkspace={handleCreateWorkspace}
         onDeleteWorkspace={handleDeleteWorkspace}
         onOpenProfilesModal={() => handleOpenExtensionsHub("profiles")}
+        activePresetId={modulesStatus?.active_preset ?? null}
+        onApplyPreset={handleApplyPreset}
+        presetBusy={presetBusy}
+        copilotAllowed={copilotAllowed}
       />
 
       {backendError && (
@@ -2457,7 +2533,7 @@ export function App() {
           )}
         </div>
 
-        {copilotOpen && (
+        {copilotOpen && copilotAllowed && (
           <>
             <div
               role="separator"

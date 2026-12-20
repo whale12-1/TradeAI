@@ -8,7 +8,34 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import type { ProfilePreset, UserWorkspace, WorkspaceViewType } from "../types/api";
+import type {
+  ProfilePreset,
+  TerminalPresetId,
+  UserWorkspace,
+  WorkspaceViewType,
+} from "../types/api";
+
+const TERMINAL_PRESET_OPTIONS: Array<{
+  id: TerminalPresetId;
+  label: string;
+  title: string;
+}> = [
+  {
+    id: "pure_terminal",
+    label: "Чистый",
+    title: "Чистый терминал уровня QUIK (без AI, ботов, ML и новостей)",
+  },
+  {
+    id: "ai_pilot",
+    label: "AI-пилот",
+    title: "Трейдер + AI-пилот (Copilot, коуч, новости и умный скринер)",
+  },
+  {
+    id: "full_algo",
+    label: "Алго",
+    title: "Алго + Расширения (все 10 модулей, боты, ML, SDK и Bar Replay)",
+  },
+];
 
 export interface WorkspaceBarProps {
   workspaces: UserWorkspace[];
@@ -23,6 +50,9 @@ export interface WorkspaceBarProps {
   }) => Promise<void> | void;
   onDeleteWorkspace: (workspaceId: string) => Promise<void> | void;
   onOpenProfilesModal: () => void;
+  activePresetId?: string | null;
+  onApplyPreset?: (presetId: TerminalPresetId) => Promise<void> | void;
+  presetBusy?: boolean;
   embedded?: boolean;
   hideProfileBadge?: boolean;
 }
@@ -71,6 +101,9 @@ export function WorkspaceBar({
   onCreateWorkspace,
   onDeleteWorkspace,
   onOpenProfilesModal,
+  activePresetId = null,
+  onApplyPreset,
+  presetBusy = false,
   embedded = false,
   hideProfileBadge = false,
 }: WorkspaceBarProps) {
@@ -318,6 +351,37 @@ export function WorkspaceBar({
             <span>Профиль: {profileLabel}</span>
           </button>
         )}
+
+        {onApplyPreset && (
+          <div
+            data-testid="terminal-preset-switcher"
+            role="group"
+            aria-label="Режим терминала"
+            className="inline-flex items-center rounded-lg bg-black/25 border border-white/[0.06] p-0.5 gap-0.5 shrink-0"
+          >
+            {TERMINAL_PRESET_OPTIONS.map((opt) => {
+              const isSelected = activePresetId === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={presetBusy}
+                  aria-pressed={isSelected}
+                  data-testid={`preset-btn-${opt.id}`}
+                  title={opt.title}
+                  onClick={() => void onApplyPreset(opt.id)}
+                  className={`h-6 px-1.5 rounded-md text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                    isSelected
+                      ? "bg-teal-500/25 text-teal-200 border border-teal-400/35"
+                      : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-white/[0.05] border border-transparent"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }
@@ -485,14 +549,45 @@ export function WorkspaceBar({
         )}
       </div>
 
-      {/* Right side: Active profile pill */}
+      {/* Right side: Compact Preset Switcher + Active profile pill */}
+      {onApplyPreset && (
+        <div
+          data-testid="terminal-preset-switcher"
+          role="group"
+          aria-label="Режим терминала"
+          className="ml-auto inline-flex items-center rounded border border-[rgba(148,163,184,0.16)] bg-[#0e1319] p-0.5 gap-0.5 shrink-0"
+        >
+          {TERMINAL_PRESET_OPTIONS.map((opt) => {
+            const isSelected = activePresetId === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={presetBusy}
+                aria-pressed={isSelected}
+                data-testid={`preset-btn-${opt.id}`}
+                title={opt.title}
+                onClick={() => void onApplyPreset(opt.id)}
+                className={`h-[18px] px-1.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                  isSelected
+                    ? "bg-teal-500/25 text-teal-200"
+                    : "text-[#8b9bb0] hover:text-[#f1f5f9] hover:bg-[#16202b]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {!hideProfileBadge && (
         <button
           type="button"
           onClick={onOpenProfilesModal}
           data-testid="workspace-profile-badge"
           title="Открыть управление профилями и модулями"
-          className="ml-auto h-[22px] px-2 rounded-full border border-[rgba(148,163,184,0.16)] bg-[#131a22] hover:border-teal-500/45 hover:bg-[#16202b] text-[10.5px] font-medium text-[#cbd5e1] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+          className={`${onApplyPreset ? "" : "ml-auto "}h-[22px] px-2 rounded-full border border-[rgba(148,163,184,0.16)] bg-[#131a22] hover:border-teal-500/45 hover:bg-[#16202b] text-[10.5px] font-medium text-[#cbd5e1] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer`}
         >
           <SlidersHorizontal className="h-2.5 w-2.5 text-teal-400 shrink-0" />
           <span>Профиль: {profileLabel}</span>

@@ -1621,6 +1621,10 @@ export interface ModulesStatusResponse {
   modules: ModuleItemStatus[];
   profiles: ProfilePreset[];
   active_profile: string | null;
+  presets?: TerminalPreset[];
+  active_preset?: TerminalPresetId | null;
+  copilot_enabled?: boolean;
+  bar_replay_enabled?: boolean;
   broker_adapters: BrokerAdapterInfo[];
   core_copilot_tools: string[];
   active_copilot_tools: string[];
@@ -2832,5 +2836,142 @@ export interface RiskAuditEventView {
 export interface RiskAuditResponse {
   items: RiskAuditEventView[];
   count: number;
+}
+
+/* ============================================================================
+ * Stage 15A — Terminal Presets & Isolated Bar Replay Simulator
+ * ========================================================================== */
+
+export type TerminalPresetId = "pure_terminal" | "ai_pilot" | "full_algo";
+
+export interface TerminalPreset {
+  id: TerminalPresetId;
+  name_ru: string;
+  short_label_ru: string;
+  description_ru: string;
+  enabled_modules: string[];
+  copilot_enabled: boolean;
+  bar_replay_enabled: boolean;
+  active: boolean;
+}
+
+export interface ReplayCreatePayload {
+  ticker: string;
+  timeframe: Timeframe;
+  start_date?: string | null;
+  end_date?: string | null;
+  initial_capital_rub?: string;
+  warmup_bars?: number;
+  slippage_bps?: string;
+}
+
+export interface ReplayOrderPayload {
+  side: OrderSide;
+  order_type: OrderType;
+  lots: number;
+  limit_price?: string | null;
+  stop_loss?: string | null;
+  take_profit?: string | null;
+}
+
+export interface ReplayConditionalOrder {
+  id: string;
+  ticker: string;
+  side: OrderSide;
+  kind: "STOP_LOSS" | "TAKE_PROFIT";
+  trigger_price: string;
+  lots: number;
+  status: "ACTIVE" | "FILLED" | "CANCELLED";
+  oco_group_id: string | null;
+  created_at: string;
+  filled_at: string | null;
+}
+
+export interface ReplayEquityPoint {
+  ts: string;
+  equity_rub: string;
+  drawdown_pct: string;
+}
+
+export interface ReplaySessionState {
+  session_id: string;
+  ticker: string;
+  timeframe: Timeframe;
+  status: "ACTIVE" | "FINISHED";
+  cursor_idx: number;
+  total_bars: number;
+  remaining_bars: number;
+  finished: boolean;
+  virtual_now_utc: string;
+  current_bar: Candle;
+  bars: Candle[];
+  regime: MarketRegimeView | null;
+  portfolio: PortfolioSummary;
+  positions: Position[];
+  active_orders: ActiveOrder[];
+  conditional_orders: ReplayConditionalOrder[];
+  trades: TradeRecordView[];
+  equity_curve: ReplayEquityPoint[];
+  last_events: string[];
+}
+
+export interface ReplayOrderResponse {
+  order: {
+    order_id: string;
+    ticker: string;
+    side: OrderSide;
+    lots: number;
+    quantity: number;
+    price: string;
+    commission_rub: string;
+    status: string;
+    executed_at: string;
+  };
+  risk_verdict: RiskCheckSeverity;
+  risk_checks: RiskCheckItem[];
+  session: ReplaySessionState;
+}
+
+export interface ReplayPostTradeItem {
+  ticker: string;
+  side: "LONG" | "SHORT";
+  entry_ts: string;
+  exit_ts: string;
+  entry_price: string;
+  exit_price: string;
+  lots: number;
+  gross_pnl_rub: string;
+  commission_rub: string;
+  net_pnl_rub: string;
+  planned_sl: string | null;
+  planned_tp: string | null;
+  mae_r: string | null;
+  mfe_r: string | null;
+  realized_r: string | null;
+  stop_status: "OK" | "VIOLATED" | "NO_STOP";
+  stop_violated: boolean;
+}
+
+export interface ReplayFinishReport {
+  session_id: string;
+  ticker: string;
+  timeframe: Timeframe;
+  bars_replayed: number;
+  initial_capital_rub: string;
+  final_equity_rub: string;
+  gross_pnl_rub: string;
+  fees_rub: string;
+  net_pnl_rub: string;
+  max_dd_rub: string;
+  max_dd_pct: string;
+  trades_count: number;
+  wins_count: number;
+  win_rate_pct: string | null;
+  avg_mae_r: string | null;
+  avg_mfe_r: string | null;
+  avg_realized_r: string | null;
+  trades: ReplayPostTradeItem[];
+  facts: Record<string, unknown>;
+  coach_markdown: string;
 }
 

@@ -104,6 +104,9 @@ interface CandleChartProps {
   onQuickAlert?: (ticker: string, price: string) => void;
   showPluginOverlays?: boolean;
   onTogglePluginOverlays?: () => void;
+  replayMode?: boolean;
+  showReplayButton?: boolean;
+  onToggleReplay?: () => void;
   onAskCopilotNews?: (news: {
     id: string;
     title: string;
@@ -486,6 +489,9 @@ export function CandleChart({
   onQuickAlert,
   showPluginOverlays = true,
   onTogglePluginOverlays,
+  replayMode = false,
+  showReplayButton = true,
+  onToggleReplay,
   onAskCopilotNews,
 }: CandleChartProps) {
   const priceStepRef = useRef<string | null>(priceStep);
@@ -2440,6 +2446,23 @@ export function CandleChart({
             <Shield className="h-3 w-3 shrink-0 text-sky-400" />
             <span className="hidden min-[1280px]:inline">Risk-First</span>
           </button>
+
+          {onToggleReplay && showReplayButton && (
+            <button
+              type="button"
+              data-testid="chart-replay-btn"
+              aria-pressed={replayMode}
+              onClick={onToggleReplay}
+              title="Изолированный тренажёр Bar Replay (без записи в боевой журнал)"
+              className={`h-7 px-2.5 rounded-xl text-[10.5px] font-medium border transition-all duration-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                replayMode
+                  ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                  : "border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] hover:text-[#f1f5f9]"
+              }`}
+            >
+              <span>Replay</span>
+            </button>
+          )}
 
           {/* Zone Selection Pill */}
           <button
