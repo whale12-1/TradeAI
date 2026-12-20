@@ -20,15 +20,24 @@ import {
   fetchBotsTournament,
   fetchBotTrades,
   fetchLatestBotsSearch,
+  runBotsPortfolioSearch,
   runBotsReplay,
   runBotsSearch,
   setBotMode,
 } from "../lib/api";
-import { formatPercent, formatPrice, formatRub, formatSignedRub } from "../lib/format";
+import {
+  decimalCompare,
+  decimalSign,
+  formatPercent,
+  formatPrice,
+  formatRub,
+  formatSignedRub,
+} from "../lib/format";
 import type {
   BotAnalyticsResponse,
   BotDecision,
   BotDriftEvent,
+  BotLiveSignal,
   BotMode,
   BotReplayMetrics,
   BotSearchBreakdownRow,
@@ -42,11 +51,14 @@ import type {
   BotTournamentBot,
   BotTournamentResponse,
   BotTradeView,
+  PortfolioSearchReport,
 } from "../types/api";
 
 export interface BotsTournamentTabProps {
   ticker: string;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+  liveSignals?: BotLiveSignal[];
+  onAcceptBotSignal?: (signal: BotLiveSignal) => void;
 }
 
 type BotsTab = "tournament" | "search";
@@ -194,7 +206,9 @@ function BreakdownSection({
               <td className="text-right text-[#e6edf3]">{formatSignedRub(row.oos_net_pnl_rub)}</td>
               <td
                 className={`text-right ${
-                  Number(row.stress_2x_net_pnl_rub) < 0 ? "text-rose-300" : "text-[#e6edf3]"
+                  decimalSign(row.stress_2x_net_pnl_rub) === -1
+                    ? "text-rose-300"
+                    : "text-[#e6edf3]"
                 }`}
               >
                 {formatSignedRub(row.stress_2x_net_pnl_rub)}
@@ -316,17 +330,18 @@ function correlationCellClass(value: string | null): string {
   if (value === null) {
     return "text-[#5d6d82]";
   }
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
+  const cmpHigh = decimalCompare(value, "0.5");
+  if (cmpHigh === null) {
     return "text-[#5d6d82]";
   }
-  if (numeric >= 0.5) {
+  if (cmpHigh >= 0) {
     return "text-rose-300";
   }
-  if (numeric <= -0.3) {
+  const cmpLow = decimalCompare(value, "-0.3");
+  if (cmpLow !== null && cmpLow <= 0) {
     return "text-teal-300";
   }
-  if (numeric > 0) {
+  if (decimalSign(value) === 1) {
     return "text-amber-200";
   }
   return "text-[#8b9bb0]";
@@ -413,8 +428,21 @@ function toRunView(res: BotSearchResponse): BotSearchRunResponse {
   };
 }
 
-export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabProps) {
+export function BotsTournamentTab({
+  ticker,
+  onJournalEvent,
+  liveSignals = [],
+  onAcceptBotSignal,
+}: BotsTournamentTabProps) {
   const [tab, setTab] = useState<BotsTab>("tournament");
+  const [portfolioBusy, setPortfolioBusy] = useState(false);
+  const [portfolioReport, setPortfolioReport] = useState<PortfolioSearchReport | null>(null);
+  const [fundingPreset, setFundingPreset] = useState<"zero" | "asymmetric" | "symmetric">(
+    "asymmetric",
+  );
+  const [executionMode, setExecutionMode] = useState<"market_next_open" | "limit_pullback">(
+    "market_next_open",
+  );
   const [tournament, setTournament] = useState<BotTournamentResponse | null>(null);
   const [analytics, setAnalytics] = useState<BotAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -726,6 +754,63 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
     searchTimeframes,
   ]);
 
+  const handlePortfolioSearch = useCallback(async () => {
+    const tickers = searchTickers
+      .split(",")
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+    if (tickers.length === 0) {
+      setSearchError("Укажите хотя бы один тикер для портфельного поиска.");
+      return;
+    }
+    if (searchTimeframes.length === 0) {
+      setSearchError("Выберите хотя бы один таймфрейм.");
+      return;
+    }
+    const maxTrials = Number.parseInt(searchMaxTrials, 10);
+    setPortfolioBusy(true);
+    setSearchError(null);
+    setSearchNote(null);
+    try {
+      const payload: BotSearchRequest = {
+        tickers,
+        timeframes: searchTimeframes,
+        max_trials: Number.isFinite(maxTrials) && maxTrials > 0 ? Math.min(maxTrials, 2000) : 48,
+        folds: 3,
+        commission_pct_options: searchTariff === "both" ? ["0.05", "0.1"] : [searchTariff],
+        funding_preset: fundingPreset,
+        execution_mode: executionMode,
+      };
+      if (searchPreset) {
+        payload.preset = searchPreset;
+      }
+      const res = await runBotsPortfolioSearch(payload);
+      setPortfolioReport(res);
+      setSearchNote(
+        `Портфельный прогон ${res.run_id}: проверено ${res.trials_evaluated} · ` +
+          `PROMOTED_SHADOW ${res.promoted_shadow} · WATCH ${res.candidate_watch} · ` +
+          `OVERFIT ${res.rejected_overfit} · COSTS ${res.rejected_costs}`,
+      );
+      onJournalEvent?.(
+        "ok",
+        `Портфельный поиск (${res.tickers.join(", ")}): ${res.trials_evaluated} комбинаций`,
+      );
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Не удалось выполнить портфельный поиск");
+    } finally {
+      setPortfolioBusy(false);
+    }
+  }, [
+    executionMode,
+    fundingPreset,
+    onJournalEvent,
+    searchMaxTrials,
+    searchPreset,
+    searchTariff,
+    searchTickers,
+    searchTimeframes,
+  ]);
+
   const handleAdopt = useCallback(
     async (candidateId: string) => {
       setAdoptingId(candidateId);
@@ -849,6 +934,59 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
       className="flex-1 min-h-0 flex flex-col gap-2 p-2 overflow-hidden"
       data-testid="bots-tournament-tab"
     >
+      {/* Live Bot Signals Scanner Strip */}
+      {liveSignals.length > 0 && (
+        <div
+          data-testid="bots-live-signals-feed"
+          className="shrink-0 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto whitespace-nowrap"
+        >
+          <span className="text-[10px] font-semibold text-emerald-300 shrink-0">
+            Живые сигналы ({liveSignals.length}):
+          </span>
+          {liveSignals.slice(0, 8).map((sig) => {
+            const isLong = sig.direction === "LONG";
+            return (
+              <div
+                key={sig.id}
+                data-testid={`live-signal-card-${sig.id}`}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-white/[0.10] bg-[#0c1117] text-[10px] shrink-0"
+              >
+                <span
+                  className={`font-semibold ${isLong ? "text-emerald-300" : "text-orange-300"}`}
+                >
+                  {sig.direction}
+                </span>
+                <span className="font-mono font-semibold text-[#f1f5f9]">{sig.ticker}</span>
+                <span className="text-[#8b9bb0]">{sig.strategy_id}</span>
+                <span className="font-num text-[#cbd5e1]">
+                  {formatPrice(sig.entry_price)}
+                </span>
+                {sig.regime_label_ru && (
+                  <span className="px-1 py-px rounded bg-sky-500/12 text-[8.5px] text-sky-200">
+                    {sig.regime_label_ru}
+                  </span>
+                )}
+                {sig.ml_score && (
+                  <span className="px-1 py-px rounded bg-violet-500/12 text-[8.5px] text-violet-200 font-num">
+                    ML {formatPercent(sig.ml_score, false, 0)}
+                  </span>
+                )}
+                {onAcceptBotSignal && (
+                  <button
+                    type="button"
+                    data-testid={`accept-bot-signal-${sig.id}`}
+                    onClick={() => onAcceptBotSignal(sig)}
+                    className="h-[18px] px-1.5 rounded border border-teal-500/45 bg-teal-500/18 hover:bg-teal-500/28 text-[9.5px] font-medium text-teal-200 cursor-pointer"
+                  >
+                    Принять в OrderDiff
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2 min-w-0">
@@ -1110,7 +1248,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                         </td>
                         <td
                           className={`text-right font-num px-2 py-1.5 ${
-                            metrics && Number(metrics.gross_pnl_rub) < 0
+                            metrics && decimalSign(metrics.gross_pnl_rub) === -1
                               ? "text-rose-300"
                               : "text-[#e6edf3]"
                           }`}
@@ -1142,7 +1280,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                         </td>
                         <td
                           className={`text-right font-num px-2 py-1.5 ${
-                            metrics && Number(metrics.net_pnl_rub) < 0
+                            metrics && decimalSign(metrics.net_pnl_rub) === -1
                               ? "text-rose-300"
                               : "text-[#e6edf3]"
                           }`}
@@ -1173,7 +1311,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                             <div className="flex flex-col items-end leading-tight">
                               <span
                                 className={
-                                  Number(delta.net_pnl_rub) >= 0
+                                  (decimalSign(delta.net_pnl_rub) ?? 0) >= 0
                                     ? "text-emerald-300"
                                     : "text-rose-300"
                                 }
@@ -1309,14 +1447,18 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                           </td>
                           <td
                             className={`text-right px-2 py-1 ${
-                              Number(trade.pnl_r) >= 0 ? "text-emerald-300" : "text-rose-300"
+                              (decimalSign(trade.pnl_r) ?? 0) >= 0
+                                ? "text-emerald-300"
+                                : "text-rose-300"
                             }`}
                           >
                             {formatR(trade.pnl_r)}
                           </td>
                           <td
                             className={`text-right px-2 py-1 ${
-                              Number(trade.pnl_rub) >= 0 ? "text-emerald-300" : "text-rose-300"
+                              (decimalSign(trade.pnl_rub) ?? 0) >= 0
+                                ? "text-emerald-300"
+                                : "text-rose-300"
                             }`}
                           >
                             {formatSignedRub(trade.pnl_rub)}
@@ -1580,7 +1722,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
               type="button"
               data-testid="bots-search-run-btn"
               onClick={() => void handleSearch()}
-              disabled={searchBusy}
+              disabled={searchBusy || portfolioBusy}
               className="h-[26px] px-2.5 rounded-lg bg-teal-500/15 border border-teal-500/40 text-teal-200 text-[11px] font-medium flex items-center gap-1.5 hover:bg-teal-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
               title="Grid/Random прогон с Walk-Forward IS/OOS, embargo и анти-переобучением"
             >
@@ -1590,6 +1732,54 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                 <Search className="h-3.5 w-3.5" />
               )}
               Запустить поиск (Walk-Forward)
+            </button>
+            <label className="flex flex-col gap-1">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+                Фандинг
+              </span>
+              <select
+                data-testid="bots-portfolio-funding"
+                value={fundingPreset}
+                onChange={(event) =>
+                  setFundingPreset(event.target.value as "zero" | "asymmetric" | "symmetric")
+                }
+                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+              >
+                <option value="asymmetric">asymmetric</option>
+                <option value="zero">zero</option>
+                <option value="symmetric">symmetric</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+                Исполнение
+              </span>
+              <select
+                data-testid="bots-portfolio-exec-mode"
+                value={executionMode}
+                onChange={(event) =>
+                  setExecutionMode(event.target.value as "market_next_open" | "limit_pullback")
+                }
+                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+              >
+                <option value="market_next_open">market_next_open</option>
+                <option value="limit_pullback">limit_pullback</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              data-testid="bots-portfolio-search-btn"
+              onClick={() => void handlePortfolioSearch()}
+              disabled={portfolioBusy || searchBusy}
+              className="h-[26px] px-2.5 rounded-lg bg-indigo-500/15 border border-indigo-500/40 text-indigo-200 text-[11px] font-medium flex items-center gap-1.5 hover:bg-indigo-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
+              title="Shared-equity кросс-инструментальный портфельный Walk-Forward поиск"
+            >
+              {portfolioBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Grid3x3 className="h-3.5 w-3.5" />
+              )}
+              Портфельный поиск
             </button>
           </div>
 
@@ -1751,6 +1941,90 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
               title={searchNote}
             >
               {searchNote}
+            </div>
+          )}
+
+          {portfolioReport && (
+            <div
+              data-testid="bots-portfolio-report"
+              className="shrink-0 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] px-2.5 py-2 flex flex-col gap-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="font-semibold text-indigo-200">
+                  Портфельный поиск (shared-equity) · {portfolioReport.tickers.join(", ")}
+                </span>
+                <span className="text-[#8b9bb0] font-num">
+                  проверено {portfolioReport.trials_evaluated} · {portfolioReport.duration_ms} мс
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[10px] border-collapse font-num">
+                  <thead className="text-[9px] uppercase tracking-wider text-[#64748b] border-b border-white/[0.06]">
+                    <tr>
+                      <th className="py-1 pr-2 text-left">Стратегия / ТФ</th>
+                      <th className="py-1 px-1.5 text-left">Вердикт</th>
+                      <th className="py-1 px-1.5 text-right">daily t</th>
+                      <th className="py-1 px-1.5 text-right">trade t</th>
+                      <th className="py-1 px-1.5 text-right">Sharpe</th>
+                      <th className="py-1 px-1.5 text-right">Corr</th>
+                      <th className="py-1 px-1.5 text-right">Overlap %</th>
+                      <th className="py-1 px-1.5 text-right">Heat rej.</th>
+                      <th className="py-1 px-1.5 text-right">Max DD %</th>
+                      <th className="py-1 pl-1.5 text-right">Stress 2×</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {portfolioReport.candidates.slice(0, 12).map((cand) => (
+                      <tr
+                        key={cand.candidate_id}
+                        data-testid={`portfolio-cand-${cand.candidate_id}`}
+                        className="border-t border-white/[0.04]"
+                      >
+                        <td className="py-1 pr-2 text-left font-sans text-[#e6edf3]">
+                          {cand.params.strategy_id} · {cand.timeframe}
+                        </td>
+                        <td className="py-1 px-1.5 text-left">
+                          <span
+                            className={`px-1 py-px rounded border text-[8.5px] font-semibold ${verdictBadgeClass(cand.verdict)}`}
+                          >
+                            {cand.verdict}
+                          </span>
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          {cand.daily_t_stat ?? "—"}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          {cand.oos_t_stat ?? "—"}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          {cand.daily_sharpe ?? "—"}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          {cand.avg_pairwise_corr ?? "—"}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          {formatPercent(cand.concurrent_overlap_pct, false, 1)}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-amber-200">
+                          {cand.rejected_portfolio_heat}
+                        </td>
+                        <td className="py-1 px-1.5 text-right text-rose-300">
+                          {formatPercent(cand.portfolio_max_dd_pct, false, 2)}
+                        </td>
+                        <td
+                          className={`py-1 pl-1.5 text-right ${
+                            decimalSign(cand.stress_2x_net_pnl_rub) === -1
+                              ? "text-rose-300"
+                              : "text-emerald-300"
+                          }`}
+                        >
+                          {formatSignedRub(cand.stress_2x_net_pnl_rub)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -2005,7 +2279,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                           </td>
                           <td
                             className={`text-right font-num px-2 py-1.5 ${
-                              candidate.is_expectancy_r && Number(candidate.is_expectancy_r) > 0
+                              decimalSign(candidate.is_expectancy_r) === 1
                                 ? "text-emerald-300"
                                 : "text-rose-300"
                             }`}
@@ -2018,8 +2292,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                           </td>
                           <td
                             className={`text-right font-num px-2 py-1.5 ${
-                              candidate.oos_expectancy_r &&
-                              Number(candidate.oos_expectancy_r) > 0
+                              decimalSign(candidate.oos_expectancy_r) === 1
                                 ? "text-emerald-300"
                                 : "text-rose-300"
                             }`}
@@ -2044,7 +2317,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                           </td>
                           <td
                             className={`text-right font-num px-2 py-1.5 ${
-                              Number(candidate.oos_gross_pnl_rub) < 0
+                              decimalSign(candidate.oos_gross_pnl_rub) === -1
                                 ? "text-rose-300"
                                 : "text-[#e6edf3]"
                             }`}
@@ -2384,7 +2657,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                             </td>
                             <td
                               className={`text-right px-1.5 py-0.5 ${
-                                Number(fold.oos_net_pnl_rub) < 0
+                                decimalSign(fold.oos_net_pnl_rub) === -1
                                   ? "text-rose-300"
                                   : "text-emerald-300"
                               }`}
@@ -2406,8 +2679,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                             </td>
                             <td
                               className={`text-right px-1.5 py-0.5 ${
-                                fold.oos_stress_2x_net_pnl_rub &&
-                                Number(fold.oos_stress_2x_net_pnl_rub) < 0
+                                decimalSign(fold.oos_stress_2x_net_pnl_rub) === -1
                                   ? "text-rose-300"
                                   : "text-[#e6edf3]"
                               }`}

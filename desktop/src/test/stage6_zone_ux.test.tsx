@@ -371,10 +371,10 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
       handleScroll: { pressedMouseMove: true },
     });
 
-    // Floating bar appears immediately with bar count and open->close % change (280.00 -> 285.40 = +1.93%)
+    // Floating bar appears immediately with bar count (percentage delta comes strictly from backend Decimal).
     const floatingBar = screen.getByTestId("zone-floating-bar");
     expect(floatingBar).toHaveTextContent("4 свечи");
-    expect(floatingBar).toHaveTextContent("+1,9%");
+    expect(floatingBar).not.toHaveTextContent("+1,9%");
   });
 
   it("finalizes zone selection on 2 short clicks (|dx| < 6) and resets on Escape", () => {
@@ -417,7 +417,7 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
     expect(selectBtn).toHaveAttribute("aria-pressed", "false");
     const floatingBar = screen.getByTestId("zone-floating-bar");
     expect(floatingBar).toHaveTextContent("4 свечи");
-    expect(floatingBar).toHaveTextContent("+1,9%");
+    expect(floatingBar).not.toHaveTextContent("+1,9%");
 
     // Verify Escape cancels unfinished anchor cleanly
     fireEvent.click(selectBtn);

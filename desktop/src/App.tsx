@@ -16,6 +16,7 @@ import {
   exportDatasetJsonl,
   fetchActiveOrders,
   fetchBootstrap,
+  fetchBotSignals,
   fetchBrokerStatus,
   fetchCandles,
   fetchCopilotHistory,
@@ -74,6 +75,7 @@ import type {
   ActiveOrder,
   AttachmentMeta,
   BacktestTrade,
+  BotLiveSignal,
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
@@ -257,6 +259,7 @@ export function App() {
   const [simulatorEnabled, setSimulatorEnabled] = useState(false);
   const [sessionIsOpen, setSessionIsOpen] = useState<boolean | undefined>(undefined);
   const [brokerError, setBrokerError] = useState<string | null>(null);
+  const [botSignals, setBotSignals] = useState<BotLiveSignal[]>([]);
   const [zoneLevelsBusy, setZoneLevelsBusy] = useState(false);
 
   // Stage 7 state — News Radar chart markers & zone related news
@@ -781,6 +784,13 @@ export function App() {
           }
           if (typeof msg.session_is_open === "boolean") {
             setSessionIsOpen(msg.session_is_open);
+          }
+          if (Array.isArray(msg.bot_signals) && msg.bot_signals.length > 0) {
+            setBotSignals((prev) => {
+              const seen = new Set(prev.map((item) => item.id));
+              const fresh = msg.bot_signals!.filter((item) => !seen.has(item.id));
+              return fresh.length > 0 ? [...fresh.reverse(), ...prev].slice(0, 50) : prev;
+            });
           }
           const updates: OrderUpdateEvent[] = [];
           if (msg.order_update) {
@@ -1444,6 +1454,55 @@ export function App() {
     [pushEvent, refreshTradingData],
   );
 
+  const handleAcceptBotSignal = useCallback(
+    async (signal: BotLiveSignal) => {
+      try {
+        const draft = await createOrderDiff({
+          ticker: signal.ticker,
+          side: signal.direction === "LONG" ? "buy" : "sell",
+          order_type: "LIMIT",
+          limit_price: signal.entry_price,
+          entry_price: signal.entry_price,
+          stop_loss: signal.stop_loss,
+          take_profit: signal.take_profit,
+          risk_pct: "1.00",
+          source: `bot_signal:${signal.bot_id}`,
+          reason: `${signal.strategy_id}: ${signal.reason}`,
+        });
+        setOrderDiffs((prev) => [draft, ...prev.filter((d) => d.id !== draft.id)]);
+        setActiveTicker(signal.ticker);
+        setActiveOrderDiff(draft);
+        setCopilotOpen(true);
+        pushEvent(
+          "info",
+          `DRAFT OrderDiff из сигнала ${signal.strategy_id} (${signal.direction} ${signal.ticker} @ ${signal.entry_price})`,
+        );
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось создать OrderDiff из сигнала бота",
+        );
+      }
+    },
+    [pushEvent],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchBotSignals({ limit: 30 })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.signals)) {
+          setBotSignals(res.signals);
+        }
+      })
+      .catch(() => {
+        // Optional live scanner snapshot; ignore if bots module disabled.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleManualDiffCreated = useCallback(
     (draft: OrderDiffView) => {
       setOrderDiffs((prev) => [draft, ...prev.filter((d) => d.id !== draft.id)]);
@@ -1738,6 +1797,8 @@ export function App() {
           : null
       }
       newsMarkers={newsMarkers}
+      botSignals={botSignals}
+      onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
       onAskCopilotNews={handleAskCopilotNewsFromChart}
       onClearAiAnnotations={() => setAiAnnotationsState(null)}
       onClearBacktestTrades={() => setBacktestOverlay(null)}
@@ -1972,6 +2033,8 @@ export function App() {
                   onReversePosition={handleReversePosition}
                   onOrderDiffCreated={handleManualDiffCreated}
                   brokerError={brokerError}
+                  liveBotSignals={botSignals}
+                  onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
                 />
               </div>
             </>

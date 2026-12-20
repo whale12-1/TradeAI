@@ -86,6 +86,54 @@ export function decimalSign(value: DecimalInput): -1 | 0 | 1 | null {
   return parsed.negative ? -1 : 1;
 }
 
+/** Compare two decimal strings without floating-point conversion (-1, 0, 1, or null). */
+export function decimalCompare(a: DecimalInput, b: DecimalInput): -1 | 0 | 1 | null {
+  const pa = parseDecimal(a);
+  const pb = parseDecimal(b);
+  if (!pa || !pb) {
+    return null;
+  }
+  if (pa.isZero && pb.isZero) {
+    return 0;
+  }
+  if (pa.negative !== pb.negative) {
+    return pa.negative ? -1 : 1;
+  }
+  const sign = pa.negative ? -1 : 1;
+  if (pa.intPart.length !== pb.intPart.length) {
+    return pa.intPart.length < pb.intPart.length ? (-sign as -1 | 1) : (sign as -1 | 1);
+  }
+  if (pa.intPart !== pb.intPart) {
+    return pa.intPart < pb.intPart ? (-sign as -1 | 1) : (sign as -1 | 1);
+  }
+  const maxLen = Math.max(pa.fracPart.length, pb.fracPart.length);
+  const fa = pa.fracPart.padEnd(maxLen, "0");
+  const fb = pb.fracPart.padEnd(maxLen, "0");
+  if (fa === fb) {
+    return 0;
+  }
+  return fa < fb ? (-sign as -1 | 1) : (sign as -1 | 1);
+}
+
+/** Number of fractional digits required by an instrument ``price_step`` (pure string check). */
+export function priceStepDecimals(priceStep: DecimalInput): number {
+  const parsed = parseDecimal(priceStep);
+  if (!parsed || parsed.isZero) {
+    return 2;
+  }
+  const trimmed = parsed.fracPart.replace(/0+$/, "");
+  return Math.max(0, Math.min(trimmed.length, 6));
+}
+
+/**
+ * Format a chart canvas coordinate price strictly to the instrument's ``price_step`` precision.
+ * Used solely for UI pixel-to-price picking (`coordinateToPrice`), never for financial math.
+ */
+export function formatCanvasPriceByStep(rawPrice: number, priceStep?: DecimalInput): string {
+  const decimals = priceStep ? priceStepDecimals(priceStep) : rawPrice < 10 ? 4 : 2;
+  return rawPrice.toFixed(decimals);
+}
+
 export function formatPrice(value: DecimalInput, maxDecimals = 4): string {
   const parsed = parseDecimal(value);
   if (!parsed) {

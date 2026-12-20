@@ -24,6 +24,7 @@ import {
 import type {
   ActiveOrder,
   BacktestTrade,
+  BotLiveSignal,
   ChartAnnotation,
   ConditionalOrderStatus,
   ConditionalOrderView,
@@ -105,6 +106,8 @@ export interface BottomPanelProps {
   onReversePosition?: (ticker: string) => Promise<void> | void;
   onOrderDiffCreated?: (diff: OrderDiffView) => void;
   brokerError?: string | null;
+  liveBotSignals?: BotLiveSignal[];
+  onAcceptBotSignal?: (signal: BotLiveSignal) => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -322,6 +325,8 @@ export function BottomPanel({
   onReversePosition,
   onOrderDiffCreated,
   brokerError = null,
+  liveBotSignals = [],
+  onAcceptBotSignal,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
@@ -1442,7 +1447,12 @@ export function BottomPanel({
       )}
 
       {tab === "bots" && (
-        <BotsTournamentTab ticker={ticker} onJournalEvent={onJournalEvent} />
+        <BotsTournamentTab
+          ticker={ticker}
+          onJournalEvent={onJournalEvent}
+          liveSignals={liveBotSignals}
+          onAcceptBotSignal={onAcceptBotSignal}
+        />
       )}
 
       {tab === "journal" && (

@@ -194,6 +194,7 @@ export interface WsMarketSnapshot {
   microstructure?: MicrostructureSnapshot | null;
   order_update?: OrderUpdateEvent | null;
   order_updates?: OrderUpdateEvent[];
+  bot_signals?: BotLiveSignal[];
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   source?: string;
@@ -2235,6 +2236,7 @@ export interface BotSearchRequest {
   auto_promote?: boolean;
   allow_overnight?: boolean | null;
   execution_mode?: "market_next_open" | "limit_pullback";
+  funding_preset?: "zero" | "asymmetric" | "symmetric";
   overnight_funding_bps_per_day?: string | null;
   preset?: BotSearchPreset | null;
   filters?: BotSearchFilterConfig | null;
@@ -2495,5 +2497,97 @@ export interface BotDriftEventsResponse {
   bot_id: string | null;
   count: number;
   events: BotDriftEvent[];
+}
+
+export interface BotLiveSignal {
+  id: string;
+  dedup_key: string;
+  bot_id: string;
+  strategy_id: string;
+  ticker: string;
+  timeframe: string;
+  bar_ts: string;
+  direction: "LONG" | "SHORT";
+  entry_price: string;
+  stop_loss: string;
+  take_profit: string;
+  atr: string | null;
+  mode: string;
+  reason: string;
+  ml_score: string | null;
+  regime_id: string | null;
+  regime_label_ru: string | null;
+  execution_status: string;
+  order_diff_id: string | null;
+  created_at: string;
+}
+
+export interface BotLiveSignalsResponse {
+  count: number;
+  signals: BotLiveSignal[];
+}
+
+export interface PortfolioTickerSummary {
+  ticker: string;
+  oos_trades: number;
+  oos_gross_pnl_rub: string;
+  oos_fees_rub: string;
+  oos_slippage_rub: string;
+  oos_funding_rub: string;
+  oos_net_pnl_rub: string;
+  oos_expectancy_r: string | null;
+  profitable: boolean;
+}
+
+export interface PortfolioCandidateResult {
+  candidate_id: string;
+  timeframe: string;
+  params: BotSearchCandidateParams;
+  tickers: string[];
+  verdict: BotSearchVerdict;
+  verdict_reason_ru: string;
+  oos_trades: number;
+  oos_expectancy_r: string | null;
+  oos_gross_pnl_rub: string;
+  oos_fees_rub: string;
+  oos_slippage_rub: string;
+  oos_funding_rub: string;
+  oos_net_pnl_rub: string;
+  portfolio_max_dd_pct: string;
+  portfolio_max_dd_rub: string;
+  stress_2x_net_pnl_rub: string;
+  stress_2x_positive: boolean;
+  fees_to_gross_pct: string | null;
+  cost_dominated: boolean;
+  profitable_tickers: number;
+  total_tickers: number;
+  positive_oos_folds: number;
+  total_oos_folds: number;
+  oos_t_stat: string | null;
+  daily_sharpe: string | null;
+  daily_t_stat: string | null;
+  avg_pairwise_corr: string | null;
+  concurrent_overlap_pct: string;
+  rejected_portfolio_heat: number;
+  oos_deflated_t_stat: string | null;
+  stat_insignificant: boolean;
+  isolated_peak: boolean;
+  filter_reasons: string[];
+  passes_filters: boolean;
+  per_ticker: PortfolioTickerSummary[];
+}
+
+export interface PortfolioSearchReport {
+  run_id: string;
+  created_at: string;
+  tickers: string[];
+  timeframes: string[];
+  trials_evaluated: number;
+  promoted_shadow: number;
+  candidate_watch: number;
+  rejected_overfit: number;
+  rejected_costs: number;
+  duration_ms: number;
+  candidates: PortfolioCandidateResult[];
 }
 

@@ -16,6 +16,7 @@ import {
 } from "lightweight-charts";
 import {
   decimalSign,
+  formatCanvasPriceByStep,
   formatDateShort,
   formatPercent,
   formatPrice,
@@ -25,6 +26,7 @@ import {
 import type {
   AttachmentMeta,
   BacktestTrade,
+  BotLiveSignal,
   Candle,
   ChartAnnotation,
   ChartSelection,
@@ -83,6 +85,9 @@ interface CandleChartProps {
   zoneAnalysis?: ZoneAnalysisResponse | null;
   intradayEnabled?: boolean;
   pluginOverlays?: PluginOverlay[];
+  botSignals?: BotLiveSignal[];
+  onAcceptBotSignal?: (signal: BotLiveSignal) => void;
+  priceStep?: string | null;
   showPluginOverlays?: boolean;
   onTogglePluginOverlays?: () => void;
   onAskCopilotNews?: (news: {
@@ -320,13 +325,8 @@ function buildSelectionFromSlice(slice: IndexedCandle[], timeframe: Timeframe): 
       minLow = item.candle.low;
     }
   }
-  const firstOpenNum = toChartNumber(slice[0]!.candle.open);
-  const lastCloseNum = toChartNumber(slice[slice.length - 1]!.candle.close);
-  // Visual ruler preview delta (matches backend open→close convention); overwritten by server Decimal on analyzeChartZone.
-  const previewChangePct =
-    firstOpenNum !== undefined && firstOpenNum > 0 && lastCloseNum !== undefined
-      ? (((lastCloseNum - firstOpenNum) / firstOpenNum) * 100).toFixed(2)
-      : null;
+  // Zero financial math in JS/TS: percentage delta is computed strictly in Python Decimal
+  // by analyzeChartZone on the backend; local selection starts with change_pct = null.
   const firstTs = slice[0]!.candle.ts;
   const lastTs = slice[slice.length - 1]!.candle.ts;
   return {
@@ -335,7 +335,7 @@ function buildSelectionFromSlice(slice: IndexedCandle[], timeframe: Timeframe): 
     bars_count: slice.length,
     high: maxHigh,
     low: minLow,
-    change_pct: previewChangePct,
+    change_pct: null,
   };
 }
 
@@ -436,10 +436,17 @@ export function CandleChart({
   zoneAnalysis = null,
   intradayEnabled = true,
   pluginOverlays,
+  botSignals,
+  onAcceptBotSignal,
+  priceStep = null,
   showPluginOverlays = true,
   onTogglePluginOverlays,
   onAskCopilotNews,
 }: CandleChartProps) {
+  const priceStepRef = useRef<string | null>(priceStep);
+  useEffect(() => {
+    priceStepRef.current = priceStep;
+  }, [priceStep]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -951,7 +958,7 @@ export function CandleChart({
         if (rawPrice === null || !Number.isFinite(rawPrice) || rawPrice <= 0) {
           return;
         }
-        const rounded = rawPrice.toFixed(2);
+        const rounded = formatCanvasPriceByStep(rawPrice, priceStepRef.current);
         const lastClose = toChartNumber(latestCandleRef.current?.close);
         const kind: UserChartLevel["kind"] =
           lastClose !== undefined && rawPrice < lastClose ? "support" : "resistance";
@@ -1799,6 +1806,25 @@ export function CandleChart({
         });
       }
     }
+    const tickerBotSignals = (botSignals ?? []).filter(
+      (sig) => sig.ticker.toUpperCase() === ticker.toUpperCase(),
+    );
+    if (tickerBotSignals.length > 0 && normalizedCandles.length > 0) {
+      for (const sig of tickerBotSignals) {
+        const sigIdx = findClosestCandleIndex(normalizedCandles, sig.bar_ts);
+        if (sigIdx >= 0) {
+          const isLong = sig.direction === "LONG";
+          const mlTag = sig.ml_score ? ` ML:${formatPercent(sig.ml_score, false, 0)}` : "";
+          markers.push({
+            time: normalizedCandles[sigIdx]!.time,
+            position: isLong ? "belowBar" : "aboveBar",
+            color: isLong ? "#22c55e" : "#f97316",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            text: `${isLong ? "L" : "S"} ${sig.strategy_id}${mlTag}`,
+          });
+        }
+      }
+    }
     markers.sort((a, b) => a.time - b.time);
     if (!chartRef.current) {
       return;
@@ -1808,7 +1834,7 @@ export function CandleChart({
     } catch {
       // Ignore disposed series on unmount
     }
-  }, [backtestTrades, effectiveShowNews, normalizedCandles, positionedNewsMarkers]);
+  }, [backtestTrades, botSignals, effectiveShowNews, normalizedCandles, positionedNewsMarkers, ticker]);
 
   const handleCaptureChart = () => {
     if (!onCaptureChart) {
@@ -2234,10 +2260,11 @@ export function CandleChart({
         </div>
       </div>
 
-      {/* Compact User Levels, Overlays & Draw Mode Hint Strip */}
+      {/* Compact User Levels, Overlays, Live Bot Signals & Draw Mode Hint Strip */}
       {(userLevels.length > 0 ||
         drawMode !== "none" ||
         aiAnnotations.length > 0 ||
+        (botSignals && botSignals.some((s) => s.ticker.toUpperCase() === ticker.toUpperCase())) ||
         (backtestTrades && backtestTrades.length > 0)) && (
         <div
           className="h-7 shrink-0 border-b border-white/[0.04] bg-white/[0.015] px-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
@@ -2279,6 +2306,36 @@ export function CandleChart({
               )}
             </span>
           ))}
+          {(botSignals ?? [])
+            .filter((s) => s.ticker.toUpperCase() === ticker.toUpperCase())
+            .slice(0, 3)
+            .map((sig) => {
+              const isLong = sig.direction === "LONG";
+              return (
+                <button
+                  key={sig.id}
+                  type="button"
+                  data-testid={`chart-bot-signal-${sig.id}`}
+                  onClick={() => onAcceptBotSignal?.(sig)}
+                  title={`${sig.reason}\nEntry: ${sig.entry_price} · SL: ${sig.stop_loss} · TP: ${sig.take_profit}${sig.regime_label_ru ? `\nРежим: ${sig.regime_label_ru}` : ""}${sig.ml_score ? `\nML: ${sig.ml_score}` : ""}\nНажмите, чтобы открыть DRAFT OrderDiff`}
+                  className={`h-4 px-1.5 rounded border text-[9.5px] font-medium inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition-colors ${
+                    isLong
+                      ? "border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22"
+                      : "border-orange-500/45 bg-orange-500/12 text-orange-200 hover:bg-orange-500/22"
+                  }`}
+                >
+                  <span>
+                    {isLong ? "LONG" : "SHORT"} {sig.strategy_id} @ {formatPrice(sig.entry_price)}
+                  </span>
+                  {sig.regime_label_ru && (
+                    <span className="text-[8.5px] opacity-80">· {sig.regime_label_ru}</span>
+                  )}
+                  {onAcceptBotSignal && (
+                    <span className="underline decoration-dotted">OrderDiff</span>
+                  )}
+                </button>
+              );
+            })}
           {(aiAnnotations.length > 0 || (backtestTrades && backtestTrades.length > 0)) && (
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
               {aiAnnotations.length > 0 && onClearAiAnnotations && (

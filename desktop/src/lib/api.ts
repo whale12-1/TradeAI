@@ -1212,6 +1212,39 @@ export async function runBotsSearch(payload: BotSearchRequest): Promise<BotSearc
   });
 }
 
+export async function runBotsPortfolioSearch(
+  payload: BotSearchRequest,
+): Promise<import("../types/api").PortfolioSearchReport> {
+  return requestJson<import("../types/api").PortfolioSearchReport>(
+    "/api/v1/bots/search/portfolio",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function fetchBotSignals(params?: {
+  ticker?: string;
+  bot_id?: string;
+  limit?: number;
+}): Promise<import("../types/api").BotLiveSignalsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.ticker) {
+    qs.set("ticker", params.ticker);
+  }
+  if (params?.bot_id) {
+    qs.set("bot_id", params.bot_id);
+  }
+  if (params?.limit !== undefined) {
+    qs.set("limit", String(params.limit));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<import("../types/api").BotLiveSignalsResponse>(
+    `/api/v1/bots/signals${suffix}`,
+  );
+}
+
 export async function fetchBotsSearchRun(runId: string): Promise<BotSearchRunResponse> {
   return requestJson<BotSearchRunResponse>(
     `/api/v1/bots/search/${encodeURIComponent(runId)}`,
