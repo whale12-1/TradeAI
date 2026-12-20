@@ -1,20 +1,21 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 @theme {
-  --color-tc-bg: #07090d;
-  --color-tc-surface: #0d1117;
-  --color-tc-surface-2: #121822;
-  --color-tc-border: rgba(255, 255, 255, 0.06);
-  --color-tc-border-strong: rgba(255, 255, 255, 0.12);
-  --color-tc-text: #f1f5f9;
-  --color-tc-muted: #8b9bb0;
-  --color-tc-dim: #5d6d82;
-  --color-tc-emerald: #10b981;
-  --color-tc-teal: #14b8a6;
-  --color-tc-red: #ef4444;
-  --color-tc-amber: #f59e0b;
-  --color-tc-focus-glow: rgba(20, 184, 166, 0.24);
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --color-tc-bg: #09090B;
+  --color-tc-surface: #111113;
+  --color-tc-surface-2: #18181B;
+  --color-tc-border: rgba(255, 255, 255, 0.07);
+  --color-tc-border-strong: rgba(255, 255, 255, 0.14);
+  --color-tc-text: #FAFAFA;
+  --color-tc-muted: #A1A1AA;
+  --color-tc-dim: #71717A;
+  --color-tc-emerald: #22C55E;
+  --color-tc-teal: #3B82F6;
+  --color-tc-red: #EF4444;
+  --color-tc-amber: #F59E0B;
+  --color-tc-focus-glow: rgba(59, 130, 246, 0.28);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -27,13 +28,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: var(--color-tc-bg);
-    background-image: radial-gradient(
-      ellipse 80% 35% at 50% -10%,
-      rgba(20, 184, 166, 0.08),
-      transparent 65%
-    );
-    color: var(--color-tc-text);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
@@ -43,7 +39,7 @@
 
   * {
     box-sizing: border-box;
-    border-color: var(--color-tc-border);
+    border-color: var(--border-subtle);
   }
 
   button,
@@ -51,7 +47,7 @@
   select,
   textarea {
     transition-property: color, background-color, border-color, box-shadow, opacity, transform;
-    transition-duration: 200ms;
+    transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
@@ -59,12 +55,12 @@
   select:focus-visible,
   textarea:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px var(--color-tc-focus-glow);
+    box-shadow: 0 0 0 1px var(--border-strong);
   }
 
   button:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px var(--color-tc-focus-glow);
+    box-shadow: 0 0 0 1px var(--color-tc-focus-glow);
   }
 }
 
@@ -72,57 +68,50 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Crisp Inter + tabular-nums for all financial numbers (prices, lots, P&L, %). */
 .font-num {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-/* Deep Cursor / Antigravity / Linear floating card system */
+/* Neutral Obsidian IDE surfaces */
 .tc-canvas-bg {
-  background-color: #07090d;
-  background-image: radial-gradient(
-    ellipse 80% 35% at 50% -10%,
-    rgba(20, 184, 166, 0.08),
-    transparent 65%
-  );
+  background-color: var(--bg-canvas);
 }
 
 .tc-card {
-  border-radius: 16px;
-  background-color: rgba(13, 17, 23, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05),
-    0 8px 24px rgba(0, 0, 0, 0.25);
+  border-radius: 8px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
 }
 
 .tc-glass {
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  background-color: rgba(14, 19, 27, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  background-color: rgba(24, 24, 27, 0.94);
+  border: 1px solid var(--border-strong);
 }
 
 .tc-subtle-surface {
-  background-color: rgba(255, 255, 255, 0.025);
+  background-color: rgba(255, 255, 255, 0.03);
 }
 
 .tc-surface {
-  background-color: var(--color-tc-surface);
-  border-color: var(--color-tc-border);
+  background-color: var(--bg-surface);
+  border-color: var(--border-subtle);
 }
 
 .tc-surface-2 {
-  background-color: var(--color-tc-surface-2);
-  border-color: var(--color-tc-border);
+  background-color: var(--bg-elevated);
+  border-color: var(--border-subtle);
 }
 
 .tc-hairline {
-  border-color: rgba(255, 255, 255, 0.06);
+  border-color: var(--border-subtle);
 }
 
 .tc-active-glow {
-  box-shadow: 0 0 0 1px rgba(20, 184, 166, 0.28), 0 0 14px rgba(20, 184, 166, 0.1);
+  box-shadow: 0 0 0 1px var(--border-strong);
 }
 
 .no-scrollbar {
@@ -134,10 +123,10 @@
   display: none;
 }
 
-/* Ultra-clean slim terminal scrollbars */
+/* Ultra-clean slim neutral scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.14) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -150,12 +139,12 @@
 }
 
 *::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 9999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.24);
 }
 
 *::-webkit-scrollbar-corner {

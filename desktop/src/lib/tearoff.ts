@@ -74,7 +74,7 @@ export async function openDetachedWindow(params: DetachParams): Promise<DetachRe
         height: params.kind === "chart" ? 700 : 760,
         x,
         y,
-        backgroundColor: "#090c10",
+        backgroundColor: "#09090B",
         focus: true,
       });
       void win.once("tauri://error", () => undefined);

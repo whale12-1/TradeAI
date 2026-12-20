@@ -19,8 +19,9 @@
         "minWidth": 1100,
         "minHeight": 720,
         "resizable": true,
+        "decorations": false,
         "fullscreen": false,
-        "backgroundColor": "#090c10",
+        "backgroundColor": "#09090B",
         "visible": true
       }
     ],

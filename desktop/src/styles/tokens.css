@@ -1,0 +1,33 @@
+/* TradeCursor — Obsidian IDE Design System Tokens */
+/* Pure neutral obsidian palette (no blue/teal tinting in surfaces). */
+
+:root {
+  /* Surfaces */
+  --bg-canvas: #09090B;
+  --bg-surface: #111113;
+  --bg-elevated: #18181B;
+  --bg-hover: #222226;
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Text */
+  --text-primary: #FAFAFA;
+  --text-secondary: #A1A1AA;
+  --text-muted: #71717A;
+
+  /* Semantic Palette & Muted Tints */
+  --color-up: #22C55E;
+  --color-up-tint: rgba(34, 197, 94, 0.12);
+  --color-down: #EF4444;
+  --color-down-tint: rgba(239, 68, 68, 0.12);
+  --color-warn: #F59E0B;
+  --color-warn-tint: rgba(245, 158, 11, 0.12);
+  --color-accent: #3B82F6;
+  --color-accent-tint: rgba(59, 130, 246, 0.14);
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+}
