@@ -353,6 +353,7 @@ describe("Stage 8 — ConditionalOrdersModal", () => {
         lots: 5,
         trigger_price: "280.00",
         protective_spread_pct: "0.30",
+        execution_venue: "LOCAL_TERMINAL",
         thesis: "Защита позиции",
       });
     });

@@ -686,6 +686,61 @@ export function LeftSidebar({
                 {formatSignedRub(portfolio?.unrealized_pnl_rub)}
               </span>
             </div>
+            {(portfolio?.free_margin_rub !== undefined ||
+              portfolio?.starting_margin_rub !== undefined) && (
+              <div
+                className="pt-1.5 mt-1 border-t border-white/[0.06] space-y-1"
+                data-testid="portfolio-margin-metrics"
+              >
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="text-[#8b9bb0]">Свободное ГО</span>
+                  <span
+                    data-testid="portfolio-free-margin"
+                    className="font-num tabular-nums text-[#e6edf3]"
+                  >
+                    {formatRub(portfolio?.free_margin_rub ?? portfolio?.cash_rub)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="text-[#8b9bb0]">Плечо / ГО</span>
+                  <span
+                    data-testid="portfolio-leverage"
+                    className="font-num tabular-nums text-[#cbd5e1]"
+                  >
+                    {formatPrice(portfolio?.leverage_ratio ?? "0", 2)}× ·{" "}
+                    {formatRub(portfolio?.starting_margin_rub ?? "0")}
+                  </span>
+                </div>
+                {portfolio?.variation_margin_rub &&
+                  decimalSign(portfolio.variation_margin_rub) !== 0 && (
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="text-[#8b9bb0]">Вар. маржа</span>
+                      <span
+                        data-testid="portfolio-variation-margin"
+                        className={`font-num tabular-nums font-medium ${
+                          decimalSign(portfolio.variation_margin_rub) === 1
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        {formatSignedRub(portfolio.variation_margin_rub)}
+                      </span>
+                    </div>
+                  )}
+                {portfolio?.accrued_interest_rub &&
+                  decimalSign(portfolio.accrued_interest_rub) !== 0 && (
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="text-[#8b9bb0]">НКД (облигации)</span>
+                      <span
+                        data-testid="portfolio-nkd"
+                        className="font-num tabular-nums text-sky-300"
+                      >
+                        {formatRub(portfolio.accrued_interest_rub)}
+                      </span>
+                    </div>
+                  )}
+              </div>
+            )}
             {brokerMode === "paper" && (
               <button
                 type="button"

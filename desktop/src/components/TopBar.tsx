@@ -29,6 +29,7 @@ import type {
   MoexSessionCode,
   PortfolioSummary,
   ProfilePreset,
+  ReconciliationStatus,
   SessionGuardStatus,
   UserWorkspace,
   WorkspaceViewType,
@@ -65,6 +66,9 @@ interface TopBarProps {
   isFeedStale?: boolean;
   clockDriftMs?: number | null;
   onOpenHotkeysModal?: () => void;
+  reconciliationStatus?: ReconciliationStatus | null;
+  onReconcile?: () => Promise<void> | void;
+  reconcileBusy?: boolean;
   simulatorEnabled?: boolean;
   sessionIsOpen?: boolean;
   onToggleSimulator?: (enabled: boolean) => Promise<void> | void;
@@ -90,12 +94,14 @@ const MODE_LABELS: Record<BrokerMode, string> = {
   paper: "Paper",
   tinvest_sandbox: "T-Invest Sandbox",
   tinvest_readonly: "Read-Only",
+  tinvest_live: "LIVE (РЕАЛЬНЫЕ ДЕНЬГИ)",
 };
 
 const MODE_DOT_CLASSES: Record<BrokerMode, string> = {
   paper: "bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.6)]",
   tinvest_sandbox: "bg-amber-400 shadow-[0_0_6px_rgba(245,158,11,0.6)]",
   tinvest_readonly: "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.6)]",
+  tinvest_live: "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.85)] animate-pulse",
 };
 
 const SESSION_BADGE_META: Record<
@@ -178,6 +184,9 @@ export function TopBar({
   isFeedStale = false,
   clockDriftMs = null,
   onOpenHotkeysModal,
+  reconciliationStatus = null,
+  onReconcile,
+  reconcileBusy = false,
   activeModulesCount,
   totalModulesCount,
   onOpenExtensionsHub,
@@ -578,12 +587,51 @@ export function TopBar({
             <span className="truncate">{modulesButtonLabel}</span>
           </button>
 
+          {/* Reconciliation Status & Manual Reconcile */}
+          {reconciliationStatus && (
+            <button
+              type="button"
+              onClick={() => void onReconcile?.()}
+              disabled={reconcileBusy}
+              data-testid="reconcile-status-btn"
+              title={
+                reconciliationStatus.status === "DRIFT_DETECTED"
+                  ? `Обнаружены расхождения с брокером (${reconciliationStatus.discrepancies_count}) — нажмите для пересверки`
+                  : reconciliationStatus.status === "ERROR"
+                    ? `Ошибка сверки: ${reconciliationStatus.error_message ?? "неизвестно"} — нажмите для повтора`
+                    : "Состояние синхронизировано с брокером — нажмите для ручной сверки"
+              }
+              className={`h-8 px-2 rounded-xl border text-[10.5px] font-medium flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                reconciliationStatus.status === "DRIFT_DETECTED"
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                  : reconciliationStatus.status === "ERROR"
+                    ? "border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                    : "border-emerald-500/25 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+              }`}
+            >
+              <span data-testid="reconcile-status-label">
+                {reconcileBusy
+                  ? "Сверка…"
+                  : reconciliationStatus.status === "DRIFT_DETECTED"
+                    ? `Сверка: ${reconciliationStatus.discrepancies_count}`
+                    : reconciliationStatus.status === "ERROR"
+                      ? "Сверка !"
+                      : "Сверка OK"}
+              </span>
+              <span className="hidden 2xl:inline opacity-75">· Сверить</span>
+            </button>
+          )}
+
           {/* Broker Mode & Connect */}
           <button
             type="button"
             onClick={onOpenConnectModal}
             title={`Брокер: ${MODE_LABELS[brokerMode]} — нажмите для настройки`}
-            className="h-8 px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0"
+            className={`h-8 px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
+              brokerMode === "tinvest_live"
+                ? "bg-rose-500/20 hover:bg-rose-500/30 border-rose-500/60 text-rose-100 font-semibold shadow-[0_0_12px_rgba(244,63,94,0.3)]"
+                : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.07] text-[#cbd5e1] hover:text-[#f1f5f9]"
+            }`}
             data-testid="connect-broker-btn"
           >
             <span
@@ -593,7 +641,9 @@ export function TopBar({
               <span className="sr-only">{MODE_LABELS[brokerMode]}</span>
             </span>
             <Link2 className="h-3 w-3 text-[#8b9bb0] shrink-0 hidden min-[1360px]:inline" />
-            <span>Брокер</span>
+            <span>
+              {brokerMode === "tinvest_live" ? "LIVE (РЕАЛЬНЫЕ ДЕНЬГИ)" : "Брокер"}
+            </span>
           </button>
 
           {!copilotOpen && (

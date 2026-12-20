@@ -7,10 +7,10 @@ interface ConnectBrokerModalProps {
   brokerStatus: BrokerStatus | null;
   onClose: () => void;
   onConnect: (token: string, preferredMode: BrokerMode) => Promise<BrokerConnectionInfo>;
-  onSwitchMode: (mode: BrokerMode) => Promise<void>;
+  onSwitchMode: (mode: BrokerMode, options?: { confirm_phrase?: string }) => Promise<void>;
 }
 
-const MODE_OPTIONS: Array<{ value: BrokerMode; title: string; desc: string }> = [
+const MODE_OPTIONS: Array<{ value: BrokerMode; title: string; desc: string; danger?: boolean }> = [
   {
     value: "paper",
     title: "Paper (локальная песочница)",
@@ -26,6 +26,12 @@ const MODE_OPTIONS: Array<{ value: BrokerMode; title: string; desc: string }> = 
     title: "Read-Only (только чтение)",
     desc: "Жёсткая блокировка ордеров в адаптере (ReadOnlyBrokerError).",
   },
+  {
+    value: "tinvest_live",
+    title: "LIVE (реальные деньги)",
+    desc: "Только ручные подтверждённые заявки. Боты и AI заблокированы стеной AI-to-Money.",
+    danger: true,
+  },
 ];
 
 export function ConnectBrokerModal({
@@ -37,6 +43,7 @@ export function ConnectBrokerModal({
 }: ConnectBrokerModalProps) {
   const [selectedMode, setSelectedMode] = useState<BrokerMode>("tinvest_readonly");
   const [token, setToken] = useState("");
+  const [liveConfirmPhrase, setLiveConfirmPhrase] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,9 +56,14 @@ export function ConnectBrokerModal({
     setError(null);
     setResult(null);
     setToken("");
+    setLiveConfirmPhrase("");
     setShowToken(false);
     setSelectedMode(
-      brokerStatus?.mode === "tinvest_sandbox" ? "tinvest_sandbox" : "tinvest_readonly",
+      brokerStatus?.mode === "tinvest_sandbox"
+        ? "tinvest_sandbox"
+        : brokerStatus?.mode === "tinvest_live"
+          ? "tinvest_live"
+          : "tinvest_readonly",
     );
   }, [open, brokerStatus?.mode]);
 
@@ -84,6 +96,29 @@ export function ConnectBrokerModal({
         onClose();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Не удалось переключить режим Paper");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (selectedMode === "tinvest_live") {
+      if (!brokerStatus?.allow_live_trading) {
+        setError(
+          "Режим LIVE заблокирован на бэкенде (TRADECURSOR_ALLOW_LIVE_TRADING=false).",
+        );
+        return;
+      }
+      if (liveConfirmPhrase.trim() !== "LIVE") {
+        setError("Для перехода в LIVE введите слово LIVE для подтверждения реальных денег.");
+        return;
+      }
+      setBusy(true);
+      try {
+        await onSwitchMode("tinvest_live", { confirm_phrase: "LIVE" });
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Не удалось переключить режим LIVE");
       } finally {
         setBusy(false);
       }
@@ -161,19 +196,67 @@ export function ConnectBrokerModal({
                   data-testid={`mode-option-${opt.value}`}
                   className={`w-full text-left p-2.5 rounded border transition-colors cursor-pointer ${
                     active
-                      ? "border-emerald-500/50 bg-emerald-500/10"
-                      : "border-[#1e2937] bg-[#090c10] hover:border-[#2f4054]"
+                      ? opt.danger
+                        ? "border-rose-500/60 bg-rose-500/15"
+                        : "border-emerald-500/50 bg-emerald-500/10"
+                      : opt.danger
+                        ? "border-rose-500/25 bg-[#090c10] hover:border-rose-500/50"
+                        : "border-[#1e2937] bg-[#090c10] hover:border-[#2f4054]"
                   }`}
                 >
-                  <div className="text-[12px] font-semibold text-[#e6edf3]">{opt.title}</div>
+                  <div
+                    className={`text-[12px] font-semibold ${
+                      opt.danger ? "text-rose-200" : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {opt.title}
+                  </div>
                   <div className="text-[11px] text-[#8b9bb0] mt-0.5">{opt.desc}</div>
                 </button>
               );
             })}
           </div>
 
-          {/* Token Input (only for T-Invest modes) */}
-          {selectedMode !== "paper" && (
+          {/* 2-step confirmation for LIVE mode */}
+          {selectedMode === "tinvest_live" && (
+            <div
+              data-testid="live-mode-confirmation"
+              className="rounded border border-rose-500/45 bg-rose-500/10 p-2.5 space-y-2"
+            >
+              <div className="text-[11px] font-semibold text-rose-200">
+                Внимание: торговля реальными деньгами
+              </div>
+              <div className="text-[10.5px] text-rose-100/85 leading-relaxed">
+                Перед включением <code className="font-mono">tinvest_live</code> автоматически
+                выполнится сверка <code className="font-mono">ReconciliationService</code>.
+                Все <code className="font-mono">PAPER</code>-боты будут переведены в{" "}
+                <code className="font-mono">SHADOW</code>.
+              </div>
+              {!brokerStatus?.allow_live_trading ? (
+                <div className="text-[10.5px] text-amber-200 font-medium">
+                  Заблокировано политикой бэкенда: задайте{" "}
+                  <code className="font-mono">TRADECURSOR_ALLOW_LIVE_TRADING=true</code>.
+                </div>
+              ) : (
+                <label className="block space-y-1">
+                  <span className="text-[10.5px] text-rose-200">
+                    Введите <strong className="font-mono">LIVE</strong> для подтверждения:
+                  </span>
+                  <input
+                    type="text"
+                    value={liveConfirmPhrase}
+                    onChange={(e) => setLiveConfirmPhrase(e.target.value)}
+                    placeholder="LIVE"
+                    data-testid="live-confirm-phrase-input"
+                    className="w-full h-8 px-2.5 rounded bg-[#090c10] border border-rose-500/45 focus:border-rose-400 focus:outline-none text-[12px] font-mono text-rose-100"
+                  />
+                </label>
+              )}
+            </div>
+          )}
+
+          {/* Token Input (only for T-Invest non-LIVE modes) */}
+          {selectedMode !== "paper" && selectedMode !== "tinvest_live" && (
             <div className="space-y-1.5">
               <label htmlFor="tinvest-token-input" className="block text-[11px] font-medium text-[#8b9bb0]">
                 API-токен Т-Инвестиций

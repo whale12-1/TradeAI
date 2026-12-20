@@ -1,4 +1,26 @@
-export type BrokerMode = "paper" | "tinvest_sandbox" | "tinvest_readonly";
+export type BrokerMode = "paper" | "tinvest_sandbox" | "tinvest_readonly" | "tinvest_live";
+
+export type ReconciliationStatusValue = "OK" | "DRIFT_DETECTED" | "ERROR";
+
+export interface ReconciliationDiscrepancy {
+  kind: "ORPHAN_BROKER_ORDER" | "MISSING_LOCAL_ORDER" | "POSITION_DRIFT";
+  ticker: string | null;
+  order_id: string | null;
+  local_value: string | null;
+  broker_value: string | null;
+  message: string;
+}
+
+export interface ReconciliationStatus {
+  status: ReconciliationStatusValue;
+  last_reconciled_at: string | null;
+  discrepancies_count: number;
+  trigger: string | null;
+  broker_mode?: BrokerMode;
+  discrepancies?: ReconciliationDiscrepancy[];
+  synced_actions?: string[];
+  error_message?: string | null;
+}
 
 export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
 
@@ -79,6 +101,14 @@ export interface PortfolioSummary {
   unrealized_pnl_rub: string;
   commission_rate_pct: string;
   trading_halted: boolean;
+  liquid_portfolio_rub?: string | null;
+  starting_margin_rub?: string;
+  minimal_margin_rub?: string;
+  free_margin_rub?: string | null;
+  leverage_ratio?: string;
+  variation_margin_rub?: string;
+  accrued_interest_rub?: string;
+  margin_enabled?: boolean;
   positions: Position[];
   updated_at: string;
 }
@@ -97,9 +127,12 @@ export interface BrokerConnectionInfo {
 export interface BrokerStatus {
   mode: BrokerMode;
   available_modes: BrokerMode[];
+  allow_live_trading?: boolean;
+  is_live?: boolean;
   trading_halted?: boolean;
   connections?: BrokerConnectionInfo[];
   tinvest: BrokerConnectionInfo | null;
+  reconciliation_status?: ReconciliationStatus | null;
   readonly_locked?: boolean;
   token_saved?: boolean;
   message?: string | null;
@@ -198,6 +231,7 @@ export interface WsMarketSnapshot {
   alert_events?: AlertEventView[];
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
+  reconciliation_status?: ReconciliationStatus | null;
   source?: string;
   feed_status?:
     | "moex_live"
@@ -1751,7 +1785,13 @@ export interface BondPurchaseCalc {
 }
 
 // Conditional & Linked Orders
-export type ConditionalOrderType = "STOP_LIMIT" | "OCO" | "TRAILING_STOP";
+export type ExecutionVenue = "LOCAL_TERMINAL" | "BROKER_SERVER";
+export type ConditionalOrderType =
+  | "STOP_LIMIT"
+  | "STOP_LOSS"
+  | "TAKE_PROFIT"
+  | "OCO"
+  | "TRAILING_STOP";
 export type ConditionalOrderStatus =
   | "DRAFT"
   | "ACTIVE"
@@ -1784,7 +1824,8 @@ export interface ConditionalOrderView {
   thesis: string;
   risk_notes: string[];
   broker_order_id: string | null;
-  execution_venue?: "LOCAL_TERMINAL" | "BROKER_SERVER";
+  broker_stop_order_id?: string | null;
+  execution_venue?: ExecutionVenue;
   created_at: string;
   updated_at: string;
 }
@@ -1805,6 +1846,7 @@ export interface ConditionalOrderDraftPayload {
   stop_loss_price?: string;
   trail_offset_pct?: string;
   reference_price?: string;
+  execution_venue?: ExecutionVenue;
   thesis?: string;
 }
 

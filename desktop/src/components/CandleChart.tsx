@@ -1723,6 +1723,8 @@ export function CandleChart({
       if (trigNum === undefined) {
         continue;
       }
+      const isServer = cord.execution_venue === "BROKER_SERVER";
+      const venueTag = isServer ? "Серверная" : "Локальная";
       const label =
         cord.order_type === "OCO"
           ? cord.oco_leg_role === "TAKE_PROFIT"
@@ -1734,11 +1736,16 @@ export function CandleChart({
       condLines.push(
         candleSeries.createPriceLine({
           price: trigNum,
-          color: cord.oco_leg_role === "TAKE_PROFIT" ? "#34d399" : "#f59e0b",
+          color:
+            cord.oco_leg_role === "TAKE_PROFIT"
+              ? "#34d399"
+              : isServer
+                ? "#10b981"
+                : "#f59e0b",
           lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
+          lineStyle: isServer ? LineStyle.Solid : LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `${label} ${cord.lots} л. · ${formatPrice(cord.trigger_price)}`,
+          title: `${label} (${venueTag}) ${cord.lots} л. · ${formatPrice(cord.trigger_price)}`,
         }),
       );
     }

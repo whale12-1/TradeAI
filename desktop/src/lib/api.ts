@@ -78,6 +78,7 @@ import type {
   PluginSummary,
   PortfolioDiagnosticsView,
   PortfolioSummary,
+  ReconciliationStatus,
   Quote,
   RecorderLabelNowResponse,
   RecorderStatusResponse,
@@ -295,10 +296,26 @@ export async function connectBroker(payload: BrokerConnectPayload): Promise<Brok
   });
 }
 
-export async function switchBrokerMode(mode: BrokerMode): Promise<BrokerStatus> {
+export async function switchBrokerMode(
+  mode: BrokerMode,
+  options?: { confirm_phrase?: string },
+): Promise<BrokerStatus> {
   return requestJson<BrokerStatus>("/api/v1/broker/mode", {
     method: "POST",
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({
+      mode,
+      ...(options?.confirm_phrase !== undefined ? { confirm_phrase: options.confirm_phrase } : {}),
+    }),
+  });
+}
+
+export async function fetchReconciliationStatus(): Promise<ReconciliationStatus> {
+  return requestJson<ReconciliationStatus>("/api/v1/broker/reconcile/status");
+}
+
+export async function triggerReconciliation(): Promise<ReconciliationStatus> {
+  return requestJson<ReconciliationStatus>("/api/v1/broker/reconcile", {
+    method: "POST",
   });
 }
 

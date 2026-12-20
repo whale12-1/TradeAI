@@ -7,9 +7,11 @@ import {
 } from "../lib/api";
 import { formatPercent, formatPrice, formatRub } from "../lib/format";
 import type {
+  BrokerMode,
   ConditionalOrderDraftPayload,
   ConditionalOrderType,
   ConditionalOrderView,
+  ExecutionVenue,
 } from "../types/api";
 
 export interface ConditionalOrdersModalProps {
@@ -17,6 +19,7 @@ export interface ConditionalOrdersModalProps {
   initialTicker: string;
   referencePrice?: string | null;
   tradingHalted?: boolean;
+  brokerMode?: BrokerMode;
   onClose: () => void;
   onChanged?: () => void;
 }
@@ -47,10 +50,16 @@ export function ConditionalOrdersModal({
   initialTicker,
   referencePrice = null,
   tradingHalted = false,
+  brokerMode = "paper",
   onClose,
   onChanged,
 }: ConditionalOrdersModalProps): JSX.Element | null {
+  const canUseBrokerServer =
+    brokerMode === "tinvest_sandbox" || brokerMode === "tinvest_live";
   const [orderType, setOrderType] = useState<ConditionalOrderType>("STOP_LIMIT");
+  const [executionVenue, setExecutionVenue] = useState<ExecutionVenue>(
+    canUseBrokerServer ? "BROKER_SERVER" : "LOCAL_TERMINAL",
+  );
   const [ticker, setTicker] = useState(initialTicker);
   const [side, setSide] = useState<"buy" | "sell">("sell");
   const [lotsInput, setLotsInput] = useState("1");
@@ -75,6 +84,7 @@ export function ConditionalOrdersModal({
     setSide("sell");
     setLotsInput("1");
     setOrderType("STOP_LIMIT");
+    setExecutionVenue(canUseBrokerServer ? "BROKER_SERVER" : "LOCAL_TERMINAL");
     setTriggerPriceInput(toRuInput(referencePrice));
     setTakeProfitInput("");
     setStopLossInput("");
@@ -85,7 +95,7 @@ export function ConditionalOrdersModal({
     setDraftOrder(null);
     setDraftLegs([]);
     setError(null);
-  }, [open, initialTicker, referencePrice]);
+  }, [open, initialTicker, referencePrice, canUseBrokerServer]);
 
   useEffect(() => {
     if (!open) {
@@ -112,6 +122,11 @@ export function ConditionalOrdersModal({
 
   const handleSelectType = (next: ConditionalOrderType) => {
     setOrderType(next);
+    if (next === "OCO" || next === "TRAILING_STOP") {
+      setExecutionVenue("LOCAL_TERMINAL");
+    } else if (canUseBrokerServer) {
+      setExecutionVenue("BROKER_SERVER");
+    }
     clearDraft();
   };
 
@@ -143,6 +158,7 @@ export function ConditionalOrdersModal({
       order_type: orderType,
       lots: parsedLots,
       protective_spread_pct: spreadPct,
+      execution_venue: executionVenue,
       thesis: thesis.trim() || undefined,
     };
 
@@ -255,10 +271,20 @@ export function ConditionalOrdersModal({
             </h2>
             <span
               data-testid="conditional-venue-badge"
-              title="Отслеживается и исполняется локальным фоновым циклом терминала (не на сервере брокера)"
-              className="shrink-0 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 text-[10px] font-medium text-amber-200 whitespace-nowrap"
+              title={
+                executionVenue === "BROKER_SERVER"
+                  ? "Исполняется сервером брокера Т-Инвестиции — переживёт выключение ПК"
+                  : "Отслеживается и исполняется локальным фоновым циклом терминала (не на сервере брокера)"
+              }
+              className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                executionVenue === "BROKER_SERVER"
+                  ? "border-emerald-500/45 bg-emerald-500/12 text-emerald-200"
+                  : "border-amber-500/40 bg-amber-500/12 text-amber-200"
+              }`}
             >
-              Локальная (терминал)
+              {executionVenue === "BROKER_SERVER"
+                ? "Серверная (брокер)"
+                : "Локальная (терминал)"}
             </span>
           </div>
           <button
@@ -273,8 +299,56 @@ export function ConditionalOrdersModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="px-3 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] text-[11px] text-amber-100/85">
-            Исполняется локально в терминале (фоновый монитор работает и без открытого графика), проходит через <span className="font-mono text-amber-200">RiskEngine</span> и автоматически отменяется при активации <span className="font-mono text-rose-300">Kill Switch</span>.
+          {canUseBrokerServer && orderType === "STOP_LIMIT" && (
+            <div className="grid grid-cols-2 gap-1.5" data-testid="cond-venue-selector">
+              <button
+                type="button"
+                onClick={() => {
+                  setExecutionVenue("BROKER_SERVER");
+                  clearDraft();
+                }}
+                data-testid="cond-venue-server"
+                className={`h-8 px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                  executionVenue === "BROKER_SERVER"
+                    ? "border-emerald-500/55 bg-emerald-500/15 text-emerald-200"
+                    : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                }`}
+              >
+                Серверная (брокер)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExecutionVenue("LOCAL_TERMINAL");
+                  clearDraft();
+                }}
+                data-testid="cond-venue-local"
+                className={`h-8 px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                  executionVenue === "LOCAL_TERMINAL"
+                    ? "border-amber-500/55 bg-amber-500/15 text-amber-200"
+                    : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                }`}
+              >
+                Локальная (терминал)
+              </button>
+            </div>
+          )}
+          <div
+            className={`px-3 py-1.5 rounded-lg border text-[11px] ${
+              executionVenue === "BROKER_SERVER"
+                ? "border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-100/85"
+                : "border-amber-500/25 bg-amber-500/[0.06] text-amber-100/85"
+            }`}
+          >
+            {executionVenue === "BROKER_SERVER" ? (
+              <>
+                Размещается на сервере брокера (<span className="font-mono text-emerald-200">StopOrdersService</span>) — переживёт выключение ПК и отменяется через <span className="font-mono text-rose-300">Kill Switch</span> / <span className="font-mono text-rose-300">Cancel All</span>.
+              </>
+            ) : (
+              <>
+                Исполняется локально в терминале (фоновый монитор работает и без открытого графика), проходит через <span className="font-mono text-amber-200">RiskEngine</span> и автоматически отменяется при активации <span className="font-mono text-rose-300">Kill Switch</span>.
+              </>
+            )}
           </div>
           {tradingHalted && (
             <div

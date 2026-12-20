@@ -1635,7 +1635,11 @@ export function BottomPanel({
                             </span>
                             <span
                               data-testid="conditional-row-venue-badge"
-                              className="ml-1 px-1 py-px rounded border border-amber-500/35 bg-amber-500/10 text-[8.5px] font-medium text-amber-200"
+                              className={`ml-1 px-1 py-px rounded border text-[8.5px] font-medium ${
+                                ord.execution_venue === "BROKER_SERVER"
+                                  ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200"
+                                  : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                              }`}
                             >
                               {ord.execution_venue === "BROKER_SERVER"
                                 ? "Серверная (брокер)"

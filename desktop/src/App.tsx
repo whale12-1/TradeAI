@@ -54,6 +54,7 @@ import {
   sendCopilotChat,
   setKillSwitch,
   switchBrokerMode,
+  triggerReconciliation,
   toggleMarketSimulator,
   updateRiskSettings,
   updateWorkspace,
@@ -117,6 +118,7 @@ import type {
   OrderUpdateEvent,
   PluginOverlay,
   PortfolioSummary,
+  ReconciliationStatus,
   Quote,
   RiskLimits,
   RiskLimitsUpdatePayload,
@@ -214,6 +216,10 @@ export function App() {
   const [orderbook, setOrderbook] = useState<Orderbook | null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioSummary | null>(null);
   const [brokerStatus, setBrokerStatus] = useState<BrokerStatus | null>(null);
+  const [reconciliationStatus, setReconciliationStatus] = useState<ReconciliationStatus | null>(
+    null,
+  );
+  const [reconcileBusy, setReconcileBusy] = useState(false);
   const [hardware, setHardware] = useState<HardwareTelemetry | null>(null);
   const [mlStatus, setMlStatus] = useState<MlDiagnosticsStatus | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -371,6 +377,9 @@ export function App() {
     }
     if (bRes.status === "fulfilled") {
       setBrokerStatus(bRes.value);
+      if (bRes.value.reconciliation_status) {
+        setReconciliationStatus(bRes.value.reconciliation_status);
+      }
     }
     if (rRes.status === "fulfilled") {
       setTradingHalted(rRes.value.trading_halted);
@@ -501,6 +510,9 @@ export function App() {
       }
       if (bRes.status === "fulfilled") {
         setBrokerStatus(bRes.value);
+      if (bRes.value.reconciliation_status) {
+        setReconciliationStatus(bRes.value.reconciliation_status);
+      }
       }
       if (pRes.status === "fulfilled") {
         setPortfolio(pRes.value);
@@ -857,6 +869,9 @@ export function App() {
           if (typeof msg.session_is_open === "boolean") {
             setSessionIsOpen(msg.session_is_open);
           }
+          if (msg.reconciliation_status) {
+            setReconciliationStatus(msg.reconciliation_status);
+          }
           if (Array.isArray(msg.bot_signals) && msg.bot_signals.length > 0) {
             setBotSignals((prev) => {
               const seen = new Set(prev.map((item) => item.id));
@@ -1084,14 +1099,40 @@ export function App() {
   );
 
   const handleSwitchMode = useCallback(
-    async (mode: BrokerMode) => {
-      const status = await switchBrokerMode(mode);
+    async (mode: BrokerMode, options?: { confirm_phrase?: string }) => {
+      const status = await switchBrokerMode(mode, options);
       setBrokerStatus(status);
+      if (status.reconciliation_status) {
+        setReconciliationStatus(status.reconciliation_status);
+      }
       await refreshPortfolioAndBroker();
       pushEvent("info", `Режим брокера переключён: ${status.mode}`);
     },
     [pushEvent, refreshPortfolioAndBroker],
   );
+
+  const handleReconcile = useCallback(async () => {
+    setReconcileBusy(true);
+    try {
+      const report = await triggerReconciliation();
+      setReconciliationStatus(report);
+      if (report.status === "OK") {
+        pushEvent("ok", "Сверка с брокером: расхождений не обнаружено");
+      } else if (report.status === "DRIFT_DETECTED") {
+        pushEvent(
+          "warn",
+          `Сверка с брокером: обнаружено расхождений (${report.discrepancies_count})`,
+        );
+      } else {
+        pushEvent("warn", `Ошибка сверки: ${report.error_message ?? "неизвестная ошибка"}`);
+      }
+      await refreshPortfolioAndBroker();
+    } catch (err) {
+      pushEvent("warn", err instanceof Error ? err.message : "Не удалось выполнить сверку");
+    } finally {
+      setReconcileBusy(false);
+    }
+  }, [pushEvent, refreshPortfolioAndBroker]);
 
   const patchOrderDiffInState = useCallback((updated: OrderDiffView) => {
     setOrderDiffs((prev) => {
@@ -2153,6 +2194,9 @@ export function App() {
         isFeedStale={isFeedStale}
         clockDriftMs={clockDriftMs}
         onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
+        reconciliationStatus={reconciliationStatus}
+        onReconcile={handleReconcile}
+        reconcileBusy={reconcileBusy}
         lastBarTs={lastBarTs}
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
@@ -2499,6 +2543,7 @@ export function App() {
         initialTicker={conditionalModalTicker}
         referencePrice={conditionalReferencePrice}
         tradingHalted={tradingHalted}
+        brokerMode={activeBrokerMode}
         onClose={() => setConditionalModalOpen(false)}
         onChanged={() => setConditionalOrdersRefreshKey((k) => k + 1)}
       />

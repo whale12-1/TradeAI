@@ -24,7 +24,9 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
 2. **Desktop security:**
    - T-Investments API tokens are **never** written to `.env`, JSON, SQLite, logs, or git. Only Windows Credential Manager / DPAPI (`keyring`), always redacted in logs/errors/responses.
    - When Tauri spawns FastAPI, it injects a random one-time `X-Session-Token` via environment variable (`TRADECURSOR_SESSION_TOKEN`). FastAPI enforces it on `/api/v1/*` (header `X-Session-Token`) and `/ws/*` (query param `token` or header). When unset in local dev mode, requests are allowed from loopback only with a clear warning in logs.
-   - Hard broker mode isolation: `paper` (default sandbox, 1 000 000 RUB virtual cash) | `tinvest_sandbox` | `tinvest_readonly`. In `tinvest_readonly`, any order placement/modification/cancellation raises `ReadOnlyBrokerError` inside the adapter before any HTTP call.
+   - Hard broker mode isolation: `paper` (default sandbox, 1 000 000 RUB virtual cash) | `tinvest_sandbox` | `tinvest_readonly` | `tinvest_live` (gated by `TRADECURSOR_ALLOW_LIVE_TRADING=true`, explicit `confirm_phrase="LIVE"`, and passing `ReconciliationService` check). In `tinvest_readonly`, any order placement/modification/cancellation raises `ReadOnlyBrokerError` inside the adapter before any HTTP call.
+   - Stop-order venue transparency: conditional stops explicitly carry `execution_venue` (`"BROKER_SERVER"` via T-Invest `StopOrdersService` vs `"LOCAL_TERMINAL"`). `Kill Switch` and `POST /api/v1/orders/cancel-all` must cancel all three classes: active limit orders, broker server-side stop orders, and local `ACTIVE`/`DRAFT` conditional orders.
+   - Automatic broker reconciliation: `ReconciliationService` compares local orders, server stops, and positions against broker reality on startup, mode switch, recovery from `broker_degraded`, and manual request (`POST /api/v1/broker/reconcile`), classifying `ORPHAN_BROKER_ORDER` / `MISSING_LOCAL_ORDER` / `POSITION_DRIFT` and syncing safely **without ever re-submitting orders**.
 3. **Git hygiene:**
    - Atomic local commits using `<scope>: <imperative>` in English.
    - **Never** `git push`.
@@ -33,7 +35,7 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
    - All prices, quantities, lot sizing (`ROUND_FLOOR`), P&L, commissions, slippage, drawdowns, quantiles, and strategy indicators are computed exclusively in Python `Decimal` on the backend.
    - Floats and booleans are rejected by strict validators (`parse_strict_decimal`) and serialized as plain decimal strings; `desktop/` performs zero financial arithmetic.
 5. **`AI-to-Money` wall & bot promotion safety:**
-   - Automatic promotion or execution in `LIVE` is strictly forbidden. Bot modes are bounded to `STOPPED | SHADOW | PAPER | PAUSED | FROZEN | KILLED`.
+   - Automatic promotion or execution in `LIVE` is strictly forbidden. In `tinvest_live`, `BotRunnerService` cannot run `PAPER` bots (auto-demoted to `SHADOW` on entry to `tinvest_live` and hard-blocked in `run_live_cycle`), and `OrderDiffService.approve_diff` rejects non-human sources (`bot_*`, `ai_*`, `copilot*`, `plugin*`, `auto_*`) with `RiskAuditEvent(event_type="ai_to_money_blocked")`. Bot modes are bounded to `STOPPED | SHADOW | PAPER | PAUSED | FROZEN | KILLED`.
    - Promotion/adoption is allowed **only** into `SHADOW` (manual operator switch to `PAPER`) when the global `Kill Switch` is OFF (fail-closed check), the bot is not `KILLED`, and the candidate is neither `COST_DOMINATED` nor failing active filters.
    - Drift & Cost Guard automatically switches active `SHADOW`/`PAPER` bots to `PAUSED` or `FROZEN` on daily stop-limit, consecutive loss streak, rolling expectancy drop, or `Max DD` breach.
 6. **Anti-overfitting, honest accounting & candidate ranking:**
