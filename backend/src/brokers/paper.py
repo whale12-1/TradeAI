@@ -187,12 +187,14 @@ class PaperBrokerAdapter:
         account_id: str = DEFAULT_PAPER_ACCOUNT_ID,
         initial_cash_rub: Decimal = DEFAULT_INITIAL_CASH_RUB,
         commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT,
+        seed_starter_positions: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._market_store = market_store
         self._account_id = account_id
         self._initial_cash_rub = q2(initial_cash_rub)
         self._commission_rate_pct = commission_rate_pct
+        self._seed_starter_positions = seed_starter_positions
         self._pending_orders: dict[str, OrderRequest] = {}
         self._ensure_seeded()
 
@@ -268,6 +270,10 @@ class PaperBrokerAdapter:
             account.initial_cash_rub = self._initial_cash_rub
             account.commission_rate_pct = self._commission_rate_pct
             account.updated_at = now
+
+        if not self._seed_starter_positions:
+            account.cash_rub = self._initial_cash_rub
+            return account
 
         starter_tickers = [t for t, _ in _STARTER_ALLOCATIONS_RUB]
         last_prices, _ = self._load_price_map(starter_tickers)
@@ -911,7 +917,15 @@ class PaperBrokerAdapter:
         self._pending_orders.clear()
         return count
 
-    def check_and_fill_limit_orders(self, ticker: str, price: Decimal) -> list[OrderUpdateEvent]:
+    def check_and_fill_limit_orders(
+        self,
+        ticker: str,
+        price: Decimal,
+        *,
+        bar_low: Decimal | None = None,
+        bar_high: Decimal | None = None,
+        now_utc: datetime | None = None,
+    ) -> list[OrderUpdateEvent]:
         """Auto-fill ACTIVE paper limit orders strictly crossed by >= 1 ``price_step``."""
         symbol = ticker.upper().strip()
         if not symbol or price <= ZERO:
@@ -919,7 +933,15 @@ class PaperBrokerAdapter:
         spec = get_instrument_spec(symbol)
         step = spec.price_step
         tick_price = _quantize_price(price, step)
-        now = utc_now()
+        buy_ref = (
+            _quantize_price(bar_low, step) if bar_low is not None and bar_low > ZERO else tick_price
+        )
+        sell_ref = (
+            _quantize_price(bar_high, step)
+            if bar_high is not None and bar_high > ZERO
+            else tick_price
+        )
+        now = self._ensure_utc(now_utc) if now_utc is not None else utc_now()
         events: list[OrderUpdateEvent] = []
 
         with self._session_factory() as session:
@@ -950,8 +972,8 @@ class PaperBrokerAdapter:
                 side = OrderSide(row.side)
                 limit_px = _quantize_price(Decimal(row.limit_price), step)
                 # Conservative fill: price must cross strictly through limit by >= 1 price_step.
-                triggered = (side == OrderSide.BUY and tick_price <= (limit_px - step)) or (
-                    side == OrderSide.SELL and tick_price >= (limit_px + step)
+                triggered = (side == OrderSide.BUY and buy_ref <= (limit_px - step)) or (
+                    side == OrderSide.SELL and sell_ref >= (limit_px + step)
                 )
                 if not triggered:
                     continue
@@ -1128,7 +1150,13 @@ class PaperBrokerAdapter:
                 session.commit()
         return events
 
-    async def place_order(self, order: OrderRequest) -> OrderResult:
+    async def place_order(
+        self,
+        order: OrderRequest,
+        *,
+        market_price_override: Decimal | None = None,
+        now_utc: datetime | None = None,
+    ) -> OrderResult:
         symbol = order.ticker.upper().strip()
         meta = DEFAULT_TICKER_META.get(symbol)
         if meta is None or meta.is_index:
@@ -1138,10 +1166,13 @@ class PaperBrokerAdapter:
 
         spec = get_instrument_spec(symbol)
         step = spec.price_step
-        last_prices, _ = self._load_price_map([symbol])
-        market_price = last_prices.get(symbol)
+        if market_price_override is not None and market_price_override > ZERO:
+            market_price: Decimal | None = market_price_override
+        else:
+            last_prices, _ = self._load_price_map([symbol])
+            market_price = last_prices.get(symbol)
         quantity = order.lots * spec.lot_size
-        now = utc_now()
+        now = self._ensure_utc(now_utc) if now_utc is not None else utc_now()
         idempotency_key = (order.client_order_id or order.diff_id or "").strip() or None
 
         is_limit = order.order_type == "LIMIT"

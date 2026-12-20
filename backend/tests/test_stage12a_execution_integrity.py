@@ -353,7 +353,7 @@ async def test_approve_diff_atomic_cas_blocks_concurrent_double_execution(tmp_pa
     place_calls = 0
     orig_place = hub.paper_broker.place_order
 
-    async def slow_place(order: OrderRequest) -> OrderResult:
+    async def slow_place(order: OrderRequest, **_kwargs: Any) -> OrderResult:
         nonlocal place_calls
         place_calls += 1
         await asyncio.sleep(0.05)
