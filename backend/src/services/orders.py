@@ -17,6 +17,7 @@ from src.brokers.base import OrderRequest, OrderResult
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
+from src.domain.correlation import average_true_range, candle_correlation
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -136,6 +137,7 @@ def _serialize_before_after(
     stop_noise_metrics: Mapping[str, str | None] | None = None,
     personal_meta: Mapping[str, Any] | None = None,
     active_news_shock: Mapping[str, Any] | None = None,
+    pre_trade_checks: Mapping[str, Any] | None = None,
 ) -> str:
     metrics: dict[str, Any] = {
         "ticker_name": evaluation.ticker_name,
@@ -163,6 +165,8 @@ def _serialize_before_after(
     )
     if effective_shock is not None:
         metrics["active_news_shock"] = dict(effective_shock)
+    if pre_trade_checks is not None:
+        metrics["pre_trade_checks"] = dict(pre_trade_checks)
     payload: dict[str, Any] = {
         "before": evaluation.before.model_dump(mode="json"),
         "after": evaluation.after.model_dump(mode="json"),
@@ -248,6 +252,8 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
 
     raw_news_shock = metrics.get("active_news_shock")
     active_news_shock = dict(raw_news_shock) if isinstance(raw_news_shock, dict) else None
+    raw_pre_trade = metrics.get("pre_trade_checks")
+    pre_trade_checks = dict(raw_pre_trade) if isinstance(raw_pre_trade, dict) else None
 
     return OrderDiffView(
         id=row.id,
@@ -292,6 +298,7 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         checks=checks,
         personal_meta=personal_meta,
         active_news_shock=active_news_shock,
+        pre_trade_checks=pre_trade_checks,
         execution=execution,
         reason=row.reason,
         created_at=_ensure_utc(row.created_at),
@@ -362,6 +369,36 @@ class OrderDiffService:
             "minutes_ago": raw.get("minutes_ago"),
             "category": raw.get("category"),
         }
+
+    def _pre_trade_inputs(
+        self,
+        ticker: str,
+        portfolio: PortfolioSummary,
+    ) -> tuple[Decimal | None, dict[str, Decimal]]:
+        """Compute ATR and daily-return correlations vs open positions (pure Decimal)."""
+        symbol = ticker.upper().strip()
+        get_candles_fn = getattr(self._hub, "get_candles", None)
+        if not callable(get_candles_fn):
+            return None, {}
+        try:
+            own = list(get_candles_fn(symbol, Timeframe.D1, limit=90))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Pre-trade candles skipped for %s: %s", symbol, exc)
+            return None, {}
+        atr = average_true_range(own) if own else None
+        corrs: dict[str, Decimal] = {}
+        for pos in portfolio.positions:
+            peer = pos.ticker.upper()
+            if peer == symbol or pos.quantity == 0:
+                continue
+            try:
+                peer_candles = list(get_candles_fn(peer, Timeframe.D1, limit=90))
+            except Exception:  # noqa: BLE001
+                continue
+            corr = candle_correlation(own, peer_candles) if own and peer_candles else None
+            if corr is not None:
+                corrs[peer] = corr
+        return atr, corrs
 
     def _apply_stop_noise(
         self,
@@ -932,6 +969,7 @@ class OrderDiffService:
 
         effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
         spread_abs = await self._resolve_spread_abs(parsed.ticker)
+        pre_atr, pre_corrs = self._pre_trade_inputs(parsed.ticker, portfolio)
         active_news_shock = self._lookup_active_news_shock(parsed.ticker)
         meta = DEFAULT_TICKER_META.get(parsed.ticker.upper())
         with self._session_factory() as session:
@@ -951,6 +989,8 @@ class OrderDiffService:
             short_allowed=meta.short_allowed if meta is not None else False,
             active_news_shock=active_news_shock,
             open_positions_risk_rub=open_risk_rub,
+            atr=pre_atr,
+            correlations=pre_corrs,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
         with self._session_factory() as session:
@@ -987,6 +1027,7 @@ class OrderDiffService:
                 stop_noise_metrics=noise_metrics,
                 personal_meta=personal_meta,
                 active_news_shock=evaluation.active_news_shock,
+                pre_trade_checks=evaluation.pre_trade_checks,
             ),
             checks_json=_serialize_checks(checks),
             execution_json=None,
@@ -1115,6 +1156,7 @@ class OrderDiffService:
 
             effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
             spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
+            pre_atr, pre_corrs = self._pre_trade_inputs(recheck_req.ticker, portfolio)
             active_news_shock = self._lookup_active_news_shock(recheck_req.ticker)
             meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
             with self._session_factory() as session:
@@ -1134,6 +1176,8 @@ class OrderDiffService:
                 short_allowed=meta.short_allowed if meta is not None else False,
                 active_news_shock=active_news_shock,
                 open_positions_risk_rub=open_risk_rub,
+                atr=pre_atr,
+                correlations=pre_corrs,
             )
             checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 
@@ -1158,6 +1202,7 @@ class OrderDiffService:
                     stop_noise_metrics=noise_metrics,
                     personal_meta=personal_meta,
                     active_news_shock=evaluation.active_news_shock,
+                    pre_trade_checks=evaluation.pre_trade_checks,
                 )
                 row.checks_json = _serialize_checks(checks)
                 if verdict == "BLOCK":

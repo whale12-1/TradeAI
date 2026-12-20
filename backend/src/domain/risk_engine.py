@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Literal
@@ -36,6 +37,16 @@ DEFAULT_MAX_DAILY_LOSS_RUB = Decimal("50000.00")
 DEFAULT_PORTFOLIO_HEAT_WARN_PCT = Decimal("4.00")
 DEFAULT_MAX_PORTFOLIO_HEAT_PCT = Decimal("6.00")
 DEFAULT_COMMISSION_RATE_PCT = Decimal("0.05")
+DEFAULT_WIDE_SPREAD_WARN_BPS = Decimal("15")
+DEFAULT_WIDE_SPREAD_ATR_WARN_PCT = Decimal("10")
+DEFAULT_CORRELATION_WARN_THRESHOLD = Decimal("0.80")
+_BPS = Decimal("10000")
+
+# Explicit macro-factor groups: members share one hidden underlying risk driver.
+MACRO_GROUPS: dict[str, frozenset[str]] = {
+    "FX_RUB": frozenset({"USDRUBF", "CNYRUBF", "GLDRUBF"}),
+    "INDEX_BETA": frozenset({"IMOEXF", "IMOEX"}),
+}
 DEFAULT_STOCK_COMMISSION_PCT = Decimal("0.05")
 DEFAULT_FUTURES_COMMISSION_PCT = Decimal("0.01")
 DEFAULT_MAX_TRADES_PER_DAY = 8
@@ -235,6 +246,11 @@ class RiskLimits(DecimalModel):
     max_daily_loss_rub: Decimal = DEFAULT_MAX_DAILY_LOSS_RUB
     portfolio_heat_warn_pct: Decimal = DEFAULT_PORTFOLIO_HEAT_WARN_PCT
     max_portfolio_heat_pct: Decimal = DEFAULT_MAX_PORTFOLIO_HEAT_PCT
+    wide_spread_warn_bps: Decimal = DEFAULT_WIDE_SPREAD_WARN_BPS
+    wide_spread_block_bps: Decimal = ZERO
+    wide_spread_atr_warn_pct: Decimal = DEFAULT_WIDE_SPREAD_ATR_WARN_PCT
+    correlation_warn_threshold: Decimal = DEFAULT_CORRELATION_WARN_THRESHOLD
+    correlation_block_threshold: Decimal = ZERO
     max_trades_per_day: int = Field(default=DEFAULT_MAX_TRADES_PER_DAY, ge=1, le=500)
     cooldown_losses_trigger: int = Field(default=DEFAULT_COOLDOWN_LOSSES_TRIGGER, ge=1, le=50)
     cooldown_minutes: int = Field(default=DEFAULT_COOLDOWN_MINUTES, ge=1, le=1440)
@@ -252,6 +268,11 @@ class RiskLimits(DecimalModel):
         "max_daily_loss_rub",
         "portfolio_heat_warn_pct",
         "max_portfolio_heat_pct",
+        "wide_spread_warn_bps",
+        "wide_spread_block_bps",
+        "wide_spread_atr_warn_pct",
+        "correlation_warn_threshold",
+        "correlation_block_threshold",
         "stock_commission_pct",
         "futures_commission_pct",
         mode="before",
@@ -369,6 +390,7 @@ class OrderDiffEvaluation(DecimalModel):
     after: OrderDiffSideSnapshot
     checks: list[RiskCheckItem] = Field(default_factory=list)
     active_news_shock: dict[str, Any] | None = None
+    pre_trade_checks: dict[str, Any] | None = None
     verdict: RiskCheckSeverity
 
 
@@ -416,6 +438,7 @@ class OrderDiffView(DecimalModel):
     checks: list[RiskCheckItem] = Field(default_factory=list)
     personal_meta: dict[str, Any] | None = None
     active_news_shock: dict[str, Any] | None = None
+    pre_trade_checks: dict[str, Any] | None = None
     execution: OrderResult | None = None
     reason: str | None = None
     created_at: datetime
@@ -521,6 +544,142 @@ class RiskSizeResponse(DecimalModel):
     verdict: RiskCheckSeverity = "OK"
 
 
+def macro_group_of(ticker: str) -> str | None:
+    """Return explicit macro group id, or a sector group for TQBR equities."""
+    sym = ticker.upper().strip()
+    for group, members in MACRO_GROUPS.items():
+        if sym in members:
+            return group
+    meta = DEFAULT_TICKER_META.get(sym)
+    if meta is not None and meta.asset_class == "stock" and not meta.is_index:
+        return f"SECTOR:{meta.sector}"
+    return None
+
+
+def compute_spread_metrics(
+    spread_abs: Decimal | None,
+    entry_price: Decimal,
+    atr: Decimal | None = None,
+) -> dict[str, Decimal | None]:
+    """Exact Decimal spread in bps of price and as % of ATR."""
+    if spread_abs is None or spread_abs <= ZERO or entry_price <= ZERO:
+        return {"spread_abs": None, "spread_bps": None, "spread_atr_pct": None}
+    bps = q2(spread_abs / entry_price * _BPS)
+    atr_pct = q2(spread_abs / atr * HUNDRED) if atr is not None and atr > ZERO else None
+    return {"spread_abs": spread_abs, "spread_bps": bps, "spread_atr_pct": atr_pct}
+
+
+def evaluate_wide_spread(
+    ticker: str,
+    metrics: dict[str, Decimal | None],
+    limits: RiskLimits,
+) -> RiskCheckItem | None:
+    """WIDE_SPREAD_VETO: WARN above warn thresholds, BLOCK above optional block bps."""
+    bps = metrics.get("spread_bps")
+    atr_pct = metrics.get("spread_atr_pct")
+    if bps is None:
+        return None
+    blocked = limits.wide_spread_block_bps > ZERO and bps > limits.wide_spread_block_bps
+    warn_bps = limits.wide_spread_warn_bps > ZERO and bps > limits.wide_spread_warn_bps
+    warn_atr = (
+        limits.wide_spread_atr_warn_pct > ZERO
+        and atr_pct is not None
+        and atr_pct > limits.wide_spread_atr_warn_pct
+    )
+    if not (blocked or warn_bps or warn_atr):
+        return None
+    atr_txt = f", {_fmt_dec(atr_pct)}% ATR" if atr_pct is not None else ""
+    return RiskCheckItem(
+        code="WIDE_SPREAD_VETO",
+        severity="BLOCK" if blocked else "WARN",
+        message=(
+            f"Широкий спред по {ticker}: {_fmt_dec(bps)} bps{atr_txt} — "
+            "высокая стоимость входа/выхода."
+        ),
+        details={
+            "spread_bps": format(bps, "f"),
+            "spread_atr_pct": format(atr_pct, "f") if atr_pct is not None else None,
+        },
+    )
+
+
+def evaluate_correlated_exposure(
+    ticker: str,
+    side: OrderSide,
+    positions: list[Position],
+    limits: RiskLimits,
+    correlations: Mapping[str, Decimal] | None = None,
+) -> tuple[list[RiskCheckItem], dict[str, Any]]:
+    """Detect hidden risk doubling via historical correlation or explicit macro groups."""
+    sym = ticker.upper().strip()
+    side_sign = 1 if side == OrderSide.BUY else -1
+    own_group = macro_group_of(sym)
+    corr_map = {k.upper(): v for k, v in (correlations or {}).items()}
+    peers: list[dict[str, Any]] = []
+    worst: Decimal = ZERO
+    worst_group: str | None = None
+    for pos in positions:
+        peer = pos.ticker.upper()
+        if peer == sym or pos.quantity == 0:
+            continue
+        pos_sign = 1 if pos.quantity > 0 else -1
+        peer_group = macro_group_of(peer)
+        same_group = own_group is not None and own_group == peer_group
+        corr = corr_map.get(peer)
+        effective = Decimal(side_sign * pos_sign) * (
+            corr if corr is not None else (Decimal(1) if same_group else ZERO)
+        )
+        if same_group and effective < Decimal(1) and corr is None:
+            effective = ZERO
+        if effective > ZERO:
+            peers.append(
+                {
+                    "ticker": peer,
+                    "corr": format(q2(corr), "f") if corr is not None else None,
+                    "group": own_group if same_group else None,
+                    "effective": format(q2(effective), "f"),
+                }
+            )
+            if effective > worst:
+                worst = effective
+                worst_group = own_group if same_group else None
+    checks: list[RiskCheckItem] = []
+    status = "OK"
+    if peers:
+        is_macro = worst_group is not None and not worst_group.startswith("SECTOR:")
+        code = "MACRO_CONCENTRATION" if is_macro else "CORRELATED_EXPOSURE"
+        block = (
+            limits.correlation_block_threshold > ZERO
+            and worst >= limits.correlation_block_threshold
+        )
+        warn = (
+            limits.correlation_warn_threshold > ZERO and worst >= limits.correlation_warn_threshold
+        )
+        if block or warn:
+            names = ", ".join(p["ticker"] for p in peers)
+            status = "BLOCK" if block else "WARN"
+            checks.append(
+                RiskCheckItem(
+                    code=code,
+                    severity="BLOCK" if block else "WARN",
+                    message=(
+                        f"Скрытое удвоение риска: {sym} коррелирует с открытыми позициями "
+                        f"({names}); эффективная корреляция {_fmt_dec(worst)}"
+                        + (f", группа {worst_group}" if worst_group else "")
+                        + "."
+                    ),
+                    details={"peers": peers, "group": worst_group},
+                )
+            )
+    summary = {
+        "status": status,
+        "group": own_group,
+        "max_effective_corr": format(q2(worst), "f"),
+        "peers": peers,
+    }
+    return checks, summary
+
+
 def evaluate_order_diff(
     request: OrderDiffRequest,
     portfolio: PortfolioSummary,
@@ -534,6 +693,8 @@ def evaluate_order_diff(
     short_allowed: bool | None = None,
     active_news_shock: dict[str, Any] | None = None,
     open_positions_risk_rub: Decimal = ZERO,
+    atr: Decimal | None = None,
+    correlations: Mapping[str, Decimal] | None = None,
 ) -> OrderDiffEvaluation:
     """Evaluate exact lot sizing, before/after portfolio exposure, friction, and risk rules."""
     from src.domain.instruments import get_instrument_spec
@@ -1291,6 +1452,51 @@ def evaluate_order_diff(
             )
         )
 
+    # 14. Pre-trade vetoes: wide spread, correlated/macro exposure, structured context.
+    spread_metrics = compute_spread_metrics(spread_abs, entry_price, atr)
+    spread_check = evaluate_wide_spread(symbol, spread_metrics, limits)
+    if spread_check is not None:
+        checks.append(spread_check)
+    corr_checks, corr_summary = evaluate_correlated_exposure(
+        symbol, request.side, portfolio.positions, limits, correlations
+    )
+    checks.extend(corr_checks)
+    heat_open = max(ZERO, q2(open_positions_risk_rub))
+    heat_new = risk_rub if (risk_rub is not None and risk_rub > ZERO) else ZERO
+    heat_pct_ctx = q2((heat_open + heat_new) / equity * HUNDRED) if equity > ZERO else ZERO
+    clearing_active, clearing_label = (
+        is_forts_clearing_window(effective_now, symbol) if now_utc is not None else (False, None)
+    )
+    pre_trade_checks: dict[str, Any] = {
+        "spread": {
+            "spread_abs": (
+                format(spread_metrics["spread_abs"], "f")
+                if spread_metrics["spread_abs"] is not None
+                else None
+            ),
+            "spread_bps": (
+                format(spread_metrics["spread_bps"], "f")
+                if spread_metrics["spread_bps"] is not None
+                else None
+            ),
+            "spread_atr_pct": (
+                format(spread_metrics["spread_atr_pct"], "f")
+                if spread_metrics["spread_atr_pct"] is not None
+                else None
+            ),
+            "status": spread_check.severity if spread_check is not None else "OK",
+        },
+        "correlation": corr_summary,
+        "news_shock": normalized_shock,
+        "portfolio_heat": {
+            "open_risk_rub": format(heat_open, "f"),
+            "heat_pct": format(heat_pct_ctx, "f"),
+            "warn_pct": format(limits.portfolio_heat_warn_pct, "f"),
+            "max_pct": format(limits.max_portfolio_heat_pct, "f"),
+        },
+        "clearing": {"in_window": bool(clearing_active), "window": clearing_label},
+    }
+
     return OrderDiffEvaluation(
         ticker=symbol,
         ticker_name=ticker_name,
@@ -1323,6 +1529,7 @@ def evaluate_order_diff(
         after=after,
         checks=checks,
         active_news_shock=normalized_shock,
+        pre_trade_checks=pre_trade_checks,
         verdict=_compute_verdict(checks),
     )
 

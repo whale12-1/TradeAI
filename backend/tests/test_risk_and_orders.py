@@ -474,7 +474,13 @@ async def test_order_diff_lifecycle_revalidation_and_trades(
         }
     )
     assert draft_via_service.status == "DRAFT"
-    assert draft_via_service.verdict == "OK"
+    # Stage 14B: paper portfolio already holds LKOH (same sector "Нефть и газ"),
+    # so CORRELATED_EXPOSURE warns while all other risk checks pass as OK.
+    assert draft_via_service.verdict == "WARN"
+    assert all(
+        c.severity == "OK" for c in draft_via_service.checks if c.code != "CORRELATED_EXPOSURE"
+    )
+    assert any(c.code == "CORRELATED_EXPOSURE" for c in draft_via_service.checks)
     assert draft_via_service.lots > 0
     assert draft_via_service.entry_price == Decimal("138.50")
 
@@ -615,7 +621,9 @@ async def test_readonly_mode_blocks_approve_before_http(
             "lots": 2,
         }
     )
-    assert draft.verdict == "OK"
+    # Stage 14B: CORRELATED_EXPOSURE warns against pre-seeded LKOH in same sector.
+    assert draft.verdict == "WARN"
+    assert all(c.severity == "OK" for c in draft.checks if c.code != "CORRELATED_EXPOSURE")
 
     # Connect read-only broker and attempt approve
     await hub.connect_tinvest(

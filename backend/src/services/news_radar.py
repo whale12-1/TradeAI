@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -21,7 +21,7 @@ from src.core.tls import create_ssl_context
 from src.db.market_store import MarketStore
 from src.db.sqlite import NewsItemRecord, NewsSourceRecord, utc_now
 from src.domain.models import Candle, Timeframe
-from src.news.classifier import classify_news
+from src.news.classifier import classify_news, classify_with_optional_llm
 from src.news.processor import (
     build_dedup_key,
     extract_tickers,
@@ -245,7 +245,11 @@ class NewsRadarService:
         http_transport: httpx.AsyncBaseTransport | None = None,
         resolve_dns_on_add: bool = True,
         is_enabled_check: Callable[[], bool] | None = None,
+        llm_caller_provider: Callable[[], Callable[[str], Awaitable[str]] | None] | None = None,
+        llm_timeout_sec: float = 4.0,
     ) -> None:
+        self._llm_caller_provider = llm_caller_provider
+        self._llm_timeout_sec = max(0.5, float(llm_timeout_sec))
         self._session_factory = session_factory
         self._market_store = market_store
         self._moex_base_url = moex_base_url
@@ -429,6 +433,7 @@ class NewsRadarService:
         merged_reposts = 0
         skipped_existing = 0
         emitted_views: list[NewsItemView] = []
+        inserted_ids: list[str] = []
 
         with self._session_factory() as session:
             # Load candidate records inside the sliding window spanning this batch.
@@ -564,6 +569,7 @@ class NewsRadarService:
                 session.flush()
                 candidates.append(record)
                 inserted += 1
+                inserted_ids.append(record.id)
                 emitted_views.append(_record_to_view(record))
 
             session.commit()
@@ -576,7 +582,44 @@ class NewsRadarService:
             "inserted": inserted,
             "merged_reposts": merged_reposts,
             "skipped_existing": skipped_existing,
+            "inserted_ids": inserted_ids,
         }
+
+    async def refine_with_llm(self, news_ids: list[str]) -> int:
+        """Optionally refine rule-based classification via LLM with hard timeout + fallback."""
+        if self._llm_caller_provider is None or not news_ids:
+            return 0
+        try:
+            caller = self._llm_caller_provider()
+        except Exception:  # noqa: BLE001
+            return 0
+        if caller is None:
+            return 0
+        refined = 0
+        for news_id in news_ids[:10]:
+            with self._session_factory() as session:
+                row = session.get(NewsItemRecord, news_id)
+                if row is None:
+                    continue
+                title, summary = row.title, row.summary
+            result = await classify_with_optional_llm(
+                title, summary, llm_caller=caller, timeout=self._llm_timeout_sec
+            )
+            if result.classified_by != "llm":
+                continue
+            with self._session_factory() as session:
+                row = session.get(NewsItemRecord, news_id)
+                if row is None:
+                    continue
+                row.category = result.category
+                row.sentiment = result.sentiment
+                row.impact_score = result.impact_score
+                row.shock_level = result.shock_level
+                row.trigger_phrases_json = _json_dumps(result.trigger_phrases)
+                row.classified_by = "llm"
+                session.commit()
+                refined += 1
+        return refined
 
     async def refresh_now(self) -> dict[str, Any]:
         """Fetch all enabled sources, update source metadata, and ingest parsed items."""
@@ -618,6 +661,7 @@ class NewsRadarService:
                     total_fetched += len(raw_items)
                     total_inserted += int(stats["inserted"])
                     total_merged += int(stats["merged_reposts"])
+                    await self.refine_with_llm(list(stats.get("inserted_ids") or []))
                     with self._session_factory() as session:
                         row = session.get(NewsSourceRecord, src_id)
                         if row is not None:
