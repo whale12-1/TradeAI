@@ -36,6 +36,13 @@ FORTS_PERPETUAL_TICKERS: tuple[str, ...] = (
     "GLDRUBF",
 )
 
+EXTENDED_FORTS_PERPETUAL_TICKERS: tuple[str, ...] = (
+    *FORTS_PERPETUAL_TICKERS,
+    "EURRUBF",
+    "SBERF",
+    "GAZPF",
+)
+
 IMOEX_TICKER = "IMOEX"
 ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MOEX_TOP20_TICKERS,
@@ -119,3 +126,15 @@ DEFAULT_TICKER_META: dict[str, TickerMeta] = {
         is_index=True,
     ),
 }
+
+EXTENDED_FORTS_META: dict[str, TickerMeta] = {
+    "EURRUBF": _forts_perp("EURRUBF", "Евро/Рубль (вечн.)"),
+    "SBERF": _forts_perp("SBERF", "Сбербанк (вечн.)"),
+    "GAZPF": _forts_perp("GAZPF", "Газпром (вечн.)"),
+}
+
+
+def get_ticker_meta(ticker: str) -> TickerMeta | None:
+    """Return metadata for any default or extended FORTS perpetual ticker."""
+    symbol = ticker.upper().strip()
+    return DEFAULT_TICKER_META.get(symbol) or EXTENDED_FORTS_META.get(symbol)

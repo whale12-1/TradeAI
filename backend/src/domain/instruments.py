@@ -21,7 +21,11 @@ from pydantic import Field, field_validator
 
 from src.domain.models import ZERO, DecimalModel, compute_commission, q2
 from src.domain.risk_engine import parse_strict_decimal
-from src.domain.universe import DEFAULT_TICKER_META, FORTS_PERPETUAL_TICKERS
+from src.domain.universe import (
+    DEFAULT_TICKER_META,
+    EXTENDED_FORTS_PERPETUAL_TICKERS,
+    get_ticker_meta,
+)
 
 InstrumentAssetClass = Literal["moex_equity", "forts_futures", "moex_index"]
 FeeModel = Literal["percent_notional", "fixed_rub_per_contract"]
@@ -30,11 +34,15 @@ _DEFAULT_EQUITY_COMMISSION_PCT = Decimal("0.05")
 _DEFAULT_EQUITY_MINSTEP = Decimal("0.01")
 FORTS_ASYMMETRIC_LONG_FUNDING_BPS = Decimal("5.00")
 FORTS_ASYMMETRIC_SHORT_FUNDING_BPS = Decimal("0.00")
-FundingPreset = Literal["zero", "asymmetric", "symmetric"]
+FundingPreset = Literal["zero", "asymmetric", "symmetric", "per_instrument_asymmetric"]
 FORTS_FUNDING_PRESETS: dict[FundingPreset, tuple[Decimal, Decimal]] = {
     "zero": (ZERO, ZERO),
     "asymmetric": (FORTS_ASYMMETRIC_LONG_FUNDING_BPS, FORTS_ASYMMETRIC_SHORT_FUNDING_BPS),
     "symmetric": (FORTS_ASYMMETRIC_LONG_FUNDING_BPS, FORTS_ASYMMETRIC_LONG_FUNDING_BPS),
+    "per_instrument_asymmetric": (
+        FORTS_ASYMMETRIC_LONG_FUNDING_BPS,
+        FORTS_ASYMMETRIC_SHORT_FUNDING_BPS,
+    ),
 }
 _DEFAULT_FORTS_CLEARING_MSK: tuple[tuple[str, str], ...] = (
     ("14:00", "14:05"),
@@ -57,6 +65,8 @@ class InstrumentSpec(DecimalModel):
     overnight_funding_bps_per_day: Decimal = ZERO
     long_funding_bps_per_day: Decimal | None = None
     short_funding_bps_per_day: Decimal | None = None
+    default_long_funding_bps_per_day: Decimal = ZERO
+    default_short_funding_bps_per_day: Decimal = ZERO
     short_borrow_bps_per_day: Decimal = Decimal("5.00")
     short_allowed: bool = False
     sessions: tuple[str, ...] = ("morning", "main", "evening")
@@ -72,6 +82,8 @@ class InstrumentSpec(DecimalModel):
         "overnight_funding_bps_per_day",
         "long_funding_bps_per_day",
         "short_funding_bps_per_day",
+        "default_long_funding_bps_per_day",
+        "default_short_funding_bps_per_day",
         "short_borrow_bps_per_day",
         "initial_margin_rub",
         mode="before",
@@ -128,6 +140,33 @@ class InstrumentSpec(DecimalModel):
             return self.short_funding_bps_per_day
         return self.overnight_funding_bps_per_day
 
+    def asymmetric_funding_bps(self) -> tuple[Decimal, Decimal]:
+        """Return conservative per-instrument asymmetric funding ``(long_bps, short_bps)``.
+
+        Positive carry credits on shorts (values ``< 0``) are floored at ``0.00`` so
+        backtests never rely on optimistic short carry income.
+        """
+        long_rate = self.default_long_funding_bps_per_day
+        short_rate = (
+            self.default_short_funding_bps_per_day
+            if self.default_short_funding_bps_per_day > ZERO
+            else ZERO
+        )
+        return long_rate, short_rate
+
+
+def resolve_funding_preset_bps(
+    preset: FundingPreset,
+    spec: InstrumentSpec | None = None,
+) -> tuple[Decimal, Decimal]:
+    """Resolve ``(long_bps, short_bps)`` for a named funding preset."""
+    if preset == "per_instrument_asymmetric":
+        if spec is not None and spec.asset_class == "forts_futures":
+            return spec.asymmetric_funding_bps()
+        if spec is not None:
+            return ZERO, ZERO
+    return FORTS_FUNDING_PRESETS[preset]
+
 
 # Verified TQBR MINSTEP values from MOEX ISS (2026-12-20).
 EQUITY_PRICE_STEPS: dict[str, Decimal] = {
@@ -168,6 +207,8 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.001"),
         step_price=Decimal("1.0"),
         overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("4.20"),
+        default_short_funding_bps_per_day=ZERO,
         short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
@@ -186,6 +227,8 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.1"),
         step_price=Decimal("0.1"),
         overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.50"),
+        default_short_funding_bps_per_day=ZERO,
         short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
@@ -204,6 +247,8 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.5"),
         step_price=Decimal("5.0"),
         overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("3.00"),
+        default_short_funding_bps_per_day=ZERO,
         short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
@@ -222,12 +267,74 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.01"),
         step_price=Decimal("10.0"),
         overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("4.50"),
+        default_short_funding_bps_per_day=ZERO,
         short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         initial_margin_rub=Decimal("12532.65"),
         lot_volume=1000,
+    ),
+    "EURRUBF": InstrumentSpec(
+        ticker="EURRUBF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("4.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("10.0"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("4.80"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("13500.00"),
+        lot_volume=1000,
+    ),
+    "SBERF": InstrumentSpec(
+        ticker="SBERF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("1.0"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("2.50"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("4500.00"),
+        lot_volume=100,
+    ),
+    "GAZPF": InstrumentSpec(
+        ticker="GAZPF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("1.0"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("4.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("2600.00"),
+        lot_volume=100,
     ),
 }
 
@@ -248,7 +355,7 @@ def get_instrument_spec(
     symbol = ticker.upper().strip()
     if symbol in FORTS_INSTRUMENT_SPECS:
         base = FORTS_INSTRUMENT_SPECS[symbol]
-    elif symbol in FORTS_PERPETUAL_TICKERS:
+    elif symbol in EXTENDED_FORTS_PERPETUAL_TICKERS:
         base = InstrumentSpec(
             ticker=symbol,
             asset_class="forts_futures",
@@ -263,7 +370,7 @@ def get_instrument_spec(
             clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         )
     else:
-        meta = DEFAULT_TICKER_META.get(symbol)
+        meta = get_ticker_meta(symbol)
         if meta is not None and meta.is_index:
             base = InstrumentSpec(
                 ticker=symbol,

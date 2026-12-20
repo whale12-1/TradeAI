@@ -26,8 +26,10 @@ from src.domain.models import (
 from src.domain.universe import (
     ALL_UNIVERSE_TICKERS,
     DEFAULT_TICKER_META,
+    EXTENDED_FORTS_PERPETUAL_TICKERS,
     FORTS_PERPETUAL_TICKERS,
     IMOEX_TICKER,
+    get_ticker_meta,
 )
 
 if TYPE_CHECKING:
@@ -320,15 +322,15 @@ def _is_index_ticker(ticker: str) -> bool:
 
 def _is_futures_ticker(ticker: str) -> bool:
     norm = ticker.upper()
-    meta = DEFAULT_TICKER_META.get(norm)
+    meta = get_ticker_meta(norm)
     if meta is not None:
         return meta.asset_class == "futures"
-    return norm in FORTS_PERPETUAL_TICKERS
+    return norm in EXTENDED_FORTS_PERPETUAL_TICKERS
 
 
 def _ticker_meta_or_default(ticker: str) -> TickerMeta:
     norm = ticker.upper()
-    meta = DEFAULT_TICKER_META.get(norm)
+    meta = get_ticker_meta(norm)
     if meta is not None:
         return meta
     if norm == IMOEX_TICKER:
