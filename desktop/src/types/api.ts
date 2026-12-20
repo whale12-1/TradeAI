@@ -195,6 +195,7 @@ export interface WsMarketSnapshot {
   order_update?: OrderUpdateEvent | null;
   order_updates?: OrderUpdateEvent[];
   bot_signals?: BotLiveSignal[];
+  alert_events?: AlertEventView[];
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   source?: string;
@@ -2589,5 +2590,89 @@ export interface PortfolioSearchReport {
   rejected_costs: number;
   duration_ms: number;
   candidates: PortfolioCandidateResult[];
+}
+
+/* ============================================================================
+ * Stage 13A — Risk-First Sizing & Price/Indicator Alerts
+ * ========================================================================== */
+
+export interface RiskSizeRequest {
+  ticker: string;
+  side: OrderSide;
+  entry_price: string;
+  stop_loss: string;
+  take_profit?: string | null;
+  risk_rub?: string | null;
+  risk_pct?: string | null;
+}
+
+export interface RiskSizeResponse {
+  ticker: string;
+  side: OrderSide;
+  entry_price: string;
+  stop_loss: string;
+  take_profit: string | null;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  point_value: string;
+  notional_rub: string;
+  risk_rub: string;
+  risk_pct: string | null;
+  potential_profit_rub: string | null;
+  rr_ratio: string | null;
+  open_risk_rub: string;
+  open_risk_pct: string;
+  portfolio_heat_pct: string;
+  warnings: string[];
+  checks: RiskCheckItem[];
+  verdict: RiskCheckSeverity;
+}
+
+export type AlertRuleType = "price_above" | "price_below" | "vwap_cross" | "rvol_above";
+export type AlertTriggerMode = "one_shot" | "repeatable";
+export type AlertStatus = "ACTIVE" | "TRIGGERED" | "DISABLED";
+
+export interface AlertCreatePayload {
+  ticker: string;
+  rule_type: AlertRuleType;
+  threshold?: string | null;
+  mode?: AlertTriggerMode;
+  cooldown_sec?: number;
+  note?: string | null;
+}
+
+export interface AlertUpdatePayload {
+  threshold?: string | null;
+  mode?: AlertTriggerMode;
+  status?: AlertStatus;
+  cooldown_sec?: number;
+  note?: string | null;
+}
+
+export interface AlertView {
+  id: string;
+  ticker: string;
+  rule_type: AlertRuleType;
+  threshold: string | null;
+  mode: AlertTriggerMode;
+  status: AlertStatus;
+  cooldown_sec: number;
+  note: string | null;
+  trigger_count: number;
+  last_triggered_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlertEventView {
+  id: string;
+  alert_id: string;
+  ticker: string;
+  rule_type: AlertRuleType;
+  threshold: string | null;
+  trigger_value: string;
+  message: string;
+  triggered_at: string;
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowLeftRight, ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
+import { AlertsPanel } from "./AlertsPanel";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
@@ -23,6 +24,8 @@ import {
 } from "../lib/format";
 import type {
   ActiveOrder,
+  AlertEventView,
+  AlertView,
   BacktestTrade,
   BotLiveSignal,
   ChartAnnotation,
@@ -48,6 +51,7 @@ import type {
 type BottomTab =
   | "orderbook"
   | "orders"
+  | "alerts"
   | "ml"
   | "backtest"
   | "xray"
@@ -108,6 +112,12 @@ export interface BottomPanelProps {
   brokerError?: string | null;
   liveBotSignals?: BotLiveSignal[];
   onAcceptBotSignal?: (signal: BotLiveSignal) => void;
+  alerts?: AlertView[];
+  alertEvents?: AlertEventView[];
+  lastPrice?: string | null;
+  alertSoundEnabled?: boolean;
+  onToggleAlertSound?: () => void;
+  onRefreshAlerts?: () => Promise<void> | void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -327,6 +337,12 @@ export function BottomPanel({
   brokerError = null,
   liveBotSignals = [],
   onAcceptBotSignal,
+  alerts = [],
+  alertEvents = [],
+  lastPrice = null,
+  alertSoundEnabled = false,
+  onToggleAlertSound,
+  onRefreshAlerts,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
@@ -345,6 +361,7 @@ export function BottomPanel({
     const allTabs: [BottomTab, string, string][] = [
       ["orderbook", "Стакан и Лента", "bottom-tab-orderbook"],
       ["orders", "Заявки", "tab-orders"],
+      ["alerts", "Алерты", "bottom-tab-alerts"],
       ["ml", "ML-диагностика", "bottom-tab-ml"],
       ["backtest", "Бэктест", "bottom-tab-backtest"],
       ["xray", "Рентген", "bottom-tab-xray"],
@@ -728,6 +745,14 @@ export function BottomPanel({
                   className="px-1.5 py-px rounded-full bg-sky-500/20 border border-sky-500/35 text-[9.5px] font-num font-semibold text-sky-300 leading-tight"
                 >
                   {activeOrders.length}
+                </span>
+              )}
+              {id === "alerts" && alerts.filter((a) => a.status === "ACTIVE").length > 0 && (
+                <span
+                  data-testid="alerts-count-badge"
+                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/35 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
+                >
+                  {alerts.filter((a) => a.status === "ACTIVE").length}
                 </span>
               )}
               {id === "news" && highShockCount > 0 && (
@@ -1443,6 +1468,19 @@ export function BottomPanel({
           onSelectTicker={onSelectTicker}
           onAskCopilot={onAskCopilot}
           onNewsUpdated={handleNewsUpdated}
+        />
+      )}
+
+      {tab === "alerts" && (
+        <AlertsPanel
+          activeTicker={ticker}
+          lastPrice={lastPrice}
+          alerts={alerts}
+          events={alertEvents}
+          soundEnabled={alertSoundEnabled}
+          onToggleSound={() => onToggleAlertSound?.()}
+          onRefresh={() => onRefreshAlerts?.()}
+          onJournalEvent={onJournalEvent}
         />
       )}
 

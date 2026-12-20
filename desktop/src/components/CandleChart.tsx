@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Sparkles, X } from "lucide-react";
+import { Bell, Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Shield, Sparkles, X } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -14,28 +14,36 @@ import {
   type SeriesMarker,
   type UTCTimestamp,
 } from "lightweight-charts";
+import { createOrderDiff, previewRiskSize } from "../lib/api";
 import {
   decimalSign,
   formatCanvasPriceByStep,
   formatDateShort,
   formatPercent,
   formatPrice,
+  formatSignedRub,
   formatVolume,
   toChartNumber,
 } from "../lib/format";
 import type {
+  ActiveOrder,
   AttachmentMeta,
   BacktestTrade,
   BotLiveSignal,
   Candle,
   ChartAnnotation,
   ChartSelection,
+  ConditionalOrderView,
   IntradayOverlaysResponse,
+  MarketRegimeView,
   NewsChartMarker,
   NewsItemView,
   OrderDiffView,
+  OrderSide,
   PluginOverlay,
+  Position,
   Quote,
+  RiskSizeResponse,
   Timeframe,
   UserChartLevel,
   ZoneAnalysisResponse,
@@ -88,6 +96,12 @@ interface CandleChartProps {
   botSignals?: BotLiveSignal[];
   onAcceptBotSignal?: (signal: BotLiveSignal) => void;
   priceStep?: string | null;
+  regime?: MarketRegimeView | null;
+  positions?: Position[];
+  activeOrders?: ActiveOrder[];
+  conditionalOrders?: ConditionalOrderView[];
+  onRiskOrderCreated?: (diff: OrderDiffView) => void;
+  onQuickAlert?: (ticker: string, price: string) => void;
   showPluginOverlays?: boolean;
   onTogglePluginOverlays?: () => void;
   onAskCopilotNews?: (news: {
@@ -404,6 +418,31 @@ interface IndexedCandle {
   candle: Candle;
 }
 
+function regimeBadgeTone(regimeId: string): string {
+  if (regimeId === "calm_trend_up") {
+    return "border-emerald-500/35 bg-emerald-500/12 text-emerald-300";
+  }
+  if (regimeId === "calm_trend_down") {
+    return "border-rose-500/35 bg-rose-500/12 text-rose-300";
+  }
+  if (regimeId === "high_vol_stress") {
+    return "border-amber-500/40 bg-amber-500/12 text-amber-300";
+  }
+  return "border-slate-400/30 bg-slate-500/10 text-[#9db0c6]";
+}
+
+function snapCanvasPriceToStep(rawPrice: number, priceStep?: string | null): string {
+  const safeRaw = Math.max(rawPrice, 0.0001);
+  const stepNum = priceStep ? Number(priceStep) : Number.NaN;
+  const snapped =
+    Number.isFinite(stepNum) && stepNum > 0
+      ? Math.round(safeRaw / stepNum) * stepNum
+      : safeRaw;
+  return formatCanvasPriceByStep(Math.max(snapped, 0.0001), priceStep);
+}
+
+type RiskDragKey = "entry" | "sl" | "tp";
+
 export function CandleChart({
   ticker,
   quote,
@@ -439,6 +478,12 @@ export function CandleChart({
   botSignals,
   onAcceptBotSignal,
   priceStep = null,
+  regime = null,
+  positions,
+  activeOrders,
+  conditionalOrders,
+  onRiskOrderCreated,
+  onQuickAlert,
   showPluginOverlays = true,
   onTogglePluginOverlays,
   onAskCopilotNews,
@@ -463,6 +508,32 @@ export function CandleChart({
   const aiAnnotationLinesRef = useRef<IPriceLine[]>([]);
   const orbLinesRef = useRef<IPriceLine[]>([]);
   const pluginLinesRef = useRef<IPriceLine[]>([]);
+  const positionLinesRef = useRef<IPriceLine[]>([]);
+  const activeOrdersLinesRef = useRef<IPriceLine[]>([]);
+  const condOrdersLinesRef = useRef<IPriceLine[]>([]);
+  const riskFirstLinesRef = useRef<IPriceLine[]>([]);
+
+  // Stage 13A — Draggable Risk-First Entry / SL / TP overlay
+  const [riskFirstOpen, setRiskFirstOpen] = useState(false);
+  const [riskSide, setRiskSide] = useState<OrderSide>("buy");
+  const [riskBudgetRub, setRiskBudgetRub] = useState("10000");
+  const [riskPrices, setRiskPrices] = useState<{
+    entry: string;
+    sl: string;
+    tp: string;
+  } | null>(null);
+  const [riskHandleCoords, setRiskHandleCoords] = useState<{
+    entry: number | null;
+    sl: number | null;
+    tp: number | null;
+  }>({ entry: null, sl: null, tp: null });
+  const [riskPreview, setRiskPreview] = useState<RiskSizeResponse | null>(null);
+  const [riskBusy, setRiskBusy] = useState(false);
+  const [riskError, setRiskError] = useState<string | null>(null);
+  const [riskCreatingDiff, setRiskCreatingDiff] = useState(false);
+  const draggingRiskKeyRef = useRef<RiskDragKey | null>(null);
+  const riskPricesRef = useRef(riskPrices);
+  riskPricesRef.current = riskPrices;
 
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
@@ -1576,6 +1647,352 @@ export function CandleChart({
     return clearLines;
   }, [pluginOverlays, showPluginOverlays]);
 
+  // Render open position, active resting orders, and local conditional orders on active ticker
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    const clearGroup = (ref: React.MutableRefObject<IPriceLine[]>) => {
+      for (const line of ref.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      ref.current = [];
+    };
+    clearGroup(positionLinesRef);
+    clearGroup(activeOrdersLinesRef);
+    clearGroup(condOrdersLinesRef);
+
+    const sym = ticker.toUpperCase();
+    const posLines: IPriceLine[] = [];
+    for (const pos of positions ?? []) {
+      if (pos.ticker.toUpperCase() !== sym || pos.quantity === 0) {
+        continue;
+      }
+      const avgNum = toChartNumber(pos.avg_price);
+      if (avgNum === undefined) {
+        continue;
+      }
+      const isLong = pos.quantity > 0;
+      const pnlSuffix = pos.unrealized_pnl ? ` · ${formatSignedRub(pos.unrealized_pnl)}` : "";
+      posLines.push(
+        candleSeries.createPriceLine({
+          price: avgNum,
+          color: isLong ? "#14b8a6" : "#f97316",
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: `POS ${isLong ? "ЛОНГ" : "ШОРТ"} ${Math.abs(pos.lots)} л.${pnlSuffix}`,
+        }),
+      );
+    }
+    positionLinesRef.current = posLines;
+
+    const orderLines: IPriceLine[] = [];
+    for (const ord of activeOrders ?? []) {
+      if (ord.ticker.toUpperCase() !== sym || ord.status !== "ACTIVE") {
+        continue;
+      }
+      const pxNum = toChartNumber(ord.limit_price);
+      if (pxNum === undefined) {
+        continue;
+      }
+      orderLines.push(
+        candleSeries.createPriceLine({
+          price: pxNum,
+          color: ord.side === "buy" ? "#38bdf8" : "#fb7185",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: `${ord.side === "buy" ? "BUY" : "SELL"} LIMIT ${ord.lots} л.`,
+        }),
+      );
+    }
+    activeOrdersLinesRef.current = orderLines;
+
+    const condLines: IPriceLine[] = [];
+    for (const cord of conditionalOrders ?? []) {
+      if (cord.ticker.toUpperCase() !== sym || cord.status !== "ACTIVE") {
+        continue;
+      }
+      const trigNum = toChartNumber(cord.trigger_price);
+      if (trigNum === undefined) {
+        continue;
+      }
+      const label =
+        cord.order_type === "OCO"
+          ? cord.oco_leg_role === "TAKE_PROFIT"
+            ? "OCO TP"
+            : "OCO SL"
+          : cord.order_type === "TRAILING_STOP"
+            ? "TRAIL"
+            : "STOP";
+      condLines.push(
+        candleSeries.createPriceLine({
+          price: trigNum,
+          color: cord.oco_leg_role === "TAKE_PROFIT" ? "#34d399" : "#f59e0b",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `${label} ${cord.lots} л. · ${formatPrice(cord.trigger_price)}`,
+        }),
+      );
+    }
+    condOrdersLinesRef.current = condLines;
+
+    return () => {
+      clearGroup(positionLinesRef);
+      clearGroup(activeOrdersLinesRef);
+      clearGroup(condOrdersLinesRef);
+    };
+  }, [ticker, positions, activeOrders, conditionalOrders]);
+
+  // Reset Risk-First preview handles when ticker changes
+  useEffect(() => {
+    setRiskPrices(null);
+    setRiskPreview(null);
+    setRiskError(null);
+    setRiskFirstOpen(false);
+    setRiskHandleCoords({ entry: null, sl: null, tp: null });
+  }, [ticker]);
+
+  // Initialize Risk-First handles purely from canvas coordinates (zero JS financial math)
+  const handleToggleRiskFirst = () => {
+    if (riskFirstOpen) {
+      setRiskFirstOpen(false);
+      return;
+    }
+    setRiskFirstOpen(true);
+    setRiskError(null);
+    if (
+      activeOrderDiff &&
+      activeOrderDiff.ticker.toUpperCase() === ticker.toUpperCase() &&
+      activeOrderDiff.status === "DRAFT" &&
+      activeOrderDiff.stop_loss
+    ) {
+      setRiskSide(activeOrderDiff.side);
+      setRiskPrices({
+        entry: activeOrderDiff.limit_price ?? activeOrderDiff.entry_price,
+        sl: activeOrderDiff.stop_loss,
+        tp: activeOrderDiff.take_profit ?? "",
+      });
+      return;
+    }
+    const series = candleSeriesRef.current;
+    const h = containerRef.current?.clientHeight || 320;
+    const entryCoord = series?.coordinateToPrice(h * 0.48);
+    const slCoord = series?.coordinateToPrice(h * 0.66);
+    const tpCoord = series?.coordinateToPrice(h * 0.28);
+    const fallbackPx = quote?.last_price ?? latestCandleRef.current?.close ?? "100";
+    if (entryCoord != null && slCoord != null && tpCoord != null) {
+      const ePx = Number(entryCoord);
+      const sPx = Number(slCoord);
+      const tPx = Number(tpCoord);
+      setRiskSide(sPx < ePx ? "buy" : "sell");
+      setRiskPrices({
+        entry: snapCanvasPriceToStep(ePx, priceStepRef.current),
+        sl: snapCanvasPriceToStep(sPx, priceStepRef.current),
+        tp: snapCanvasPriceToStep(tPx, priceStepRef.current),
+      });
+    } else {
+      setRiskPrices({
+        entry: fallbackPx,
+        sl: fallbackPx,
+        tp: fallbackPx,
+      });
+    }
+  };
+
+  // Render Risk-First IPriceLines & sync screen Y coordinates for drag handles
+  const syncRiskHandleCoords = () => {
+    const series = candleSeriesRef.current;
+    const prices = riskPricesRef.current;
+    if (!series || !prices || typeof series.priceToCoordinate !== "function") {
+      setRiskHandleCoords({ entry: null, sl: null, tp: null });
+      return;
+    }
+    const eNum = toChartNumber(prices.entry);
+    const sNum = toChartNumber(prices.sl);
+    const tNum = toChartNumber(prices.tp);
+    const toCoord = (n: number | undefined): number | null => {
+      if (n === undefined) return null;
+      const c = series.priceToCoordinate(n);
+      return c !== null && Number.isFinite(c) ? Number(c) : null;
+    };
+    setRiskHandleCoords({
+      entry: toCoord(eNum),
+      sl: toCoord(sNum),
+      tp: toCoord(tNum),
+    });
+  };
+
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) {
+      return;
+    }
+    const clearLines = () => {
+      for (const line of riskFirstLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(line);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      riskFirstLinesRef.current = [];
+    };
+    clearLines();
+    if (!riskFirstOpen || !riskPrices) {
+      setRiskHandleCoords({ entry: null, sl: null, tp: null });
+      return clearLines;
+    }
+    const created: IPriceLine[] = [];
+    const eNum = toChartNumber(riskPrices.entry);
+    const sNum = toChartNumber(riskPrices.sl);
+    const tNum = toChartNumber(riskPrices.tp);
+    if (eNum !== undefined) {
+      created.push(
+        candleSeries.createPriceLine({
+          price: eNum,
+          color: "#38bdf8",
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: `ENTRY · ${formatPrice(riskPrices.entry)}`,
+        }),
+      );
+    }
+    if (sNum !== undefined) {
+      created.push(
+        candleSeries.createPriceLine({
+          price: sNum,
+          color: "#f43f5e",
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `SL · ${formatPrice(riskPrices.sl)}`,
+        }),
+      );
+    }
+    if (tNum !== undefined) {
+      created.push(
+        candleSeries.createPriceLine({
+          price: tNum,
+          color: "#10b981",
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `TP · ${formatPrice(riskPrices.tp)}`,
+        }),
+      );
+    }
+    riskFirstLinesRef.current = created;
+    syncRiskHandleCoords();
+    return clearLines;
+  }, [riskFirstOpen, riskPrices]);
+
+  // Debounced backend stateless Risk-First sizing preview
+  useEffect(() => {
+    if (!riskFirstOpen || !riskPrices || !riskPrices.entry || !riskPrices.sl) {
+      return;
+    }
+    const cleanBudget = riskBudgetRub.trim().replace(/\s+/g, "").replace(",", ".");
+    if (!/^\d+(?:\.\d+)?$/.test(cleanBudget)) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setRiskBusy(true);
+      setRiskError(null);
+      try {
+        const res = await previewRiskSize({
+          ticker,
+          side: riskSide,
+          entry_price: riskPrices.entry,
+          stop_loss: riskPrices.sl,
+          take_profit: riskPrices.tp || null,
+          risk_rub: cleanBudget,
+        });
+        if (!cancelled) {
+          setRiskPreview(res);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRiskError(err instanceof Error ? err.message : "Ошибка расчёта риска");
+        }
+      } finally {
+        if (!cancelled) {
+          setRiskBusy(false);
+        }
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [riskFirstOpen, riskPrices, riskSide, riskBudgetRub, ticker]);
+
+  const handleRiskHandlePointerDown = (key: RiskDragKey, e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingRiskKeyRef.current = key;
+    const handleMove = (ev: PointerEvent) => {
+      const activeKey = draggingRiskKeyRef.current;
+      const el = containerRef.current;
+      const series = candleSeriesRef.current;
+      if (!activeKey || !el || !series || typeof series.coordinateToPrice !== "function") {
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const relY = Math.max(8, Math.min(rect.height - 8, ev.clientY - rect.top));
+      const rawPrice = series.coordinateToPrice(relY);
+      if (rawPrice === null || !Number.isFinite(Number(rawPrice))) {
+        return;
+      }
+      const snapped = snapCanvasPriceToStep(Number(rawPrice), priceStepRef.current);
+      setRiskPrices((prev) => (prev ? { ...prev, [activeKey]: snapped } : prev));
+    };
+    const handleUp = () => {
+      draggingRiskKeyRef.current = null;
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+  };
+
+  const handleCreateRiskOrderDiff = async () => {
+    if (!riskPrices || !riskPreview || riskPreview.lots <= 0) {
+      return;
+    }
+    setRiskCreatingDiff(true);
+    setRiskError(null);
+    try {
+      const diff = await createOrderDiff({
+        ticker,
+        side: riskSide,
+        order_type: "LIMIT",
+        limit_price: riskPrices.entry,
+        entry_price: riskPrices.entry,
+        stop_loss: riskPrices.sl,
+        take_profit: riskPrices.tp || null,
+        lots: riskPreview.lots,
+        source: "chart_risk_first",
+        reason: "Risk-First сделка с графика",
+      });
+      onRiskOrderCreated?.(diff);
+      setRiskFirstOpen(false);
+    } catch (err) {
+      setRiskError(err instanceof Error ? err.message : "Не удалось создать DRAFT OrderDiff");
+    } finally {
+      setRiskCreatingDiff(false);
+    }
+  };
+
   // Render Order Diff horizontal price lines (Entry / SL / TP) for active DRAFT on current ticker
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
@@ -1935,6 +2352,17 @@ export function CandleChart({
             </span>
           </div>
 
+          {regime && regime.ticker.toUpperCase() === ticker.toUpperCase() && (
+            <span
+              data-testid="chart-regime-badge"
+              data-regime={regime.regime}
+              title={regime.strategy_hint_ru}
+              className={`h-5 px-2 rounded-full border text-[9.5px] font-medium inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${regimeBadgeTone(regime.regime)}`}
+            >
+              <span>{regime.label_ru}</span>
+            </span>
+          )}
+
           {loading && (
             <span
               data-testid="chart-lazy-loading"
@@ -1988,6 +2416,23 @@ export function CandleChart({
               {isDiffLimit ? "LIMIT" : "MARKET"}
             </span>
           )}
+
+          {/* Risk-First Interactive Lines Toggle */}
+          <button
+            type="button"
+            data-testid="chart-risk-first-btn"
+            aria-pressed={riskFirstOpen}
+            onClick={handleToggleRiskFirst}
+            title="Перетаскиваемые линии Entry / SL / TP с расчётом лотов и риска"
+            className={`h-7 px-2.5 rounded-xl text-[10.5px] font-medium border transition-all duration-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+              riskFirstOpen
+                ? "border-sky-400/50 bg-sky-500/18 text-sky-200"
+                : "border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] hover:text-[#f1f5f9]"
+            }`}
+          >
+            <Shield className="h-3 w-3 shrink-0 text-sky-400" />
+            <span className="hidden min-[1280px]:inline">Risk-First</span>
+          </button>
 
           {/* Zone Selection Pill */}
           <button
@@ -2369,6 +2814,133 @@ export function CandleChart({
         className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" || shiftHeld ? "cursor-crosshair" : ""}`}
       >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
+
+        {/* Draggable Risk-First Entry / SL / TP handles */}
+        {riskFirstOpen && riskPrices && (
+          <>
+            {(
+              [
+                ["entry", "ENTRY", riskPrices.entry, riskHandleCoords.entry, "border-sky-400/80 bg-sky-500/20 text-sky-100"],
+                ["sl", "SL", riskPrices.sl, riskHandleCoords.sl, "border-rose-400/80 bg-rose-500/20 text-rose-100"],
+                ["tp", "TP", riskPrices.tp, riskHandleCoords.tp, "border-emerald-400/80 bg-emerald-500/20 text-emerald-100"],
+              ] as Array<[RiskDragKey, string, string, number | null, string]>
+            ).map(([key, label, priceVal, coordY, cls], idx) => {
+              if (!priceVal) return null;
+              const topPx = coordY !== null ? coordY : 80 + idx * 52;
+              return (
+                <div
+                  key={key}
+                  data-testid={`risk-handle-${key}`}
+                  data-price={priceVal}
+                  style={{ top: `${Math.max(12, Math.round(topPx) - 10)}px` }}
+                  onPointerDown={(e) => handleRiskHandlePointerDown(key, e)}
+                  title="Потяните вверх/вниз для привязки к шагу цены"
+                  className={`absolute left-3 z-30 h-5 px-2 rounded-full border text-[9.5px] font-num font-semibold flex items-center gap-1 cursor-ns-resize select-none shadow-md shadow-black/50 backdrop-blur-sm ${cls}`}
+                >
+                  <span>{label}</span>
+                  <span>{formatPrice(priceVal)}</span>
+                </div>
+              );
+            })}
+
+            {/* Compact floating Risk-First sizing badge */}
+            <div
+              data-testid="risk-first-badge"
+              className="absolute bottom-8 right-[76px] z-30 rounded-xl tc-glass border-sky-400/35 px-2.5 py-1.5 text-[10px] shadow-xl shadow-black/60 flex flex-wrap items-center gap-2 max-w-[calc(100%-96px)]"
+            >
+              <button
+                type="button"
+                data-testid="risk-side-toggle"
+                onClick={() => setRiskSide((s) => (s === "buy" ? "sell" : "buy"))}
+                className={`h-5 px-1.5 rounded font-semibold cursor-pointer ${
+                  riskSide === "buy"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                }`}
+              >
+                {riskSide === "buy" ? "ЛОНГ" : "ШОРТ"}
+              </button>
+              <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+                <span>Риск ₽</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  data-testid="risk-budget-input"
+                  value={riskBudgetRub}
+                  onChange={(e) => setRiskBudgetRub(e.target.value)}
+                  className="w-16 h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] font-num text-[#f1f5f9] text-right"
+                />
+              </label>
+              {riskBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+              ) : riskPreview ? (
+                <span className="font-num text-[#e2e8f0] inline-flex items-center gap-2">
+                  <span>
+                    <strong className="text-sky-300">{riskPreview.lots}</strong> лот.
+                  </span>
+                  <span>
+                    R:R{" "}
+                    <strong className="text-emerald-300">
+                      {riskPreview.rr_ratio ? formatPrice(riskPreview.rr_ratio, 2) : "—"}
+                    </strong>
+                  </span>
+                  <span>
+                    Heat{" "}
+                    <strong
+                      className={
+                        riskPreview.verdict === "BLOCK"
+                          ? "text-rose-400"
+                          : riskPreview.verdict === "WARN"
+                            ? "text-amber-300"
+                            : "text-teal-300"
+                      }
+                    >
+                      {formatPercent(riskPreview.portfolio_heat_pct, false, 2)}
+                    </strong>
+                  </span>
+                </span>
+              ) : null}
+              {riskError && <span className="text-rose-300">{riskError}</span>}
+              {riskPreview && riskPreview.warnings.length > 0 && (
+                <span
+                  data-testid="risk-first-warnings"
+                  title={riskPreview.warnings.join("\n")}
+                  className="px-1.5 py-px rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[9.5px]"
+                >
+                  {riskPreview.warnings.length} пред.
+                </span>
+              )}
+              {onQuickAlert && riskPrices.entry && (
+                <button
+                  type="button"
+                  data-testid="risk-quick-alert-btn"
+                  onClick={() => onQuickAlert(ticker, riskPrices.entry)}
+                  title="Создать ценовой алерт по цене входа"
+                  className="h-5 px-1.5 rounded border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Bell className="h-2.5 w-2.5 text-amber-300" />
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="risk-first-create-diff-btn"
+                disabled={!riskPreview || riskPreview.lots <= 0 || riskCreatingDiff}
+                onClick={() => void handleCreateRiskOrderDiff()}
+                className="h-5 px-2 rounded bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/50 text-sky-100 font-semibold cursor-pointer disabled:opacity-45"
+              >
+                {riskCreatingDiff ? "…" : "В DRAFT"}
+              </button>
+              <button
+                type="button"
+                aria-label="Закрыть Risk-First"
+                onClick={() => setRiskFirstOpen(false)}
+                className="h-5 w-5 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </>
+        )}
 
         {/* Transparent pointer overlay capturing drag & 2-click without chart panning */}
         {zoneCaptureActive && (

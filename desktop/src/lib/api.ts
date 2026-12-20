@@ -1,6 +1,10 @@
 import type {
   ActiveOrder,
   AddNewsSourcePayload,
+  AlertCreatePayload,
+  AlertEventView,
+  AlertUpdatePayload,
+  AlertView,
   BacktestRequest,
   BacktestResult,
   BacktestStrategyMeta,
@@ -82,6 +86,8 @@ import type {
   RetentionUpdateResponse,
   RiskLimits,
   RiskLimitsUpdatePayload,
+  RiskSizeRequest,
+  RiskSizeResponse,
   RiskStatus,
   ScreenCaptureResult,
   ScreenerResponse,
@@ -1339,4 +1345,68 @@ export async function downloadScreenerCsv(params?: ScreenerCsvExportParams): Pro
     URL.revokeObjectURL(url);
   }
   return filename;
+}
+
+/* ============================================================================
+ * Stage 13A — Risk-First Sizing & Alerts API
+ * ========================================================================== */
+
+export async function previewRiskSize(payload: RiskSizeRequest): Promise<RiskSizeResponse> {
+  return requestJson<RiskSizeResponse>("/api/v1/orders/risk-size", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAlerts(params?: {
+  ticker?: string;
+  status?: string;
+}): Promise<AlertView[]> {
+  const qs = new URLSearchParams();
+  if (params?.ticker) {
+    qs.set("ticker", params.ticker);
+  }
+  if (params?.status) {
+    qs.set("status", params.status);
+  }
+  const suffix = qs.toString();
+  return requestJson<AlertView[]>(`/api/v1/alerts${suffix ? `?${suffix}` : ""}`);
+}
+
+export async function createAlert(payload: AlertCreatePayload): Promise<AlertView> {
+  return requestJson<AlertView>("/api/v1/alerts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAlert(
+  alertId: string,
+  payload: AlertUpdatePayload,
+): Promise<AlertView> {
+  return requestJson<AlertView>(`/api/v1/alerts/${encodeURIComponent(alertId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAlert(alertId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/api/v1/alerts/${encodeURIComponent(alertId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchAlertEvents(params?: {
+  ticker?: string;
+  limit?: number;
+}): Promise<AlertEventView[]> {
+  const qs = new URLSearchParams();
+  if (params?.ticker) {
+    qs.set("ticker", params.ticker);
+  }
+  if (typeof params?.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  const suffix = qs.toString();
+  return requestJson<AlertEventView[]>(`/api/v1/alerts/events${suffix ? `?${suffix}` : ""}`);
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Bell, X } from "lucide-react";
 import {
   ApiError,
   analyzeChartZone,
@@ -10,15 +10,19 @@ import {
   cancelAllActiveOrders,
   clearCopilotHistory,
   connectBroker,
+  createAlert,
   createOrderDiff,
   createWorkspace,
   deleteWorkspace,
   exportDatasetJsonl,
   fetchActiveOrders,
+  fetchAlertEvents,
+  fetchAlerts,
   fetchBootstrap,
   fetchBotSignals,
   fetchBrokerStatus,
   fetchCandles,
+  fetchConditionalOrders,
   fetchCopilotHistory,
   fetchFeedStatus,
   fetchHardware,
@@ -53,7 +57,8 @@ import {
   toggleMarketSimulator,
   updateRiskSettings,
 } from "./lib/api";
-import { formatPrice } from "./lib/format";
+import { decimalCompare, formatPrice } from "./lib/format";
+import { playAlertChime } from "./lib/sound";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -73,6 +78,8 @@ import { BondsScreenerView } from "./components/BondsScreenerView";
 import { ConditionalOrdersModal } from "./components/ConditionalOrdersModal";
 import type {
   ActiveOrder,
+  AlertEventView,
+  AlertView,
   AttachmentMeta,
   BacktestTrade,
   BotLiveSignal,
@@ -83,6 +90,7 @@ import type {
   ChartAnnotation,
   ChartContext,
   ChartSelection,
+  ConditionalOrderView,
   CopilotMessageView,
   HardwareTelemetry,
   HealthResponse,
@@ -214,6 +222,23 @@ export function App() {
   const [orderDiffs, setOrderDiffs] = useState<OrderDiffView[]>([]);
   const [trades, setTrades] = useState<TradeRecordView[]>([]);
   const [activeOrderDiff, setActiveOrderDiff] = useState<OrderDiffView | null>(null);
+  // Stage 13A state — Alerts & Conditional chart overlay
+  const [alerts, setAlerts] = useState<AlertView[]>([]);
+  const [alertEvents, setAlertEvents] = useState<AlertEventView[]>([]);
+  const [alertToasts, setAlertToasts] = useState<AlertEventView[]>([]);
+  const [alertSoundEnabled, setAlertSoundEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("tradecursor_alert_sound") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const alertSoundEnabledRef = useRef(alertSoundEnabled);
+  alertSoundEnabledRef.current = alertSoundEnabled;
+  const refreshAlertsDataRef = useRef<() => Promise<void>>(async () => undefined);
+  const [conditionalOrdersOverlay, setConditionalOrdersOverlay] = useState<ConditionalOrderView[]>(
+    [],
+  );
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessageView[]>([]);
   const [copilotLoading, setCopilotLoading] = useState(false);
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
@@ -791,6 +816,25 @@ export function App() {
               const fresh = msg.bot_signals!.filter((item) => !seen.has(item.id));
               return fresh.length > 0 ? [...fresh.reverse(), ...prev].slice(0, 50) : prev;
             });
+          }
+          if (Array.isArray(msg.alert_events) && msg.alert_events.length > 0) {
+            const incoming = msg.alert_events;
+            setAlertEvents((prev) => {
+              const seen = new Set(prev.map((item) => item.id));
+              const fresh = incoming.filter((item) => !seen.has(item.id));
+              if (fresh.length > 0) {
+                setAlertToasts((tPrev) => [...fresh, ...tPrev].slice(0, 4));
+                for (const ev of fresh) {
+                  pushEvent("warn", ev.message);
+                }
+                if (alertSoundEnabledRef.current) {
+                  playAlertChime();
+                }
+                return [...fresh, ...prev].slice(0, 100);
+              }
+              return prev;
+            });
+            void refreshAlertsDataRef.current();
           }
           const updates: OrderUpdateEvent[] = [];
           if (msg.order_update) {
@@ -1766,6 +1810,73 @@ export function App() {
   const centerViewType =
     activeWorkspace.view_type === "market_table" ? "quik_table" : activeWorkspace.view_type;
 
+  const refreshAlertsData = useCallback(async () => {
+    try {
+      const [rules, evs] = await Promise.all([
+        fetchAlerts(),
+        fetchAlertEvents({ limit: 50 }),
+      ]);
+      setAlerts(rules);
+      setAlertEvents(evs);
+    } catch {
+      // Ignore transient alerts load errors
+    }
+  }, []);
+  refreshAlertsDataRef.current = refreshAlertsData;
+
+  useEffect(() => {
+    void refreshAlertsData();
+  }, [refreshAlertsData]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchConditionalOrders({ status: "ACTIVE" })
+      .then((res) => {
+        if (!cancelled) {
+          setConditionalOrdersOverlay(res.orders ?? []);
+        }
+      })
+      .catch(() => {
+        // Keep previous overlay on transient error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conditionalOrdersRefreshKey, activeTicker]);
+
+  const handleToggleAlertSound = useCallback(() => {
+    setAlertSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("tradecursor_alert_sound", next ? "on" : "off");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleQuickAlert = useCallback(
+    async (ticker: string, price: string) => {
+      const cmp = activeQuote?.last_price ? decimalCompare(price, activeQuote.last_price) : 1;
+      const ruleType = cmp === -1 ? "price_below" : "price_above";
+      try {
+        await createAlert({
+          ticker,
+          rule_type: ruleType,
+          threshold: price,
+          mode: "one_shot",
+          note: "С графика",
+        });
+        pushEvent("ok", `Алерт ${ticker} ${ruleType === "price_below" ? "≤" : "≥"} ${price}`);
+        await refreshAlertsData();
+      } catch (err) {
+        pushEvent("warn", err instanceof Error ? err.message : "Не удалось создать алерт");
+      }
+    },
+    [activeQuote?.last_price, pushEvent, refreshAlertsData],
+  );
+
   const chartNode = (
     <CandleChart
       ticker={activeTicker}
@@ -1799,6 +1910,16 @@ export function App() {
       newsMarkers={newsMarkers}
       botSignals={botSignals}
       onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
+      regime={regimesMap[activeTicker] ?? null}
+      positions={portfolio?.positions}
+      activeOrders={activeOrders}
+      conditionalOrders={conditionalOrdersOverlay}
+      onRiskOrderCreated={(diff) => {
+        setActiveOrderDiff(diff);
+        setOrderDiffs((prev) => [diff, ...prev.filter((d) => d.id !== diff.id)]);
+        pushEvent("ok", `Risk-First черновик OrderDiff создан: ${diff.ticker} ${diff.lots} лот.`);
+      }}
+      onQuickAlert={(tk, px) => void handleQuickAlert(tk, px)}
       onAskCopilotNews={handleAskCopilotNewsFromChart}
       onClearAiAnnotations={() => setAiAnnotationsState(null)}
       onClearBacktestTrades={() => setBacktestOverlay(null)}
@@ -2035,6 +2156,12 @@ export function App() {
                   brokerError={brokerError}
                   liveBotSignals={botSignals}
                   onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
+                  alerts={alerts}
+                  alertEvents={alertEvents}
+                  lastPrice={activeQuote?.last_price ?? null}
+                  alertSoundEnabled={alertSoundEnabled}
+                  onToggleAlertSound={handleToggleAlertSound}
+                  onRefreshAlerts={refreshAlertsData}
                 />
               </div>
             </>
@@ -2171,6 +2298,34 @@ export function App() {
         onClose={() => setConditionalModalOpen(false)}
         onChanged={() => setConditionalOrdersRefreshKey((k) => k + 1)}
       />
+
+      {alertToasts.length > 0 && (
+        <div
+          data-testid="alert-toasts"
+          className="fixed top-14 right-4 z-[80] flex flex-col gap-1.5 max-w-[340px]"
+        >
+          {alertToasts.map((toast) => (
+            <div
+              key={toast.id}
+              data-testid={`alert-toast-${toast.id}`}
+              className="rounded-xl border border-amber-500/45 bg-[#121821]/95 backdrop-blur-md px-3 py-2 shadow-2xl shadow-black/70 flex items-start gap-2 text-[11px] text-[#f1f5f9]"
+            >
+              <Bell className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0 leading-snug">{toast.message}</div>
+              <button
+                type="button"
+                aria-label="Закрыть уведомление"
+                onClick={() =>
+                  setAlertToasts((prev) => prev.filter((item) => item.id !== toast.id))
+                }
+                className="h-4 w-4 rounded hover:bg-white/[0.1] flex items-center justify-center text-[#8b9bb0] shrink-0 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
