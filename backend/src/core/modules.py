@@ -237,6 +237,49 @@ MODULES: tuple[ModuleManifest, ...] = (
         storage_paths=(),
         default_retention_days=90,
     ),
+    ModuleManifest(
+        id="bot_runner",
+        name_ru="Торговые боты и Турнир",
+        description_ru=(
+            "Контур торговых ботов: 4 единые стратегии (ORB+RVOL, VWAP/EMA20 Pullback, "
+            "Mean Reversion ±2σ, Dip Buy Sweep), Triple-Barrier реплей с честными издержками, "
+            "сравнение Raw vs Gated и режимы STOPPED/SHADOW/PAPER/PAUSED/KILLED."
+        ),
+        category="automation",
+        default_enabled=False,
+        copilot_tools=(),
+        ui_slots=("bottom.bots", "nav.bots_tournament"),
+        storage_paths=(),
+        default_retention_days=90,
+    ),
+    ModuleManifest(
+        id="execution_pro",
+        name_ru="Привод (клик по стакану, экспорт CSV)",
+        description_ru=(
+            "QUIK-привод: клик по цене стакана мгновенно создаёт предзаполненный LIMIT "
+            "Order Diff, а Таблица торгов экспортируется в CSV с UTF-8 BOM для Excel."
+        ),
+        category="quik",
+        default_enabled=False,
+        copilot_tools=(),
+        ui_slots=("orderbook.execution_pro", "workspace.market_table"),
+        storage_paths=(),
+        default_retention_days=30,
+    ),
+    ModuleManifest(
+        id="multi_chart",
+        name_ru="Мульти-график и поводыри (IMOEXF / CNY)",
+        description_ru=(
+            "Компактная сетка из двух графиков рядом: рабочий тикер и график-поводырь "
+            "(IMOEXF / CNY) с синхронным таймфреймом."
+        ),
+        category="quik",
+        default_enabled=False,
+        copilot_tools=(),
+        ui_slots=("chart.multi_chart",),
+        storage_paths=(),
+        default_retention_days=30,
+    ),
 )
 
 MODULES_BY_ID: dict[str, ModuleManifest] = {m.id: m for m in MODULES}
@@ -283,7 +326,9 @@ PROFILES: tuple[ProfilePreset, ...] = (
     ProfilePreset(
         id="quik_pro",
         name_ru="QUIK Pro · Все модули",
-        description_ru="Включает все 7 модулей терминала, включая облигации и Python SDK.",
+        description_ru=(
+            "Включает все 10 модулей терминала, включая ботов, привод и мульти-график."
+        ),
         enabled_modules=tuple(m.id for m in MODULES),
     ),
 )

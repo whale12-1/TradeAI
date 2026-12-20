@@ -105,7 +105,7 @@ def _seed_market_hub(tmp_path: Path, sf: Any) -> tuple[MarketHub, OrderDiffServi
 def test_registry_profiles_toggle_and_brokers(tmp_path: Path) -> None:
     registry, storage, engine, _ = _build_registry(tmp_path)
     try:
-        assert len(MODULES) == 7
+        assert len(MODULES) == 10
         assert len(PROFILES) == 4
 
         status = registry.list_status(storage_manager=storage)
@@ -405,7 +405,7 @@ def test_modules_api_router_endpoints(tmp_path: Path) -> None:
         r = client.get("/api/v1/modules/status")
         assert r.status_code == 200
         data = r.json()
-        assert len(data["modules"]) == 7
+        assert len(data["modules"]) == 10
         assert len(data["profiles"]) == 4
         assert data["total_storage_bytes"] == 1024
 

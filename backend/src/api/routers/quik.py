@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import csv
+import io
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from src.core.logging import redact_secrets
@@ -43,6 +47,51 @@ def _parse_decimal(raw: str | Decimal | None, field_name: str) -> Decimal | None
             detail=f"Недопустимое значение для {field_name}.",
         )
     return dec
+
+
+def _screener_csv_cell(value: Any) -> str:
+    """Format a screener field for an Excel-friendly ``;``-separated CSV cell."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    text = str(value).replace("\r", " ").replace("\n", " ").strip()
+    return text.replace(";", ",")
+
+
+def _screener_csv_plugin_signals(raw: Any) -> str:
+    if not isinstance(raw, dict) or not raw:
+        return ""
+    parts: list[str] = []
+    for plugin_id, payload in raw.items():
+        if isinstance(payload, dict):
+            value = payload.get("value")
+            parts.append(f"{plugin_id}={value}" if value is not None else str(plugin_id))
+        else:
+            parts.append(f"{plugin_id}={payload}")
+    return " | ".join(parts)
+
+
+_MSK_TZ = timezone(timedelta(hours=3))
+
+SCREENER_CSV_COLUMNS: tuple[str, ...] = (
+    "Тикер",
+    "Название",
+    "Класс",
+    "Режим торгов",
+    "Цена",
+    "Изм %",
+    "Оборот ₽",
+    "Спред bps",
+    "RVOL",
+    "Откл. VWAP %",
+    "Режим рынка",
+    "Новостной шок",
+    "YTM %",
+    "Сигналы плагинов",
+)
 
 
 class BondCalculateRequest(BaseModel):
@@ -128,6 +177,82 @@ def create_quik_router(
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/quik/screener/export.csv")
+    async def export_screener_csv(
+        asset_class: str = Query(default="all"),
+        preset: str = Query(default="all"),
+        sort_by: str = Query(default="turnover_rub"),
+        sort_dir: str = Query(default="desc"),
+        search: str | None = Query(default=None),
+        min_turnover_rub: str | None = Query(default=None),
+    ) -> Response:
+        """Export the current filtered QUIK Table of Trades as UTF-8 BOM CSV for Excel."""
+        if screener_service is None:
+            raise HTTPException(status_code=503, detail="Модуль скринера недоступен.")
+        min_turnover_dec = _parse_decimal(min_turnover_rub, "min_turnover_rub")
+        try:
+            get_all = getattr(screener_service, "get_screener", None)
+            if callable(get_all):
+                rows = await get_all(
+                    asset_class=asset_class,
+                    preset=preset,
+                    sort_by=sort_by,
+                    sort_dir=sort_dir,
+                    search=search,
+                    min_turnover_rub=min_turnover_dec,
+                    limit=10_000,
+                )
+            else:
+                rows, _total, _counts = await screener_service.get_screener_page(
+                    asset_class=asset_class,
+                    preset=preset,
+                    sort_by=sort_by,
+                    sort_dir=sort_dir,
+                    search=search,
+                    min_turnover_rub=min_turnover_dec,
+                    limit=500,
+                    offset=0,
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+        writer.writerow(list(SCREENER_CSV_COLUMNS))
+        for row in rows:
+            shock = getattr(row, "active_news_shock", None)
+            writer.writerow(
+                [
+                    _screener_csv_cell(getattr(row, "ticker", "")),
+                    _screener_csv_cell(getattr(row, "name", "")),
+                    _screener_csv_cell(getattr(row, "asset_class", "")),
+                    _screener_csv_cell(getattr(row, "board", "")),
+                    _screener_csv_cell(getattr(row, "last_price", None)),
+                    _screener_csv_cell(getattr(row, "change_pct", None)),
+                    _screener_csv_cell(getattr(row, "turnover_rub", None)),
+                    _screener_csv_cell(getattr(row, "spread_bps", None)),
+                    _screener_csv_cell(getattr(row, "rvol", None)),
+                    _screener_csv_cell(getattr(row, "vwap_dist_pct", None)),
+                    _screener_csv_cell(getattr(row, "regime", None)),
+                    "SHOCK" if shock else "",
+                    _screener_csv_cell(getattr(row, "ytm_pct", None)),
+                    _screener_csv_cell(
+                        _screener_csv_plugin_signals(getattr(row, "plugin_signals", None))
+                    ),
+                ]
+            )
+        payload = "\ufeff" + buffer.getvalue()
+        stamp = datetime.now(tz=_MSK_TZ).strftime("%Y%m%d_%H%M%S")
+        filename = f"quik_screener_{stamp}.csv"
+        return Response(
+            content=payload.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Export-Rows": str(len(rows)),
+            },
+        )
 
     @router.get("/bonds")
     async def list_bonds(

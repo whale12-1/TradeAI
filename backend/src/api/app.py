@@ -21,6 +21,7 @@ from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bootstrap import create_bootstrap_router
+from src.api.routers.bots import create_bots_router
 from src.api.routers.copilot import create_copilot_router
 from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
@@ -33,6 +34,7 @@ from src.api.routers.plugins import create_plugins_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.risk_orders import create_risk_orders_router
 from src.api.routers.xray import create_xray_router
+from src.bots.runner import BotRunnerService
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
 from src.core.config import Settings, get_settings
 from src.core.logging import configure_logging, redact_secrets
@@ -41,6 +43,7 @@ from src.core.storage import StorageManager
 from src.core.tls import configure_windows_truststore
 from src.core.vault import KeyringVault, TokenVault, VaultError
 from src.db.blackbox_store import BlackBoxStore
+from src.db.bot_store import init_bot_db
 from src.db.market_store import MarketStore
 from src.db.quik_store import init_quik_db
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
@@ -105,6 +108,7 @@ def create_app(
     engine = create_sqlite_engine(cfg.resolved_sqlite_path)
     init_sqlite_db(engine)
     init_quik_db(engine)
+    init_bot_db(engine)
     session_factory = make_session_factory(engine)
     module_registry = ModuleRegistry(session_factory)
     storage_manager = StorageManager(cfg.data_dir, module_registry)
@@ -177,6 +181,12 @@ def create_app(
         order_service=order_service,
     )
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
+    bot_runner = BotRunnerService(
+        session_factory=session_factory,
+        market_store=resolved_store,
+        kill_switch_provider=hub.is_trading_halted,
+        news_radar=news_radar,
+    )
 
     def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
         sym = ticker.upper().strip()
@@ -315,6 +325,7 @@ def create_app(
     application.state.wide_feed = wide_feed
     application.state.hardware_service = hardware_service
     application.state.bootstrap_service = bootstrap_service
+    application.state.bot_runner = bot_runner
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -349,6 +360,7 @@ def create_app(
         create_quik_router(screener_service, bonds_service, conditional_service)
     )
     application.include_router(create_plugins_router(plugin_manager))
+    application.include_router(create_bots_router(bot_runner))
 
     application.add_middleware(
         SessionAuthMiddleware,
@@ -438,7 +450,10 @@ def create_app(
 
     @application.post("/api/v1/risk/kill-switch")
     async def risk_kill_switch(body: KillSwitchRequest) -> dict[str, Any]:
-        return await hub.set_kill_switch(body.active, reason=body.reason)
+        result = await hub.set_kill_switch(body.active, reason=body.reason)
+        if body.active:
+            result["bots_killed"] = bot_runner.on_global_kill_switch(True, body.reason)
+        return result
 
     @application.websocket("/ws/market")
     async def ws_market(websocket: WebSocket) -> None:

@@ -1,0 +1,93 @@
+"""FastAPI router for Stage 10 trading bots, tournament replay, and analytics."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from src.bots.runner import BotBlockedError, BotNotFoundError, BotReplayRequest
+from src.core.logging import redact_secrets
+
+
+class BotModeRequest(BaseModel):
+    """Body for ``POST /api/v1/bots/{bot_id}/mode``."""
+
+    mode: str = Field(min_length=1, max_length=16)
+    reason: str | None = None
+    daily_stop_limit_rub: str | None = None
+
+
+def create_bots_router(bot_runner: Any) -> APIRouter:
+    """Create APIRouter under /api/v1 exposing the bot tournament and controls."""
+    router = APIRouter(prefix="/api/v1")
+
+    @router.get("/bots/tournament")
+    async def get_tournament() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.get_tournament())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/replay")
+    async def run_replay(body: BotReplayRequest) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.run_replay(body))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/{bot_id}/mode")
+    async def set_bot_mode(bot_id: str, body: BotModeRequest) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(
+                bot_runner.set_mode(
+                    bot_id,
+                    body.mode,
+                    reason=body.reason,
+                    daily_stop_limit_rub=body.daily_stop_limit_rub,
+                )
+            )
+        except BotNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/bots/{bot_id}/trades")
+    async def list_bot_trades(
+        bot_id: str,
+        limit: int = Query(default=100, ge=1, le=500),
+        gated: bool | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            trades = bot_runner.list_trades(bot_id, limit=limit, gated=gated)
+        except BotNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+        return {"bot_id": bot_id, "count": len(trades), "trades": trades}
+
+    @router.get("/bots/analytics")
+    async def get_bots_analytics() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
+        try:
+            return dict(bot_runner.get_analytics())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    return router
