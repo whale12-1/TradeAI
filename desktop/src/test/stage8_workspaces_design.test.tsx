@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "../components/CommandPalette";
 import { LeftSidebar } from "../components/LeftSidebar";
-import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import { WorkspaceBar } from "../components/WorkspaceBar";
 import type { ProfilePreset, Quote, UserWorkspace } from "../types/api";
 
@@ -236,23 +236,14 @@ describe("Stage 8: LeftSidebar intraday module gating", () => {
   });
 });
 
-describe("Stage 8: TopBar modules button", () => {
+describe("Stage 8: StatusBar modules button", () => {
   it("renders Модули 4/7 button and triggers onOpenExtensionsHub", () => {
     const onOpenExtensionsHub = vi.fn();
 
     render(
-      <TopBar
+      <StatusBar
         brokerMode="paper"
-        portfolio={null}
-        liveSummary={null}
-        hardware={null}
-        tradingHalted={false}
-        killSwitchBusy={false}
         wsConnected={true}
-        copilotOpen={true}
-        onOpenConnectModal={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onFocusModelHub={vi.fn()}
         activeModulesCount={4}
         totalModulesCount={7}
         onOpenExtensionsHub={onOpenExtensionsHub}

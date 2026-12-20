@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BottomPanel } from "../components/BottomPanel";
 import { OrderDiffCard } from "../components/OrderDiffCard";
-import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import {
   DEFAULT_PANEL_LAYOUT,
   PANEL_BOUNDS,
@@ -324,22 +324,13 @@ describe("OrderDiffCard order type badge", () => {
   });
 });
 
-describe("TopBar refresh MOEX button", () => {
+describe("StatusBar refresh MOEX button", () => {
   it("calls onRefreshMarket and displays last bar timestamp in title", () => {
     const onRefreshMarket = vi.fn();
     render(
-      <TopBar
+      <StatusBar
         brokerMode="paper"
-        portfolio={null}
-        liveSummary={null}
-        hardware={null}
-        tradingHalted={false}
-        killSwitchBusy={false}
         wsConnected={true}
-        copilotOpen={true}
-        onOpenConnectModal={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onFocusModelHub={vi.fn()}
         onRefreshMarket={onRefreshMarket}
         refreshingMarket={false}
         lastBarTs="2026-12-19T15:30:00Z"

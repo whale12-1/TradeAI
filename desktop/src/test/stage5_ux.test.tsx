@@ -54,6 +54,7 @@ import { CandleChart } from "../components/CandleChart";
 import { CommandPalette } from "../components/CommandPalette";
 import { LeftSidebar } from "../components/LeftSidebar";
 import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import type {
   Candle,
   IntradayOverlaysResponse,
@@ -437,23 +438,24 @@ describe("LeftSidebar Stage 5", () => {
   });
 });
 
-describe("TopBar Session HUD & Anti-Tilt Cooldown", () => {
-  const baseProps = {
-    brokerMode: "paper" as const,
+describe("TopBar & StatusBar Session HUD & Anti-Tilt Cooldown", () => {
+  const baseTopBarProps = {
     portfolio: null,
     liveSummary: null,
-    hardware: null,
     tradingHalted: false,
     killSwitchBusy: false,
-    wsConnected: true,
     copilotOpen: true,
-    onOpenConnectModal: vi.fn(),
     onToggleKillSwitch: vi.fn(),
-    onFocusModelHub: vi.fn(),
   };
 
-  it("shows emerald MAIN session badge and trades counter", () => {
-    render(<TopBar {...baseProps} sessionStatus={makeSession()} />);
+  it("shows emerald MAIN session badge and trades counter in StatusBar", () => {
+    render(
+      <StatusBar
+        brokerMode="paper"
+        wsConnected={true}
+        sessionStatus={makeSession()}
+      />,
+    );
 
     const badge = screen.getByTestId("session-guard-badge");
     expect(badge).toHaveTextContent("Основная");
@@ -462,16 +464,24 @@ describe("TopBar Session HUD & Anti-Tilt Cooldown", () => {
     expect(screen.queryByTestId("cooldown-badge")).not.toBeInTheDocument();
   });
 
-  it("shows amber EVENING badge and slate CLOSED badge", () => {
+  it("shows amber EVENING badge and muted CLOSED badge in StatusBar", () => {
     const { rerender } = render(
-      <TopBar {...baseProps} sessionStatus={makeSession({ session: "EVENING", is_thin: true })} />,
+      <StatusBar
+        brokerMode="paper"
+        wsConnected={true}
+        sessionStatus={makeSession({ session: "EVENING", is_thin: true })}
+      />,
     );
     let badge = screen.getByTestId("session-guard-badge");
     expect(badge).toHaveTextContent("Вечерняя · тонкий");
     expect(badge.className).toContain("amber");
 
     rerender(
-      <TopBar {...baseProps} sessionStatus={makeSession({ session: "CLOSED", is_open: false })} />,
+      <StatusBar
+        brokerMode="paper"
+        wsConnected={true}
+        sessionStatus={makeSession({ session: "CLOSED", is_open: false })}
+      />,
     );
     badge = screen.getByTestId("session-guard-badge");
     expect(badge).toHaveTextContent("Закрыто");
@@ -484,7 +494,7 @@ describe("TopBar Session HUD & Anti-Tilt Cooldown", () => {
 
     render(
       <TopBar
-        {...baseProps}
+        {...baseTopBarProps}
         onResetCooldown={onResetCooldown}
         onOpenCommandPalette={onOpenCommandPalette}
         sessionStatus={makeSession({

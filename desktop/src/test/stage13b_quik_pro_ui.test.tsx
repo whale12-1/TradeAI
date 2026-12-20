@@ -43,7 +43,7 @@ vi.mock("../lib/api", async () => {
 });
 
 import { BottomPanel } from "../components/BottomPanel";
-import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import { HotkeysModal } from "../components/HotkeysModal";
 import { DEFAULT_HOTKEY_BINDINGS, isEditableTarget } from "../lib/hotkeys";
 import * as api from "../lib/api";
@@ -183,25 +183,16 @@ describe("Stage 13B — QUIK Pro Workspace UI", () => {
     });
   });
 
-  it("renders TopBar health telemetry pill with STALE, ping ms, and clock drift warning", () => {
+  it("renders StatusBar health telemetry with STALE, ping ms, and clock drift warning", () => {
     render(
-      <TopBar
+      <StatusBar
         brokerMode="paper"
-        portfolio={null}
-        liveSummary={null}
-        hardware={null}
-        tradingHalted={false}
-        killSwitchBusy={false}
         wsConnected={true}
-        copilotOpen={false}
         wsPingMs={24}
         quoteAgeSec={45}
         isFeedStale={true}
         clockDriftMs={3500}
         onOpenHotkeysModal={vi.fn()}
-        onOpenConnectModal={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onFocusModelHub={vi.fn()}
       />,
     );
 

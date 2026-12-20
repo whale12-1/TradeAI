@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ConditionalOrdersModal } from "../components/ConditionalOrdersModal";
 import { ConnectBrokerModal } from "../components/ConnectBrokerModal";
 import { LeftSidebar } from "../components/LeftSidebar";
-import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import type { BrokerStatus, PortfolioSummary } from "../types/api";
 
 const samplePortfolio: PortfolioSummary = {
@@ -86,21 +86,12 @@ describe("Stage 14A UI", () => {
     expect(screen.queryByTestId("portfolio-variation-margin")).not.toBeInTheDocument();
   });
 
-  it("shows LIVE indicator and reconciliation status button in TopBar", () => {
+  it("shows LIVE indicator and reconciliation status button in StatusBar", () => {
     const onReconcile = vi.fn();
     render(
-      <TopBar
+      <StatusBar
         brokerMode="tinvest_live"
-        portfolio={samplePortfolio}
-        liveSummary={null}
-        hardware={null}
-        tradingHalted={false}
-        killSwitchBusy={false}
         wsConnected
-        copilotOpen={false}
-        onOpenConnectModal={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onFocusModelHub={vi.fn()}
         reconciliationStatus={{
           status: "DRIFT_DETECTED",
           last_reconciled_at: "2026-12-20T10:00:00Z",

@@ -2,6 +2,7 @@ import { createRef } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import { ConnectBrokerModal } from "../components/ConnectBrokerModal";
 import { CopilotPanel } from "../components/CopilotPanel";
 import type { BrokerConnectionInfo, HardwareTelemetry, PortfolioSummary } from "../types/api";
@@ -48,26 +49,29 @@ const SAMPLE_PORTFOLIO: PortfolioSummary = {
   updated_at: "2026-12-19T12:00:00Z",
 };
 
-describe("TopBar", () => {
+describe("TopBar & StatusBar", () => {
   it("invokes kill-switch callback and displays Russian-formatted equity", () => {
     const onToggleKillSwitch = vi.fn();
     const onOpenConnectModal = vi.fn();
-    const onFocusModelHub = vi.fn();
 
     render(
-      <TopBar
-        brokerMode="paper"
-        portfolio={SAMPLE_PORTFOLIO}
-        liveSummary={null}
-        hardware={SAMPLE_HARDWARE}
-        tradingHalted={false}
-        killSwitchBusy={false}
-        wsConnected={true}
-        copilotOpen={true}
-        onOpenConnectModal={onOpenConnectModal}
-        onToggleKillSwitch={onToggleKillSwitch}
-        onFocusModelHub={onFocusModelHub}
-      />,
+      <>
+        <TopBar
+          portfolio={SAMPLE_PORTFOLIO}
+          liveSummary={null}
+          tradingHalted={false}
+          killSwitchBusy={false}
+          copilotOpen={true}
+          onToggleKillSwitch={onToggleKillSwitch}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          hardware={SAMPLE_HARDWARE}
+          onOpenConnectModal={onOpenConnectModal}
+          onOpenModelHub={vi.fn()}
+        />
+      </>,
     );
 
     expect(screen.getByTestId("topbar-equity").textContent).toContain("000,00");
@@ -127,18 +131,26 @@ describe("ConnectBrokerModal", () => {
 });
 
 describe("CopilotPanel", () => {
-  it("toggles @-context chips and displays Model Hub hardware telemetry", () => {
+  it("toggles @-context chip in CopilotPanel and displays Model Hub telemetry in StatusBar", () => {
     const inputRef = createRef<HTMLTextAreaElement>();
     render(
-      <CopilotPanel
-        open={true}
-        activeTicker="SBER"
-        timeframe="1d"
-        hardware={SAMPLE_HARDWARE}
-        mlStatus={null}
-        inputRef={inputRef}
-        onClose={vi.fn()}
-      />,
+      <>
+        <CopilotPanel
+          open={true}
+          activeTicker="SBER"
+          timeframe="1d"
+          hardware={SAMPLE_HARDWARE}
+          mlStatus={null}
+          inputRef={inputRef}
+          onClose={vi.fn()}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          hardware={SAMPLE_HARDWARE}
+          onOpenModelHub={vi.fn()}
+        />
+      </>,
     );
 
     const tickerChip = screen.getByTestId("context-chip-ticker");

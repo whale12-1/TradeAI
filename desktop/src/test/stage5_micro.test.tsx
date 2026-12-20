@@ -326,7 +326,8 @@ describe("OrderDiffCard Stage 5 Short, Friction & Risk Badges", () => {
     expect(friction).toHaveTextContent("48,00");
     expect(friction).toHaveTextContent("60,00");
     expect(friction).toHaveTextContent("30,0% от цели");
-    expect(friction.className).toContain("amber");
+    expect(friction).toHaveAttribute("data-high-friction", "true");
+    expect(friction.innerHTML).toContain("#F59E0B");
 
     expect(screen.getByTestId("risk-check-badge-THIN_SESSION_MARKET")).toHaveTextContent("Тонкий рынок");
     expect(screen.getByTestId("risk-check-badge-HIGH_FRICTION_RATIO")).toHaveTextContent("Высокое трение");

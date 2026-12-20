@@ -56,6 +56,7 @@ vi.mock("lightweight-charts", () => {
 import { CandleChart } from "../components/CandleChart";
 import { CopilotPanel } from "../components/CopilotPanel";
 import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import type {
   Candle,
   CopilotMessageView,
@@ -172,40 +173,41 @@ describe("Stage 9 unified TopBar (46px header)", () => {
     const onToggleKillSwitch = vi.fn();
 
     const { rerender } = render(
-      <TopBar
-        brokerMode="paper"
-        portfolio={null}
-        liveSummary={null}
-        hardware={SAMPLE_HW}
-        tradingHalted={false}
-        killSwitchBusy={false}
-        wsConnected={true}
-        copilotOpen={true}
-        onOpenConnectModal={vi.fn()}
-        onToggleKillSwitch={onToggleKillSwitch}
-        onFocusModelHub={vi.fn()}
-        onOpenCommandPalette={onOpenCommandPalette}
-        onOpenExtensionsHub={onOpenExtensionsHub}
-        workspaces={SAMPLE_WORKSPACES}
-        activeWorkspaceId="ws_trading"
-        activeProfileId="intraday"
-        profiles={SAMPLE_PROFILES}
-        onSelectWorkspace={onSelectWorkspace}
-        onCreateWorkspace={vi.fn()}
-        onDeleteWorkspace={vi.fn()}
-      />,
+      <>
+        <TopBar
+          portfolio={null}
+          liveSummary={null}
+          tradingHalted={false}
+          killSwitchBusy={false}
+          copilotOpen={true}
+          onToggleKillSwitch={onToggleKillSwitch}
+          onOpenCommandPalette={onOpenCommandPalette}
+          workspaces={SAMPLE_WORKSPACES}
+          activeWorkspaceId="ws_trading"
+          onSelectWorkspace={onSelectWorkspace}
+          onCreateWorkspace={vi.fn()}
+          onDeleteWorkspace={vi.fn()}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          activeProfileId="intraday"
+          profiles={SAMPLE_PROFILES}
+          onOpenExtensionsHub={onOpenExtensionsHub}
+        />
+      </>,
     );
 
     const header = screen.getByRole("banner");
-    expect(header.className).toContain("h-[46px]");
+    expect(header.className).toContain("h-10");
 
-    // Embedded workspace pill without profile badge duplicate
+    // Embedded workspace tabs without profile badge duplicate
     expect(screen.getByTestId("workspace-bar")).toBeInTheDocument();
     expect(screen.queryByTestId("workspace-profile-badge")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("workspace-tab-ws_quik_table"));
     expect(onSelectWorkspace).toHaveBeenCalledWith("ws_quik_table");
 
-    // Profile name shown on unified modules pill
+    // Profile name shown on unified StatusBar modules button
     const modulesBtn = screen.getByTestId("topbar-modules-btn");
     expect(modulesBtn).toHaveTextContent("Интрадей");
     fireEvent.click(modulesBtn);
@@ -213,7 +215,7 @@ describe("Stage 9 unified TopBar (46px header)", () => {
 
     // Command bar opens palette
     const cmdBar = screen.getByTestId("open-command-palette");
-    expect(cmdBar).toHaveTextContent("Поиск по рынку MOEX (400+ бумаг) или команда...");
+    expect(cmdBar).toHaveTextContent("Поиск MOEX или команда…");
     expect(cmdBar).toHaveTextContent("Ctrl+P");
     fireEvent.click(cmdBar);
     expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
@@ -221,22 +223,17 @@ describe("Stage 9 unified TopBar (46px header)", () => {
     // Calm Kill Switch when not halted
     const killBtn = screen.getByTestId("kill-switch-btn");
     expect(killBtn.className).not.toContain("bg-red-600");
-    expect(killBtn.className).toContain("bg-white/[0.04]");
+    expect(killBtn.className).toContain("bg-[var(--bg-elevated)]");
 
-    // Vivid crimson glow when halted
+    // Vivid crimson when halted
     rerender(
       <TopBar
-        brokerMode="paper"
         portfolio={null}
         liveSummary={null}
-        hardware={SAMPLE_HW}
         tradingHalted={true}
         killSwitchBusy={false}
-        wsConnected={true}
         copilotOpen={true}
-        onOpenConnectModal={vi.fn()}
         onToggleKillSwitch={onToggleKillSwitch}
-        onFocusModelHub={vi.fn()}
         workspaces={SAMPLE_WORKSPACES}
         activeWorkspaceId="ws_trading"
         onSelectWorkspace={onSelectWorkspace}
@@ -325,19 +322,27 @@ describe("Stage 9 CopilotPanel Cursor-style composer", () => {
     const onOpenModelHub = vi.fn();
 
     const { rerender } = render(
-      <CopilotPanel
-        open={true}
-        activeTicker="SBER"
-        timeframe="5m"
-        hardware={SAMPLE_HW}
-        mlStatus={null}
-        inputRef={inputRef}
-        onClose={vi.fn()}
-        onOpenModelHub={onOpenModelHub}
-        activeToolsCount={19}
-        totalToolsCount={19}
-        messages={[]}
-      />,
+      <>
+        <CopilotPanel
+          open={true}
+          activeTicker="SBER"
+          timeframe="5m"
+          hardware={SAMPLE_HW}
+          mlStatus={null}
+          inputRef={inputRef}
+          onClose={vi.fn()}
+          onOpenModelHub={onOpenModelHub}
+          activeToolsCount={19}
+          totalToolsCount={19}
+          messages={[]}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          hardware={SAMPLE_HW}
+          onOpenModelHub={onOpenModelHub}
+        />
+      </>,
     );
 
     // Quick chips visible in empty state

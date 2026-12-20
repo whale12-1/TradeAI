@@ -68,6 +68,7 @@ import { BottomPanel } from "../components/BottomPanel";
 import { CandleChart } from "../components/CandleChart";
 import { CopilotPanel } from "../components/CopilotPanel";
 import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
 import type {
   Candle,
   ChartSelection,
@@ -470,46 +471,42 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
 });
 
 describe("TopBar compact Step 0 layout (no duplicate feed/simulator controls)", () => {
-  const baseProps = {
-    brokerMode: "paper" as const,
-    portfolio: null,
-    liveSummary: null,
-    hardware: null,
-    tradingHalted: false,
-    killSwitchBusy: false,
-    wsConnected: true,
-    copilotOpen: true,
-    onOpenConnectModal: vi.fn(),
-    onToggleKillSwitch: vi.fn(),
-    onFocusModelHub: vi.fn(),
-  };
-
-  it("omits duplicate market-closed/simulator controls and keeps Модели and Kill Switch shrink-0", () => {
+  it("omits duplicate market-closed/simulator controls and keeps Model Hub and Kill Switch shrink-0", () => {
     render(
-      <TopBar
-        {...baseProps}
-        feedStatus="market_closed"
-        simulatorEnabled={false}
-        sessionIsOpen={false}
-        onToggleSimulator={vi.fn()}
-        sessionStatus={{
-          session: "CLOSED",
-          label_ru: "Торги MOEX закрыты",
-          is_thin: false,
-          is_open: false,
-          minutes_to_close: null,
-          msk_time_iso: "2026-12-19T22:00:00+03:00",
-          overnight_cash_hint: null,
-          trades_today: 1,
-          max_trades_per_day: 6,
-          cooldown_active: false,
-          cooldown_until_utc: null,
-          cooldown_remaining_seconds: 0,
-          consecutive_losses: 0,
-          cooldown_losses_trigger: 3,
-          cooldown_minutes: 30,
-        }}
-      />,
+      <>
+        <TopBar
+          portfolio={null}
+          liveSummary={null}
+          tradingHalted={false}
+          killSwitchBusy={false}
+          copilotOpen={true}
+          onToggleKillSwitch={vi.fn()}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          feedStatus="market_closed"
+          simulatorEnabled={false}
+          onOpenModelHub={vi.fn()}
+          sessionStatus={{
+            session: "CLOSED",
+            label_ru: "Торги MOEX закрыты",
+            is_thin: false,
+            is_open: false,
+            minutes_to_close: null,
+            msk_time_iso: "2026-12-19T22:00:00+03:00",
+            overnight_cash_hint: null,
+            trades_today: 1,
+            max_trades_per_day: 6,
+            cooldown_active: false,
+            cooldown_until_utc: null,
+            cooldown_remaining_seconds: 0,
+            consecutive_losses: 0,
+            cooldown_losses_trigger: 3,
+            cooldown_minutes: 30,
+          }}
+        />
+      </>,
     );
 
     expect(screen.queryByTestId("feed-status-badge")).not.toBeInTheDocument();
@@ -520,7 +517,7 @@ describe("TopBar compact Step 0 layout (no duplicate feed/simulator controls)", 
     expect(screen.getByTestId("trades-counter")).toHaveTextContent("Сделок: 1/6");
     expect(screen.getByTestId("ws-status-dot")).toHaveAttribute("title", "WebSocket подключён");
 
-    const modelsBtn = screen.getByTestId("topbar-models-btn");
+    const modelsBtn = screen.getByTestId("model-hub-card");
     const killBtn = screen.getByTestId("kill-switch-btn");
     expect(modelsBtn.className).toContain("shrink-0");
     expect(modelsBtn.className).not.toContain("hidden");
@@ -529,23 +526,31 @@ describe("TopBar compact Step 0 layout (no duplicate feed/simulator controls)", 
 });
 
 describe("CopilotPanel Stage 6 provider badge & @xray chip", () => {
-  it("makes Fallback badge clickable and sends message from @xray chip", () => {
+  it("makes Fallback badge clickable in StatusBar and sends message from @xray chip in CopilotPanel", () => {
     const inputRef = createRef<HTMLTextAreaElement>();
     const onOpenModelHub = vi.fn();
     const onSendMessage = vi.fn().mockResolvedValue(undefined);
 
     render(
-      <CopilotPanel
-        open={true}
-        activeTicker="SBER"
-        timeframe="5m"
-        hardware={SAMPLE_HW}
-        mlStatus={null}
-        inputRef={inputRef}
-        onClose={vi.fn()}
-        onOpenModelHub={onOpenModelHub}
-        onSendMessage={onSendMessage}
-      />,
+      <>
+        <CopilotPanel
+          open={true}
+          activeTicker="SBER"
+          timeframe="5m"
+          hardware={SAMPLE_HW}
+          mlStatus={null}
+          inputRef={inputRef}
+          onClose={vi.fn()}
+          onOpenModelHub={onOpenModelHub}
+          onSendMessage={onSendMessage}
+        />
+        <StatusBar
+          brokerMode="paper"
+          wsConnected={true}
+          hardware={SAMPLE_HW}
+          onOpenModelHub={onOpenModelHub}
+        />
+      </>,
     );
 
     const providerBadge = screen.getByTestId("copilot-provider-badge");

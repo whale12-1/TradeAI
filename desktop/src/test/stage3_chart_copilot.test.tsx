@@ -100,12 +100,13 @@ describe("OrderDiffCard noise badge", () => {
 
     const badge = screen.getByTestId("diff-noise-badge");
     expect(badge).toHaveTextContent("Шум: 68%");
-    expect(badge.className).toContain("amber");
+    expect(badge).toHaveAttribute("data-high-noise", "true");
+    expect(badge.className).toContain("#F59E0B");
     expect(badge).toHaveAttribute("title", expect.stringContaining("272,50"));
     expect(screen.getByText(/−2,11%/)).toBeInTheDocument();
   });
 
-  it("renders teal noise badge when stop_noise_prob_pct <= 55", () => {
+  it("renders neutral muted noise badge when stop_noise_prob_pct <= 55", () => {
     render(
       <OrderDiffCard
         diff={makeDiff({ stop_noise_prob_pct: "32", safe_stop_price: null })}
@@ -115,7 +116,8 @@ describe("OrderDiffCard noise badge", () => {
 
     const badge = screen.getByTestId("diff-noise-badge");
     expect(badge).toHaveTextContent("Шум: 32%");
-    expect(badge.className).toContain("teal");
+    expect(badge).toHaveAttribute("data-high-noise", "false");
+    expect(badge.className).toContain("--text-secondary");
   });
 });
 
