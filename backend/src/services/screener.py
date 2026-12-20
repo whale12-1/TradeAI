@@ -14,6 +14,7 @@ from pydantic import Field
 
 from src.core.logging import redact_secrets
 from src.domain.models import HUNDRED, ZERO, DecimalModel, Timeframe, q2
+from src.ml.regimes import RegimeId, classify_ticker_regime
 
 logger = logging.getLogger(__name__)
 
@@ -78,20 +79,38 @@ def _compute_rvol_and_vwap_dist(
     return rvol, vwap_dist_pct
 
 
-def _classify_regime_simple(candles: list[Any]) -> str | None:
+def _classify_regime_simple(candles: list[Any], ticker: str = "MOEX") -> RegimeId | None:
     if len(candles) < 5:
         return None
-    closes = [c.close for c in candles[-20:]]
+    # classify_ticker_regime deduplicates by calendar date, so only use it for daily bars.
+    if getattr(candles[-1], "timeframe", None) == Timeframe.D1:
+        try:
+            view = classify_ticker_regime(ticker, candles)
+            if view is not None:
+                return view.regime
+        except Exception:  # noqa: BLE001
+            pass
+    window = candles[-20:]
+    closes = [c.close for c in window]
     first = closes[0]
     last = closes[-1]
     if first <= ZERO:
         return None
-    move_pct = abs((last - first) / first * HUNDRED)
-    if move_pct >= Decimal("3.0"):
-        return "trend"
-    if move_pct <= Decimal("0.8"):
-        return "flat"
-    return "mixed"
+    # Pure Decimal range-based volatility check -> high_vol_stress
+    bar_ranges_pct: list[Decimal] = []
+    for c in window:
+        if c.close > ZERO:
+            bar_ranges_pct.append((c.high - c.low) / c.close * HUNDRED)
+    if bar_ranges_pct:
+        avg_range = sum(bar_ranges_pct, ZERO) / Decimal(len(bar_ranges_pct))
+        if avg_range >= Decimal("3.5"):
+            return "high_vol_stress"
+    delta_pct = (last - first) / first * HUNDRED
+    if delta_pct >= Decimal("2.0"):
+        return "calm_trend_up"
+    if delta_pct <= Decimal("-2.0"):
+        return "calm_trend_down"
+    return "choppy_range"
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -180,7 +199,7 @@ class ScreenerService:
             logger.debug("Screener candles skipped for %s: %s", ticker, redact_secrets(str(exc)))
             return None, None, None
         rvol, vwap_dist = _compute_rvol_and_vwap_dist(candles, last_price)
-        regime = _classify_regime_simple(candles)
+        regime = _classify_regime_simple(candles, ticker)
         return rvol, vwap_dist, regime
 
     async def _lookup_spread_bps(self, ticker: str, last_price: Decimal | None) -> int | None:

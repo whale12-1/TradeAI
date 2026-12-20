@@ -339,6 +339,9 @@ class MarketHub:
         self._bot_signal_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=64)
         self._bot_signal_seq: int = 0
         self._ws_signal_cursors: dict[str, int] = {}
+        self._alert_event_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=128)
+        self._alert_event_seq: int = 0
+        self._ws_alert_cursors: dict[str, int] = {}
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
@@ -427,6 +430,29 @@ class MarketHub:
     def active_mode(self) -> BrokerMode:
         return self._active_mode
 
+    def get_tinvest_candles_client(self) -> TInvestAdapter | None:
+        """Return an available T-Invest adapter for historical candles fallback/priority."""
+        active = self._tinvest_adapters.get(self._active_mode)
+        if active is not None:
+            return active
+        for mode in (BrokerMode.TINVEST_READONLY, BrokerMode.TINVEST_SANDBOX):
+            adapter = self._tinvest_adapters.get(mode)
+            if adapter is not None:
+                return adapter
+            vault_key = vault_key_for_mode(mode)
+            token = self._vault.get_token(vault_key)
+            if token and token.strip():
+                created = TInvestAdapter(
+                    mode=mode,
+                    token=token.strip(),
+                    sandbox_url=self._settings.tinvest_sandbox_url,
+                    prod_url=self._settings.tinvest_prod_url,
+                    transport=self._tinvest_transport,
+                )
+                self._tinvest_adapters[mode] = created
+                return created
+        return None
+
     @property
     def market_store(self) -> MarketStore:
         return self._market_store
@@ -458,10 +484,16 @@ class MarketHub:
         self._bot_signal_seq += 1
         self._bot_signal_log.append((self._bot_signal_seq, signal_payload))
 
+    def push_alert_event(self, event_payload: dict[str, Any]) -> None:
+        """Append a triggered alert event to the multi-client ring buffer."""
+        self._alert_event_seq += 1
+        self._alert_event_log.append((self._alert_event_seq, event_payload))
+
     def unregister_ws_client(self, client_id: str) -> None:
         """Clean up per-client event cursors when a WebSocket client disconnects."""
         self._ws_client_cursors.pop(client_id, None)
         self._ws_signal_cursors.pop(client_id, None)
+        self._ws_alert_cursors.pop(client_id, None)
 
     def _drain_order_updates(self, client_id: str = "default") -> list[OrderUpdateEvent]:
         cursor = self._ws_client_cursors.get(client_id, 0)
@@ -480,6 +512,15 @@ class MarketHub:
         else:
             self._ws_signal_cursors[client_id] = self._bot_signal_seq
         return signals
+
+    def _drain_alert_events(self, client_id: str = "default") -> list[dict[str, Any]]:
+        cursor = self._ws_alert_cursors.get(client_id, 0)
+        events = [ev for seq, ev in self._alert_event_log if seq > cursor]
+        if self._alert_event_log:
+            self._ws_alert_cursors[client_id] = self._alert_event_log[-1][0]
+        else:
+            self._ws_alert_cursors[client_id] = self._alert_event_seq
+        return events
 
     async def get_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
         """Return recent anonymized trade prints (up to 30) for ``ticker``."""
@@ -1238,6 +1279,7 @@ class MarketHub:
         all_order_events = self._drain_order_updates(client_id=client_id)
         serialized_events = [ev.model_dump(mode="json") for ev in all_order_events]
         bot_signals = self._drain_bot_signals(client_id=client_id)
+        alert_events = self._drain_alert_events(client_id=client_id)
 
         halted = self.is_trading_halted()
         broker_error: str | None = None
@@ -1281,6 +1323,7 @@ class MarketHub:
             "order_update": serialized_events[-1] if serialized_events else None,
             "order_updates": serialized_events,
             "bot_signals": bot_signals,
+            "alert_events": alert_events,
             "portfolio_summary": portfolio_payload,
             "trading_halted": halted,
         }

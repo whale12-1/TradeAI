@@ -33,6 +33,8 @@ DEFAULT_MAX_RISK_PER_TRADE_PCT = Decimal("1.50")
 DEFAULT_MAX_POSITION_WEIGHT_PCT = Decimal("25.00")
 DEFAULT_DAILY_LOSS_LIMIT_PCT = Decimal("3.00")
 DEFAULT_MAX_DAILY_LOSS_RUB = Decimal("50000.00")
+DEFAULT_PORTFOLIO_HEAT_WARN_PCT = Decimal("4.00")
+DEFAULT_MAX_PORTFOLIO_HEAT_PCT = Decimal("6.00")
 DEFAULT_COMMISSION_RATE_PCT = Decimal("0.05")
 DEFAULT_STOCK_COMMISSION_PCT = Decimal("0.05")
 DEFAULT_FUTURES_COMMISSION_PCT = Decimal("0.01")
@@ -165,6 +167,62 @@ def parse_strict_decimal(value: Any, *, field_name: str = "value") -> Decimal | 
     return dec
 
 
+def is_forts_clearing_window(
+    now_utc: datetime,
+    ticker: str,
+) -> tuple[bool, str | None]:
+    """Check whether ``now_utc`` falls inside a FORTS clearing window (MSK) for ``ticker``."""
+    from src.domain.instruments import get_instrument_spec
+
+    spec = get_instrument_spec(ticker)
+    if not spec.clearing_windows_msk:
+        return False, None
+    msk_dt = _ensure_utc(now_utc).astimezone(MSK_TZ)
+    if msk_dt.weekday() >= 5:
+        return False, None
+    cur_mins = msk_dt.hour * 60 + msk_dt.minute
+    for start_hm, end_hm in spec.clearing_windows_msk:
+        try:
+            sh, sm = (int(p) for p in start_hm.split(":"))
+            eh, em = (int(p) for p in end_hm.split(":"))
+        except ValueError:
+            continue
+        if (sh * 60 + sm) <= cur_mins < (eh * 60 + em):
+            return True, f"{start_hm}–{end_hm} МСК"
+    return False, None
+
+
+def compute_open_positions_risk_rub(
+    positions: list[Position],
+    stop_prices: dict[str, Decimal],
+) -> Decimal:
+    """Sum exact Decimal open risk across positions that have a known protective stop price."""
+    from src.domain.instruments import get_instrument_spec
+
+    total = ZERO
+    for pos in positions:
+        if pos.quantity == 0:
+            continue
+        sym = pos.ticker.upper()
+        stop_px = stop_prices.get(sym)
+        if stop_px is None or stop_px <= ZERO:
+            continue
+        ref_px = (
+            pos.last_price
+            if (pos.last_price is not None and pos.last_price > ZERO)
+            else pos.avg_price
+        )
+        if ref_px <= ZERO:
+            continue
+        if pos.quantity > 0 and stop_px >= ref_px:
+            continue
+        if pos.quantity < 0 and stop_px <= ref_px:
+            continue
+        spec = get_instrument_spec(sym)
+        total += abs(ref_px - stop_px) * Decimal(abs(pos.quantity)) * spec.point_value
+    return q2(total)
+
+
 class RiskLimits(DecimalModel):
     """Active risk limits, anti-tilt guardrails, and Kill Switch state."""
 
@@ -175,6 +233,8 @@ class RiskLimits(DecimalModel):
     max_position_pct: Decimal = DEFAULT_MAX_POSITION_WEIGHT_PCT
     daily_loss_limit_pct: Decimal = DEFAULT_DAILY_LOSS_LIMIT_PCT
     max_daily_loss_rub: Decimal = DEFAULT_MAX_DAILY_LOSS_RUB
+    portfolio_heat_warn_pct: Decimal = DEFAULT_PORTFOLIO_HEAT_WARN_PCT
+    max_portfolio_heat_pct: Decimal = DEFAULT_MAX_PORTFOLIO_HEAT_PCT
     max_trades_per_day: int = Field(default=DEFAULT_MAX_TRADES_PER_DAY, ge=1, le=500)
     cooldown_losses_trigger: int = Field(default=DEFAULT_COOLDOWN_LOSSES_TRIGGER, ge=1, le=50)
     cooldown_minutes: int = Field(default=DEFAULT_COOLDOWN_MINUTES, ge=1, le=1440)
@@ -190,6 +250,8 @@ class RiskLimits(DecimalModel):
         "max_position_pct",
         "daily_loss_limit_pct",
         "max_daily_loss_rub",
+        "portfolio_heat_warn_pct",
+        "max_portfolio_heat_pct",
         "stock_commission_pct",
         "futures_commission_pct",
         mode="before",
@@ -403,6 +465,62 @@ def _compute_verdict(checks: list[RiskCheckItem]) -> RiskCheckSeverity:
     return "OK"
 
 
+class RiskSizeRequest(DecimalModel):
+    """Stateless risk-first position sizing request."""
+
+    ticker: str
+    side: OrderSide
+    entry_price: Decimal
+    stop_loss: Decimal
+    take_profit: Decimal | None = None
+    risk_rub: Decimal | None = None
+    risk_pct: Decimal | None = None
+
+    @field_validator("ticker", mode="before")
+    @classmethod
+    def _normalize_ticker(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("ticker не может быть пустым.")
+        return value.upper().strip()
+
+    @field_validator(
+        "entry_price",
+        "stop_loss",
+        "take_profit",
+        "risk_rub",
+        "risk_pct",
+        mode="before",
+    )
+    @classmethod
+    def _validate_decimals(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
+
+
+class RiskSizeResponse(DecimalModel):
+    """Pure Decimal risk-first sizing output consumed directly by the interactive chart."""
+
+    ticker: str
+    side: OrderSide
+    entry_price: Decimal
+    stop_loss: Decimal
+    take_profit: Decimal | None = None
+    lots: int
+    quantity: int
+    lot_size: int
+    point_value: Decimal
+    notional_rub: Decimal
+    risk_rub: Decimal
+    risk_pct: Decimal | None = None
+    potential_profit_rub: Decimal | None = None
+    rr_ratio: Decimal | None = None
+    open_risk_rub: Decimal = ZERO
+    open_risk_pct: Decimal = ZERO
+    portfolio_heat_pct: Decimal = ZERO
+    warnings: list[str] = Field(default_factory=list)
+    checks: list[RiskCheckItem] = Field(default_factory=list)
+    verdict: RiskCheckSeverity = "OK"
+
+
 def evaluate_order_diff(
     request: OrderDiffRequest,
     portfolio: PortfolioSummary,
@@ -415,6 +533,7 @@ def evaluate_order_diff(
     spread_abs: Decimal | None = None,
     short_allowed: bool | None = None,
     active_news_shock: dict[str, Any] | None = None,
+    open_positions_risk_rub: Decimal = ZERO,
 ) -> OrderDiffEvaluation:
     """Evaluate exact lot sizing, before/after portfolio exposure, friction, and risk rules."""
     from src.domain.instruments import get_instrument_spec
@@ -849,6 +968,66 @@ def evaluate_order_diff(
                 )
             )
 
+    # 5b. Portfolio heat (open positions risk + proposed trade risk)
+    effective_open_risk = max(ZERO, q2(open_positions_risk_rub))
+    proposed_risk = risk_rub if (risk_rub is not None and risk_rub > ZERO) else ZERO
+    if equity > ZERO and (effective_open_risk > ZERO or proposed_risk > ZERO):
+        total_heat_rub = q2(effective_open_risk + proposed_risk)
+        total_heat_pct = q2(total_heat_rub / equity * HUNDRED)
+        if limits.max_portfolio_heat_pct > ZERO and total_heat_pct > limits.max_portfolio_heat_pct:
+            checks.append(
+                RiskCheckItem(
+                    code="PORTFOLIO_HEAT",
+                    severity="BLOCK",
+                    message=(
+                        f"Перегрев портфеля (portfolio heat): {_fmt_dec(total_heat_pct)}% "
+                        f"({_fmt_dec(total_heat_rub)} ₽) превышает лимит "
+                        f"{_fmt_dec(limits.max_portfolio_heat_pct)}%."
+                    ),
+                    details={
+                        "open_risk_rub": format(effective_open_risk, "f"),
+                        "proposed_risk_rub": format(proposed_risk, "f"),
+                        "portfolio_heat_pct": format(total_heat_pct, "f"),
+                    },
+                )
+            )
+        elif (
+            limits.portfolio_heat_warn_pct > ZERO
+            and total_heat_pct > limits.portfolio_heat_warn_pct
+        ):
+            checks.append(
+                RiskCheckItem(
+                    code="PORTFOLIO_HEAT",
+                    severity="WARN",
+                    message=(
+                        f"Повышенный риск портфеля (portfolio heat): {_fmt_dec(total_heat_pct)}% "
+                        f"({_fmt_dec(total_heat_rub)} ₽, "
+                        f"порог {_fmt_dec(limits.portfolio_heat_warn_pct)}%)."
+                    ),
+                    details={
+                        "open_risk_rub": format(effective_open_risk, "f"),
+                        "proposed_risk_rub": format(proposed_risk, "f"),
+                        "portfolio_heat_pct": format(total_heat_pct, "f"),
+                    },
+                )
+            )
+        else:
+            checks.append(
+                RiskCheckItem(
+                    code="PORTFOLIO_HEAT",
+                    severity="OK",
+                    message=(
+                        f"Риск портфеля (portfolio heat): {_fmt_dec(total_heat_pct)}% "
+                        f"(лимит {_fmt_dec(limits.max_portfolio_heat_pct)}%)."
+                    ),
+                    details={
+                        "open_risk_rub": format(effective_open_risk, "f"),
+                        "proposed_risk_rub": format(proposed_risk, "f"),
+                        "portfolio_heat_pct": format(total_heat_pct, "f"),
+                    },
+                )
+            )
+
     if take_direction_warn is not None:
         checks.append(
             RiskCheckItem(
@@ -1032,8 +1211,21 @@ def evaluate_order_diff(
                 )
             )
 
-    # 12. MOEX session guards (applied strictly when caller provides now_utc)
+    # 12. MOEX session & FORTS clearing guards (applied strictly when caller provides now_utc)
     if now_utc is not None:
+        in_clearing, clearing_window = is_forts_clearing_window(effective_now, symbol)
+        if in_clearing and clearing_window is not None:
+            checks.append(
+                RiskCheckItem(
+                    code="FORTS_CLEARING_WINDOW",
+                    severity="WARN",
+                    message=(
+                        f"Идёт клиринг FORTS ({clearing_window}) по {symbol}: "
+                        "исполнение фьючерсных заявок приостановлено или расширен спред."
+                    ),
+                    details={"window": clearing_window, "ticker": symbol},
+                )
+            )
         session_status = classify_moex_session(effective_now)
         if order_type == "MARKET" and session_status.is_thin:
             checks.append(
@@ -1132,4 +1324,66 @@ def evaluate_order_diff(
         checks=checks,
         active_news_shock=normalized_shock,
         verdict=_compute_verdict(checks),
+    )
+
+
+def calculate_risk_size(
+    request: RiskSizeRequest,
+    portfolio: PortfolioSummary,
+    limits: RiskLimits,
+    *,
+    open_positions_risk_rub: Decimal = ZERO,
+    now_utc: datetime | None = None,
+) -> RiskSizeResponse:
+    """Stateless exact Decimal Risk-First sizing honoring InstrumentSpec & portfolio heat."""
+    from src.domain.instruments import get_instrument_spec
+
+    spec = get_instrument_spec(request.ticker)
+    diff_req = OrderDiffRequest(
+        ticker=request.ticker,
+        side=request.side,
+        order_type="LIMIT",
+        limit_price=request.entry_price,
+        entry_price=request.entry_price,
+        stop_loss=request.stop_loss,
+        take_profit=request.take_profit,
+        risk_rub=request.risk_rub,
+        risk_pct=request.risk_pct,
+        source="risk_size_preview",
+    )
+    evaluation = evaluate_order_diff(
+        diff_req,
+        portfolio,
+        limits,
+        resolved_entry_price=request.entry_price,
+        now_utc=now_utc,
+        open_positions_risk_rub=open_positions_risk_rub,
+    )
+    equity = q2(portfolio.total_equity_rub)
+    safe_open_risk = max(ZERO, q2(open_positions_risk_rub))
+    new_risk_rub = q2(evaluation.risk_rub) if evaluation.risk_rub is not None else ZERO
+    open_risk_pct = q2(safe_open_risk / equity * HUNDRED) if equity > ZERO else ZERO
+    heat_pct = q2((safe_open_risk + new_risk_rub) / equity * HUNDRED) if equity > ZERO else ZERO
+    warnings = [item.message for item in evaluation.checks if item.severity in ("WARN", "BLOCK")]
+    return RiskSizeResponse(
+        ticker=evaluation.ticker,
+        side=evaluation.side,
+        entry_price=evaluation.entry_price,
+        stop_loss=evaluation.stop_loss or q2(request.stop_loss),
+        take_profit=evaluation.take_profit,
+        lots=evaluation.lots,
+        quantity=evaluation.quantity,
+        lot_size=evaluation.lot_size,
+        point_value=spec.point_value,
+        notional_rub=evaluation.notional_rub,
+        risk_rub=new_risk_rub,
+        risk_pct=evaluation.risk_pct,
+        potential_profit_rub=evaluation.potential_profit_rub,
+        rr_ratio=evaluation.risk_reward_ratio,
+        open_risk_rub=safe_open_risk,
+        open_risk_pct=open_risk_pct,
+        portfolio_heat_pct=heat_pct,
+        warnings=warnings,
+        checks=evaluation.checks,
+        verdict=evaluation.verdict,
     )

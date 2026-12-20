@@ -50,9 +50,13 @@ from src.domain.risk_engine import (
     RiskCheckItem,
     RiskCheckSeverity,
     RiskLimits,
+    RiskSizeRequest,
+    RiskSizeResponse,
     TradeRecordView,
     _compute_verdict,
+    calculate_risk_size,
     classify_moex_session,
+    compute_open_positions_risk_rub,
     evaluate_order_diff,
 )
 from src.domain.universe import DEFAULT_TICKER_META
@@ -817,6 +821,88 @@ class OrderDiffService:
         fallback = FALLBACK_PRICES.get(symbol)
         return q2(fallback) if fallback is not None and fallback > ZERO else None
 
+    def _load_open_stop_prices(self, portfolio: PortfolioSummary) -> dict[str, Decimal]:
+        """Collect known protective stop prices from ACTIVE conditional orders & recent diffs."""
+        stops: dict[str, Decimal] = {}
+        open_syms = {p.ticker.upper(): p.quantity for p in portfolio.positions if p.quantity != 0}
+        if not open_syms:
+            return stops
+        with self._session_factory() as session:
+            # 1) Prefer ACTIVE conditional orders (STOP_LIMIT / OCO STOP_LOSS / TRAILING_STOP).
+            try:
+                from src.db.quik_store import ConditionalOrderRecord
+
+                cond_rows = (
+                    session.execute(
+                        select(ConditionalOrderRecord).where(
+                            ConditionalOrderRecord.status == "ACTIVE",
+                            ConditionalOrderRecord.ticker.in_(list(open_syms.keys())),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for crow in cond_rows:
+                    sym = crow.ticker.upper()
+                    qty = open_syms.get(sym, 0)
+                    is_protective = crow.oco_leg in (None, "STOP_LOSS")
+                    if is_protective and (
+                        (qty > 0 and crow.side == "sell") or (qty < 0 and crow.side == "buy")
+                    ):
+                        stops[sym] = crow.trigger_price
+            except Exception:  # noqa: BLE001
+                pass
+
+            # 2) Fallback to most recent APPROVED_EXECUTED diff with stop_loss for missing tickers.
+            missing = [sym for sym in open_syms if sym not in stops]
+            if missing:
+                diff_rows = (
+                    session.execute(
+                        select(OrderDiffRecord)
+                        .where(
+                            OrderDiffRecord.status == "APPROVED_EXECUTED",
+                            OrderDiffRecord.ticker.in_(missing),
+                            OrderDiffRecord.stop_loss.is_not(None),
+                        )
+                        .order_by(
+                            OrderDiffRecord.executed_at.desc(),
+                            OrderDiffRecord.created_at.desc(),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for drow in diff_rows:
+                    sym = drow.ticker.upper()
+                    if sym in stops or drow.stop_loss is None or drow.stop_loss <= ZERO:
+                        continue
+                    qty = open_syms.get(sym, 0)
+                    if (qty > 0 and drow.side == "buy") or (qty < 0 and drow.side == "sell"):
+                        stops[sym] = drow.stop_loss
+        return stops
+
+    async def preview_risk_size(
+        self,
+        req: RiskSizeRequest | Mapping[str, Any],
+        *,
+        now_utc: datetime | None = None,
+    ) -> RiskSizeResponse:
+        """Stateless exact Decimal Risk-First sizing preview against current portfolio & limits."""
+        parsed = req if isinstance(req, RiskSizeRequest) else RiskSizeRequest.model_validate(req)
+        portfolio = await self._hub.get_portfolio()
+        limits = self.get_risk_settings()
+        portfolio.trading_halted = limits.trading_halted
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        stop_prices = self._load_open_stop_prices(portfolio)
+        open_risk_rub = compute_open_positions_risk_rub(portfolio.positions, stop_prices)
+        return calculate_risk_size(
+            parsed,
+            portfolio,
+            limits,
+            open_positions_risk_rub=open_risk_rub,
+            now_utc=effective_now,
+        )
+
     async def create_diff(
         self,
         req: OrderDiffRequest | Mapping[str, Any],
@@ -839,6 +925,9 @@ class OrderDiffService:
         meta = DEFAULT_TICKER_META.get(parsed.ticker.upper())
         with self._session_factory() as session:
             trades_today = self._count_trades_today_msk(session, effective_now)
+        open_risk_rub = compute_open_positions_risk_rub(
+            portfolio.positions, self._load_open_stop_prices(portfolio)
+        )
 
         evaluation = evaluate_order_diff(
             parsed,
@@ -850,6 +939,7 @@ class OrderDiffService:
             spread_abs=spread_abs,
             short_allowed=meta.short_allowed if meta is not None else False,
             active_news_shock=active_news_shock,
+            open_positions_risk_rub=open_risk_rub,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
         with self._session_factory() as session:
@@ -991,6 +1081,9 @@ class OrderDiffService:
             meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
             with self._session_factory() as session:
                 trades_today = self._count_trades_today_msk(session, effective_now)
+            open_risk_rub = compute_open_positions_risk_rub(
+                portfolio.positions, self._load_open_stop_prices(portfolio)
+            )
 
             evaluation = evaluate_order_diff(
                 recheck_req,
@@ -1002,6 +1095,7 @@ class OrderDiffService:
                 spread_abs=spread_abs,
                 short_allowed=meta.short_allowed if meta is not None else False,
                 active_news_shock=active_news_shock,
+                open_positions_risk_rub=open_risk_rub,
             )
             checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
 

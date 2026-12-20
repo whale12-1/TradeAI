@@ -63,6 +63,56 @@ class ConditionalOrderRecord(QuikBase):
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class AlertRecord(QuikBase):
+    """Persisted price or indicator alert rule (Stage 13A)."""
+
+    __tablename__ = "price_alerts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    rule_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    threshold: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="one_shot")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE", index=True)
+    cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trigger_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_triggered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class AlertEventRecord(QuikBase):
+    """Historical log of triggered alert events."""
+
+    __tablename__ = "price_alert_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    alert_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    rule_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    threshold: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    trigger_value: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    triggered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+
 def init_quik_db(engine: Engine) -> None:
-    """Create all Stage 8 QUIK tables idempotently on ``engine``."""
+    """Create all Stage 8 QUIK and Stage 13A alert tables idempotently on ``engine``."""
     QuikBase.metadata.create_all(engine)

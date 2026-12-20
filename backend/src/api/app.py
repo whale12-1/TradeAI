@@ -20,6 +20,7 @@ from src.ai.copilot import CopilotService
 from src.ai.dataset import LoRADatasetBuilder
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
+from src.api.routers.alerts import create_alerts_router
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.bots import create_bots_router
@@ -55,6 +56,7 @@ from src.market_data.moex_wide import WideMarketFeed
 from src.ml.diagnostics import MlDiagnosticsService
 from src.ml.meta_model import PersonalMetaModel
 from src.plugins.manager import PluginManager
+from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bootstrap import BootstrapService
 from src.services.conditional_orders import ConditionalOrderService
@@ -115,7 +117,11 @@ def create_app(
     storage_manager = StorageManager(cfg.data_dir, module_registry)
 
     resolved_store = market_store or MarketStore(cfg.resolved_market_dir)
-    resolved_moex = moex_client or MoexIssClient(base_url=cfg.moex_base_url, timeout=4.0)
+    resolved_moex = moex_client or MoexIssClient(
+        base_url=cfg.moex_base_url,
+        timeout=4.0,
+        allow_insecure_http_fallback=cfg.moex_allow_http_fallback,
+    )
     resolved_vault = vault or KeyringVault(service_name="TradeCursor")
 
     hub = MarketHub(
@@ -184,6 +190,12 @@ def create_app(
     )
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
+    alert_service = AlertService(
+        session_factory=session_factory,
+        market_hub=hub,
+        market_store=resolved_store,
+        event_callback=hub.push_alert_event,
+    )
 
     def _diagnostic_ml_score_provider(ticker: str, ctx: Any) -> Decimal | None:
         """Read-only ML probability metadata provider (never blocks bot entries)."""
@@ -345,6 +357,7 @@ def create_app(
         news_radar.ensure_builtin_sources()
         await bootstrap_service.start_background_warmup()
         await conditional_service.start()
+        await alert_service.start()
         await bot_runner.start()
         if allow_live_moex:
             await news_radar.start()
@@ -353,6 +366,7 @@ def create_app(
             yield
         finally:
             await bot_runner.stop()
+            await alert_service.stop()
             await conditional_service.stop()
             await bootstrap_service.stop_background_warmup()
             await recorder.stop()
@@ -385,6 +399,7 @@ def create_app(
     application.state.bonds_service = bonds_service
     application.state.screener_service = screener_service
     application.state.conditional_service = conditional_service
+    application.state.alert_service = alert_service
     application.state.plugin_manager = plugin_manager
     application.state.wide_feed = wide_feed
     application.state.hardware_service = hardware_service
@@ -423,6 +438,7 @@ def create_app(
     application.include_router(
         create_quik_router(screener_service, bonds_service, conditional_service)
     )
+    application.include_router(create_alerts_router(alert_service))
     application.include_router(create_plugins_router(plugin_manager))
     application.include_router(create_bots_router(bot_runner))
 

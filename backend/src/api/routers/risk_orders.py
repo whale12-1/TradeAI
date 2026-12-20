@@ -16,6 +16,8 @@ from src.domain.risk_engine import (
     OrderDiffRequest,
     OrderDiffView,
     RiskLimits,
+    RiskSizeRequest,
+    RiskSizeResponse,
     TradeRecordView,
     parse_strict_decimal,
 )
@@ -84,6 +86,17 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
                 futures_commission_pct=body.futures_commission_pct,
                 block_overnight_warn=body.block_overnight_warn,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/orders/risk-size", response_model=RiskSizeResponse)
+    async def preview_risk_size(body: RiskSizeRequest) -> RiskSizeResponse:
+        try:
+            return await order_service.preview_risk_size(body)
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
 
