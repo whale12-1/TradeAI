@@ -719,26 +719,35 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
 
     for idxs in day_groups.values():
         day_candles = [ordered[i] for i in idxs]
+        fallback_count = _fallback_or_bars(day_candles[0].timeframe)
+        orb_window_highs: list[Decimal] = []
+        orb_window_lows: list[Decimal] = []
+        fallback_highs: list[Decimal] = []
+        fallback_lows: list[Decimal] = []
         for pos, idx in enumerate(idxs):
             bars_in_session_by_idx[idx] = pos + 1
-        window_pos = [
-            pos
-            for pos, candle in enumerate(day_candles)
-            if ORB_START_MSK <= _to_msk(candle.ts).time() < ORB_END_MSK
-        ]
-        if not window_pos:
-            fallback = min(_fallback_or_bars(day_candles[0].timeframe), len(day_candles))
-            window_pos = list(range(fallback))
-        if not window_pos:
-            continue
-        orh = q4(max(day_candles[p].high for p in window_pos))
-        orl = q4(min(day_candles[p].low for p in window_pos))
-        ready_pos = window_pos[-1]
-        for pos in range(ready_pos + 1, len(day_candles)):
-            idx = idxs[pos]
-            or_high_by_idx[idx] = orh
-            or_low_by_idx[idx] = orl
-            orb_ready_by_idx[idx] = True
+            bar_time = _to_msk(day_candles[pos].ts).time()
+            if ORB_START_MSK <= bar_time < ORB_END_MSK:
+                orb_window_highs.append(day_candles[pos].high)
+                orb_window_lows.append(day_candles[pos].low)
+                continue
+            if bar_time < ORB_START_MSK:
+                # Strictly causal: morning bars before 09:00 MSK never know whether
+                # 09:00–09:30 MSK bars will arrive later, so ORB cannot be ready yet.
+                continue
+            # bar_time >= ORB_END_MSK (09:30 MSK): if we observed [09:00, 09:30) bars,
+            # ORB is locked and ready; otherwise fall back to the first N bars >= 09:30 MSK.
+            if orb_window_highs:
+                or_high_by_idx[idx] = q4(max(orb_window_highs))
+                or_low_by_idx[idx] = q4(min(orb_window_lows))
+                orb_ready_by_idx[idx] = True
+            elif len(fallback_highs) < fallback_count:
+                fallback_highs.append(day_candles[pos].high)
+                fallback_lows.append(day_candles[pos].low)
+            else:
+                or_high_by_idx[idx] = q4(max(fallback_highs))
+                or_low_by_idx[idx] = q4(min(fallback_lows))
+                orb_ready_by_idx[idx] = True
 
     contexts: list[BarContext] = []
     for idx, candle in enumerate(ordered):

@@ -59,12 +59,17 @@ ExecutionMode = Literal["market_next_open", "limit_pullback"]
 
 _ONE = Decimal("1")
 _TWO = Decimal("2")
+_THREE = Decimal("3")
 _MATH_PRECISION = 34
 _TEN_THOUSAND = Decimal("10000")
 _ATR_SLIPPAGE_SHARE = Decimal("0.10")
 _P25 = Decimal("0.25")
 _P50 = Decimal("0.50")
 _P75 = Decimal("0.75")
+_ATR_SLIPPAGE_TF_DIVISOR: dict[Timeframe, Decimal] = {
+    Timeframe.H4: _TWO,
+    Timeframe.D1: _THREE,
+}
 
 
 class GateConfig(DecimalModel):
@@ -126,9 +131,12 @@ class ReplayConfig(DecimalModel):
     lot_size: int = Field(default=1, ge=1, le=1_000_000)
     session_filter: SessionFilter = "all"
     allow_overnight: bool | None = None
+    allow_short: bool | None = None
     execution_mode: ExecutionMode = "market_next_open"
     limit_offset_atr: Decimal = ZERO
+    limit_ttl_bars: int = Field(default=1, ge=1, le=20)
     overnight_funding_bps_per_day: Decimal | None = None
+    short_borrow_bps_per_day: Decimal | None = None
     fixed_rub_per_contract: Decimal | None = None
     fee_model: Literal["percent_notional", "fixed_rub_per_contract"] | None = None
     instrument_spec: InstrumentSpec | None = None
@@ -152,6 +160,7 @@ class ReplayConfig(DecimalModel):
         "base_slippage_pct",
         "limit_offset_atr",
         "overnight_funding_bps_per_day",
+        "short_borrow_bps_per_day",
         "fixed_rub_per_contract",
         mode="before",
     )
@@ -173,7 +182,12 @@ class ReplayConfig(DecimalModel):
             raise ValueError(f"{getattr(info, 'field_name', 'value')} должен быть в [0, 100).")
         return value
 
-    @field_validator("limit_offset_atr", "overnight_funding_bps_per_day", "fixed_rub_per_contract")
+    @field_validator(
+        "limit_offset_atr",
+        "overnight_funding_bps_per_day",
+        "short_borrow_bps_per_day",
+        "fixed_rub_per_contract",
+    )
     @classmethod
     def _validate_optional_non_negative(cls, value: Decimal | None, info: object) -> Decimal | None:
         if value is not None and value < ZERO:
@@ -186,6 +200,18 @@ class ReplayConfig(DecimalModel):
             return self.allow_overnight
         return self.timeframe in (Timeframe.H4, Timeframe.D1)
 
+    def effective_allow_short(self, spec: InstrumentSpec | None = None) -> bool:
+        """Default shorting to the instrument's ``short_allowed`` capability.
+
+        * FORTS perpetuals allow shorts by default (``True``).
+        * MOEX TQBR equities default to ``long_only`` (``False``) unless explicitly
+          enabled via ``allow_short=True`` (which then charges ``short_borrow_bps_per_day``).
+        """
+        if self.allow_short is not None:
+            return self.allow_short
+        resolved = spec if spec is not None else self.resolved_spec()
+        return resolved.short_allowed
+
     def resolved_spec(self) -> InstrumentSpec:
         """Return the active :class:`InstrumentSpec` honoring explicit ReplayConfig overrides."""
         if self.instrument_spec is not None:
@@ -196,6 +222,8 @@ class ReplayConfig(DecimalModel):
                 updates["fixed_rub_per_contract"] = self.fixed_rub_per_contract
             if self.overnight_funding_bps_per_day is not None:
                 updates["overnight_funding_bps_per_day"] = self.overnight_funding_bps_per_day
+            if self.short_borrow_bps_per_day is not None:
+                updates["short_borrow_bps_per_day"] = self.short_borrow_bps_per_day
             return (
                 self.instrument_spec.model_copy(update=updates) if updates else self.instrument_spec
             )
@@ -208,6 +236,7 @@ class ReplayConfig(DecimalModel):
             fee_model_override=self.fee_model,
             fixed_rub_per_contract_override=self.fixed_rub_per_contract,
             overnight_funding_bps_override=self.overnight_funding_bps_per_day,
+            short_borrow_bps_override=self.short_borrow_bps_per_day,
         )
 
 
@@ -345,9 +374,13 @@ class StrategyReplayResult(DecimalModel):
     max_consecutive_wins: int = 0
     avg_mae_r: Decimal | None = None
     avg_mfe_r: Decimal | None = None
-    # Stage 11.2 2× cost stress test (fees × 2, slippage × 2).
+    # Stage 11.2 2× cost stress test (fees × 2, slippage × 2, funding/borrow × 2).
     stress_2x_net_pnl_rub: Decimal = ZERO
     stress_2x_expectancy_r: Decimal | None = None
+    # Statistical outlier diagnostics (strict Decimal).
+    net_pnl_ex_top1_rub: Decimal = ZERO
+    top1_trade_share_pct: Decimal | None = None
+    outlier_dependent: bool = False
     unfilled_limit_orders: int = 0
     asset_class: str = "moex_equity"
     fee_model: str = "percent_notional"
@@ -425,6 +458,14 @@ class _OpenPosition:
     max_price: Decimal = ZERO
 
 
+@dataclass(slots=True)
+class _PendingEntry:
+    signal: Signal
+    signal_ctx: BarContext
+    remaining_ttl: int
+    limit_px: Decimal | None = None
+
+
 def _quantile(values: Sequence[Decimal], q: Decimal) -> Decimal | None:
     """Linear-interpolated Decimal quantile; ``None`` for an empty sample."""
     if not values:
@@ -489,16 +530,18 @@ def _dynamic_slippage_rate(
     config: ReplayConfig,
     spread_bps: Decimal,
 ) -> Decimal:
-    """Dynamic slippage fraction: base + half-spread + 10% of ATR%.
+    """Dynamic slippage fraction: base + half-spread + 10% of 1h-normalized ATR%.
 
-    Example: base 0.02%, half-spread 2 bps (0.02%), ATR 0.50% → +0.05%
-    → total 0.09% adverse slippage per fill.
+    For swing bars (``4h`` / ``1d``), raw bar ATR scales as ``sqrt(T)`` relative to
+    intraday bars; dividing by ``2`` (``4h``) and ``3`` (``1d``) prevents penalizing
+    swing entries at bar open with 4×–6× overstated market-impact slippage.
     """
     half_spread = spread_bps / _TWO / _TEN_THOUSAND
     vol_component = ZERO
     if ctx.atr is not None and ctx.bar.close > ZERO:
         atr_pct = ctx.atr / ctx.bar.close * HUNDRED
-        vol_component = atr_pct / HUNDRED * _ATR_SLIPPAGE_SHARE
+        tf_divisor = _ATR_SLIPPAGE_TF_DIVISOR.get(config.timeframe, _ONE)
+        vol_component = (atr_pct / HUNDRED * _ATR_SLIPPAGE_SHARE) / tf_divisor
     return config.base_slippage_pct / HUNDRED + half_spread + vol_component
 
 
@@ -658,10 +701,12 @@ def _run_with_contexts(
     n = len(contexts)
     spec = config.resolved_spec()
     allow_overnight = config.effective_allow_overnight()
+    allow_short = config.effective_allow_short(spec)
     lot_unit_mult = spec.unit_multiplier
     is_futures = spec.asset_class == "forts_futures"
     price_step = spec.price_step
     funding_bps_per_day = spec.overnight_funding_bps_per_day
+    short_borrow_bps_per_day = spec.short_borrow_bps_per_day
     planned_risk_rub = config.initial_capital_rub * config.risk_per_trade_pct / HUNDRED
 
     spread_bps_series = [_estimate_spread_bps(ctx, gate_config) for ctx in contexts]
@@ -674,7 +719,7 @@ def _run_with_contexts(
     max_dd_pct = ZERO
     max_dd_rub = ZERO
     pos: _OpenPosition | None = None
-    pending_signal: Signal | None = None
+    pending: _PendingEntry | None = None
     trades: list[TradeSim] = []
     trade_days: set[str] = set()
     distinct_days: set[str] = set()
@@ -695,50 +740,61 @@ def _run_with_contexts(
             bar = ctx.bar
             cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
             cur_msk_day = cur_msk_date.isoformat()
+            intrabar_limit_fill = False
 
-            # 0. Charge overnight funding when holding across MSK calendar date rollovers.
+            # 0. Charge overnight funding / equity short-borrow on MSK date rollovers.
             if (
                 pos is not None
                 and allow_overnight
-                and funding_bps_per_day > ZERO
                 and pos.last_msk_date
                 and pos.last_msk_date != cur_msk_day
             ):
-                prev_date = datetime.fromisoformat(pos.last_msk_date).date()
-                days_elapsed = max(1, (cur_msk_date - prev_date).days)
-                ref_notional = q2(bar.open * pos.unit_mult)
-                day_funding = q2(
-                    ref_notional * (funding_bps_per_day / _TEN_THOUSAND) * Decimal(days_elapsed)
-                )
-                pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
+                daily_carry_bps = funding_bps_per_day
+                if not is_futures and pos.direction == "SHORT":
+                    daily_carry_bps = daily_carry_bps + short_borrow_bps_per_day
+                if daily_carry_bps > ZERO:
+                    prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                    days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                    ref_notional = q2(bar.open * pos.unit_mult)
+                    day_funding = q2(
+                        ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
+                    )
+                    pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
                 pos.last_msk_date = cur_msk_day
 
-            # 1. Execute the pending entry (signal from the previous closed bar).
-            if pending_signal is not None and pos is None:
-                signal_ctx = contexts[idx - 1]
+            # 1. Execute the pending entry (signal from a strictly earlier closed bar).
+            if pending is not None and pos is None:
+                signal_ctx = pending.signal_ctx
+                pending_signal = pending.signal
                 atr = signal_ctx.atr
                 same_session_day = signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
                 day_ok = allow_overnight or same_session_day
                 opened = False
+                keep_pending = False
                 if atr is not None and atr > ZERO and bar.open > ZERO and day_ok:
                     entry_price: Decimal | None = None
                     entry_ref: Decimal = bar.open
                     if config.execution_mode == "limit_pullback":
                         # Conservative limit fill: price must strictly cross THROUGH limit
-                        # by at least 1 price_step, never on bare touch.
-                        offset = q4(config.limit_offset_atr * atr)
-                        if pending_signal.direction == "LONG":
-                            limit_px = q4(signal_ctx.bar.close - offset)
-                            if limit_px > ZERO and bar.low <= (limit_px - price_step):
-                                entry_ref = min(bar.open, limit_px)
-                                entry_price = q4(entry_ref)
-                        else:
-                            limit_px = q4(signal_ctx.bar.close + offset)
-                            if limit_px > ZERO and bar.high >= (limit_px + price_step):
+                        # by at least 1 price_step, never on bare touch. Gap-through fills
+                        # at bar.open (no fantasy prices).
+                        limit_px = pending.limit_px
+                        if limit_px is not None and limit_px > ZERO:
+                            if pending_signal.direction == "LONG":
+                                if bar.low <= (limit_px - price_step):
+                                    entry_ref = min(bar.open, limit_px)
+                                    entry_price = q4(entry_ref)
+                                    intrabar_limit_fill = bar.open > limit_px
+                            elif bar.high >= (limit_px + price_step):
                                 entry_ref = max(bar.open, limit_px)
                                 entry_price = q4(entry_ref)
+                                intrabar_limit_fill = bar.open < limit_px
                         if entry_price is None:
-                            unfilled_limit_orders += 1
+                            pending.remaining_ttl -= 1
+                            if pending.remaining_ttl > 0:
+                                keep_pending = True
+                            else:
+                                unfilled_limit_orders += 1
                     else:
                         slip = slip_rate_series[idx]
                         if pending_signal.direction == "LONG":
@@ -818,10 +874,13 @@ def _run_with_contexts(
                                 max_price=bar.high,
                             )
                             opened = True
-                if not opened:
+                elif config.execution_mode == "limit_pullback":
+                    unfilled_limit_orders += 1
+                if not opened and not keep_pending:
                     # Signal passed gates but risk sizing / limit fill / next-day / ATR blocked.
                     blocked_by_risk_or_cooldown += 1
-                pending_signal = None
+                if not keep_pending:
+                    pending = None
 
             # 2. Manage the open position: Triple-Barrier with SL priority on same bar.
             if pos is not None:
@@ -831,9 +890,12 @@ def _run_with_contexts(
                     pos.max_price = bar.high
                 exit_reason: ExitReason | None = None
                 exit_ref: Decimal | None = None
+                # On an intrabar limit fill, high/low order within the fill bar is unknown:
+                # check SL conservatively, but never grant an optimistic same-bar TP fill.
+                allow_same_bar_tp = not (intrabar_limit_fill and pos.entry_idx == idx)
                 if pos.direction == "LONG":
                     sl_hit = bar.low <= pos.sl_price
-                    tp_hit = bar.high >= pos.tp_price
+                    tp_hit = allow_same_bar_tp and bar.high >= pos.tp_price
                     if sl_hit:
                         exit_reason = "SL"
                         exit_ref = bar.open if bar.open <= pos.sl_price else pos.sl_price
@@ -842,7 +904,7 @@ def _run_with_contexts(
                         exit_ref = bar.open if bar.open >= pos.tp_price else pos.tp_price
                 else:
                     sl_hit = bar.high >= pos.sl_price
-                    tp_hit = bar.low <= pos.tp_price
+                    tp_hit = allow_same_bar_tp and bar.low <= pos.tp_price
                     if sl_hit:
                         exit_reason = "SL"
                         exit_ref = bar.open if bar.open >= pos.sl_price else pos.sl_price
@@ -957,10 +1019,13 @@ def _run_with_contexts(
             daily_equity[cur_msk_day] = equity
 
             # 4. Evaluate the strategy on the closed bar if flat and no pending entry.
-            if pos is None and idx < n - 1:
+            if pos is None and pending is None and idx < n - 1:
                 signal = strategy.on_bar(ctx)
                 if signal is not None:
                     raw_signals_count += 1
+                    if signal.direction == "SHORT" and not allow_short:
+                        blocked_by_risk_or_cooldown += 1
+                        continue
                     if not session_allowed(config.session_filter, ctx.session):
                         blocked_by_session += 1
                         continue
@@ -982,7 +1047,24 @@ def _run_with_contexts(
                             elif blocked == "LOW_ML_SCORE":
                                 blocked_by_ml_gate += 1
                             continue
-                    pending_signal = signal
+                    next_limit_px: Decimal | None = None
+                    if (
+                        config.execution_mode == "limit_pullback"
+                        and ctx.atr is not None
+                        and ctx.atr > ZERO
+                    ):
+                        offset = q4(config.limit_offset_atr * ctx.atr)
+                        next_limit_px = (
+                            q4(ctx.bar.close - offset)
+                            if signal.direction == "LONG"
+                            else q4(ctx.bar.close + offset)
+                        )
+                    pending = _PendingEntry(
+                        signal=signal,
+                        signal_ctx=ctx,
+                        remaining_ttl=config.limit_ttl_bars,
+                        limit_px=next_limit_px,
+                    )
 
     equity_curve: list[EquityPoint] = []
     daily_pnl: dict[str, Decimal] = {}
@@ -1041,7 +1123,8 @@ def _run_with_contexts(
             mfe_values.append(trade.mfe_r)
     avg_mae_r = _mean_or_none(mae_values)
     avg_mfe_r = _mean_or_none(mfe_values)
-    # Stress test: fees × 2 and slippage × 2 → net = gross − 2 × (fees + slippage).
+    # Stress 2× test: doubles ALL cost legs (fees × 2, slippage × 2, funding/borrow × 2)
+    # so stress_2x_net_pnl_rub = gross_pnl_rub − 2 × (fees + slippage + funding).
     stress_2x_net_pnl_rub = q2(gross_pnl_rub - _TWO * total_costs_rub)
     stress_r_values: list[Decimal] = []
     for trade in trades:
@@ -1049,6 +1132,16 @@ def _run_with_contexts(
             trade_stress = q2(trade.pnl_gross_rub - _TWO * trade.total_costs_rub)
             stress_r_values.append(q4(trade_stress / trade.risk_rub))
     stress_2x_expectancy_r = _mean_or_none(stress_r_values)
+
+    # Outlier dependency: net P&L excluding the single best trade.
+    net_pnl_ex_top1_rub = ZERO
+    top1_trade_share_pct: Decimal | None = None
+    if trades:
+        best_trade_pnl = max(t.pnl_rub for t in trades)
+        net_pnl_ex_top1_rub = q2(net_pnl_rub - best_trade_pnl)
+        if net_pnl_rub > ZERO:
+            top1_trade_share_pct = q2(best_trade_pnl / net_pnl_rub * HUNDRED)
+    outlier_dependent = net_pnl_rub > ZERO and net_pnl_ex_top1_rub <= ZERO
 
     status, status_reason = decide_status(
         trades_count=trades_count,
@@ -1108,6 +1201,9 @@ def _run_with_contexts(
         avg_mfe_r=avg_mfe_r,
         stress_2x_net_pnl_rub=stress_2x_net_pnl_rub,
         stress_2x_expectancy_r=stress_2x_expectancy_r,
+        net_pnl_ex_top1_rub=net_pnl_ex_top1_rub,
+        top1_trade_share_pct=top1_trade_share_pct,
+        outlier_dependent=outlier_dependent,
         unfilled_limit_orders=unfilled_limit_orders,
         asset_class=spec.asset_class,
         fee_model=spec.fee_model,

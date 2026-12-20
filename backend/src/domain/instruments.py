@@ -47,6 +47,7 @@ class InstrumentSpec(DecimalModel):
     price_step: Decimal = _DEFAULT_EQUITY_MINSTEP
     step_price: Decimal = _DEFAULT_EQUITY_MINSTEP
     overnight_funding_bps_per_day: Decimal = ZERO
+    short_borrow_bps_per_day: Decimal = Decimal("5.00")
     short_allowed: bool = False
     sessions: tuple[str, ...] = ("morning", "main", "evening")
     clearing_windows_msk: tuple[tuple[str, str], ...] = ()
@@ -59,6 +60,7 @@ class InstrumentSpec(DecimalModel):
         "price_step",
         "step_price",
         "overnight_funding_bps_per_day",
+        "short_borrow_bps_per_day",
         "initial_margin_rub",
         mode="before",
     )
@@ -73,7 +75,11 @@ class InstrumentSpec(DecimalModel):
             raise ValueError(f"{getattr(info, 'field_name', 'value')} должен быть больше нуля.")
         return value
 
-    @field_validator("fixed_rub_per_contract", "overnight_funding_bps_per_day")
+    @field_validator(
+        "fixed_rub_per_contract",
+        "overnight_funding_bps_per_day",
+        "short_borrow_bps_per_day",
+    )
     @classmethod
     def _validate_non_negative(cls, value: Decimal, info: object) -> Decimal:
         if value < ZERO:
@@ -138,6 +144,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.001"),
         step_price=Decimal("1.0"),
         overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
@@ -155,6 +162,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.1"),
         step_price=Decimal("0.1"),
         overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
@@ -172,6 +180,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.5"),
         step_price=Decimal("5.0"),
         overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
@@ -189,6 +198,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         price_step=Decimal("0.01"),
         step_price=Decimal("10.0"),
         overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
@@ -206,6 +216,7 @@ def get_instrument_spec(
     fee_model_override: FeeModel | None = None,
     fixed_rub_per_contract_override: Decimal | None = None,
     overnight_funding_bps_override: Decimal | None = None,
+    short_borrow_bps_override: Decimal | None = None,
 ) -> InstrumentSpec:
     """Resolve an :class:`InstrumentSpec` for ``ticker`` with optional caller overrides."""
     symbol = ticker.upper().strip()
@@ -267,6 +278,8 @@ def get_instrument_spec(
         updates["fixed_rub_per_contract"] = fixed_rub_per_contract_override
     if overnight_funding_bps_override is not None:
         updates["overnight_funding_bps_per_day"] = overnight_funding_bps_override
+    if short_borrow_bps_override is not None:
+        updates["short_borrow_bps_per_day"] = short_borrow_bps_override
     return base.model_copy(update=updates) if updates else base
 
 
