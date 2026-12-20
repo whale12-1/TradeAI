@@ -56,6 +56,9 @@ const STRATEGY_FALLBACK_NAMES: Record<string, string> = {
   vwap_pullback: "VWAP/EMA20 Pullback",
   mean_reversion_zscore: "Mean Reversion ±2σ",
   dip_buy_sweep: "Dip Buy Sweep",
+  donchian_breakout: "Trend Breakout (Donchian/ATR)",
+  volatility_squeeze: "Volatility Squeeze (BB/KC)",
+  regime_swing_pullback: "Regime Swing Pullback",
 };
 
 const DEFAULT_SEARCH_TIMEFRAMES: Array<{ id: string; label: string }> = [

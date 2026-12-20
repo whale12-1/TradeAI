@@ -177,9 +177,7 @@ class ReplayConfig(DecimalModel):
     @classmethod
     def _validate_optional_non_negative(cls, value: Decimal | None, info: object) -> Decimal | None:
         if value is not None and value < ZERO:
-            raise ValueError(
-                f"{getattr(info, 'field_name', 'value')} не может быть отрицательным."
-            )
+            raise ValueError(f"{getattr(info, 'field_name', 'value')} не может быть отрицательным.")
         return value
 
     def effective_allow_overnight(self) -> bool:
@@ -198,12 +196,12 @@ class ReplayConfig(DecimalModel):
                 updates["fixed_rub_per_contract"] = self.fixed_rub_per_contract
             if self.overnight_funding_bps_per_day is not None:
                 updates["overnight_funding_bps_per_day"] = self.overnight_funding_bps_per_day
-            return self.instrument_spec.model_copy(update=updates) if updates else self.instrument_spec
+            return (
+                self.instrument_spec.model_copy(update=updates) if updates else self.instrument_spec
+            )
         return get_instrument_spec(
             self.ticker,
-            lot_size_override=(
-                self.lot_size if "lot_size" in self.model_fields_set else None
-            ),
+            lot_size_override=(self.lot_size if "lot_size" in self.model_fields_set else None),
             commission_pct_override=(
                 self.commission_pct if "commission_pct" in self.model_fields_set else None
             ),
@@ -699,24 +697,27 @@ def _run_with_contexts(
             cur_msk_day = cur_msk_date.isoformat()
 
             # 0. Charge overnight funding when holding across MSK calendar date rollovers.
-            if pos is not None and allow_overnight and funding_bps_per_day > ZERO:
-                if pos.last_msk_date and pos.last_msk_date != cur_msk_day:
-                    prev_date = datetime.fromisoformat(pos.last_msk_date).date()
-                    days_elapsed = max(1, (cur_msk_date - prev_date).days)
-                    ref_notional = q2(bar.open * pos.unit_mult)
-                    day_funding = q2(
-                        ref_notional * (funding_bps_per_day / _TEN_THOUSAND) * Decimal(days_elapsed)
-                    )
-                    pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
-                    pos.last_msk_date = cur_msk_day
+            if (
+                pos is not None
+                and allow_overnight
+                and funding_bps_per_day > ZERO
+                and pos.last_msk_date
+                and pos.last_msk_date != cur_msk_day
+            ):
+                prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                ref_notional = q2(bar.open * pos.unit_mult)
+                day_funding = q2(
+                    ref_notional * (funding_bps_per_day / _TEN_THOUSAND) * Decimal(days_elapsed)
+                )
+                pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
+                pos.last_msk_date = cur_msk_day
 
             # 1. Execute the pending entry (signal from the previous closed bar).
             if pending_signal is not None and pos is None:
                 signal_ctx = contexts[idx - 1]
                 atr = signal_ctx.atr
-                same_session_day = (
-                    signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
-                )
+                same_session_day = signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
                 day_ok = allow_overnight or same_session_day
                 opened = False
                 if atr is not None and atr > ZERO and bar.open > ZERO and day_ok:
@@ -765,9 +766,7 @@ def _run_with_contexts(
                             unit_cost = entry_price * lot_unit_mult + spec.fixed_rub_per_contract
                         else:
                             unit_cost = (
-                                entry_price
-                                * lot_unit_mult
-                                * (_ONE + spec.commission_pct / HUNDRED)
+                                entry_price * lot_unit_mult * (_ONE + spec.commission_pct / HUNDRED)
                             )
                         lots_by_cash = (
                             int((cash / unit_cost).to_integral_value(rounding=ROUND_FLOOR))
@@ -820,7 +819,7 @@ def _run_with_contexts(
                             )
                             opened = True
                 if not opened:
-                    # Signal passed the gates but risk sizing / limit fill / next-day / ATR blocked entry.
+                    # Signal passed gates but risk sizing / limit fill / next-day / ATR blocked.
                     blocked_by_risk_or_cooldown += 1
                 pending_signal = None
 
@@ -873,7 +872,9 @@ def _run_with_contexts(
                     funding_cost = q2(pos.funding_cost_rub)
                     dir_sign = _ONE if pos.direction == "LONG" else -_ONE
                     if is_futures:
-                        variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+                        variation_margin = q2(
+                            dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult
+                        )
                         cash = q2(cash + variation_margin - exit_comm - funding_cost)
                     elif pos.direction == "LONG":
                         cash = q2(cash + exit_notional - exit_comm - funding_cost)
@@ -943,9 +944,7 @@ def _run_with_contexts(
                         - pos.funding_cost_rub
                     )
                 else:
-                    equity = q2(
-                        cash + dir_sign * pos.unit_mult * bar.close - pos.funding_cost_rub
-                    )
+                    equity = q2(cash + dir_sign * pos.unit_mult * bar.close - pos.funding_cost_rub)
             if equity > peak_equity:
                 peak_equity = equity
             if peak_equity > ZERO:

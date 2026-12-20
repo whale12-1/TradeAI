@@ -487,9 +487,7 @@ def test_triple_barrier_take_profit_exact_decimal() -> None:
     assert trade.commission_rub == q2(entry_comm + exit_comm)
     # Stage 11 accounting: gross is pre-cost (before commissions and slippage),
     # net = gross − fees − slippage holds exactly and equals the realised equity delta.
-    assert trade.pnl_gross_rub == q2(
-        trade.pnl_rub + trade.commission_rub + trade.slippage_cost_rub
-    )
+    assert trade.pnl_gross_rub == q2(trade.pnl_rub + trade.commission_rub + trade.slippage_cost_rub)
     assert trade.pnl_gross_rub >= q2((exit_fill - entry_price) * qty)
     assert trade.pnl_rub == q2(trade.pnl_gross_rub - trade.commission_rub - trade.slippage_cost_rub)
     sl_distance = Decimal("2.0000")
@@ -501,9 +499,7 @@ def test_triple_barrier_take_profit_exact_decimal() -> None:
     assert result.total_costs_rub == q2(result.commission_rub + result.slippage_cost_rub)
     assert result.fees_rub == result.commission_rub
     assert result.slippage_rub == result.slippage_cost_rub
-    assert result.net_pnl_rub == q2(
-        result.gross_pnl_rub - result.fees_rub - result.slippage_rub
-    )
+    assert result.net_pnl_rub == q2(result.gross_pnl_rub - result.fees_rub - result.slippage_rub)
     assert sum(result.daily_pnl.values(), ZERO) == result.net_pnl_rub
     assert result.fees_to_gross_pct is not None
     assert result.cost_dominated is False
@@ -741,16 +737,19 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
     runner, engine, _ = _build_runner(tmp_path, _orb_loss_candles())
     try:
         tournament = runner.get_tournament()
-        assert tournament["total_bots"] == 4
-        assert {b["bot_id"] for b in tournament["bots"]} == {
+        assert tournament["total_bots"] == 7
+        assert {
             "orb_rvol",
             "vwap_pullback",
             "mean_reversion_zscore",
             "dip_buy_sweep",
-        }
+            "donchian_breakout",
+            "volatility_squeeze",
+            "regime_swing_pullback",
+        } == {b["bot_id"] for b in tournament["bots"]}
         assert all(b["mode"] == "STOPPED" for b in tournament["bots"])
         assert tournament["global_kill_switch"] is False
-        assert len(tournament["strategies"]) == 4
+        assert len(tournament["strategies"]) == 7
 
         # Enable SHADOW with a tiny per-bot daily stop-limit before replay.
         shadow = runner.set_mode(
@@ -809,7 +808,7 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
         assert analytics["correlation"]["matrix"] == [["1.00"]]
         assert analytics["combined_equity_curve"]
 
-        # Full 4-strategy replay for the correlation matrix.
+        # Full 7-strategy replay for the correlation matrix.
         runner.run_replay(
             BotReplayRequest(
                 ticker="TEST",
@@ -819,16 +818,19 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
             )
         )
         full = runner.get_analytics()
-        assert len(full["bots"]) == 4
+        assert len(full["bots"]) == 7
         matrix = full["correlation"]["matrix"]
-        assert len(matrix) == 4
-        assert all(len(row) == 4 for row in matrix)
+        assert len(matrix) == 7
+        assert all(len(row) == 7 for row in matrix)
         assert matrix[0][0] == "1.00"
         assert full["correlation"]["bot_ids"] == [
             "orb_rvol",
             "vwap_pullback",
             "mean_reversion_zscore",
             "dip_buy_sweep",
+            "donchian_breakout",
+            "volatility_squeeze",
+            "regime_swing_pullback",
         ]
     finally:
         engine.dispose()
@@ -895,7 +897,7 @@ def test_bots_router_end_to_end(tmp_path: Path) -> None:
         r = client.get("/api/v1/bots/tournament")
         assert r.status_code == 200
         data = r.json()
-        assert data["total_bots"] == 4
+        assert data["total_bots"] == 7
         assert data["global_kill_switch"] is False
 
         r = client.post(

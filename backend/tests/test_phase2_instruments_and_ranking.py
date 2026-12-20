@@ -1,4 +1,4 @@
-"""Phase 2 tests: InstrumentSpec, FORTS point_value/fees, 4h resampling, overnight gaps, limits, ranking."""
+"""Phase 2 tests: InstrumentSpec, FORTS fees, 4h resampling, overnight gaps, limits, ranking."""
 
 from __future__ import annotations
 
@@ -100,7 +100,9 @@ def test_forts_instrument_specs_point_value_and_fees() -> None:
 def test_forts_replay_uses_point_value_and_fixed_contract_fee() -> None:
     t0 = datetime(2026, 12, 16, 7, 0, tzinfo=UTC)
     ctxs = [
-        _make_ctx(0, t0, "IMOEXF", Timeframe.H1, "2000.0", "2005.0", "1995.0", "2000.0", atr="10.0"),
+        _make_ctx(
+            0, t0, "IMOEXF", Timeframe.H1, "2000.0", "2005.0", "1995.0", "2000.0", atr="10.0"
+        ),
         _make_ctx(
             1,
             t0 + timedelta(hours=1),
@@ -235,7 +237,9 @@ def test_conservative_limit_fill_requires_one_price_step_through() -> None:
         time_exit_bars=5,
         base_slippage_pct=ZERO,
     )
-    res_touch = run_strategy_replay([], _OnceSignalStrategy({0}), cfg, use_gates=False, contexts=ctxs_touch)
+    res_touch = run_strategy_replay(
+        [], _OnceSignalStrategy({0}), cfg, use_gates=False, contexts=ctxs_touch
+    )
     assert res_touch.trades_count == 0
     assert res_touch.unfilled_limit_orders == 1
 
@@ -254,7 +258,9 @@ def test_conservative_limit_fill_requires_one_price_step_through() -> None:
             atr="1.00",
         ),
     ]
-    res_cross = run_strategy_replay([], _OnceSignalStrategy({0}), cfg, use_gates=False, contexts=ctxs_cross)
+    res_cross = run_strategy_replay(
+        [], _OnceSignalStrategy({0}), cfg, use_gates=False, contexts=ctxs_cross
+    )
     assert res_cross.trades_count == 1
     assert res_cross.unfilled_limit_orders == 0
     assert res_cross.trades[0].entry_price == Decimal("100.00")

@@ -42,9 +42,12 @@ from src.bots.strategies import (
     BarContext,
     BotStrategy,
     DipBuySweepStrategy,
+    DonchianBreakoutStrategy,
     MeanReversionZScoreStrategy,
     OrbRvolStrategy,
+    RegimeSwingPullbackStrategy,
     SessionFilter,
+    VolatilitySqueezeStrategy,
     build_bar_contexts,
 )
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe, q2, q4
@@ -67,11 +70,15 @@ SEARCH_PRESETS: tuple[str, ...] = ("conservative_shadow", "watch_discovery", "di
 
 DEFAULT_TICKERS: tuple[str, ...] = ("SBER", "LKOH", "T", "GAZP")
 DEFAULT_TIMEFRAMES: tuple[Timeframe, ...] = (Timeframe.M5, Timeframe.M15, Timeframe.H1)
-DEFAULT_TP_OPTIONS: tuple[Decimal, ...] = (Decimal("2.0"), Decimal("3.0"), Decimal("4.0"))
+DEFAULT_TP_OPTIONS: tuple[Decimal, ...] = (Decimal("2.5"), Decimal("3.5"), Decimal("5.0"))
 DEFAULT_SL_OPTIONS: tuple[Decimal, ...] = (Decimal("1.5"), Decimal("2.0"), Decimal("2.5"))
-DEFAULT_TIME_EXIT_OPTIONS: tuple[int, ...] = (8, 16, 32)
+DEFAULT_TIME_EXIT_OPTIONS: tuple[int, ...] = (12, 24, 48)
+DEFAULT_SWING_TP_OPTIONS: tuple[Decimal, ...] = (Decimal("3.0"), Decimal("4.5"), Decimal("6.0"))
+DEFAULT_SWING_SL_OPTIONS: tuple[Decimal, ...] = (Decimal("1.5"), Decimal("2.0"), Decimal("2.5"))
+DEFAULT_SWING_TIME_EXIT_OPTIONS: tuple[int, ...] = (12, 24, 48)
 DEFAULT_RVOL_OPTIONS: tuple[Decimal, ...] = (Decimal("1.2"), Decimal("1.5"), Decimal("2.0"))
 DEFAULT_ZSCORE_OPTIONS: tuple[Decimal, ...] = (Decimal("1.5"), Decimal("2.0"), Decimal("2.5"))
+_DEFAULT_SQUEEZE_RVOL_MIN = Decimal("1.1")
 MIN_STABILITY_PCT = Decimal("50.00")
 MAX_CANDIDATES_IN_REPORT = 24
 _MAX_COST_PENALTY_PCT = Decimal("500")
@@ -636,7 +643,7 @@ class _TrialSpec:
 
 
 def build_strategy(params: CandidateParams) -> BotStrategy:
-    """Instantiate a Stage 10 base strategy with the candidate thresholds applied."""
+    """Instantiate a base strategy with the candidate thresholds applied."""
     strategy_id = params.strategy_id
     if strategy_id == "orb_rvol":
         return OrbRvolStrategy(rvol_min=params.rvol_min or _DEFAULT_RVOL_MIN)
@@ -646,10 +653,18 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         return DipBuySweepStrategy(volume_spike_mult=params.rvol_min or _DEFAULT_RVOL_MIN)
     if strategy_id == "vwap_pullback":
         return STRATEGIES_BY_ID["vwap_pullback"]
+    if strategy_id == "donchian_breakout":
+        return DonchianBreakoutStrategy()
+    if strategy_id == "volatility_squeeze":
+        return VolatilitySqueezeStrategy(rvol_min=params.rvol_min or _DEFAULT_SQUEEZE_RVOL_MIN)
+    if strategy_id == "regime_swing_pullback":
+        return RegimeSwingPullbackStrategy()
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
 
 
-def candidate_rank_key(item: CandidateResult) -> tuple[int, int, int, int, Decimal, str, str, str, str]:
+def candidate_rank_key(
+    item: CandidateResult,
+) -> tuple[int, int, int, int, Decimal, str, str, str, str]:
     """Canonical ranking key keeping live OOS samples above zero-trade candidates.
 
     Priority (descending on the first 5 elements):
@@ -773,20 +788,33 @@ def _param_sets_for_strategy(
     strategy_id: str,
     request: BotSearchRequest,
     session_filters: Sequence[SessionFilter],
+    *,
+    timeframe: Timeframe | None = None,
 ) -> list[CandidateParams]:
-    tp_opts = request.tp_atr_options or list(DEFAULT_TP_OPTIONS)
-    sl_opts = request.sl_atr_options or list(DEFAULT_SL_OPTIONS)
-    te_opts = request.time_exit_options or list(DEFAULT_TIME_EXIT_OPTIONS)
+    is_swing = timeframe in (Timeframe.H4, Timeframe.D1)
+    tp_opts = request.tp_atr_options or list(
+        DEFAULT_SWING_TP_OPTIONS if is_swing else DEFAULT_TP_OPTIONS
+    )
+    sl_opts = request.sl_atr_options or list(
+        DEFAULT_SWING_SL_OPTIONS if is_swing else DEFAULT_SL_OPTIONS
+    )
+    te_opts = request.time_exit_options or list(
+        DEFAULT_SWING_TIME_EXIT_OPTIONS if is_swing else DEFAULT_TIME_EXIT_OPTIONS
+    )
     rvol_opts = request.rvol_options or list(DEFAULT_RVOL_OPTIONS)
     zscore_opts = request.zscore_options or list(DEFAULT_ZSCORE_OPTIONS)
     comm_opts = request.commission_pct_options
     thresholds: list[Decimal | None]
-    if strategy_id == "orb_rvol":
+    if strategy_id in ("orb_rvol", "dip_buy_sweep"):
         thresholds = list(rvol_opts)
+    elif strategy_id == "volatility_squeeze":
+        thresholds = (
+            list(request.rvol_options)
+            if request.rvol_options
+            else [_DEFAULT_SQUEEZE_RVOL_MIN, Decimal("1.5")]
+        )
     elif strategy_id == "mean_reversion_zscore":
         thresholds = list(zscore_opts)
-    elif strategy_id == "dip_buy_sweep":
-        thresholds = list(rvol_opts)
     else:
         thresholds = [None]
     param_sets: list[CandidateParams] = []
@@ -805,7 +833,8 @@ def _param_sets_for_strategy(
                                     session_filter=session_filter,
                                     rvol_min=(
                                         threshold
-                                        if strategy_id in ("orb_rvol", "dip_buy_sweep")
+                                        if strategy_id
+                                        in ("orb_rvol", "dip_buy_sweep", "volatility_squeeze")
                                         else None
                                     ),
                                     zscore_threshold=(
@@ -826,8 +855,15 @@ def build_candidate_grid(request: BotSearchRequest) -> list[_TrialSpec]:
     grid: list[_TrialSpec] = []
     for ticker in request.tickers:
         for timeframe in request.timeframes:
+            eff_sessions: Sequence[SessionFilter] = (
+                ("all",)
+                if timeframe in (Timeframe.H4, Timeframe.D1) and not request.session_filters
+                else session_filters
+            )
             for strategy_id in strategy_ids:
-                for params in _param_sets_for_strategy(strategy_id, request, session_filters):
+                for params in _param_sets_for_strategy(
+                    strategy_id, request, eff_sessions, timeframe=timeframe
+                ):
                     grid.append(_TrialSpec(ticker=ticker, timeframe=timeframe, params=params))
     return grid
 

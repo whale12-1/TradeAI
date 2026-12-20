@@ -1091,7 +1091,6 @@ describe("Stage 11 — BotsTournamentTab layout, honest costs, Walk-Forward sear
         timeframes: ["5m", "15m"],
         max_trials: 24,
         folds: 3,
-        embargo_bars: 20,
         commission_pct_options: ["0.1"],
       }),
     );
@@ -1204,7 +1203,6 @@ describe("Stage 11.2 — BotsTournamentTab diagnostics, filters and candidate dr
         timeframes: ["5m", "15m", "1h"],
         max_trials: 96,
         folds: 3,
-        embargo_bars: 20,
         commission_pct_options: ["0.05"],
         filters: {
           min_trades: 12,

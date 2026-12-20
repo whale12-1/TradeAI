@@ -77,14 +77,12 @@ class InstrumentSpec(DecimalModel):
     @classmethod
     def _validate_non_negative(cls, value: Decimal, info: object) -> Decimal:
         if value < ZERO:
-            raise ValueError(
-                f"{getattr(info, 'field_name', 'value')} не может быть отрицательным."
-            )
+            raise ValueError(f"{getattr(info, 'field_name', 'value')} не может быть отрицательным.")
         return value
 
     @property
     def point_value(self) -> Decimal:
-        """Exact RUB value of a 1.0 quote move per single unit/contract (``step_price / price_step``)."""
+        """Exact RUB value of a 1.0 quote move per unit/contract (``step_price / price_step``)."""
         return self.step_price / self.price_step
 
     @property
