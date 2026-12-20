@@ -55,6 +55,14 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
    - Honest overnight gaps: when `allow_overnight` is enabled and an opening gap breaches a stop, execution fills at `bar.open` plus adverse slippage (not at the stop level). Same-bar `SL` vs `TP` conflicts resolve conservatively in favour of `SL`.
 8. **Deterministic tests:**
    - Tests covering MOEX trading sessions, `RiskEngine`, and `OrderDiffService` must never depend on wall-clock system time. Always inject a fixed `now_utc` / `clock` for `MAIN` session checks and test evening/thin/weekend/closed `WARN` paths explicitly with fixed timestamps.
+9. **Bar Replay isolation & zero look-ahead (Stage 15A):**
+   - `BarReplayService` runs every session on an ephemeral in-memory `PaperBrokerAdapter` (`StaticPool`, `seed_starter_positions=False`) with isolated virtual SL/TP orders — zero writes to production `PaperTrade`, `OrderDiffRecord`, or `DAILY_LOSS_LIMIT`.
+   - `virtual_now_utc` (current bar timestamp) is always passed into `RiskEngine` and order evaluation (`FORTS_CLEARING_WINDOW`, `THIN_SESSION_MARKET`, `>= 1 price_step` limit fills, gap-through SL at `bar.open`, SL wins same-bar conflicts).
+   - Responses strictly expose `bars[:cursor_idx + 1]` and causal `RegimeId` computed from that prefix only; future bars never reach the client. Session finish returns exact `Decimal` Post-Trade analytics via `domain/post_trade.py`.
+10. **Process-sandboxed plugins & `ExtensionDataContext v1` (Stage 15A):**
+    - User Python plugins execute inside a warm spawned child process (`multiprocessing.get_context("spawn")`, JSON-only pipe IPC, zero `pickle` of complex/DB objects) instead of `ThreadPoolExecutor`.
+    - Exceeding `timeout_sec` triggers hard `terminate()` / `kill()`, records `PLUGIN_TIMEOUT_KILLED` (and `RiskAuditEvent` when `session_factory` is bound), and cleanly respawns a fresh worker on the next run; `shutdown()` runs on FastAPI `lifespan` exit and `system_shutdown`.
+    - Plugins receive read-only versioned `ExtensionDataContext` (`schema_version="1.0"`) with string `Decimal`s (quote, candles, microstructure `spread_bps`/`cvd_rub`/`imbalance`, regime, portfolio, news shocks) and can only propose `DRAFT` `OrderDiff`s via `source="plugin:<id>"` behind the `AI-to-Money` wall.
 
 ## Standard Commands
 ### Backend (`cd backend`)

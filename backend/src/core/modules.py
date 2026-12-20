@@ -116,6 +116,19 @@ class ProfilePreset:
     enabled_modules: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class TerminalPreset:
+    """Stage 15A modular terminal profile along the QUIK <-> full AI/Algo spectrum."""
+
+    id: str
+    name_ru: str
+    short_label_ru: str
+    description_ru: str
+    enabled_modules: tuple[str, ...]
+    copilot_enabled: bool
+    bar_replay_enabled: bool
+
+
 MODULES: tuple[ModuleManifest, ...] = (
     ModuleManifest(
         id="intraday_micro",
@@ -336,6 +349,57 @@ PROFILES: tuple[ProfilePreset, ...] = (
 
 PROFILES_BY_ID: dict[str, ProfilePreset] = {p.id: p for p in PROFILES}
 
+TERMINAL_PRESETS: tuple[TerminalPreset, ...] = (
+    TerminalPreset(
+        id="pure_terminal",
+        name_ru="Чистый терминал",
+        short_label_ru="Чистый",
+        description_ru=(
+            "Только ручная торговля уровня QUIK: график, стакан, лента, OrderTicket, "
+            "условные заявки, алерты, портфель и аудит. Copilot, боты, ML и новости выключены."
+        ),
+        enabled_modules=(
+            "intraday_micro",
+            "conditional_orders",
+            "execution_pro",
+        ),
+        copilot_enabled=False,
+        bar_replay_enabled=False,
+    ),
+    TerminalPreset(
+        id="ai_pilot",
+        name_ru="Трейдер + AI-пилот",
+        short_label_ru="AI-пилот",
+        description_ru=(
+            "Чистый терминал + AI Copilot, Pre-Trade / Post-Trade коуч, новости, "
+            "таблица торгов и умный скринер/алерты на естественном языке."
+        ),
+        enabled_modules=(
+            "intraday_micro",
+            "conditional_orders",
+            "execution_pro",
+            "market_table",
+            "news_blackbox",
+        ),
+        copilot_enabled=True,
+        bar_replay_enabled=False,
+    ),
+    TerminalPreset(
+        id="full_algo",
+        name_ru="Алго + Расширения",
+        short_label_ru="Алго",
+        description_ru=(
+            "Все 10 модулей терминала: боты-сканеры, Walk-Forward, ML-режимы, "
+            "Python-расширения (песочница) и Bar Replay Simulator."
+        ),
+        enabled_modules=tuple(m.id for m in MODULES),
+        copilot_enabled=True,
+        bar_replay_enabled=True,
+    ),
+)
+
+TERMINAL_PRESETS_BY_ID: dict[str, TerminalPreset] = {p.id: p for p in TERMINAL_PRESETS}
+
 DEFAULT_WORKSPACES: tuple[dict[str, Any], ...] = (
     {
         "id": "ws_trading",
@@ -445,6 +509,13 @@ class WorkspaceConstraintError(ValueError):
 
 def _detect_matching_profile(enabled_ids: frozenset[str]) -> str | None:
     for preset in PROFILES:
+        if frozenset(preset.enabled_modules) == enabled_ids:
+            return preset.id
+    return None
+
+
+def _detect_matching_preset(enabled_ids: frozenset[str]) -> str | None:
+    for preset in TERMINAL_PRESETS:
         if frozenset(preset.enabled_modules) == enabled_ids:
             return preset.id
     return None
@@ -714,6 +785,42 @@ class ModuleRegistry:
             session.commit()
         return self.list_status(storage_manager=storage_manager)
 
+    def apply_preset(
+        self,
+        preset_id: str,
+        *,
+        storage_manager: Any | None = None,
+    ) -> dict[str, Any]:
+        """Apply a Stage 15A modular terminal preset (pure_terminal/ai_pilot/full_algo)."""
+        preset = TERMINAL_PRESETS_BY_ID.get(preset_id)
+        if preset is None:
+            raise UnknownProfileError(f"Неизвестный пресет терминала: {preset_id}")
+        self._ensure_seeded()
+        preset_set = frozenset(preset.enabled_modules)
+        matched_profile = _detect_matching_profile(preset_set)
+        now = utc_now()
+        with self._session_factory() as session:
+            rows = self._load_states(session)
+            for mod in MODULES:
+                target_enabled = mod.id in preset_set
+                row = rows.get(mod.id)
+                if row is None:
+                    session.add(
+                        ModuleStateRecord(
+                            id=mod.id,
+                            enabled=target_enabled,
+                            active_profile_id=matched_profile,
+                            retention_days=mod.default_retention_days,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    row.enabled = target_enabled
+                    row.active_profile_id = matched_profile
+                    row.updated_at = now
+            session.commit()
+        return self.list_status(storage_manager=storage_manager)
+
     def set_retention_days(self, module_id: str, retention_days: int) -> dict[str, Any]:
         """Update retention days for a module cache (1..3650 days)."""
         manifest = self._require_module(module_id)
@@ -820,11 +927,30 @@ class ModuleRegistry:
             for p in PROFILES
         ]
 
+        active_preset = _detect_matching_preset(enabled_ids)
+        presets_payload = [
+            {
+                "id": p.id,
+                "name_ru": p.name_ru,
+                "short_label_ru": p.short_label_ru,
+                "description_ru": p.description_ru,
+                "enabled_modules": list(p.enabled_modules),
+                "copilot_enabled": p.copilot_enabled,
+                "bar_replay_enabled": p.bar_replay_enabled,
+                "active": p.id == active_preset,
+            }
+            for p in TERMINAL_PRESETS
+        ]
+
         active_tools = compute_active_copilot_tools(enabled_ids)
         return {
             "modules": modules_payload,
             "profiles": profiles_payload,
             "active_profile": active_profile,
+            "presets": presets_payload,
+            "active_preset": active_preset,
+            "copilot_enabled": active_preset != "pure_terminal",
+            "bar_replay_enabled": active_preset != "pure_terminal",
             "broker_adapters": [dict(a) for a in BROKER_ADAPTERS],
             "core_copilot_tools": list(CORE_COPILOT_TOOLS),
             "active_copilot_tools": active_tools,

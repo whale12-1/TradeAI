@@ -35,6 +35,7 @@ from src.api.routers.modules import create_modules_router
 from src.api.routers.news import create_news_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.quik import create_quik_router
+from src.api.routers.replay import create_replay_router
 from src.api.routers.risk_orders import create_risk_orders_router
 from src.api.routers.xray import create_xray_router
 from src.bots.runner import BotRunnerService
@@ -69,6 +70,7 @@ from src.services.orders import OrderDiffService
 from src.services.post_trade import PostTradeService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
+from src.services.replay import BarReplayService
 from src.services.screener import ScreenerService
 from src.services.xray import XrayService
 
@@ -339,12 +341,115 @@ def create_app(
         except Exception:  # noqa: BLE001
             return None
 
+    def _run_coro_from_worker(coro: Any) -> Any:
+        try:
+            main_loop = main_loop_holder.get("loop")
+            if main_loop is not None and main_loop.is_running():
+                return asyncio.run_coroutine_threadsafe(coro, main_loop).result(timeout=5.0)
+        except Exception:  # noqa: BLE001
+            pass
+        return asyncio.run(coro)
+
+    main_loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+    def _plugin_microstructure_provider(ticker: str) -> dict[str, Any] | None:
+        sym = ticker.upper().strip() or "SBER"
+        try:
+            snap = _run_coro_from_worker(hub.get_microstructure(sym))
+            data: dict[str, Any] = snap.model_dump(mode="json")
+            if "imbalance" not in data and "imbalance_ratio" in data:
+                data["imbalance"] = data["imbalance_ratio"]
+            return data
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Plugin microstructure provider failed for %s: %s", sym, exc)
+            return None
+
+    def _plugin_regime_provider(ticker: str) -> dict[str, Any] | None:
+        sym = ticker.upper().strip() or "SBER"
+        try:
+            reg = ml_service.get_ticker_regime(sym)
+            if reg is None:
+                return None
+            return {
+                "ticker": sym,
+                "regime_id": str(reg.regime),
+                "label_ru": str(reg.label_ru),
+                "confidence_pct": format(Decimal(str(reg.confidence_pct)), "f"),
+                "atr_pct": format(Decimal(str(reg.atr_pct)), "f"),
+                "trend_slope_pct": format(Decimal(str(reg.trend_slope_pct)), "f"),
+                "volatility_pct": format(Decimal(str(reg.volatility_pct)), "f"),
+                "changed_at": str(reg.changed_at),
+            }
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _plugin_news_shocks_provider() -> list[dict[str, Any]]:
+        try:
+            items = news_radar.list_news(limit=20)
+            shocks: list[dict[str, Any]] = []
+            for item in items:
+                if getattr(item, "shock_level", "") == "HIGH":
+                    shocks.append(
+                        {
+                            "id": item.id,
+                            "title": item.title,
+                            "sentiment": item.sentiment,
+                            "impact_score": str(item.impact_score),
+                            "shock_level": item.shock_level,
+                            "category": item.category,
+                            "tickers": list(item.tickers),
+                            "ts_published_utc": item.ts_published_utc.isoformat(),
+                        }
+                    )
+            return shocks
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _plugin_draft_proposer(proposal: dict[str, Any]) -> dict[str, Any] | None:
+        plugin_id = str(proposal.get("plugin_id") or "unknown").strip() or "unknown"
+        entry_price = proposal.get("entry_price")
+        side_raw = str(proposal.get("side") or "BUY").strip().lower()
+        order_type = "LIMIT" if entry_price is not None else "MARKET"
+        payload: dict[str, Any] = {
+            "ticker": str(proposal.get("ticker") or "SBER").upper().strip(),
+            "side": "buy" if side_raw == "buy" else "sell",
+            "order_type": order_type,
+            "limit_price": str(entry_price) if entry_price is not None else None,
+            "entry_price": str(entry_price) if entry_price is not None else None,
+            "stop_loss": (
+                str(proposal["stop_loss"]) if proposal.get("stop_loss") is not None else None
+            ),
+            "take_profit": (
+                str(proposal["take_profit"]) if proposal.get("take_profit") is not None else None
+            ),
+            "lots": int(proposal.get("quantity_lots") or 1),
+            "source": f"plugin:{plugin_id}",
+            "reason": str(proposal.get("thesis") or f"Черновик плагина {plugin_id}"),
+        }
+        diff = _run_coro_from_worker(order_service.create_diff(payload))
+        return {
+            "order_diff_id": diff.id,
+            "diff_id": diff.id,
+            "verdict": diff.verdict,
+            "status": "DRAFT",
+            "source": diff.source,
+        }
+
     plugin_manager = PluginManager(
         data_dir=cfg.data_dir,
         quote_provider=_plugin_quote_provider,
         candles_provider=_plugin_candles_provider,
+        microstructure_provider=_plugin_microstructure_provider,
         bonds_provider=_plugin_bonds_provider,
         portfolio_provider=_plugin_portfolio_provider,
+        regime_provider=_plugin_regime_provider,
+        news_shocks_provider=_plugin_news_shocks_provider,
+        draft_proposer=_plugin_draft_proposer,
+        session_factory=session_factory,
+    )
+    replay_service = BarReplayService(
+        market_store=resolved_store,
+        risk_limits_provider=order_service.get_risk_settings,
     )
     screener_service = ScreenerService(
         market_hub=hub,
@@ -410,6 +515,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        main_loop_holder["loop"] = asyncio.get_running_loop()
         if not (cfg.session_token and cfg.session_token.strip()):
             logger.warning(
                 "TRADECURSOR_SESSION_TOKEN is unset (dev mode): "
@@ -427,6 +533,8 @@ def create_app(
         try:
             yield
         finally:
+            replay_service.close_all()
+            plugin_manager.shutdown()
             await bot_runner.stop()
             await alert_service.stop()
             await conditional_service.stop()
@@ -464,6 +572,7 @@ def create_app(
     application.state.alert_service = alert_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
+    application.state.replay_service = replay_service
     application.state.wide_feed = wide_feed
     application.state.hardware_service = hardware_service
     application.state.bootstrap_service = bootstrap_service
@@ -504,6 +613,7 @@ def create_app(
     )
     application.include_router(create_alerts_router(alert_service))
     application.include_router(create_plugins_router(plugin_manager))
+    application.include_router(create_replay_router(replay_service))
     application.include_router(create_bots_router(bot_runner))
 
     application.add_middleware(
@@ -532,7 +642,9 @@ def create_app(
 
     @application.post("/api/v1/system/shutdown")
     async def system_shutdown() -> dict[str, str]:
-        """Gracefully stop child llama-server and signal the local process to exit."""
+        """Gracefully stop child llama-server, plugin worker, and signal local exit."""
+        replay_service.close_all()
+        plugin_manager.shutdown()
         model_hub.shutdown()
         loop = asyncio.get_running_loop()
         loop.call_later(0.15, lambda: os.kill(os.getpid(), signal.SIGTERM))

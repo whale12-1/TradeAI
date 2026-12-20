@@ -3,37 +3,58 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import atexit
 import builtins
+import contextlib
 import json
+import logging
+import multiprocessing
 import re
 import threading
 import time
-import traceback
 import types
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeoutError
+import weakref
+from datetime import UTC, datetime
+from multiprocessing.process import BaseProcess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from multiprocessing.connection import PipeConnection
+
+    _PipeConn = PipeConnection[Any, Any]
+else:
+    _PipeConn = Any
 
 from src.core.config import REPO_ROOT
 from src.core.logging import redact_secrets
 from src.plugins.sdk import (
+    EXTENSION_CONTEXT_SCHEMA_VERSION,
     BondsProvider,
     CandlesProvider,
     DraftProposer,
+    ExtensionDataContext,
     MicrostructureProvider,
+    NewsShocksProvider,
     PluginBadge,
-    PluginContext,
     PluginMeta,
     PluginOverlay,
     PluginRunResult,
     PortfolioProvider,
     QuoteProvider,
+    RegimeProvider,
+    to_decimal_strings,
 )
+from src.plugins.worker import compile_and_exec_plugin, plugin_worker_main
+
+logger = logging.getLogger(__name__)
 
 PLUGIN_FILENAME_RE = re.compile(r"^[a-z0-9_]+\.py$")
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9_]+$")
 DEFAULT_TIMEOUT_SEC = 3.0
+WORKER_STARTUP_TIMEOUT_SEC = 15.0
+MAX_INCIDENTS = 100
 
 FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
     {
@@ -368,8 +389,93 @@ def _default_meta(plugin_id: str) -> PluginMeta:
     )
 
 
+def _extract_meta_ast(plugin_id: str, source: str) -> tuple[PluginMeta, bool] | None:
+    """Best-effort static AST extraction of ``META = PluginMeta(...)`` and ``def run``."""
+    try:
+        tree = ast.parse(source, filename=f"{plugin_id}.py")
+    except SyntaxError:
+        return None
+    has_run = any(
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "run"
+        for node in tree.body
+    )
+    meta_vals: dict[str, Any] = {}
+    found_meta = False
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "META" for t in node.targets)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "PluginMeta"
+        ):
+            found_meta = True
+            for kw in node.value.keywords:
+                if kw.arg is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    meta_vals[kw.arg] = ast.literal_eval(kw.value)
+    if not found_meta:
+        return _default_meta(plugin_id), has_run
+    target_raw = meta_vals.get("target_assets")
+    perms_raw = meta_vals.get("permissions")
+    meta = PluginMeta(
+        id=str(meta_vals.get("id") or plugin_id),
+        name=str(meta_vals.get("name") or plugin_id),
+        version=str(meta_vals.get("version") or "0.0.0"),
+        author=str(meta_vals.get("author") or "unknown"),
+        description=str(meta_vals.get("description") or ""),
+        target_assets=tuple(str(x) for x in target_raw)
+        if isinstance(target_raw, tuple | list)
+        else ("stock",),
+        permissions=tuple(str(x) for x in perms_raw)
+        if isinstance(perms_raw, tuple | list)
+        else ("read_market", "chart_overlay", "screener_column", "propose_draft"),
+    )
+    return meta, has_run
+
+
+def _send_pipe_json(conn: _PipeConn, payload: dict[str, Any]) -> None:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    conn.send_bytes(raw)
+
+
+def _recv_pipe_json(conn: _PipeConn) -> dict[str, Any]:
+    raw = conn.recv_bytes()
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid IPC payload from plugin worker.")
+    return data
+
+
+def _terminate_worker_pair(proc: BaseProcess | None, conn: _PipeConn | None) -> None:
+    if conn is not None:
+        with contextlib.suppress(OSError):
+            conn.close()
+    if proc is not None:
+        with contextlib.suppress(Exception):
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=0.5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=0.5)
+
+
+_LIVE_MANAGERS: weakref.WeakSet[PluginManager] = weakref.WeakSet()
+
+
+def _atexit_shutdown_all() -> None:
+    for mgr in list(_LIVE_MANAGERS):
+        with contextlib.suppress(Exception):
+            mgr.shutdown()
+
+
+atexit.register(_atexit_shutdown_all)
+
+
 class PluginManager:
-    """Manages discovery, AST validation, editing, and sandboxed execution of plugins."""
+    """Manages discovery, AST validation, editing, and spawn-process sandboxed execution."""
 
     def __init__(
         self,
@@ -382,7 +488,10 @@ class PluginManager:
         microstructure_provider: MicrostructureProvider | None = None,
         bonds_provider: BondsProvider | None = None,
         portfolio_provider: PortfolioProvider | None = None,
+        regime_provider: RegimeProvider | None = None,
+        news_shocks_provider: NewsShocksProvider | None = None,
         draft_proposer: DraftProposer | None = None,
+        session_factory: Any | None = None,
     ) -> None:
         self._plugins_dir = (plugins_dir or (REPO_ROOT / "plugins")).resolve()
         self._plugins_dir.mkdir(parents=True, exist_ok=True)
@@ -395,16 +504,224 @@ class PluginManager:
         self._microstructure_provider = microstructure_provider
         self._bonds_provider = bonds_provider
         self._portfolio_provider = portfolio_provider
+        self._regime_provider = regime_provider
+        self._news_shocks_provider = news_shocks_provider
         self._draft_proposer = draft_proposer
+        self._session_factory = session_factory
 
         self._lock = threading.RLock()
+        self._worker_lock = threading.Lock()
+        self._mp_ctx = multiprocessing.get_context("spawn")
+        self._worker_proc: BaseProcess | None = None
+        self._worker_conn: _PipeConn | None = None
+
         self._enabled: dict[str, bool] = {}
         self._overlays_by_plugin: dict[str, list[PluginOverlay]] = {}
         self._badges_by_plugin: dict[str, list[PluginBadge]] = {}
         self._last_results: dict[str, PluginRunResult] = {}
+        self._incidents: list[dict[str, Any]] = []
         self._meta_cache: dict[str, tuple[int, int, PluginMeta, list[str], bool]] = {}
 
         self._load_state()
+        _LIVE_MANAGERS.add(self)
+
+    @property
+    def worker_pid(self) -> int | None:
+        proc = self._worker_proc
+        if proc is not None and proc.is_alive():
+            return proc.pid
+        return None
+
+    def get_incidents(self) -> list[dict[str, Any]]:
+        """Return recorded sandbox incidents (e.g., PLUGIN_TIMEOUT_KILLED)."""
+        with self._lock:
+            return list(self._incidents)
+
+    def _record_incident(
+        self,
+        *,
+        event_type: str,
+        plugin_id: str,
+        ticker: str,
+        pid: int | None,
+        reason: str,
+    ) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "event_type": event_type,
+            "plugin_id": plugin_id,
+            "ticker": ticker,
+            "pid": pid,
+            "reason": redact_secrets(reason),
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        with self._lock:
+            self._incidents.append(entry)
+            if len(self._incidents) > MAX_INCIDENTS:
+                self._incidents = self._incidents[-MAX_INCIDENTS:]
+        if self._session_factory is not None:
+            try:
+                from src.db.sqlite import RiskAuditEvent, utc_now
+
+                with self._session_factory() as db:
+                    db.add(
+                        RiskAuditEvent(
+                            event_type=event_type,
+                            reason=entry["reason"],
+                            previous_value=f"{plugin_id}:{pid}",
+                            created_at=utc_now(),
+                        )
+                    )
+                    db.commit()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed to persist plugin incident %s: %s", event_type, exc)
+        return entry
+
+    def _ensure_worker_locked(self) -> tuple[BaseProcess, _PipeConn]:
+        proc = self._worker_proc
+        conn = self._worker_conn
+        if proc is not None and conn is not None and proc.is_alive():
+            return proc, conn
+
+        self._kill_worker_locked()
+        parent_conn, child_conn = self._mp_ctx.Pipe(duplex=True)
+        new_proc = self._mp_ctx.Process(
+            target=plugin_worker_main,
+            args=(child_conn,),
+            name="tradecursor-plugin-worker",
+            daemon=True,
+        )
+        new_proc.start()
+        child_conn.close()
+
+        # Perform warmup handshake before any plugin timeout starts counting.
+        try:
+            _send_pipe_json(parent_conn, {"type": "ping"})
+            if not parent_conn.poll(WORKER_STARTUP_TIMEOUT_SEC):
+                raise TimeoutError("Plugin worker startup handshake timed out.")
+            reply = _recv_pipe_json(parent_conn)
+            if reply.get("type") != "pong":
+                raise RuntimeError(f"Unexpected plugin worker handshake reply: {reply}")
+        except Exception:
+            _terminate_worker_pair(new_proc, parent_conn)
+            raise
+
+        self._worker_proc = new_proc
+        self._worker_conn = parent_conn
+        return new_proc, parent_conn
+
+    def _kill_worker_locked(self) -> int | None:
+        proc = self._worker_proc
+        conn = self._worker_conn
+        pid = proc.pid if proc is not None else None
+        self._worker_proc = None
+        self._worker_conn = None
+        _terminate_worker_pair(proc, conn)
+        return pid
+
+    def warm_worker(self) -> int | None:
+        """Pre-spawn and handshake the isolated worker process to avoid cold-start latency."""
+        with self._worker_lock:
+            proc, _conn = self._ensure_worker_locked()
+            return proc.pid
+
+    def shutdown(self) -> None:
+        """Gracefully terminate the worker process and release IPC pipes."""
+        with self._worker_lock:
+            proc = self._worker_proc
+            conn = self._worker_conn
+            self._worker_proc = None
+            self._worker_conn = None
+            if conn is not None and proc is not None and proc.is_alive():
+                try:
+                    _send_pipe_json(conn, {"type": "shutdown"})
+                    proc.join(timeout=0.5)
+                except Exception:  # noqa: BLE001
+                    pass
+            _terminate_worker_pair(proc, conn)
+
+    def _build_extension_context(self, ticker: str) -> ExtensionDataContext:
+        clean = ticker.strip().upper().lstrip("@") or "SBER"
+        quote_raw = self._safe_call_provider(self._quote_provider, clean)
+        candles_raw = self._safe_call_provider(self._candles_provider, clean, "15m", 60) or []
+        micro_raw = self._safe_call_provider(self._microstructure_provider, clean)
+        regime_raw = self._safe_call_provider(self._regime_provider, clean)
+        portfolio_raw = self._safe_call_provider(self._portfolio_provider)
+        shocks_raw = self._safe_call_provider(self._news_shocks_provider) or []
+        return ExtensionDataContext.from_dict(
+            {
+                "schema_version": EXTENSION_CONTEXT_SCHEMA_VERSION,
+                "ticker": clean,
+                "captured_at": datetime.now(UTC).isoformat(),
+                "quote": quote_raw if isinstance(quote_raw, dict) else None,
+                "candles": list(candles_raw) if isinstance(candles_raw, list | tuple) else [],
+                "microstructure": micro_raw if isinstance(micro_raw, dict) else None,
+                "regime": regime_raw if isinstance(regime_raw, dict) else None,
+                "portfolio": portfolio_raw if isinstance(portfolio_raw, dict) else None,
+                "news_shocks": list(shocks_raw) if isinstance(shocks_raw, list | tuple) else [],
+            }
+        )
+
+    @staticmethod
+    def _safe_call_provider(provider: Any, *args: Any) -> Any:
+        if provider is None:
+            return None
+        try:
+            return provider(*args)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Plugin provider call failed: %s", redact_secrets(str(exc)))
+            return None
+
+    def _handle_rpc(self, method: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if method == "quote":
+                data = self._safe_call_provider(
+                    self._quote_provider, str(args.get("ticker") or "SBER")
+                )
+            elif method == "candles":
+                data = (
+                    self._safe_call_provider(
+                        self._candles_provider,
+                        str(args.get("ticker") or "SBER"),
+                        str(args.get("timeframe") or "15m"),
+                        int(args.get("limit") or 120),
+                    )
+                    or []
+                )
+            elif method == "microstructure":
+                data = self._safe_call_provider(
+                    self._microstructure_provider, str(args.get("ticker") or "SBER")
+                )
+            elif method == "bonds":
+                data = self._safe_call_provider(self._bonds_provider) or []
+            elif method == "portfolio":
+                data = self._safe_call_provider(self._portfolio_provider)
+            elif method == "regime":
+                data = self._safe_call_provider(
+                    self._regime_provider, str(args.get("ticker") or "SBER")
+                )
+            elif method == "news_shocks":
+                data = self._safe_call_provider(self._news_shocks_provider) or []
+            elif method == "draft_proposer":
+                raw_prop = args.get("proposal")
+                if not isinstance(raw_prop, dict) or self._draft_proposer is None:
+                    data = None
+                else:
+                    res = self._draft_proposer(dict(raw_prop))
+                    if isinstance(res, dict):
+                        data = dict(res)
+                        # Hard Plugin-to-Money Wall invariant: force DRAFT across IPC boundary.
+                        data["status"] = "DRAFT"
+                    else:
+                        data = None
+            else:
+                return {
+                    "type": "rpc_result",
+                    "error": f"Unknown RPC method: {method}",
+                    "data": None,
+                }
+            return {"type": "rpc_result", "data": to_decimal_strings(data)}
+        except Exception as exc:  # noqa: BLE001
+            return {"type": "rpc_result", "error": redact_secrets(str(exc)), "data": None}
 
     @property
     def plugins_dir(self) -> Path:
@@ -485,15 +802,19 @@ class PluginManager:
         has_run = False
 
         if not errors:
-            try:
-                module = _compile_and_exec_plugin(plugin_id, source, path.name)
-                raw_meta = getattr(module, "META", None)
-                if isinstance(raw_meta, PluginMeta):
-                    meta = raw_meta
-                run_fn = getattr(module, "run", None)
-                has_run = callable(run_fn)
-            except Exception as exc:  # noqa: BLE001
-                errors = [f"Ошибка загрузки метаданных плагина: {redact_secrets(str(exc))}"]
+            parsed_static = _extract_meta_ast(plugin_id, source)
+            if parsed_static is not None:
+                meta, has_run = parsed_static
+            else:
+                try:
+                    module = compile_and_exec_plugin(plugin_id, source, path.name)
+                    raw_meta = getattr(module, "META", None)
+                    if isinstance(raw_meta, PluginMeta):
+                        meta = raw_meta
+                    run_fn = getattr(module, "run", None)
+                    has_run = callable(run_fn)
+                except Exception as exc:  # noqa: BLE001
+                    errors = [f"Ошибка загрузки метаданных плагина: {redact_secrets(str(exc))}"]
 
         self._meta_cache[plugin_id] = (stat.st_mtime_ns, stat.st_size, meta, errors, has_run)
         return meta, list(errors), has_run
@@ -606,21 +927,19 @@ class PluginManager:
             }
 
     def run_plugin(self, plugin_id: str, ticker: str = "SBER") -> PluginRunResult:
-        """Execute a plugin in an isolated context with AST check and hard timeout."""
+        """Execute a plugin inside a warm spawned child process with hard kill timeout."""
         resolved_id, path = self._resolve_plugin_path(plugin_id)
         with self._lock:
             if not path.exists():
                 raise PluginNotFoundError(f"Плагин '{resolved_id}' не найден.")
             source = path.read_text(encoding="utf-8")
 
-        start = time.perf_counter()
         validation_errors = validate_plugin_source(source)
         if validation_errors:
-            elapsed_ms = int((time.perf_counter() - start) * 1000)
             result = PluginRunResult(
                 plugin_id=resolved_id,
                 status="BLOCKED",
-                elapsed_ms=elapsed_ms,
+                elapsed_ms=0,
                 logs=[f"Блокировка AST: {err}" for err in validation_errors],
                 error="; ".join(validation_errors),
             )
@@ -628,87 +947,155 @@ class PluginManager:
                 self._last_results[resolved_id] = result
             return result
 
-        ctx = PluginContext(
-            plugin_id=resolved_id,
-            active_ticker=ticker,
-            quote_provider=self._quote_provider,
-            candles_provider=self._candles_provider,
-            microstructure_provider=self._microstructure_provider,
-            bonds_provider=self._bonds_provider,
-            portfolio_provider=self._portfolio_provider,
-            draft_proposer=self._draft_proposer,
-        )
+        clean_ticker = ticker.strip().upper().lstrip("@") or "SBER"
+        ext_ctx = self._build_extension_context(clean_ticker)
 
-        def _invoke() -> None:
-            module = _compile_and_exec_plugin(resolved_id, source, path.name)
-            run_fn = getattr(module, "run", None)
-            if not callable(run_fn):
-                raise TypeError("Плагин должен экспортировать функцию run(ctx, ticker='SBER').")
-            run_fn(ctx, ticker=ctx.active_ticker)
+        with self._worker_lock:
+            proc, conn = self._ensure_worker_locked()
+            worker_pid = proc.pid
+            start = time.perf_counter()
+            deadline = time.monotonic() + self._timeout_sec
+            try:
+                _send_pipe_json(
+                    conn,
+                    {
+                        "type": "run",
+                        "plugin_id": resolved_id,
+                        "filename": path.name,
+                        "source": source,
+                        "ticker": clean_ticker,
+                        "extension_context": ext_ctx.to_dict(),
+                    },
+                )
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self._kill_worker_locked()
+                        elapsed_ms = int((time.perf_counter() - start) * 1000)
+                        timeout_msg = (
+                            f"PLUGIN_TIMEOUT_KILLED: превышен лимит времени "
+                            f"({self._timeout_sec:.2f} с), воркер PID={worker_pid} завершён."
+                        )
+                        self._record_incident(
+                            event_type="PLUGIN_TIMEOUT_KILLED",
+                            plugin_id=resolved_id,
+                            ticker=clean_ticker,
+                            pid=worker_pid,
+                            reason=timeout_msg,
+                        )
+                        result = PluginRunResult(
+                            plugin_id=resolved_id,
+                            status="TIMEOUT",
+                            elapsed_ms=elapsed_ms,
+                            logs=[timeout_msg],
+                            error=timeout_msg,
+                        )
+                        with self._lock:
+                            self._last_results[resolved_id] = result
+                        return result
 
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"plugin-{resolved_id}")
-        future = executor.submit(_invoke)
-        try:
-            future.result(timeout=self._timeout_sec)
-        except FuturesTimeoutError:
-            future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
-            elapsed_ms = int((time.perf_counter() - start) * 1000)
-            timeout_msg = f"Превышен лимит времени выполнения ({self._timeout_sec:.1f} с)."
-            logs = ctx.logs
-            logs.append(timeout_msg)
-            result = PluginRunResult(
-                plugin_id=resolved_id,
-                status="TIMEOUT",
-                elapsed_ms=elapsed_ms,
-                logs=logs,
-                overlays=ctx.overlays,
-                badges=ctx.badges,
-                draft_proposals=ctx.draft_proposals,
-                error=timeout_msg,
-            )
-            with self._lock:
-                self._last_results[resolved_id] = result
-            return result
-        except Exception as exc:  # noqa: BLE001
-            executor.shutdown(wait=False, cancel_futures=True)
-            elapsed_ms = int((time.perf_counter() - start) * 1000)
-            tb_tail = traceback.format_exc(limit=3).strip().splitlines()
-            tb_summary = tb_tail[-1] if tb_tail else f"{type(exc).__name__}: {exc}"
-            err_text = redact_secrets(tb_summary)
-            logs = ctx.logs
-            logs.append(f"Ошибка выполнения: {err_text}")
-            result = PluginRunResult(
-                plugin_id=resolved_id,
-                status="ERROR",
-                elapsed_ms=elapsed_ms,
-                logs=logs,
-                overlays=ctx.overlays,
-                badges=ctx.badges,
-                draft_proposals=ctx.draft_proposals,
-                error=err_text,
-            )
-            with self._lock:
-                self._last_results[resolved_id] = result
-            return result
-        else:
-            executor.shutdown(wait=False)
-            elapsed_ms = int((time.perf_counter() - start) * 1000)
-            result = PluginRunResult(
-                plugin_id=resolved_id,
-                status="OK",
-                elapsed_ms=elapsed_ms,
-                logs=ctx.logs,
-                overlays=ctx.overlays,
-                badges=ctx.badges,
-                draft_proposals=ctx.draft_proposals,
-                error=None,
-            )
-            with self._lock:
-                self._last_results[resolved_id] = result
-                self._overlays_by_plugin[resolved_id] = list(ctx.overlays)
-                self._badges_by_plugin[resolved_id] = list(ctx.badges)
-            return result
+                    if not conn.poll(min(0.05, remaining)):
+                        if not proc.is_alive():
+                            self._kill_worker_locked()
+                            elapsed_ms = int((time.perf_counter() - start) * 1000)
+                            crash_msg = (
+                                f"Воркер плагина (PID={worker_pid}) неожиданно завершился "
+                                f"(exitcode={proc.exitcode})."
+                            )
+                            result = PluginRunResult(
+                                plugin_id=resolved_id,
+                                status="ERROR",
+                                elapsed_ms=elapsed_ms,
+                                logs=[crash_msg],
+                                error=crash_msg,
+                            )
+                            with self._lock:
+                                self._last_results[resolved_id] = result
+                            return result
+                        continue
+
+                    msg = _recv_pipe_json(conn)
+                    msg_type = msg.get("type")
+                    if msg_type == "rpc":
+                        raw_args = msg.get("args")
+                        rpc_args = raw_args if isinstance(raw_args, dict) else {}
+                        reply = self._handle_rpc(
+                            str(msg.get("method") or ""),
+                            rpc_args,
+                        )
+                        _send_pipe_json(conn, reply)
+                        continue
+                    if msg_type == "done":
+                        elapsed_ms = int((time.perf_counter() - start) * 1000)
+                        status_raw = str(msg.get("status") or "ERROR")
+                        overlays = [
+                            PluginOverlay(
+                                plugin_id=str(o.get("plugin_id") or resolved_id),
+                                ticker=str(o.get("ticker") or clean_ticker),
+                                label=str(o.get("label") or ""),
+                                price=str(o.get("price") or "0"),
+                                color=str(o.get("color") or "#38bdf8"),
+                                style=str(o.get("style") or "dashed"),
+                            )
+                            for o in (msg.get("overlays") or [])
+                            if isinstance(o, dict)
+                        ]
+                        badges = [
+                            PluginBadge(
+                                plugin_id=str(b.get("plugin_id") or resolved_id),
+                                ticker=str(b.get("ticker") or clean_ticker),
+                                column=str(b.get("column") or ""),
+                                value=str(b.get("value") or ""),
+                                tone=str(b.get("tone") or "neutral"),
+                            )
+                            for b in (msg.get("badges") or [])
+                            if isinstance(b, dict)
+                        ]
+                        drafts = [
+                            dict(d, status="DRAFT")
+                            for d in (msg.get("draft_proposals") or [])
+                            if isinstance(d, dict)
+                        ]
+                        logs = [redact_secrets(str(line)) for line in (msg.get("logs") or [])]
+                        err_val = (
+                            redact_secrets(str(msg["error"]))
+                            if msg.get("error") is not None
+                            else None
+                        )
+                        result = PluginRunResult(
+                            plugin_id=resolved_id,
+                            status="OK" if status_raw == "OK" else "ERROR",
+                            elapsed_ms=elapsed_ms,
+                            logs=logs,
+                            overlays=overlays,
+                            badges=badges,
+                            draft_proposals=drafts,
+                            error=err_val,
+                        )
+                        with self._lock:
+                            self._last_results[resolved_id] = result
+                            if result.status == "OK":
+                                self._overlays_by_plugin[resolved_id] = list(overlays)
+                                self._badges_by_plugin[resolved_id] = list(badges)
+                        return result
+            except (EOFError, OSError, ValueError) as exc:
+                self._kill_worker_locked()
+                elapsed_ms = int((time.perf_counter() - start) * 1000)
+                err_text = redact_secrets(f"Ошибка IPC песочницы плагинов: {exc}")
+                result = PluginRunResult(
+                    plugin_id=resolved_id,
+                    status="ERROR",
+                    elapsed_ms=elapsed_ms,
+                    logs=[err_text],
+                    error=err_text,
+                )
+                with self._lock:
+                    self._last_results[resolved_id] = result
+                return result
+
+    async def run_plugin_async(self, plugin_id: str, ticker: str = "SBER") -> PluginRunResult:
+        """Run a plugin in the spawn worker without blocking the FastAPI event loop."""
+        return await asyncio.to_thread(self.run_plugin, plugin_id, ticker)
 
     def get_overlays(self, ticker: str) -> list[dict[str, Any]]:
         """Return cached chart overlays for ``ticker`` from all enabled plugins."""

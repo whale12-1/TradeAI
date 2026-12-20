@@ -42,6 +42,7 @@ def create_plugins_router(plugin_manager: PluginManager) -> APIRouter:
                 "plugins": plugins,
                 "count": len(plugins),
                 "screener_badges": plugin_manager.get_screener_badges(),
+                "incidents": plugin_manager.get_incidents(),
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
@@ -97,7 +98,7 @@ def create_plugins_router(plugin_manager: PluginManager) -> APIRouter:
         ticker: str = Query(default="SBER", min_length=1, max_length=32),
     ) -> dict[str, Any]:
         try:
-            result = plugin_manager.run_plugin(plugin_id, ticker=ticker)
+            result = await plugin_manager.run_plugin_async(plugin_id, ticker=ticker)
             return result.to_dict()
         except PluginNotFoundError as exc:
             raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None

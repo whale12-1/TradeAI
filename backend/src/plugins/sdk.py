@@ -20,12 +20,15 @@ ALLOWED_BADGE_TONES: frozenset[str] = frozenset(
     {"neutral", "positive", "negative", "warning", "info"}
 )
 ALLOWED_ORDER_SIDES: frozenset[str] = frozenset({"BUY", "SELL"})
+EXTENSION_CONTEXT_SCHEMA_VERSION = "1.0"
 
 QuoteProvider = Callable[[str], dict[str, Any] | None]
 CandlesProvider = Callable[[str, str, int], list[dict[str, Any]]]
 MicrostructureProvider = Callable[[str], dict[str, Any] | None]
 BondsProvider = Callable[[], list[dict[str, Any]]]
 PortfolioProvider = Callable[[], dict[str, Any] | None]
+RegimeProvider = Callable[[str], dict[str, Any] | None]
+NewsShocksProvider = Callable[[], list[dict[str, Any]]]
 DraftProposer = Callable[[dict[str, Any]], dict[str, Any] | None]
 
 
@@ -80,6 +83,106 @@ def _safe_clone(value: Any) -> Any:
         return copy.deepcopy(value)
     except Exception:  # noqa: BLE001
         return str(value)
+
+
+def to_decimal_strings(value: Any) -> Any:
+    """Recursively serialize Decimal/float/datetime values into JSON-safe decimal strings."""
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Неконечное значение Decimal в ExtensionDataContext.")
+        return format(value, "f")
+    if isinstance(value, float):
+        dec = Decimal(str(value))
+        if not dec.is_finite():
+            raise ValueError("Неконечное число в ExtensionDataContext.")
+        return format(dec, "f")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): to_decimal_strings(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [to_decimal_strings(item) for item in value]
+    return str(value)
+
+
+def _normalize_microstructure_payload(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    converted = to_decimal_strings(raw)
+    if not isinstance(converted, dict):
+        return None
+    out = dict(converted)
+    if "imbalance" not in out and "imbalance_ratio" in out:
+        out["imbalance"] = out["imbalance_ratio"]
+    if "imbalance_ratio" not in out and "imbalance" in out:
+        out["imbalance_ratio"] = out["imbalance"]
+    return out
+
+
+@dataclass(frozen=True)
+class ExtensionDataContext:
+    """Versioned read-only context snapshot passed to sandboxed extensions (v1.0)."""
+
+    schema_version: str = EXTENSION_CONTEXT_SCHEMA_VERSION
+    ticker: str = "SBER"
+    captured_at: str = ""
+    quote: dict[str, Any] | None = None
+    candles: tuple[dict[str, Any], ...] = ()
+    microstructure: dict[str, Any] | None = None
+    regime: dict[str, Any] | None = None
+    portfolio: dict[str, Any] | None = None
+    news_shocks: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "ticker": self.ticker,
+            "captured_at": self.captured_at,
+            "quote": to_decimal_strings(self.quote) if self.quote is not None else None,
+            "candles": [to_decimal_strings(c) for c in self.candles],
+            "microstructure": _normalize_microstructure_payload(self.microstructure),
+            "regime": to_decimal_strings(self.regime) if self.regime is not None else None,
+            "portfolio": to_decimal_strings(self.portfolio) if self.portfolio is not None else None,
+            "news_shocks": [to_decimal_strings(n) for n in self.news_shocks],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> ExtensionDataContext:
+        if not isinstance(data, dict):
+            return cls(captured_at=datetime.now(UTC).isoformat())
+        raw_candles = data.get("candles")
+        candles_tuple = (
+            tuple(to_decimal_strings(c) for c in raw_candles if isinstance(c, dict))
+            if isinstance(raw_candles, list | tuple)
+            else ()
+        )
+        raw_shocks = data.get("news_shocks")
+        shocks_tuple = (
+            tuple(to_decimal_strings(n) for n in raw_shocks if isinstance(n, dict))
+            if isinstance(raw_shocks, list | tuple)
+            else ()
+        )
+        raw_quote = data.get("quote")
+        raw_regime = data.get("regime")
+        raw_portfolio = data.get("portfolio")
+        raw_micro = data.get("microstructure")
+        return cls(
+            schema_version=str(data.get("schema_version") or EXTENSION_CONTEXT_SCHEMA_VERSION),
+            ticker=str(data.get("ticker") or "SBER").strip().upper().lstrip("@") or "SBER",
+            captured_at=str(data.get("captured_at") or datetime.now(UTC).isoformat()),
+            quote=to_decimal_strings(raw_quote) if isinstance(raw_quote, dict) else None,
+            candles=candles_tuple,
+            microstructure=_normalize_microstructure_payload(raw_micro)
+            if isinstance(raw_micro, dict)
+            else None,
+            regime=to_decimal_strings(raw_regime) if isinstance(raw_regime, dict) else None,
+            portfolio=to_decimal_strings(raw_portfolio)
+            if isinstance(raw_portfolio, dict)
+            else None,
+            news_shocks=shocks_tuple,
+        )
 
 
 @dataclass(frozen=True)
@@ -186,7 +289,10 @@ class PluginContext:
         microstructure_provider: MicrostructureProvider | None = None,
         bonds_provider: BondsProvider | None = None,
         portfolio_provider: PortfolioProvider | None = None,
+        regime_provider: RegimeProvider | None = None,
+        news_shocks_provider: NewsShocksProvider | None = None,
         draft_proposer: DraftProposer | None = None,
+        extension_context: ExtensionDataContext | None = None,
         max_logs: int = 200,
         max_overlays: int = 50,
         max_badges: int = 200,
@@ -198,7 +304,13 @@ class PluginContext:
         self._microstructure_provider = microstructure_provider
         self._bonds_provider = bonds_provider
         self._portfolio_provider = portfolio_provider
+        self._regime_provider = regime_provider
+        self._news_shocks_provider = news_shocks_provider
         self._draft_proposer = draft_proposer
+        self._extension_context = extension_context or ExtensionDataContext(
+            ticker=self._active_ticker,
+            captured_at=datetime.now(UTC).isoformat(),
+        )
         self._max_logs = max_logs
         self._max_overlays = max_overlays
         self._max_badges = max_badges
@@ -207,6 +319,35 @@ class PluginContext:
         self._overlays: list[PluginOverlay] = []
         self._badges: list[PluginBadge] = []
         self._draft_proposals: list[dict[str, Any]] = []
+
+    @property
+    def extension_context(self) -> ExtensionDataContext:
+        return self._extension_context
+
+    def get_extension_context(self) -> dict[str, Any]:
+        """Return a JSON-safe read-only dict copy of ExtensionDataContext v1."""
+        return self._extension_context.to_dict()
+
+    def get_regime(self, ticker: str | None = None) -> dict[str, Any] | None:
+        """Return the causal market regime snapshot for ``ticker``."""
+        clean = _normalize_ticker(ticker or self._active_ticker)
+        if self._regime_provider is not None:
+            raw = self._regime_provider(clean)
+            if isinstance(raw, dict):
+                cloned = to_decimal_strings(raw)
+                return cloned if isinstance(cloned, dict) else None
+        if clean == self._extension_context.ticker and self._extension_context.regime is not None:
+            cloned = to_decimal_strings(self._extension_context.regime)
+            return cloned if isinstance(cloned, dict) else None
+        return None
+
+    def get_news_shocks(self) -> list[dict[str, Any]]:
+        """Return active high-impact news shock events as JSON-safe dicts."""
+        if self._news_shocks_provider is not None:
+            raw = self._news_shocks_provider()
+            if isinstance(raw, list | tuple):
+                return [to_decimal_strings(item) for item in raw if isinstance(item, dict)]
+        return [to_decimal_strings(item) for item in self._extension_context.news_shocks]
 
     @property
     def plugin_id(self) -> str:

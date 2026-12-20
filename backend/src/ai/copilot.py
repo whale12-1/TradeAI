@@ -1369,6 +1369,7 @@ class CopilotService:
         if self._module_registry is not None:
             status = self._module_registry.list_status()
             summary["active_profile"] = status.get("active_profile")
+            summary["active_preset"] = status.get("active_preset")
             summary["active_copilot_tools_count"] = status.get(
                 "active_copilot_tools_count", len(active_llm_names)
             )

@@ -80,6 +80,13 @@ def create_modules_router(
         except UnknownProfileError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @router.post("/modules/preset/{preset_id}")
+    def apply_preset(preset_id: str) -> dict[str, Any]:
+        try:
+            return module_registry.apply_preset(preset_id, storage_manager=storage_manager)
+        except UnknownProfileError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @router.get("/storage/usage")
     def get_storage_usage() -> dict[str, Any]:
         return storage_manager.get_usage()
