@@ -76,10 +76,15 @@ DEFAULT_TIME_EXIT_OPTIONS: tuple[int, ...] = (12, 24, 48)
 DEFAULT_SWING_TP_OPTIONS: tuple[Decimal, ...] = (Decimal("3.0"), Decimal("4.5"), Decimal("6.0"))
 DEFAULT_SWING_SL_OPTIONS: tuple[Decimal, ...] = (Decimal("1.5"), Decimal("2.0"), Decimal("2.5"))
 DEFAULT_SWING_TIME_EXIT_OPTIONS: tuple[int, ...] = (12, 24, 48)
+DEFAULT_H4_TIME_EXIT_OPTIONS: tuple[int, ...] = (12, 24, 48)
+DEFAULT_D1_TIME_EXIT_OPTIONS: tuple[int, ...] = (5, 10, 20)
 DEFAULT_RVOL_OPTIONS: tuple[Decimal, ...] = (Decimal("1.2"), Decimal("1.5"), Decimal("2.0"))
 DEFAULT_ZSCORE_OPTIONS: tuple[Decimal, ...] = (Decimal("1.5"), Decimal("2.0"), Decimal("2.5"))
 _DEFAULT_SQUEEZE_RVOL_MIN = Decimal("1.1")
 MIN_STABILITY_PCT = Decimal("50.00")
+MIN_NEIGHBORHOOD_PCT = Decimal("50.00")
+DEFAULT_MIN_OOS_TRADES_FOR_SHADOW = 25
+DEFAULT_MIN_OOS_T_STAT = Decimal("1.65")
 MAX_CANDIDATES_IN_REPORT = 24
 _MAX_COST_PENALTY_PCT = Decimal("500")
 _DEFAULT_RVOL_MIN = Decimal("1.5")
@@ -100,15 +105,24 @@ class SearchFilterConfig(DecimalModel):
 
     min_trades: int = Field(default=5, ge=1, le=500)
     min_oos_trades: int = Field(default=4, ge=0, le=500)
+    min_oos_trades_for_shadow: int = Field(default=0, ge=0, le=500)
     min_distinct_days_oos: int = Field(default=2, ge=0, le=200)
     min_folds_positive: int = Field(default=1, ge=0, le=10)
     max_fees_to_gross_pct: Decimal = Decimal("80.00")
     min_oos_is_ratio: Decimal = Decimal("0.25")
     max_is_oos_delta: Decimal = Decimal("0.60")
+    min_oos_t_stat: Decimal = ZERO
     exclude_cost_dominated: bool = True
     require_positive_stress_2x: bool = False
+    require_stat_guards: bool = False
 
-    @field_validator("max_fees_to_gross_pct", "min_oos_is_ratio", "max_is_oos_delta", mode="before")
+    @field_validator(
+        "max_fees_to_gross_pct",
+        "min_oos_is_ratio",
+        "max_is_oos_delta",
+        "min_oos_t_stat",
+        mode="before",
+    )
     @classmethod
     def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
         return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
@@ -120,7 +134,7 @@ class SearchFilterConfig(DecimalModel):
             raise ValueError("max_fees_to_gross_pct должен быть больше нуля.")
         return value
 
-    @field_validator("min_oos_is_ratio", "max_is_oos_delta")
+    @field_validator("min_oos_is_ratio", "max_is_oos_delta", "min_oos_t_stat")
     @classmethod
     def _validate_non_negative(cls, value: Decimal, info: object) -> Decimal:
         if value < ZERO:
@@ -136,37 +150,46 @@ def preset_filter_config(preset: str | None) -> SearchFilterConfig | None:
         return SearchFilterConfig(
             min_trades=12,
             min_oos_trades=10,
+            min_oos_trades_for_shadow=DEFAULT_MIN_OOS_TRADES_FOR_SHADOW,
             min_distinct_days_oos=5,
             min_folds_positive=2,
             max_fees_to_gross_pct=Decimal("60.00"),
             min_oos_is_ratio=Decimal("0.50"),
             max_is_oos_delta=Decimal("0.30"),
+            min_oos_t_stat=DEFAULT_MIN_OOS_T_STAT,
             exclude_cost_dominated=True,
             require_positive_stress_2x=True,
+            require_stat_guards=True,
         )
     if preset == "watch_discovery":
         return SearchFilterConfig(
             min_trades=5,
             min_oos_trades=4,
+            min_oos_trades_for_shadow=DEFAULT_MIN_OOS_TRADES_FOR_SHADOW,
             min_distinct_days_oos=2,
             min_folds_positive=1,
             max_fees_to_gross_pct=Decimal("80.00"),
             min_oos_is_ratio=Decimal("0.25"),
             max_is_oos_delta=Decimal("0.60"),
+            min_oos_t_stat=DEFAULT_MIN_OOS_T_STAT,
             exclude_cost_dominated=True,
             require_positive_stress_2x=False,
+            require_stat_guards=True,
         )
     if preset == "diagnostics":
         return SearchFilterConfig(
             min_trades=1,
             min_oos_trades=0,
+            min_oos_trades_for_shadow=0,
             min_distinct_days_oos=0,
             min_folds_positive=0,
             max_fees_to_gross_pct=Decimal("500.00"),
             min_oos_is_ratio=Decimal("0.00"),
             max_is_oos_delta=Decimal("100.00"),
+            min_oos_t_stat=ZERO,
             exclude_cost_dominated=False,
             require_positive_stress_2x=False,
+            require_stat_guards=False,
         )
     raise ValueError(
         f"Неизвестный пресет фильтров: {preset}. Разрешены: {', '.join(SEARCH_PRESETS)}."
@@ -191,13 +214,16 @@ def resolve_filter_config(request: BotSearchRequest) -> SearchFilterConfig:
         return SearchFilterConfig(
             min_trades=request.min_trades,
             min_oos_trades=request.min_trades,
+            min_oos_trades_for_shadow=0,
             min_distinct_days_oos=request.min_days,
             min_folds_positive=0,
             max_fees_to_gross_pct=request.cost_dominated_pct,
             min_oos_is_ratio=ZERO,
             max_is_oos_delta=Decimal("1000"),
+            min_oos_t_stat=ZERO,
             exclude_cost_dominated=True,
             require_positive_stress_2x=False,
+            require_stat_guards=False,
         )
     if preset_cfg is None:
         return request.filters
@@ -238,9 +264,12 @@ class BotSearchRequest(DecimalModel):
     use_gates: bool = True
     auto_promote: bool = False
     allow_overnight: bool | None = None
+    allow_short: bool | None = None
     execution_mode: ExecutionMode = "market_next_open"
     limit_offset_atr: Decimal = ZERO
+    limit_ttl_bars: int = Field(default=1, ge=1, le=20)
     overnight_funding_bps_per_day: Decimal | None = None
+    short_borrow_bps_per_day: Decimal | None = None
     seed: int = Field(default=42, ge=0, le=2_000_000_000)
     filters: SearchFilterConfig | None = None
     preset: SearchPreset | None = None
@@ -315,6 +344,7 @@ class BotSearchRequest(DecimalModel):
         "max_degradation_pct",
         "limit_offset_atr",
         "overnight_funding_bps_per_day",
+        "short_borrow_bps_per_day",
         mode="before",
     )
     @classmethod
@@ -563,7 +593,25 @@ class CandidateResult(DecimalModel):
     fee_model: str = "percent_notional"
     allow_overnight: bool = False
     unfilled_limit_orders: int = 0
+    oos_fees_rub: Decimal = ZERO
+    oos_slippage_rub: Decimal = ZERO
     funding_rub: Decimal = ZERO
+    # Block 2 statistical guards & OOS robustness diagnostics (strict Decimal).
+    net_pnl_ex_top1_rub: Decimal = ZERO
+    top1_trade_share_pct: Decimal | None = None
+    outlier_dependent: bool = False
+    positive_oos_folds: int = 0
+    total_oos_folds: int = 0
+    worst_fold_net_rub: Decimal | None = None
+    fold_unstable: bool = False
+    oos_t_stat: Decimal | None = None
+    oos_deflated_t_stat: Decimal | None = None
+    n_trials_adjusted: int = 1
+    stat_insignificant: bool = False
+    neighborhood_positive: int = 0
+    neighborhood_total: int = 0
+    neighborhood_positive_pct: Decimal | None = None
+    isolated_peak: bool = False
 
     def to_summary(self) -> TrialSummary:
         """Return the compact trial row persisted next to the candidate."""
@@ -798,9 +846,14 @@ def _param_sets_for_strategy(
     sl_opts = request.sl_atr_options or list(
         DEFAULT_SWING_SL_OPTIONS if is_swing else DEFAULT_SL_OPTIONS
     )
-    te_opts = request.time_exit_options or list(
-        DEFAULT_SWING_TIME_EXIT_OPTIONS if is_swing else DEFAULT_TIME_EXIT_OPTIONS
-    )
+    if request.time_exit_options:
+        te_opts = list(request.time_exit_options)
+    elif timeframe == Timeframe.D1:
+        te_opts = list(DEFAULT_D1_TIME_EXIT_OPTIONS)
+    elif timeframe == Timeframe.H4:
+        te_opts = list(DEFAULT_H4_TIME_EXIT_OPTIONS)
+    else:
+        te_opts = list(DEFAULT_TIME_EXIT_OPTIONS)
     rvol_opts = request.rvol_options or list(DEFAULT_RVOL_OPTIONS)
     zscore_opts = request.zscore_options or list(DEFAULT_ZSCORE_OPTIONS)
     comm_opts = request.commission_pct_options
@@ -907,11 +960,15 @@ class _SideAggregate:
     pnl_r_sum: Decimal = ZERO
     net_pnl_rub: Decimal = ZERO
     gross_pnl_rub: Decimal = ZERO
+    fees_rub: Decimal = ZERO
+    slippage_rub: Decimal = ZERO
+    funding_rub: Decimal = ZERO
     max_dd_pct: Decimal = ZERO
     days: int = 0
     profitable_days: int = 0
     distinct_days: set[str] = field(default_factory=set)
     r_values: list[Decimal] = field(default_factory=list)
+    trade_pnls: list[Decimal] = field(default_factory=list)
     win_flags: list[bool] = field(default_factory=list)
     mae_values: list[Decimal] = field(default_factory=list)
     mfe_values: list[Decimal] = field(default_factory=list)
@@ -925,12 +982,16 @@ class _SideAggregate:
         self.pnl_r_sum += sum((trade.pnl_r for trade in result.trades), ZERO)
         self.net_pnl_rub = q2(self.net_pnl_rub + result.net_pnl_rub)
         self.gross_pnl_rub = q2(self.gross_pnl_rub + result.gross_pnl_rub)
+        self.fees_rub = q2(self.fees_rub + result.fees_rub)
+        self.slippage_rub = q2(self.slippage_rub + result.slippage_rub)
+        self.funding_rub = q2(self.funding_rub + result.funding_rub)
         if result.max_dd_pct > self.max_dd_pct:
             self.max_dd_pct = result.max_dd_pct
         self.days += result.days_traded
         self.profitable_days += sum(1 for value in result.daily_pnl.values() if value > ZERO)
         for trade in result.trades:
             self.r_values.append(trade.pnl_r)
+            self.trade_pnls.append(trade.pnl_rub)
             self.win_flags.append(trade.pnl_rub > ZERO)
             entry_day = _iso_msk_date(trade.entry_ts)
             exit_day = _iso_msk_date(trade.exit_ts)
@@ -1015,6 +1076,26 @@ class _SideAggregate:
     def avg_mfe_r(self) -> Decimal | None:
         return _mean_or_none(self.mfe_values)
 
+    @property
+    def net_pnl_ex_top1_rub(self) -> Decimal:
+        if not self.trade_pnls:
+            return ZERO
+        return q2(self.net_pnl_rub - max(self.trade_pnls))
+
+    @property
+    def top1_trade_share_pct(self) -> Decimal | None:
+        if not self.trade_pnls or self.net_pnl_rub <= ZERO:
+            return None
+        return q2(max(self.trade_pnls) / self.net_pnl_rub * HUNDRED)
+
+    @property
+    def outlier_dependent(self) -> bool:
+        return self.net_pnl_rub > ZERO and self.net_pnl_ex_top1_rub <= ZERO
+
+    @property
+    def t_stat(self) -> Decimal | None:
+        return _compute_t_stat(self.r_values)
+
     def cost_dominated(self, threshold: Decimal) -> bool:
         if self.trades <= 0:
             return False
@@ -1051,6 +1132,32 @@ def _mean_or_none(values: Sequence[Decimal]) -> Decimal | None:
     if not values:
         return None
     return q4(sum(values, ZERO) / Decimal(len(values)))
+
+
+def _compute_t_stat(r_values: Sequence[Decimal]) -> Decimal | None:
+    """Pure-Decimal one-sample t-statistic of trade R-multiples against 0."""
+    n = len(r_values)
+    if n < 2:
+        return None
+    n_dec = Decimal(n)
+    mean_r = sum(r_values, ZERO) / n_dec
+    var = sum(((r - mean_r) * (r - mean_r) for r in r_values), ZERO) / Decimal(n - 1)
+    if var <= ZERO:
+        return None
+    se = var.sqrt() / n_dec.sqrt()
+    if se <= ZERO:
+        return None
+    return q4(mean_r / se)
+
+
+def _compute_deflated_t_stat(t_stat: Decimal | None, n_trials: int) -> Decimal | None:
+    """Multiple-testing adjusted t-stat: ``t_stat - sqrt(2 * ln(n_trials))`` in pure Decimal."""
+    if t_stat is None:
+        return None
+    if n_trials <= 1:
+        return t_stat
+    z0 = (_TWO * Decimal(n_trials).ln()).sqrt()
+    return q4(t_stat - z0)
 
 
 def _fmt_dec(value: Decimal | None, default: str = "—") -> str:
@@ -1284,6 +1391,13 @@ def _build_filter_reasons(
     oos_fees_to_gross_pct: Decimal | None,
     cost_dominated: bool,
     stress_2x_net_pnl_rub: Decimal,
+    outlier_dependent: bool = False,
+    net_pnl_ex_top1_rub: Decimal = ZERO,
+    fold_unstable: bool = False,
+    total_oos_folds: int = 0,
+    stat_insignificant: bool = False,
+    oos_t_stat: Decimal | None = None,
+    low_oos_sample: bool = False,
 ) -> list[str]:
     """Return ``CODE: reason`` entries explaining why a candidate is held back."""
     reasons: list[str] = []
@@ -1291,6 +1405,11 @@ def _build_filter_reasons(
         reasons.append(f"MIN_IS_TRADES: мало IS-сделок {is_trades} < {filters.min_trades}")
     if oos_trades < filters.min_oos_trades:
         reasons.append(f"MIN_OOS_TRADES: мало OOS-сделок {oos_trades} < {filters.min_oos_trades}")
+    if low_oos_sample:
+        reasons.append(
+            f"LOW_OOS_SAMPLE: мало OOS-сделок для PROMOTED_SHADOW "
+            f"{oos_trades} < {filters.min_oos_trades_for_shadow}"
+        )
     if oos_distinct_days < filters.min_distinct_days_oos:
         reasons.append(
             f"MIN_DISTINCT_DAYS_OOS: мало торговых дней OOS "
@@ -1311,6 +1430,21 @@ def _build_filter_reasons(
     if oos_trades > 0 and oos_gross_pnl_rub <= ZERO:
         reasons.append(
             f"OOS_GROSS_NOT_POSITIVE: OOS валовой результат {_fmt_dec(oos_gross_pnl_rub)} ₽ ≤ 0"
+        )
+    if outlier_dependent:
+        reasons.append(
+            f"OUTLIER_DEPENDENT: OOS-прибыль держится на 1 сделке "
+            f"(Net без лучшей {_fmt_dec(net_pnl_ex_top1_rub)} ₽ ≤ 0)"
+        )
+    if fold_unstable:
+        reasons.append(
+            f"FOLD_UNSTABLE: OOS-плюс нестабилен по фолдам "
+            f"({folds_positive_net}/{total_oos_folds} активных фолдов в плюсе)"
+        )
+    if stat_insignificant:
+        reasons.append(
+            f"STAT_INSIGNIFICANT: OOS t-stat {_fmt_dec(oos_t_stat)} < "
+            f"{_fmt_dec(filters.min_oos_t_stat)}"
         )
     if is_exp is not None and is_exp <= ZERO:
         reasons.append(f"IS_EXPECTANCY_NOT_POSITIVE: IS Expectancy {_fmt_dec(is_exp)}R ≤ 0")
@@ -1491,9 +1625,12 @@ def evaluate_candidate(
         lot_size=lot_size,
         session_filter=params.session_filter,
         allow_overnight=request.allow_overnight,
+        allow_short=request.allow_short,
         execution_mode=request.execution_mode,
         limit_offset_atr=request.limit_offset_atr,
+        limit_ttl_bars=request.limit_ttl_bars,
         overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
+        short_borrow_bps_per_day=request.short_borrow_bps_per_day,
     )
     resolved_spec = config.resolved_spec()
     effective_allow_overnight = config.effective_allow_overnight()
@@ -1598,6 +1735,58 @@ def evaluate_candidate(
     oos_cost_dominated = oos_agg.cost_dominated(request.cost_dominated_pct)
     is_cost_dominated = is_agg.cost_dominated(request.cost_dominated_pct)
     oos_distinct_days = len(oos_agg.distinct_days)
+
+    # Block 2 statistical guards (strict Decimal).
+    net_pnl_ex_top1_rub = oos_agg.net_pnl_ex_top1_rub
+    top1_trade_share_pct = oos_agg.top1_trade_share_pct
+    outlier_dependent = oos_agg.outlier_dependent
+    active_fold_nets = [fm.oos_net_pnl_rub for fm in fold_metrics if fm.oos_trades > 0]
+    worst_fold_net_rub = (
+        min(active_fold_nets)
+        if active_fold_nets
+        else (min(oos_fold_nets) if oos_fold_nets else None)
+    )
+    fold_unstable = (
+        fold_count >= 2
+        and oos_agg.net_pnl_rub > ZERO
+        and (
+            folds_with_trades <= 1
+            or folds_positive_net <= 1
+            or folds_positive_net * 2 < folds_with_trades
+        )
+    )
+    oos_t_stat = oos_agg.t_stat
+    oos_deflated_t_stat = _compute_deflated_t_stat(oos_t_stat, 1)
+    stat_insignificant = (
+        filters.require_stat_guards
+        and filters.min_oos_t_stat > ZERO
+        and oos_agg.trades > 0
+        and oos_agg.net_pnl_rub > ZERO
+        and (oos_t_stat is None or oos_t_stat < filters.min_oos_t_stat)
+    )
+    low_oos_sample = (
+        filters.min_oos_trades_for_shadow > 0
+        and oos_agg.trades > 0
+        and oos_agg.trades < filters.min_oos_trades_for_shadow
+    )
+    if verdict == "PROMOTED_SHADOW":
+        stat_blocks: list[str] = []
+        if outlier_dependent:
+            stat_blocks.append("OUTLIER_DEPENDENT (прибыль от 1 сделки)")
+        if filters.require_stat_guards and fold_unstable:
+            stat_blocks.append(
+                f"FOLD_UNSTABLE ({folds_positive_net}/{folds_with_trades} фолдов в плюсе)"
+            )
+        if stat_insignificant:
+            stat_blocks.append(f"STAT_INSIGNIFICANT (t={_fmt_dec(oos_t_stat)})")
+        if low_oos_sample:
+            stat_blocks.append(
+                f"LOW_OOS_SAMPLE ({oos_agg.trades} < {filters.min_oos_trades_for_shadow})"
+            )
+        if stat_blocks:
+            verdict = "CANDIDATE_WATCH"
+            reason = "Потенциал есть, но стат-фильтры: " + "; ".join(stat_blocks) + "."
+
     filter_reasons = _build_filter_reasons(
         filters=filters,
         verdict=verdict,
@@ -1612,6 +1801,13 @@ def evaluate_candidate(
         oos_fees_to_gross_pct=oos_agg.fees_to_gross_pct,
         cost_dominated=oos_cost_dominated,
         stress_2x_net_pnl_rub=stress_2x_net_pnl_rub,
+        outlier_dependent=outlier_dependent,
+        net_pnl_ex_top1_rub=net_pnl_ex_top1_rub,
+        fold_unstable=fold_unstable if filters.require_stat_guards else False,
+        total_oos_folds=folds_with_trades,
+        stat_insignificant=stat_insignificant,
+        oos_t_stat=oos_t_stat,
+        low_oos_sample=low_oos_sample,
     )
     return CandidateResult(
         candidate_id=cid,
@@ -1669,7 +1865,20 @@ def evaluate_candidate(
         fee_model=resolved_spec.fee_model,
         allow_overnight=effective_allow_overnight,
         unfilled_limit_orders=oos_unfilled_limits,
+        oos_fees_rub=oos_agg.fees_rub,
+        oos_slippage_rub=oos_agg.slippage_rub,
         funding_rub=oos_funding_rub,
+        net_pnl_ex_top1_rub=net_pnl_ex_top1_rub,
+        top1_trade_share_pct=top1_trade_share_pct,
+        outlier_dependent=outlier_dependent,
+        positive_oos_folds=folds_positive_net,
+        total_oos_folds=folds_with_trades,
+        worst_fold_net_rub=worst_fold_net_rub,
+        fold_unstable=fold_unstable,
+        oos_t_stat=oos_t_stat,
+        oos_deflated_t_stat=oos_deflated_t_stat,
+        n_trials_adjusted=1,
+        stat_insignificant=stat_insignificant,
     )
 
 
@@ -1762,6 +1971,11 @@ def run_walk_forward_search(
             )
         )
 
+    # Block 2 post-pass: multiple-testing deflated t-stat & parameter-neighborhood plateau.
+    n_evaluated = max(1, len(results))
+    filters = resolve_filter_config(request)
+    _apply_post_search_stat_checks(results, n_trials=n_evaluated, filters=filters)
+
     results.sort(key=candidate_rank_key)
     reported_embargo = max(embargos_used) if embargos_used else request.embargo_bars
     promoted = sum(1 for item in results if item.verdict == "PROMOTED_SHADOW")
@@ -1805,9 +2019,563 @@ def run_walk_forward_search(
         oos_survivors=oos_survivors,
         duration_ms=duration_ms,
         preset=request.preset,
-        filter_config=resolve_filter_config(request),
+        filter_config=filters,
         funnel_summary=_build_funnel_summary(results),
         breakdowns=_build_breakdowns(results),
         candidates=results[:MAX_CANDIDATES_IN_REPORT],
         trials=[item.to_summary() for item in results[:MAX_TRIALS_IN_REPORT]],
+    )
+
+
+def _apply_post_search_stat_checks(
+    results: list[CandidateResult],
+    *,
+    n_trials: int,
+    filters: SearchFilterConfig,
+) -> None:
+    """Attach multiple-testing deflated t-stat and 1-step parameter-neighborhood plateau check."""
+    if not results:
+        return
+    # Group candidates sharing the same (ticker, timeframe, strategy, session, comm, threshold).
+    groups: dict[tuple[object, ...], list[CandidateResult]] = {}
+    for item in results:
+        key = (
+            item.ticker,
+            item.timeframe.value,
+            item.params.strategy_id,
+            item.params.session_filter,
+            item.params.commission_pct,
+            item.params.rvol_min,
+            item.params.zscore_threshold,
+        )
+        groups.setdefault(key, []).append(item)
+
+    for group in groups.values():
+        tp_vals = sorted({c.params.tp_atr_mult for c in group})
+        sl_vals = sorted({c.params.sl_atr_mult for c in group})
+        te_vals = sorted({c.params.time_exit_bars for c in group})
+        tp_idx = {v: i for i, v in enumerate(tp_vals)}
+        sl_idx = {v: i for i, v in enumerate(sl_vals)}
+        te_idx = {v: i for i, v in enumerate(te_vals)}
+        coord_map: dict[tuple[int, int, int], CandidateResult] = {
+            (
+                tp_idx[c.params.tp_atr_mult],
+                sl_idx[c.params.sl_atr_mult],
+                te_idx[c.params.time_exit_bars],
+            ): c
+            for c in group
+        }
+
+        for cand in group:
+            cand.n_trials_adjusted = n_trials
+            cand.oos_deflated_t_stat = _compute_deflated_t_stat(cand.oos_t_stat, n_trials)
+            ci = (
+                tp_idx[cand.params.tp_atr_mult],
+                sl_idx[cand.params.sl_atr_mult],
+                te_idx[cand.params.time_exit_bars],
+            )
+            neighbors: list[CandidateResult] = []
+            for d0, d1, d2 in (
+                (-1, 0, 0),
+                (1, 0, 0),
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+            ):
+                nb = coord_map.get((ci[0] + d0, ci[1] + d1, ci[2] + d2))
+                if nb is not None:
+                    neighbors.append(nb)
+            nb_total = len(neighbors)
+            nb_pos = sum(1 for nb in neighbors if nb.oos_net_pnl_rub > ZERO)
+            nb_pct = q2(Decimal(nb_pos) / Decimal(nb_total) * HUNDRED) if nb_total > 0 else None
+            cand.neighborhood_total = nb_total
+            cand.neighborhood_positive = nb_pos
+            cand.neighborhood_positive_pct = nb_pct
+            isolated = (
+                cand.oos_net_pnl_rub > ZERO
+                and nb_total >= 2
+                and nb_pct is not None
+                and nb_pct < MIN_NEIGHBORHOOD_PCT
+            )
+            cand.isolated_peak = isolated
+            if isolated and filters.require_stat_guards:
+                cand.filter_reasons.append(
+                    f"ISOLATED_PEAK: одинокий пик параметров "
+                    f"(соседи в плюсе: {nb_pos}/{nb_total} = {_fmt_dec(nb_pct)}%)"
+                )
+                cand.passes_filters = False
+                if cand.verdict == "PROMOTED_SHADOW":
+                    cand.verdict = "CANDIDATE_WATCH"
+                    cand.verdict_reason_ru = (
+                        f"Потенциал есть, но ISOLATED_PEAK: соседи в плюсе "
+                        f"{nb_pos}/{nb_total} ({_fmt_dec(nb_pct)}%)."
+                    )
+
+
+class PortfolioTickerSummary(DecimalModel):
+    """Per-ticker OOS summary inside a cross-instrument portfolio evaluation."""
+
+    ticker: str
+    oos_trades: int = 0
+    oos_gross_pnl_rub: Decimal = ZERO
+    oos_fees_rub: Decimal = ZERO
+    oos_slippage_rub: Decimal = ZERO
+    oos_funding_rub: Decimal = ZERO
+    oos_net_pnl_rub: Decimal = ZERO
+    oos_expectancy_r: Decimal | None = None
+    profitable: bool = False
+
+
+class PortfolioCandidateResult(DecimalModel):
+    """Single strategy parameter set evaluated across a whole basket of instruments."""
+
+    candidate_id: str
+    timeframe: Timeframe
+    params: CandidateParams
+    tickers: list[str]
+    verdict: SearchVerdict
+    verdict_reason_ru: str
+    oos_trades: int = 0
+    oos_expectancy_r: Decimal | None = None
+    oos_gross_pnl_rub: Decimal = ZERO
+    oos_fees_rub: Decimal = ZERO
+    oos_slippage_rub: Decimal = ZERO
+    oos_funding_rub: Decimal = ZERO
+    oos_net_pnl_rub: Decimal = ZERO
+    net_pnl_ex_top1_rub: Decimal = ZERO
+    top1_trade_share_pct: Decimal | None = None
+    outlier_dependent: bool = False
+    portfolio_max_dd_pct: Decimal = ZERO
+    portfolio_max_dd_rub: Decimal = ZERO
+    stress_2x_net_pnl_rub: Decimal = ZERO
+    stress_2x_positive: bool = False
+    fees_to_gross_pct: Decimal | None = None
+    cost_dominated: bool = False
+    profitable_tickers: int = 0
+    total_tickers: int = 0
+    positive_oos_folds: int = 0
+    total_oos_folds: int = 0
+    fold_unstable: bool = False
+    oos_t_stat: Decimal | None = None
+    oos_deflated_t_stat: Decimal | None = None
+    n_trials_adjusted: int = 1
+    stat_insignificant: bool = False
+    neighborhood_positive: int = 0
+    neighborhood_total: int = 0
+    neighborhood_positive_pct: Decimal | None = None
+    isolated_peak: bool = False
+    filter_reasons: list[str] = Field(default_factory=list)
+    passes_filters: bool = True
+    per_ticker: list[PortfolioTickerSummary] = Field(default_factory=list)
+
+
+class PortfolioSearchReport(DecimalModel):
+    """Result of a cross-instrument portfolio Walk-Forward search over a ticker basket."""
+
+    run_id: str
+    created_at: str
+    tickers: list[str]
+    timeframes: list[str]
+    trials_evaluated: int = 0
+    promoted_shadow: int = 0
+    candidate_watch: int = 0
+    rejected_overfit: int = 0
+    rejected_costs: int = 0
+    duration_ms: int = 0
+    candidates: list[PortfolioCandidateResult] = Field(default_factory=list)
+
+
+def evaluate_portfolio_candidate(
+    *,
+    tickers: Sequence[str],
+    timeframe: Timeframe,
+    params: CandidateParams,
+    contexts_by_ticker: dict[str, list[BarContext]],
+    folds_by_ticker: dict[str, list[WalkForwardFold]],
+    request: BotSearchRequest,
+    lot_size_provider: Callable[[str], int] | None = None,
+    gate_config: GateConfig | None = None,
+) -> PortfolioCandidateResult:
+    """Evaluate one parameter set simultaneously across a basket of instruments."""
+    gate_cfg = gate_config or GateConfig(cost_dominated_pct=request.cost_dominated_pct)
+    filters = resolve_filter_config(request)
+    strategy = build_strategy(params)
+    cid = f"port_{uuid.uuid4().hex[:12]}"
+
+    oos_agg = _SideAggregate()
+    fold_net_by_idx: dict[int, Decimal] = {}
+    fold_trades_by_idx: dict[int, int] = {}
+    portfolio_daily_pnl: dict[str, Decimal] = {}
+    per_ticker: list[PortfolioTickerSummary] = []
+
+    for ticker in tickers:
+        ctxs = contexts_by_ticker.get(ticker)
+        folds = folds_by_ticker.get(ticker)
+        if not ctxs or not folds:
+            continue
+        lot_size = lot_size_provider(ticker) if lot_size_provider is not None else 1
+        cfg = ReplayConfig(
+            ticker=ticker,
+            timeframe=timeframe,
+            initial_capital_rub=request.initial_capital_rub,
+            risk_per_trade_pct=request.risk_per_trade_pct,
+            tp_atr_mult=params.tp_atr_mult,
+            sl_atr_mult=params.sl_atr_mult,
+            time_exit_bars=params.time_exit_bars,
+            commission_pct=params.commission_pct,
+            base_slippage_pct=request.base_slippage_pct,
+            lot_size=lot_size,
+            session_filter=params.session_filter,
+            allow_overnight=request.allow_overnight,
+            allow_short=request.allow_short,
+            execution_mode=request.execution_mode,
+            limit_offset_atr=request.limit_offset_atr,
+            limit_ttl_bars=request.limit_ttl_bars,
+            overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
+            short_borrow_bps_per_day=request.short_borrow_bps_per_day,
+        )
+        t_agg = _SideAggregate()
+        for fold in folds:
+            oos_res = _replay_slice(
+                ctxs[fold.test_start : fold.test_end],
+                strategy,
+                cfg,
+                gate_cfg,
+                use_gates=request.use_gates,
+            )
+            t_agg.add(oos_res)
+            oos_agg.add(oos_res)
+            fidx = fold.fold_index
+            fold_net_by_idx[fidx] = q2(fold_net_by_idx.get(fidx, ZERO) + oos_res.net_pnl_rub)
+            fold_trades_by_idx[fidx] = fold_trades_by_idx.get(fidx, 0) + oos_res.trades_count
+            for day, pnl in oos_res.daily_pnl.items():
+                portfolio_daily_pnl[day] = q2(portfolio_daily_pnl.get(day, ZERO) + pnl)
+        per_ticker.append(
+            PortfolioTickerSummary(
+                ticker=ticker,
+                oos_trades=t_agg.trades,
+                oos_gross_pnl_rub=t_agg.gross_pnl_rub,
+                oos_fees_rub=t_agg.fees_rub,
+                oos_slippage_rub=t_agg.slippage_rub,
+                oos_funding_rub=t_agg.funding_rub,
+                oos_net_pnl_rub=t_agg.net_pnl_rub,
+                oos_expectancy_r=t_agg.expectancy_r,
+                profitable=t_agg.net_pnl_rub > ZERO,
+            )
+        )
+
+    # Unified portfolio equity curve & true peak-to-trough Max DD.
+    equity = q2(request.initial_capital_rub)
+    peak = equity
+    port_max_dd_pct = ZERO
+    port_max_dd_rub = ZERO
+    for day in sorted(portfolio_daily_pnl):
+        equity = q2(equity + portfolio_daily_pnl[day])
+        if equity > peak:
+            peak = equity
+        if peak > ZERO:
+            dd_rub = q2(peak - equity)
+            dd_pct = q2(dd_rub / peak * HUNDRED)
+            if dd_rub > port_max_dd_rub:
+                port_max_dd_rub = dd_rub
+            if dd_pct > port_max_dd_pct:
+                port_max_dd_pct = dd_pct
+
+    total_tickers = len(per_ticker)
+    profitable_tickers = sum(1 for item in per_ticker if item.profitable)
+    total_oos_folds = sum(1 for cnt in fold_trades_by_idx.values() if cnt > 0)
+    positive_oos_folds = sum(
+        1
+        for fidx, net in fold_net_by_idx.items()
+        if fold_trades_by_idx.get(fidx, 0) > 0 and net > ZERO
+    )
+    cost_dominated = oos_agg.cost_dominated(request.cost_dominated_pct)
+    outlier_dependent = oos_agg.outlier_dependent
+    fold_unstable = (
+        len(fold_net_by_idx) >= 2
+        and oos_agg.net_pnl_rub > ZERO
+        and (
+            total_oos_folds <= 1
+            or positive_oos_folds <= 1
+            or positive_oos_folds * 2 < total_oos_folds
+        )
+    )
+    oos_t_stat = oos_agg.t_stat
+    stat_insignificant = (
+        filters.require_stat_guards
+        and filters.min_oos_t_stat > ZERO
+        and oos_agg.trades > 0
+        and oos_agg.net_pnl_rub > ZERO
+        and (oos_t_stat is None or oos_t_stat < filters.min_oos_t_stat)
+    )
+    low_oos_sample = (
+        filters.min_oos_trades_for_shadow > 0
+        and oos_agg.trades > 0
+        and oos_agg.trades < filters.min_oos_trades_for_shadow
+    )
+    stress_net = oos_agg.stress_pnl_rub
+    filter_reasons: list[str] = []
+    if oos_agg.trades == 0:
+        verdict: SearchVerdict = "CANDIDATE_WATCH"
+        reason = "Нет сделок на OOS по портфелю."
+        filter_reasons.append("NO_OOS_TRADES: нет OOS-сделок")
+    elif cost_dominated and oos_agg.gross_pnl_rub > ZERO:
+        verdict = "REJECTED_COSTS"
+        reason = f"COST_DOMINATED: издержки {_fmt_dec(oos_agg.fees_to_gross_pct)}% валового."
+        filter_reasons.append("COST_DOMINATED: издержки съедают валовой результат")
+    elif oos_agg.gross_pnl_rub <= ZERO or oos_agg.net_pnl_rub <= ZERO:
+        verdict = "REJECTED_OVERFIT"
+        reason = f"Портфельный OOS Net {_fmt_dec(oos_agg.net_pnl_rub)} ₽ ≤ 0."
+        filter_reasons.append("OOS_NET_NOT_POSITIVE: портфельный OOS Net ≤ 0")
+    else:
+        if outlier_dependent:
+            filter_reasons.append("OUTLIER_DEPENDENT: прибыль держится на 1 сделке")
+        if fold_unstable:
+            filter_reasons.append(
+                f"FOLD_UNSTABLE: {positive_oos_folds}/{total_oos_folds} фолдов в плюсе"
+            )
+        if stat_insignificant:
+            filter_reasons.append(f"STAT_INSIGNIFICANT: t-stat {_fmt_dec(oos_t_stat)}")
+        if low_oos_sample:
+            filter_reasons.append(
+                f"LOW_OOS_SAMPLE: {oos_agg.trades} < {filters.min_oos_trades_for_shadow}"
+            )
+        if total_tickers >= 2 and profitable_tickers * 2 < total_tickers:
+            filter_reasons.append(
+                f"LOW_BREADTH: прибыльных тикеров {profitable_tickers}/{total_tickers} < 50%"
+            )
+        if port_max_dd_pct > request.max_dd_pct:
+            filter_reasons.append(
+                f"MAX_DD_EXCEEDED: портфельный Max DD {port_max_dd_pct}% > {request.max_dd_pct}%"
+            )
+        if filters.require_positive_stress_2x and stress_net <= ZERO:
+            filter_reasons.append(f"STRESS_2X_NEGATIVE: Stress 2× {stress_net} ₽ ≤ 0")
+        if filter_reasons:
+            verdict = "CANDIDATE_WATCH"
+            reason = "Портфель в плюсе, но: " + "; ".join(filter_reasons) + "."
+        else:
+            verdict = "PROMOTED_SHADOW"
+            reason = (
+                f"Портфель {profitable_tickers}/{total_tickers} тикеров · "
+                f"OOS {oos_agg.trades} сделок · Net {oos_agg.net_pnl_rub} ₽ · "
+                f"t={_fmt_dec(oos_t_stat)} · Max DD {port_max_dd_pct}%."
+            )
+
+    return PortfolioCandidateResult(
+        candidate_id=cid,
+        timeframe=timeframe,
+        params=params,
+        tickers=[item.ticker for item in per_ticker],
+        verdict=verdict,
+        verdict_reason_ru=reason,
+        oos_trades=oos_agg.trades,
+        oos_expectancy_r=oos_agg.expectancy_r,
+        oos_gross_pnl_rub=oos_agg.gross_pnl_rub,
+        oos_fees_rub=oos_agg.fees_rub,
+        oos_slippage_rub=oos_agg.slippage_rub,
+        oos_funding_rub=oos_agg.funding_rub,
+        oos_net_pnl_rub=oos_agg.net_pnl_rub,
+        net_pnl_ex_top1_rub=oos_agg.net_pnl_ex_top1_rub,
+        top1_trade_share_pct=oos_agg.top1_trade_share_pct,
+        outlier_dependent=outlier_dependent,
+        portfolio_max_dd_pct=port_max_dd_pct,
+        portfolio_max_dd_rub=port_max_dd_rub,
+        stress_2x_net_pnl_rub=stress_net,
+        stress_2x_positive=stress_net > ZERO,
+        fees_to_gross_pct=oos_agg.fees_to_gross_pct,
+        cost_dominated=cost_dominated,
+        profitable_tickers=profitable_tickers,
+        total_tickers=total_tickers,
+        positive_oos_folds=positive_oos_folds,
+        total_oos_folds=total_oos_folds,
+        fold_unstable=fold_unstable,
+        oos_t_stat=oos_t_stat,
+        oos_deflated_t_stat=_compute_deflated_t_stat(oos_t_stat, 1),
+        n_trials_adjusted=1,
+        stat_insignificant=stat_insignificant,
+        filter_reasons=filter_reasons,
+        passes_filters=len(filter_reasons) == 0,
+        per_ticker=per_ticker,
+    )
+
+
+def run_portfolio_search(
+    request: BotSearchRequest,
+    *,
+    candle_provider: Callable[[str, Timeframe, int], Sequence[Candle]],
+    lot_size_provider: Callable[[str], int] | None = None,
+    gate_config: GateConfig | None = None,
+) -> PortfolioSearchReport:
+    """Evaluate shared strategy parameter sets across the entire requested ticker basket."""
+    started = time.perf_counter()
+    gate_cfg = gate_config or GateConfig(cost_dominated_pct=request.cost_dominated_pct)
+    filters = resolve_filter_config(request)
+    strategy_ids = list(request.strategies) if request.strategies else list(BOT_STRATEGY_IDS)
+    session_filters = _resolve_session_filters(request)
+    explicit_embargo = "embargo_bars" in request.model_fields_set
+
+    results: list[PortfolioCandidateResult] = []
+    for timeframe in request.timeframes:
+        eff_sessions: Sequence[SessionFilter] = (
+            ("all",)
+            if timeframe in (Timeframe.H4, Timeframe.D1) and not request.session_filters
+            else session_filters
+        )
+        param_list: list[CandidateParams] = []
+        for strategy_id in strategy_ids:
+            param_list.extend(
+                _param_sets_for_strategy(strategy_id, request, eff_sessions, timeframe=timeframe)
+            )
+        if not param_list:
+            continue
+        max_te = max(p.time_exit_bars for p in param_list)
+        embargo_for_tf = resolve_embargo_bars(
+            timeframe, max_te, request.embargo_bars, explicit=explicit_embargo
+        )
+        # Preload contexts and folds per (ticker, session_filter).
+        raw_ctxs: dict[str, list[BarContext]] = {}
+        for ticker in request.tickers:
+            candles = list(candle_provider(ticker, timeframe, request.bars))
+            if candles:
+                raw_ctxs[ticker] = build_bar_contexts(candles)
+        folds_cache: dict[
+            str, tuple[dict[str, list[BarContext]], dict[str, list[WalkForwardFold]]]
+        ] = {}
+        for sf in {p.session_filter for p in param_list}:
+            c_map: dict[str, list[BarContext]] = {}
+            f_map: dict[str, list[WalkForwardFold]] = {}
+            for ticker, ctxs in raw_ctxs.items():
+                filtered = filter_contexts_by_session(ctxs, sf)
+                try:
+                    folds = build_walk_forward_folds(
+                        len(filtered),
+                        folds=request.folds,
+                        embargo_bars=embargo_for_tf,
+                        min_train_bars=request.min_train_bars,
+                        min_test_bars=request.min_test_bars,
+                    )
+                except WalkForwardError:
+                    continue
+                c_map[ticker] = filtered
+                f_map[ticker] = folds
+            folds_cache[sf] = (c_map, f_map)
+
+        for params in param_list:
+            c_map, f_map = folds_cache[params.session_filter]
+            if not c_map:
+                continue
+            results.append(
+                evaluate_portfolio_candidate(
+                    tickers=request.tickers,
+                    timeframe=timeframe,
+                    params=params,
+                    contexts_by_ticker=c_map,
+                    folds_by_ticker=f_map,
+                    request=request,
+                    lot_size_provider=lot_size_provider,
+                    gate_config=gate_cfg,
+                )
+            )
+
+    # Apply multiple-testing deflated t-stat & 1-step parameter-neighborhood plateau check.
+    n_trials = max(1, len(results))
+    groups: dict[tuple[object, ...], list[PortfolioCandidateResult]] = {}
+    for item in results:
+        key = (
+            item.timeframe.value,
+            item.params.strategy_id,
+            item.params.session_filter,
+            item.params.commission_pct,
+            item.params.rvol_min,
+            item.params.zscore_threshold,
+        )
+        groups.setdefault(key, []).append(item)
+    for group in groups.values():
+        tp_vals = sorted({c.params.tp_atr_mult for c in group})
+        sl_vals = sorted({c.params.sl_atr_mult for c in group})
+        te_vals = sorted({c.params.time_exit_bars for c in group})
+        tp_idx = {v: i for i, v in enumerate(tp_vals)}
+        sl_idx = {v: i for i, v in enumerate(sl_vals)}
+        te_idx = {v: i for i, v in enumerate(te_vals)}
+        coord_map = {
+            (
+                tp_idx[c.params.tp_atr_mult],
+                sl_idx[c.params.sl_atr_mult],
+                te_idx[c.params.time_exit_bars],
+            ): c
+            for c in group
+        }
+        for cand in group:
+            cand.n_trials_adjusted = n_trials
+            cand.oos_deflated_t_stat = _compute_deflated_t_stat(cand.oos_t_stat, n_trials)
+            ci = (
+                tp_idx[cand.params.tp_atr_mult],
+                sl_idx[cand.params.sl_atr_mult],
+                te_idx[cand.params.time_exit_bars],
+            )
+            nbs = [
+                coord_map[k]
+                for k in (
+                    (ci[0] - 1, ci[1], ci[2]),
+                    (ci[0] + 1, ci[1], ci[2]),
+                    (ci[0], ci[1] - 1, ci[2]),
+                    (ci[0], ci[1] + 1, ci[2]),
+                    (ci[0], ci[1], ci[2] - 1),
+                    (ci[0], ci[1], ci[2] + 1),
+                )
+                if k in coord_map
+            ]
+            cand.neighborhood_total = len(nbs)
+            cand.neighborhood_positive = sum(1 for nb in nbs if nb.oos_net_pnl_rub > ZERO)
+            cand.neighborhood_positive_pct = (
+                q2(Decimal(cand.neighborhood_positive) / Decimal(cand.neighborhood_total) * HUNDRED)
+                if cand.neighborhood_total > 0
+                else None
+            )
+            isolated = (
+                cand.oos_net_pnl_rub > ZERO
+                and cand.neighborhood_total >= 2
+                and cand.neighborhood_positive_pct is not None
+                and cand.neighborhood_positive_pct < MIN_NEIGHBORHOOD_PCT
+            )
+            cand.isolated_peak = isolated
+            if isolated and filters.require_stat_guards:
+                cand.filter_reasons.append(
+                    f"ISOLATED_PEAK: соседи в плюсе "
+                    f"{cand.neighborhood_positive}/{cand.neighborhood_total} "
+                    f"({_fmt_dec(cand.neighborhood_positive_pct)}%)"
+                )
+                cand.passes_filters = False
+                if cand.verdict == "PROMOTED_SHADOW":
+                    cand.verdict = "CANDIDATE_WATCH"
+                    cand.verdict_reason_ru = (
+                        f"Портфель в плюсе, но ISOLATED_PEAK "
+                        f"({cand.neighborhood_positive}/{cand.neighborhood_total})."
+                    )
+
+    results.sort(
+        key=lambda c: (
+            -(1 if c.passes_filters else 0),
+            -(1 if c.oos_trades > 0 else 0),
+            -(1 if c.stress_2x_positive else 0),
+            -(0 if c.cost_dominated else 1),
+            -c.oos_net_pnl_rub,
+            c.timeframe.value,
+            c.params.strategy_id,
+        )
+    )
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    return PortfolioSearchReport(
+        run_id=f"portsearch_{uuid.uuid4().hex[:12]}",
+        created_at=datetime.now(UTC).isoformat(),
+        tickers=list(request.tickers),
+        timeframes=[tf.value for tf in request.timeframes],
+        trials_evaluated=len(results),
+        promoted_shadow=sum(1 for r in results if r.verdict == "PROMOTED_SHADOW"),
+        candidate_watch=sum(1 for r in results if r.verdict == "CANDIDATE_WATCH"),
+        rejected_overfit=sum(1 for r in results if r.verdict == "REJECTED_OVERFIT"),
+        rejected_costs=sum(1 for r in results if r.verdict == "REJECTED_COSTS"),
+        duration_ms=duration_ms,
+        candidates=results[:MAX_CANDIDATES_IN_REPORT],
     )

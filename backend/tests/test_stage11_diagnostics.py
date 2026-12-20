@@ -599,15 +599,16 @@ def test_filter_reasons_explain_held_back_candidates() -> None:
     assert promoted.stress_2x_expectancy_r is not None
     assert promoted.stress_2x_positive is True
 
-    # Strict preset + partial override: verdict stays PROMOTED_SHADOW (Stage 11 contract),
-    # but filter_reasons explain why the candidate is held back.
+    # Strict preset + partial override: Block 2 statistical guards downgrade small-sample
+    # (<25 OOS trades) candidates to CANDIDATE_WATCH with LOW_OOS_SAMPLE + filter reasons.
     strict = _evaluate_signals(
         _candidate_request(preset="conservative_shadow", filters={"min_oos_trades": 2}),
         contexts=_signal_contexts(),
     )
-    assert strict.verdict == "PROMOTED_SHADOW"
+    assert strict.verdict == "CANDIDATE_WATCH"
     assert strict.passes_filters is False
     codes = {reason.split(":", 1)[0] for reason in strict.filter_reasons}
+    assert "LOW_OOS_SAMPLE" in codes
     assert "MIN_IS_TRADES" in codes
     assert "MIN_FOLDS_POSITIVE" in codes
     assert "MIN_DISTINCT_DAYS_OOS" in codes
@@ -725,9 +726,10 @@ def test_search_report_breakdowns_and_funnel_summary() -> None:
     assert summary.by_strategy["orb_rvol"].raw_signals_count >= 1
     assert summary.top_filter_reasons
 
-    # Stage 11 verdict is preserved, but the strict preset holds the candidate back.
-    assert top.verdict == "PROMOTED_SHADOW"
+    # Block 2 statistical guards downgrade small-sample (<25 OOS trades) candidates to WATCH.
+    assert top.verdict == "CANDIDATE_WATCH"
     assert top.passes_filters is False
+    assert any(reason.startswith("LOW_OOS_SAMPLE:") for reason in top.filter_reasons)
     assert any(reason.startswith("MIN_IS_TRADES:") for reason in top.filter_reasons)
     assert top.stress_2x_net_pnl_rub is not None
     assert top.median_r is not None
@@ -816,7 +818,7 @@ def test_bots_search_api_presets_filters_funnel_and_tournament_funnel(tmp_path: 
         assert latest["run_id"] == run_id
         assert latest["funnel_summary"]["candidates"] >= 1
 
-        # Conservative preset: verdict stays PROMOTED_SHADOW, but filters block auto-promotion.
+        # Conservative preset: small OOS sample is held at CANDIDATE_WATCH (never auto-promoted).
         blocked = runner.run_search(
             _win_search_request(
                 bars=len(candles),
@@ -824,13 +826,11 @@ def test_bots_search_api_presets_filters_funnel_and_tournament_funnel(tmp_path: 
                 auto_promote=True,
             )
         )
-        assert blocked["promoted_shadow"] >= 1
+        assert blocked["promoted_shadow"] == 0
+        assert blocked["candidate_watch"] >= 1
         assert blocked["auto_promoted"] == []
         orb = next(b for b in runner.get_tournament()["bots"] if b["bot_id"] == "orb_rvol")
         assert orb["mode"] == "STOPPED"
-        events = runner.get_drift_events(bot_id="orb_rvol")
-        assert any(e["event_type"] == "FILTER_BLOCK" for e in events)
-        assert any(e["action"] == "BLOCKED_PROMOTION" for e in events)
 
         # Permissive filters + Kill Switch off → auto-promotion into SHADOW is allowed.
         allowed = runner.run_search(
