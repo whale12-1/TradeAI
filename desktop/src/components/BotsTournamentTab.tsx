@@ -2230,7 +2230,90 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                       : "—"}
                   </span>
                 </div>
+                <div data-testid="bot-candidate-drawer-ex-top1">
+                  <span className="text-[#64748b]">Net ex-Top1 (доля): </span>
+                  <span
+                    className={`font-num ${
+                      selectedCandidate.outlier_dependent ? "text-rose-300" : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {selectedCandidate.net_pnl_ex_top1_rub !== undefined
+                      ? formatSignedRub(selectedCandidate.net_pnl_ex_top1_rub)
+                      : "—"}{" "}
+                    ({formatPercent(selectedCandidate.top1_trade_share_pct, false, 1)})
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-tstat">
+                  <span className="text-[#64748b]">t-stat / DSR: </span>
+                  <span
+                    className={`font-num ${
+                      selectedCandidate.stat_insignificant ? "text-amber-300" : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {selectedCandidate.oos_t_stat
+                      ? formatPrice(selectedCandidate.oos_t_stat, 2)
+                      : "—"}{" "}
+                    /{" "}
+                    {selectedCandidate.oos_deflated_t_stat
+                      ? formatPrice(selectedCandidate.oos_deflated_t_stat, 2)
+                      : "—"}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-worst-fold">
+                  <span className="text-[#64748b]">Худший фолд OOS: </span>
+                  <span
+                    className={`font-num ${
+                      selectedCandidate.fold_unstable ? "text-rose-300" : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {selectedCandidate.worst_fold_net_rub != null
+                      ? formatSignedRub(selectedCandidate.worst_fold_net_rub)
+                      : "—"}
+                  </span>
+                </div>
+                <div data-testid="bot-candidate-drawer-neighborhood">
+                  <span className="text-[#64748b]">Окрестность (+): </span>
+                  <span
+                    className={`font-num ${
+                      selectedCandidate.isolated_peak ? "text-rose-300" : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {selectedCandidate.neighborhood_total
+                      ? `${selectedCandidate.neighborhood_positive ?? 0}/${selectedCandidate.neighborhood_total} (${formatPercent(selectedCandidate.neighborhood_positive_pct, false, 0)})`
+                      : "—"}
+                  </span>
+                </div>
               </div>
+              {(selectedCandidate.outlier_dependent ||
+                selectedCandidate.fold_unstable ||
+                selectedCandidate.stat_insignificant ||
+                selectedCandidate.isolated_peak) && (
+                <div
+                  className="flex flex-wrap gap-1 mb-2"
+                  data-testid="bot-candidate-stat-flags"
+                >
+                  {selectedCandidate.outlier_dependent && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9.5px] text-rose-300 font-medium">
+                      OUTLIER_DEPENDENT
+                    </span>
+                  )}
+                  {selectedCandidate.fold_unstable && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9.5px] text-rose-300 font-medium">
+                      FOLD_UNSTABLE
+                    </span>
+                  )}
+                  {selectedCandidate.stat_insignificant && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[9.5px] text-amber-200 font-medium">
+                      STAT_INSIGNIFICANT
+                    </span>
+                  )}
+                  {selectedCandidate.isolated_peak && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9.5px] text-rose-300 font-medium">
+                      ISOLATED_PEAK
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="mb-2" data-testid="bot-candidate-filter-reasons">
                 <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">
                   Причины (filter_reasons)

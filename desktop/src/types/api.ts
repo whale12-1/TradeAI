@@ -2383,7 +2383,24 @@ export interface BotSearchCandidate {
   fee_model?: string;
   allow_overnight?: boolean;
   unfilled_limit_orders?: number;
+  oos_fees_rub?: string;
+  oos_slippage_rub?: string;
   funding_rub?: string;
+  net_pnl_ex_top1_rub?: string;
+  top1_trade_share_pct?: string | null;
+  outlier_dependent?: boolean;
+  positive_oos_folds?: number;
+  total_oos_folds?: number;
+  worst_fold_net_rub?: string | null;
+  fold_unstable?: boolean;
+  oos_t_stat?: string | null;
+  oos_deflated_t_stat?: string | null;
+  n_trials_adjusted?: number;
+  stat_insignificant?: boolean;
+  neighborhood_positive?: number;
+  neighborhood_total?: number;
+  neighborhood_positive_pct?: string | null;
+  isolated_peak?: boolean;
 }
 
 export interface BotSearchTrial {

@@ -41,10 +41,12 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
    - Exact accounting identities: `Gross P&L` (pre-commission, pre-slippage), `Fees`, `Slippage`, `Net P&L = Gross - Fees - Slippage` anchored to realised equity delta (`final_equity == initial + net`), and `fees_to_gross_pct = total_costs / |gross| * 100`.
    - `COST_DOMINATED` triggers whenever `trades_count > 0` and (`gross_pnl_rub <= 0` or `fees_to_gross_pct > 80%`) and unconditionally blocks promotion.
    - `Max DD` (`max_dd_pct` / `max_dd_rub`) is measured as true peak-to-trough drawdown over the single mark-to-market equity curve.
-   - `2×` cost stress test (`fees × 2`, `slippage × 2`, `net = gross - 2 * costs`) is mandatory and non-negotiable.
+   - `2×` cost stress test (`fees × 2`, `slippage × 2`, `funding/borrow × 2`, `net = gross - 2 * total_costs`) is mandatory and non-negotiable.
+   - **Statistical OOS guards (pure `Decimal`):** `OUTLIER_DEPENDENT` (`net > 0` while `net_ex_top1 <= 0`), `FOLD_UNSTABLE` (profit concentrated in 1 fold or `< 50%` active folds positive), `STAT_INSIGNIFICANT` (`oos_t_stat` / multiple-testing deflated `t-stat` across `n_trials`), `LOW_OOS_SAMPLE` (`< 25` OOS trades capped at `CANDIDATE_WATCH`), and `ISOLATED_PEAK` (`< 50%` 1-step grid neighbors profitable) unconditionally block `PROMOTED_SHADOW`.
    - **Candidate ranking rule:** Live OOS samples (`oos_trades > 0`) always rank above zero-trade candidates (`oos_trades == 0`). Zero-trade candidates remain visible with `filter_reasons` and `SignalFunnel` diagnostics, but must never displace active candidates in top rankings.
 7. **Zero look-ahead bias & conservative execution model:**
-   - All `BarContext` indicators at bar `i` must be strictly causal (bars `<= i` only); signals emit on bar close and never fill earlier than the next bar open.
+   - All `BarContext` indicators and strategy signals at bar `i` must satisfy strict **prefix-invariance** (`bars[:i+1]` produces identical `BarContext[i]` and `Signal` as `bars[:N]`); signals emit on bar close and never fill earlier than the next bar open.
+   - `TQBR` equities default to `long_only` (`short_allowed=False`); explicit equity shorts (`allow_short=True`) accrue daily `short_borrow_bps_per_day`.
    - Conservative limit fills: a limit order fills only when price crosses strictly through the limit by at least 1 `price_step`, never on bare touch (`low <= limit` / `high >= limit`).
    - Honest overnight gaps: when `allow_overnight` is enabled and an opening gap breaches a stop, execution fills at `bar.open` plus adverse slippage (not at the stop level). Same-bar `SL` vs `TP` conflicts resolve conservatively in favour of `SL`.
 8. **Deterministic tests:**
