@@ -191,11 +191,12 @@ async def test_paper_limit_autofill_and_crossing_spread(tmp_path: Path) -> None:
         p.quantity for p in adapter.build_portfolio_summary().positions if p.ticker == "SBER"
     )
 
-    # Price still above limit -> no fill.
+    # Price still above or barely touching limit -> no fill (conservative >= 1 price_step cross).
     assert adapter.check_and_fill_limit_orders("SBER", q2(limit_px + Decimal("0.50"))) == []
+    assert adapter.check_and_fill_limit_orders("SBER", limit_px) == []
 
-    # Price touches limit_price -> auto-fill + OrderUpdateEvent.
-    events = adapter.check_and_fill_limit_orders("SBER", limit_px)
+    # Price crosses strictly through limit by 1 price_step (0.01 for SBER) -> auto-fill + event.
+    events = adapter.check_and_fill_limit_orders("SBER", q2(limit_px - Decimal("0.01")))
     assert len(events) == 1
     assert events[0].event == "FILLED"
     assert events[0].order_id == passive_res.order_id

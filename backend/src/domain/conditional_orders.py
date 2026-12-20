@@ -63,6 +63,7 @@ class ConditionalOrderView(DecimalModel):
     executed_order_id: str | None = None
     executed_price: Decimal | None = None
     reason: str | None = None
+    execution_venue: Literal["LOCAL_TERMINAL", "BROKER_SERVER"] = "LOCAL_TERMINAL"
     created_at: datetime
     updated_at: datetime
     triggered_at: datetime | None = None

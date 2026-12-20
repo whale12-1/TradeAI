@@ -179,8 +179,10 @@ def create_app(
         session_factory=session_factory,
         market_hub=hub,
         order_service=order_service,
+        is_module_enabled=module_registry.is_enabled,
     )
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
+    hub.set_conditional_cancel_all(conditional_service.cancel_all)
     bot_runner = BotRunnerService(
         session_factory=session_factory,
         market_store=resolved_store,
@@ -284,12 +286,14 @@ def create_app(
             )
         news_radar.ensure_builtin_sources()
         await bootstrap_service.start_background_warmup()
+        await conditional_service.start()
         if allow_live_moex:
             await news_radar.start()
             await recorder.start()
         try:
             yield
         finally:
+            await conditional_service.stop()
             await bootstrap_service.stop_background_warmup()
             await recorder.stop()
             await news_radar.stop()
@@ -463,8 +467,11 @@ def create_app(
 
         await websocket.accept()
         active_ticker = (websocket.query_params.get("ticker") or "SBER").upper().strip() or "SBER"
+        client_id = f"ws-{id(websocket)}"
         try:
-            snapshot = await hub.build_ws_message(active_ticker, msg_type="snapshot")
+            snapshot = await hub.build_ws_message(
+                active_ticker, msg_type="snapshot", client_id=client_id
+            )
             await websocket.send_json(snapshot)
 
             while True:
@@ -480,16 +487,21 @@ def create_app(
                             sub_snapshot = await hub.build_ws_message(
                                 active_ticker,
                                 msg_type="snapshot",
+                                client_id=client_id,
                             )
                             await websocket.send_json(sub_snapshot)
                 except TimeoutError:
-                    tick = await hub.build_ws_message(active_ticker, msg_type="tick")
+                    tick = await hub.build_ws_message(
+                        active_ticker, msg_type="tick", client_id=client_id
+                    )
                     await websocket.send_json(tick)
         except WebSocketDisconnect:
             return
         except Exception as exc:  # noqa: BLE001
             logger.debug("WebSocket closed for %s: %s", active_ticker, redact_secrets(str(exc)))
             return
+        finally:
+            hub.unregister_ws_client(client_id)
 
     return application
 

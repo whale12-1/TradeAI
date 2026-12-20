@@ -175,6 +175,48 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         except BrokerError as exc:
             raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
 
+    @router.post("/api/v1/orders/flatten/{ticker}", response_model=OrderDiffView)
+    async def flatten_position(ticker: str) -> OrderDiffView | JSONResponse:
+        try:
+            return await order_service.flatten_position(ticker)
+        except OrderDiffBlockedError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": redact_secrets(str(exc)),
+                    "diff": exc.diff.model_dump(mode="json"),
+                },
+            )
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/orders/reverse/{ticker}", response_model=OrderDiffView)
+    async def reverse_position(ticker: str) -> OrderDiffView | JSONResponse:
+        try:
+            return await order_service.reverse_position(ticker)
+        except OrderDiffBlockedError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": redact_secrets(str(exc)),
+                    "diff": exc.diff.model_dump(mode="json"),
+                },
+            )
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
     @router.post("/api/v1/orders/{order_id}/cancel", response_model=ActiveOrder)
     async def cancel_order(order_id: str) -> ActiveOrder:
         try:

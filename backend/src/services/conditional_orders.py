@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -31,6 +34,7 @@ from src.domain.conditional_orders import (
     quantize_price,
 )
 from src.domain.models import ZERO, BrokerMode, OrderSide
+from src.domain.risk_engine import OrderDiffRequest, evaluate_order_diff
 from src.domain.universe import DEFAULT_TICKER_META
 
 logger = logging.getLogger(__name__)
@@ -99,14 +103,95 @@ class ConditionalOrderService:
         session_factory: sessionmaker[Session],
         market_hub: Any,
         order_service: Any | None = None,
+        is_module_enabled: Callable[[str], bool] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._market_hub = market_hub
         self._order_service = order_service
+        self._is_module_enabled = is_module_enabled
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
 
         bind = session_factory.kw.get("bind")
         if isinstance(bind, Engine):
             init_quik_db(bind)
+
+    async def start(self, poll_interval_sec: float = 2.0) -> None:
+        """Start independent background monitor so conditional orders work without open WS."""
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(
+            self._monitor_loop(max(0.25, poll_interval_sec)),
+            name="conditional-orders-monitor",
+        )
+
+    async def stop(self) -> None:
+        """Stop the background conditional-orders monitor cleanly."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+
+    async def run_once(self) -> list[ConditionalOrderView]:
+        """Evaluate all ACTIVE conditional orders against current quotes (Paper & Sandbox)."""
+        if self._is_module_enabled is not None and not self._is_module_enabled(
+            "conditional_orders"
+        ):
+            return []
+        if self._is_halted():
+            return []
+        with self._session_factory() as session:
+            active_tickers = list(
+                session.execute(
+                    select(ConditionalOrderRecord.ticker)
+                    .where(ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value)
+                    .distinct()
+                )
+                .scalars()
+                .all()
+            )
+        if not active_tickers:
+            return []
+
+        refresh_fn = getattr(self._market_hub, "refresh_quotes", None)
+        if not callable(refresh_fn):
+            return []
+        try:
+            quotes, _source = await refresh_fn()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Conditional monitor failed to refresh quotes: %s", redact_secrets(str(exc))
+            )
+            return []
+
+        price_by_ticker = {
+            q.ticker.upper(): q.last_price
+            for q in quotes
+            if q.last_price is not None and q.last_price > ZERO
+        }
+        updated: list[ConditionalOrderView] = []
+        for sym in active_tickers:
+            px = price_by_ticker.get(sym.upper())
+            if px is not None and px > ZERO:
+                updated.extend(await self.evaluate_conditional_orders(sym, px))
+        return updated
+
+    async def _monitor_loop(self, poll_interval_sec: float) -> None:
+        while self._stop_event is not None and not self._stop_event.is_set():
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Conditional monitor cycle error: %s", redact_secrets(str(exc)))
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_sec)
+            except TimeoutError:
+                continue
 
     def _get_broker(self) -> Any:
         broker = getattr(self._market_hub, "active_broker", None)
@@ -626,6 +711,41 @@ class ConditionalOrderService:
                 )
                 continue
             try:
+                # Validate triggered order via RiskEngine so limits are never bypassed.
+                if self._order_service is not None and self._market_hub is not None:
+                    get_portfolio = getattr(self._market_hub, "get_portfolio", None)
+                    get_risk = getattr(self._order_service, "get_risk_settings", None)
+                    if callable(get_portfolio) and callable(get_risk):
+                        portfolio = await get_portfolio()
+                        limits = get_risk()
+                        portfolio.trading_halted = bool(halted or limits.trading_halted)
+                        portfolio.broker_mode = mode
+                        meta = DEFAULT_TICKER_META.get(sym.upper())
+                        evaluation = evaluate_order_diff(
+                            OrderDiffRequest(
+                                ticker=sym,
+                                side=side,
+                                order_type="LIMIT",
+                                limit_price=limit_price,
+                                entry_price=limit_price,
+                                lots=lots,
+                                source="conditional_order",
+                                reason=f"Условная заявка {order_id}",
+                            ),
+                            portfolio,
+                            limits,
+                            resolved_entry_price=limit_price,
+                            now_utc=exec_now,
+                            short_allowed=meta.short_allowed if meta is not None else False,
+                        )
+                        if evaluation.verdict == "BLOCK":
+                            first_block = next(
+                                (c.message for c in evaluation.checks if c.severity == "BLOCK"),
+                                "Условная заявка заблокирована риск-контролем.",
+                            )
+                            self._mark_rejected(order_id, exec_now, first_block)
+                            continue
+
                 req = OrderRequest(
                     ticker=sym,
                     side=side,
@@ -633,15 +753,27 @@ class ConditionalOrderService:
                     order_type="LIMIT",
                     limit_price=limit_price,
                     price=limit_price,
+                    client_order_id=f"cond-{order_id}",
                 )
                 result = await broker.place_order(req)
+                res_status = str(result.status or "").upper()
+                is_filled = res_status == "FILLED"
                 with self._session_factory() as session:
                     rec = session.get(ConditionalOrderRecord, order_id)
                     if rec is not None:
-                        rec.status = ConditionalOrderStatus.FILLED.value
+                        rec.status = (
+                            ConditionalOrderStatus.FILLED.value
+                            if is_filled
+                            else ConditionalOrderStatus.TRIGGERED.value
+                        )
                         rec.executed_order_id = result.order_id
                         rec.executed_price = result.price
-                        rec.filled_at = result.executed_at or exec_now
+                        rec.filled_at = (result.executed_at or exec_now) if is_filled else None
+                        if not is_filled:
+                            rec.reason = (
+                                f"Сработало: лимитная заявка {result.order_id} "
+                                f"выставлена ({result.status})."
+                            )
                         rec.updated_at = exec_now
                         session.commit()
             except (ReadOnlyBrokerError, BrokerError, Exception) as exc:  # noqa: BLE001

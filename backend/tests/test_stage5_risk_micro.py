@@ -496,28 +496,28 @@ async def test_paper_forts_short_open_close_commission_and_stock_short_rejection
     # 10 lots * 10 = 100 shares * 100 = 10000.00; 0.05% = 5.00
     assert stock_res.commission_rub == Decimal("5.00")
 
-    # FORTS perpetual short entry uses 0.01% commission
+    # FORTS perpetual short entry uses InstrumentSpec (IMOEXF: point_value=10, 3.00 RUB/contract)
     short_open = await paper.place_order(
         OrderRequest(ticker="IMOEXF", side=OrderSide.SELL, lots=10, price=Decimal("2850.00"))
     )
-    # notional = 28500.00; 0.01% = 2.85
-    assert short_open.commission_rub == Decimal("2.85")
+    # 10 contracts * 3.00 RUB/contract = 30.00 RUB
+    assert short_open.commission_rub == Decimal("30.00")
     pf_mid = await paper.get_portfolio()
     imoexf_pos = next(p for p in pf_mid.positions if p.ticker == "IMOEXF")
     assert imoexf_pos.quantity == -10
     assert imoexf_pos.lots == -10
 
-    # Cover short at lower price => positive realized P&L
+    # Cover short at lower price => positive realized P&L scaled by point_value=10
     short_cover = await paper.place_order(
         OrderRequest(ticker="IMOEXF", side=OrderSide.BUY, lots=10, price=Decimal("2800.00"))
     )
-    assert short_cover.commission_rub == Decimal("2.80")
+    assert short_cover.commission_rub == Decimal("30.00")
     pf_after = await paper.get_portfolio()
     assert not any(p.ticker == "IMOEXF" for p in pf_after.positions)
 
     pnls = paper.get_recent_realized_pnls(limit=5)
-    # (2850 - 2800) * 10 - 2.80 = 497.20
-    assert pnls[0] == Decimal("497.20")
+    # (2850 - 2800) * 10 * point_value(10) - 30.00 = 4970.00
+    assert pnls[0] == Decimal("4970.00")
 
 
 def _make_intraday_candles_for_two_days() -> list[Candle]:
