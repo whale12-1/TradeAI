@@ -99,7 +99,7 @@ def _fallback_or_bars(timeframe: Timeframe) -> int:
         return 6
     if timeframe == Timeframe.M15:
         return 2
-    if timeframe == Timeframe.H1:
+    if timeframe in (Timeframe.H1, Timeframe.H4, Timeframe.D1):
         return 1
     return 6
 

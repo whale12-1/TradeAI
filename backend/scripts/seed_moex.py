@@ -48,8 +48,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--days-1h",
         type=int,
-        default=60,
-        help="History depth in days for 1h candles (default: 60).",
+        default=365,
+        help="History depth in days for 1h candles (default: 365; pass 730 for 2y).",
+    )
+    parser.add_argument(
+        "--skip-1d",
+        action="store_true",
+        help="Skip downloading 1d candles (useful when only refreshing long 1h history).",
     )
     parser.add_argument(
         "--market-dir",
@@ -73,13 +78,21 @@ async def _fetch_ticker_pair(
     start_1d: datetime,
     start_1h: datetime,
     end_dt: datetime,
+    *,
+    fetch_1d: bool = True,
 ) -> tuple[str, list[Candle], list[Candle], str | None]:
     async with sem:
         try:
-            candles_1d, candles_1h = await asyncio.gather(
-                client.fetch_candles(ticker, Timeframe.D1, start_1d.date(), end_dt.date()),
-                client.fetch_candles(ticker, Timeframe.H1, start_1h.date(), end_dt.date()),
-            )
+            if fetch_1d:
+                candles_1d, candles_1h = await asyncio.gather(
+                    client.fetch_candles(ticker, Timeframe.D1, start_1d.date(), end_dt.date()),
+                    client.fetch_candles(ticker, Timeframe.H1, start_1h.date(), end_dt.date()),
+                )
+            else:
+                candles_1d = []
+                candles_1h = await client.fetch_candles(
+                    ticker, Timeframe.H1, start_1h.date(), end_dt.date()
+                )
             return ticker, candles_1d, candles_1h, None
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to fetch %s: %s", ticker, exc)
@@ -91,8 +104,10 @@ async def seed_market_data(
     market_dir: Path,
     base_url: str,
     days_1d: int = 365 * 3,
-    days_1h: int = 60,
+    days_1h: int = 365,
     concurrency: int = 4,
+    *,
+    skip_1d: bool = False,
 ) -> int:
     """Fetch and persist 1d/1h MOEX candles, then print a benchmark summary table."""
     norm_tickers = list(dict.fromkeys(t.upper() for t in tickers if t.strip()))
@@ -117,7 +132,9 @@ async def seed_market_data(
             f"(1d: {days_1d}d, 1h: {days_1h}d, metadata: {len(meta_map)})"
         )
         tasks = [
-            _fetch_ticker_pair(client, sem, ticker, start_1d, start_1h, end_dt)
+            _fetch_ticker_pair(
+                client, sem, ticker, start_1d, start_1h, end_dt, fetch_1d=not skip_1d
+            )
             for ticker in norm_tickers
         ]
         fetched = await asyncio.gather(*tasks)
@@ -134,8 +151,8 @@ async def seed_market_data(
         all_1d.extend(c_1d)
         all_1h.extend(c_1h)
 
-    upserted_1d = store.upsert_candles(Timeframe.D1, all_1d)
-    upserted_1h = store.upsert_candles(Timeframe.H1, all_1h)
+    upserted_1d = store.upsert_candles(Timeframe.D1, all_1d) if all_1d else 0
+    upserted_1h = store.upsert_candles(Timeframe.H1, all_1h) if all_1h else 0
     elapsed_sec = time.perf_counter() - t_start
 
     # Benchmark DuckDB reads.
@@ -198,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             days_1d=args.days_1d,
             days_1h=args.days_1h,
             concurrency=args.concurrency,
+            skip_1d=args.skip_1d,
         )
     )
 

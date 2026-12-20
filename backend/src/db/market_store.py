@@ -93,9 +93,10 @@ def _sql_literal(path: Path) -> str:
     return f"'{escaped}'"
 
 
-_RESAMPLE_MINUTES: dict[Timeframe, int] = {
-    Timeframe.M5: 5,
-    Timeframe.M15: 15,
+_RESAMPLE_SOURCES: dict[Timeframe, tuple[Timeframe, int]] = {
+    Timeframe.M5: (Timeframe.M1, 5),
+    Timeframe.M15: (Timeframe.M1, 15),
+    Timeframe.H4: (Timeframe.H1, 240),
 }
 _RESAMPLE_CACHE_MAX_SIZE = 128
 _LAZY_LOOKBACK_DAYS: dict[Timeframe, int] = {
@@ -136,7 +137,8 @@ class MarketStore:
         return self.market_dir / f"candles_{timeframe.value}.parquet"
 
     def lazy_parquet_path(self, ticker: str, timeframe: Timeframe) -> Path:
-        base_tf = Timeframe.M1 if timeframe in _RESAMPLE_MINUTES else timeframe
+        source_entry = _RESAMPLE_SOURCES.get(timeframe)
+        base_tf = source_entry[0] if source_entry is not None else timeframe
         return self.lazy_cache_dir / f"{ticker.upper()}_{base_tf.value}.parquet"
 
     def _get_ticker_lock(self, norm_ticker: str, base_tf: Timeframe) -> asyncio.Lock:
@@ -274,7 +276,7 @@ class MarketStore:
             with self._cache_lock:
                 v_key = (norm_ticker, base_tf.value)
                 self._lazy_versions[v_key] = self._lazy_versions.get(v_key, 0) + 1
-            if base_tf == Timeframe.M1:
+            if base_tf in (Timeframe.M1, Timeframe.H1):
                 self._invalidate_resample_cache()
             self._enforce_lazy_lru_locked()
 
@@ -301,7 +303,8 @@ class MarketStore:
         if not allow_live:
             return []
 
-        base_tf = Timeframe.M1 if timeframe in _RESAMPLE_MINUTES else timeframe
+        source_entry = _RESAMPLE_SOURCES.get(timeframe)
+        base_tf = source_entry[0] if source_entry is not None else timeframe
         lock = self._get_ticker_lock(norm_ticker, base_tf)
         async with lock:
             existing = self.get_candles(norm_ticker, timeframe, limit=limit)
@@ -542,7 +545,7 @@ class MarketStore:
                 tmp_path.unlink(missing_ok=True)
                 raise
 
-        if timeframe == Timeframe.M1:
+        if timeframe in (Timeframe.M1, Timeframe.H1):
             self._invalidate_resample_cache()
 
         new_bars = max(0, rows_after - rows_before)
@@ -551,8 +554,9 @@ class MarketStore:
     def get_available_tickers(self, timeframe: Timeframe | None = None) -> set[str]:
         """Return uppercase tickers present in core Parquet or lazy cache (mtime-cached)."""
         if timeframe is not None:
+            source_entry = _RESAMPLE_SOURCES.get(timeframe)
             tfs: tuple[Timeframe, ...] = (
-                (Timeframe.M1,) if timeframe in _RESAMPLE_MINUTES else (timeframe,)
+                (source_entry[0],) if source_entry is not None else (timeframe,)
             )
             cache_key = tfs[0].value
         else:
@@ -698,10 +702,11 @@ class MarketStore:
         *,
         is_lazy: bool,
     ) -> list[Candle]:
+        source_tf, bucket_minutes = _RESAMPLE_SOURCES[timeframe]
         use_cache = start is None and end is None
         if is_lazy:
             with self._cache_lock:
-                version_token = self._lazy_versions.get((norm_ticker, Timeframe.M1.value), 0)
+                version_token = self._lazy_versions.get((norm_ticker, source_tf.value), 0)
             cache_source = f"lazy:{source_path.name}"
         else:
             version_token = source_path.stat().st_mtime_ns
@@ -716,18 +721,26 @@ class MarketStore:
                         self._touch_lazy_file(source_path)
                     return list(cached)
 
-        bucket_minutes = _RESAMPLE_MINUTES[timeframe]
         params: list[Any] = [timeframe.value, norm_ticker]
         where_clauses = ["ticker = ?"]
         if end is not None:
             where_clauses.append("ts <= ?")
             params.append(_to_naive_utc(end))
 
+        # Align 4h buckets strictly to Moscow trading-session boundaries (UTC+3),
+        # returning UTC bucket start timestamps with zero look-ahead.
+        if timeframe == Timeframe.H4:
+            bucket_expr = (
+                "time_bucket(INTERVAL '4 hours', ts + INTERVAL '3 hours') - INTERVAL '3 hours'"
+            )
+        else:
+            bucket_expr = f"time_bucket(INTERVAL '{bucket_minutes} minutes', ts)"
+
         query = f"""
             SELECT
                 ticker,
                 ? AS timeframe,
-                time_bucket(INTERVAL '{bucket_minutes} minutes', ts) AS bucket_ts,
+                {bucket_expr} AS bucket_ts,
                 FIRST(open ORDER BY ts ASC) AS open,
                 MAX(high) AS high,
                 MIN(low) AS low,
@@ -793,7 +806,8 @@ class MarketStore:
         start: datetime | None,
         end: datetime | None,
     ) -> list[Candle]:
-        core_target = self.parquet_path(Timeframe.M1)
+        source_tf, _minutes = _RESAMPLE_SOURCES[timeframe]
+        core_target = self.parquet_path(source_tf)
         if core_target.exists():
             candles = self._query_resampled_from_path(
                 core_target,
@@ -807,7 +821,7 @@ class MarketStore:
             if candles:
                 return candles
 
-        lazy_target = self.lazy_parquet_path(norm_ticker, Timeframe.M1)
+        lazy_target = self.lazy_parquet_path(norm_ticker, source_tf)
         if lazy_target.exists():
             return self._query_resampled_from_path(
                 lazy_target,
@@ -893,7 +907,7 @@ class MarketStore:
         if limit <= 0:
             return []
         norm_ticker = ticker.upper()
-        if timeframe in _RESAMPLE_MINUTES:
+        if timeframe in _RESAMPLE_SOURCES:
             return self._get_resampled_candles(norm_ticker, timeframe, limit, start, end)
 
         core_target = self.parquet_path(timeframe)

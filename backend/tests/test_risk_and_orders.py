@@ -449,7 +449,13 @@ def test_risk_settings_router_and_sync(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_order_diff_lifecycle_revalidation_and_trades(tmp_path: Path) -> None:
+async def test_order_diff_lifecycle_revalidation_and_trades(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Pin clock to Wednesday 12:00 MSK (MAIN MOEX session) so test never depends on wall clock.
+    fixed_main_utc = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr("src.services.orders.utc_now", lambda: fixed_main_utc)
     hub, service, client = _make_env(tmp_path)
 
     before_portfolio = await hub.get_portfolio()
@@ -567,7 +573,13 @@ async def test_order_diff_lifecycle_revalidation_and_trades(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_readonly_mode_blocks_approve_before_http(tmp_path: Path) -> None:
+async def test_readonly_mode_blocks_approve_before_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Pin clock to Wednesday 12:00 MSK (MAIN MOEX session) so test never depends on wall clock.
+    fixed_main_utc = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr("src.services.orders.utc_now", lambda: fixed_main_utc)
     called_urls: list[str] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -620,3 +632,52 @@ async def test_readonly_mode_blocks_approve_before_http(tmp_path: Path) -> None:
     )
     assert not any("PostSandboxOrder" in u or "PostOrder" in u for u in called_urls)
     assert json.dumps(data).find("t.READONLY_FAKE_TOKEN_123456") == -1
+
+
+def test_moex_session_guards_deterministic() -> None:
+    from src.domain.risk_engine import classify_moex_session
+
+    portfolio = _make_portfolio(cash_rub="1000000.00")
+    limits = RiskLimits()
+    req = OrderDiffRequest(
+        ticker="SBER",
+        side=OrderSide.BUY,
+        entry_price=Decimal("285.00"),
+        stop_loss=Decimal("272.00"),
+        take_profit=Decimal("311.00"),
+        lots=2,
+    )
+
+    # Wednesday 12:00 MSK -> MAIN session (clean OK)
+    main_utc = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+    assert classify_moex_session(main_utc).session == "MAIN"
+    ev_main = evaluate_order_diff(req, portfolio, limits, now_utc=main_utc)
+    assert ev_main.verdict == "OK"
+    assert not any(c.code in ("THIN_SESSION_MARKET", "OVERNIGHT_GAP_RISK") for c in ev_main.checks)
+
+    # Wednesday 20:00 MSK -> EVENING thin session (WARN)
+    evening_utc = datetime(2026, 12, 16, 17, 0, tzinfo=UTC)
+    assert classify_moex_session(evening_utc).session == "EVENING"
+    ev_eve = evaluate_order_diff(req, portfolio, limits, now_utc=evening_utc)
+    assert ev_eve.verdict == "WARN"
+    assert any(c.code == "THIN_SESSION_MARKET" and c.severity == "WARN" for c in ev_eve.checks)
+
+    # Wednesday 18:30 MSK -> MAIN closing in 20 min (OVERNIGHT_GAP_RISK WARN)
+    closing_utc = datetime(2026, 12, 16, 15, 30, tzinfo=UTC)
+    ev_close = evaluate_order_diff(req, portfolio, limits, now_utc=closing_utc)
+    assert ev_close.verdict == "WARN"
+    assert any(c.code == "OVERNIGHT_GAP_RISK" and c.severity == "WARN" for c in ev_close.checks)
+
+    # Saturday 12:00 MSK -> WEEKEND thin session (WARN)
+    weekend_utc = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)
+    assert classify_moex_session(weekend_utc).session == "WEEKEND"
+    ev_wknd = evaluate_order_diff(req, portfolio, limits, now_utc=weekend_utc)
+    assert ev_wknd.verdict == "WARN"
+    assert any(c.code == "THIN_SESSION_MARKET" and c.severity == "WARN" for c in ev_wknd.checks)
+
+    # Sunday 22:00 MSK -> CLOSED
+    closed_utc = datetime(2026, 12, 20, 19, 0, tzinfo=UTC)
+    st_closed = classify_moex_session(closed_utc)
+    assert st_closed.session == "CLOSED"
+    assert st_closed.is_open is False
+    assert st_closed.is_thin is False

@@ -485,6 +485,7 @@ class BotRunnerService:
         return {
             "bots": bots,
             "strategies": [m.model_dump(mode="json") for m in list_bot_strategies()],
+            "available_timeframes": ["5m", "15m", "1h", "4h", "1d"],
             "global_kill_switch": self._is_global_kill_active(),
             "last_run": last_run,
             "last_search": last_search_payload,
@@ -1581,6 +1582,27 @@ class BotRunnerService:
             if isinstance(funnels.get("oos"), dict):
                 payload.setdefault("oos_funnel", funnels["oos"])
             candidates_payload.append(payload)
+        candidates_payload.sort(
+            key=lambda item: (
+                -(1 if bool(item.get("passes_filters", False)) else 0),
+                -(1 if int(item.get("oos_trades", 0) or 0) > 0 else 0),
+                -(1 if bool(item.get("stress_2x_positive", False)) else 0),
+                -(0 if bool(item.get("cost_dominated", False)) else 1),
+                -(
+                    Decimal(str(item.get("composite_score", "0")))
+                    if item.get("composite_score") is not None
+                    else ZERO
+                ),
+                str(item.get("ticker", "")),
+                str(item.get("timeframe", "")),
+                str(
+                    (item.get("params") or {}).get("strategy_id", "")
+                    if isinstance(item.get("params"), dict)
+                    else ""
+                ),
+                str(item.get("candidate_id", "")),
+            )
+        )
         trials_payload: list[dict[str, Any]] = []
         for trial_row in trials:
             trials_payload.append(

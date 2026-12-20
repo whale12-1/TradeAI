@@ -39,13 +39,13 @@ from src.bots.strategies import (
     build_bar_contexts,
     session_allowed,
 )
+from src.domain.instruments import InstrumentSpec, get_instrument_spec
 from src.domain.models import (
     HUNDRED,
     ZERO,
     Candle,
     DecimalModel,
     Timeframe,
-    compute_commission,
     q2,
     q4,
 )
@@ -55,6 +55,7 @@ ExitReason = Literal["TP", "SL", "TIME_EXIT"]
 BotDecision = Literal["SHADOW_READY", "HOLD", "FROZEN"]
 GateBlockReason = Literal["SPREAD_TO_ATR", "ACTIVE_NEWS_SHOCK", "LOW_ML_SCORE"]
 CostFlag = Literal["OK", "COST_DOMINATED"]
+ExecutionMode = Literal["market_next_open", "limit_pullback"]
 
 _ONE = Decimal("1")
 _TWO = Decimal("2")
@@ -124,6 +125,13 @@ class ReplayConfig(DecimalModel):
     base_slippage_pct: Decimal = Decimal("0.02")
     lot_size: int = Field(default=1, ge=1, le=1_000_000)
     session_filter: SessionFilter = "all"
+    allow_overnight: bool | None = None
+    execution_mode: ExecutionMode = "market_next_open"
+    limit_offset_atr: Decimal = ZERO
+    overnight_funding_bps_per_day: Decimal | None = None
+    fixed_rub_per_contract: Decimal | None = None
+    fee_model: Literal["percent_notional", "fixed_rub_per_contract"] | None = None
+    instrument_spec: InstrumentSpec | None = None
 
     @field_validator("ticker", mode="before")
     @classmethod
@@ -142,6 +150,9 @@ class ReplayConfig(DecimalModel):
         "sl_atr_mult",
         "commission_pct",
         "base_slippage_pct",
+        "limit_offset_atr",
+        "overnight_funding_bps_per_day",
+        "fixed_rub_per_contract",
         mode="before",
     )
     @classmethod
@@ -161,6 +172,45 @@ class ReplayConfig(DecimalModel):
         if value < ZERO or value >= HUNDRED:
             raise ValueError(f"{getattr(info, 'field_name', 'value')} должен быть в [0, 100).")
         return value
+
+    @field_validator("limit_offset_atr", "overnight_funding_bps_per_day", "fixed_rub_per_contract")
+    @classmethod
+    def _validate_optional_non_negative(cls, value: Decimal | None, info: object) -> Decimal | None:
+        if value is not None and value < ZERO:
+            raise ValueError(
+                f"{getattr(info, 'field_name', 'value')} не может быть отрицательным."
+            )
+        return value
+
+    def effective_allow_overnight(self) -> bool:
+        """Default overnight carrying to ``True`` for swing horizons (``4h`` / ``1d``)."""
+        if self.allow_overnight is not None:
+            return self.allow_overnight
+        return self.timeframe in (Timeframe.H4, Timeframe.D1)
+
+    def resolved_spec(self) -> InstrumentSpec:
+        """Return the active :class:`InstrumentSpec` honoring explicit ReplayConfig overrides."""
+        if self.instrument_spec is not None:
+            updates: dict[str, object] = {}
+            if self.fee_model is not None:
+                updates["fee_model"] = self.fee_model
+            if self.fixed_rub_per_contract is not None:
+                updates["fixed_rub_per_contract"] = self.fixed_rub_per_contract
+            if self.overnight_funding_bps_per_day is not None:
+                updates["overnight_funding_bps_per_day"] = self.overnight_funding_bps_per_day
+            return self.instrument_spec.model_copy(update=updates) if updates else self.instrument_spec
+        return get_instrument_spec(
+            self.ticker,
+            lot_size_override=(
+                self.lot_size if "lot_size" in self.model_fields_set else None
+            ),
+            commission_pct_override=(
+                self.commission_pct if "commission_pct" in self.model_fields_set else None
+            ),
+            fee_model_override=self.fee_model,
+            fixed_rub_per_contract_override=self.fixed_rub_per_contract,
+            overnight_funding_bps_override=self.overnight_funding_bps_per_day,
+        )
 
 
 class SignalFunnel(DecimalModel):
@@ -216,6 +266,7 @@ class TradeSim(DecimalModel):
     pnl_r: Decimal
     commission_rub: Decimal
     slippage_cost_rub: Decimal
+    funding_cost_rub: Decimal = ZERO
     total_costs_rub: Decimal
     session: SessionBucket
     tp_price: Decimal
@@ -265,6 +316,7 @@ class StrategyReplayResult(DecimalModel):
     gross_pnl_rub: Decimal = ZERO
     commission_rub: Decimal = ZERO
     slippage_cost_rub: Decimal = ZERO
+    funding_rub: Decimal = ZERO
     total_costs_rub: Decimal = ZERO
     fees_rub: Decimal = ZERO
     slippage_rub: Decimal = ZERO
@@ -298,6 +350,10 @@ class StrategyReplayResult(DecimalModel):
     # Stage 11.2 2× cost stress test (fees × 2, slippage × 2).
     stress_2x_net_pnl_rub: Decimal = ZERO
     stress_2x_expectancy_r: Decimal | None = None
+    unfilled_limit_orders: int = 0
+    asset_class: str = "moex_equity"
+    fee_model: str = "percent_notional"
+    allow_overnight: bool = False
     session_breakdown: dict[str, SessionStats] = Field(default_factory=dict)
     daily_pnl: dict[str, Decimal] = Field(default_factory=dict)
     equity_curve: list[EquityPoint] = Field(default_factory=list)
@@ -364,6 +420,9 @@ class _OpenPosition:
     session: SessionBucket
     reason: str
     risk_per_unit: Decimal = ZERO
+    unit_mult: Decimal = _ONE
+    funding_cost_rub: Decimal = ZERO
+    last_msk_date: str = ""
     min_price: Decimal = ZERO
     max_price: Decimal = ZERO
 
@@ -599,8 +658,12 @@ def _run_with_contexts(
         )
 
     n = len(contexts)
-    quant_lot_size = Decimal(config.lot_size)
-    comm_rate = config.commission_pct / HUNDRED
+    spec = config.resolved_spec()
+    allow_overnight = config.effective_allow_overnight()
+    lot_unit_mult = spec.unit_multiplier
+    is_futures = spec.asset_class == "forts_futures"
+    price_step = spec.price_step
+    funding_bps_per_day = spec.overnight_funding_bps_per_day
     planned_risk_rub = config.initial_capital_rub * config.risk_per_trade_pct / HUNDRED
 
     spread_bps_series = [_estimate_spread_bps(ctx, gate_config) for ctx in contexts]
@@ -625,39 +688,87 @@ def _run_with_contexts(
     blocked_by_news_shock = 0
     blocked_by_ml_gate = 0
     blocked_by_risk_or_cooldown = 0
+    unfilled_limit_orders = 0
     daily_equity: dict[str, Decimal] = {}
 
     with localcontext() as ctx_prec:
         ctx_prec.prec = _MATH_PRECISION
         for idx, ctx in enumerate(contexts):
             bar = ctx.bar
+            cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
+            cur_msk_day = cur_msk_date.isoformat()
 
-            # 1. Execute the pending entry (signal from the previous closed bar) at Open.
+            # 0. Charge overnight funding when holding across MSK calendar date rollovers.
+            if pos is not None and allow_overnight and funding_bps_per_day > ZERO:
+                if pos.last_msk_date and pos.last_msk_date != cur_msk_day:
+                    prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                    days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                    ref_notional = q2(bar.open * pos.unit_mult)
+                    day_funding = q2(
+                        ref_notional * (funding_bps_per_day / _TEN_THOUSAND) * Decimal(days_elapsed)
+                    )
+                    pos.funding_cost_rub = q2(pos.funding_cost_rub + day_funding)
+                    pos.last_msk_date = cur_msk_day
+
+            # 1. Execute the pending entry (signal from the previous closed bar).
             if pending_signal is not None and pos is None:
                 signal_ctx = contexts[idx - 1]
                 atr = signal_ctx.atr
                 same_session_day = (
-                    signal_ctx.ts.astimezone(MSK_TZ).date() == ctx.ts.astimezone(MSK_TZ).date()
+                    signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
                 )
+                day_ok = allow_overnight or same_session_day
                 opened = False
-                if atr is not None and atr > ZERO and bar.open > ZERO and same_session_day:
-                    slip = slip_rate_series[idx]
-                    if pending_signal.direction == "LONG":
-                        entry_price = q4(bar.open * (_ONE + slip))
+                if atr is not None and atr > ZERO and bar.open > ZERO and day_ok:
+                    entry_price: Decimal | None = None
+                    entry_ref: Decimal = bar.open
+                    if config.execution_mode == "limit_pullback":
+                        # Conservative limit fill: price must strictly cross THROUGH limit
+                        # by at least 1 price_step, never on bare touch.
+                        offset = q4(config.limit_offset_atr * atr)
+                        if pending_signal.direction == "LONG":
+                            limit_px = q4(signal_ctx.bar.close - offset)
+                            if limit_px > ZERO and bar.low <= (limit_px - price_step):
+                                entry_ref = min(bar.open, limit_px)
+                                entry_price = q4(entry_ref)
+                        else:
+                            limit_px = q4(signal_ctx.bar.close + offset)
+                            if limit_px > ZERO and bar.high >= (limit_px + price_step):
+                                entry_ref = max(bar.open, limit_px)
+                                entry_price = q4(entry_ref)
+                        if entry_price is None:
+                            unfilled_limit_orders += 1
                     else:
-                        entry_price = q4(bar.open * (_ONE - slip))
+                        slip = slip_rate_series[idx]
+                        if pending_signal.direction == "LONG":
+                            entry_price = q4(bar.open * (_ONE + slip))
+                        else:
+                            entry_price = q4(bar.open * (_ONE - slip))
+
                     sl_dist = q4(config.sl_atr_mult * atr)
                     tp_dist = q4(config.tp_atr_mult * atr)
-                    if sl_dist > ZERO and tp_dist > ZERO and entry_price > ZERO:
-                        risk_per_lot = sl_dist * quant_lot_size
+                    if (
+                        entry_price is not None
+                        and sl_dist > ZERO
+                        and tp_dist > ZERO
+                        and entry_price > ZERO
+                    ):
+                        risk_per_lot = sl_dist * lot_unit_mult
                         lots_by_risk = int(
                             (planned_risk_rub / risk_per_lot).to_integral_value(
                                 rounding=ROUND_FLOOR
                             )
                         )
                         # Notional is capped by available equity in both directions so
-                        # shorts can never exceed the account (no hidden leverage).
-                        unit_cost = entry_price * quant_lot_size * (_ONE + comm_rate)
+                        # positions can never exceed the account (no hidden leverage).
+                        if spec.fee_model == "fixed_rub_per_contract":
+                            unit_cost = entry_price * lot_unit_mult + spec.fixed_rub_per_contract
+                        else:
+                            unit_cost = (
+                                entry_price
+                                * lot_unit_mult
+                                * (_ONE + spec.commission_pct / HUNDRED)
+                            )
                         lots_by_cash = (
                             int((cash / unit_cost).to_integral_value(rounding=ROUND_FLOOR))
                             if unit_cost > ZERO
@@ -665,19 +776,26 @@ def _run_with_contexts(
                         )
                         lots = min(lots_by_risk, lots_by_cash)
                         if lots > 0:
-                            qty = lots * config.lot_size
-                            entry_notional = q2(entry_price * Decimal(qty))
-                            entry_comm = compute_commission(entry_notional, config.commission_pct)
+                            qty = lots * spec.lot_size
+                            unit_mult = Decimal(lots) * lot_unit_mult
+                            entry_notional = q2(entry_price * unit_mult)
+                            entry_comm = spec.leg_commission_rub(entry_notional, lots)
                             cash_before_entry = cash
                             if pending_signal.direction == "LONG":
-                                cash = q2(cash - entry_notional - entry_comm)
                                 tp_price = q4(entry_price + tp_dist)
                                 sl_price = q4(entry_price - sl_dist)
+                                if not is_futures:
+                                    cash = q2(cash - entry_notional - entry_comm)
+                                else:
+                                    cash = q2(cash - entry_comm)
                             else:
-                                cash = q2(cash + entry_notional - entry_comm)
                                 tp_price = q4(entry_price - tp_dist)
                                 sl_price = q4(entry_price + sl_dist)
-                            entry_slip_cost = q2(abs(entry_price - bar.open) * Decimal(qty))
+                                if not is_futures:
+                                    cash = q2(cash + entry_notional - entry_comm)
+                                else:
+                                    cash = q2(cash - entry_comm)
+                            entry_slip_cost = q2(abs(entry_price - entry_ref) * unit_mult)
                             pos = _OpenPosition(
                                 direction=pending_signal.direction,
                                 entry_ts=signal_ctx.ts,
@@ -688,18 +806,21 @@ def _run_with_contexts(
                                 lots=lots,
                                 tp_price=tp_price,
                                 sl_price=sl_price,
-                                risk_rub=q2(sl_dist * Decimal(qty)),
+                                risk_rub=q2(sl_dist * unit_mult),
                                 entry_comm=entry_comm,
                                 entry_slip_cost=entry_slip_cost,
                                 session=ctx.session,
                                 reason=pending_signal.reason,
                                 risk_per_unit=sl_dist,
+                                unit_mult=unit_mult,
+                                funding_cost_rub=ZERO,
+                                last_msk_date=cur_msk_day,
                                 min_price=bar.low,
                                 max_price=bar.high,
                             )
                             opened = True
                 if not opened:
-                    # Signal passed the gates but risk sizing / next-day / ATR blocked entry.
+                    # Signal passed the gates but risk sizing / limit fill / next-day / ATR blocked entry.
                     blocked_by_risk_or_cooldown += 1
                 pending_signal = None
 
@@ -732,9 +853,9 @@ def _run_with_contexts(
                 if exit_reason is None:
                     is_last_bar = idx == n - 1
                     session_ended = (
-                        not is_last_bar
-                        and contexts[idx + 1].ts.astimezone(MSK_TZ).date()
-                        != ctx.ts.astimezone(MSK_TZ).date()
+                        not allow_overnight
+                        and not is_last_bar
+                        and contexts[idx + 1].ts.astimezone(MSK_TZ).date() != cur_msk_date
                     )
                     if idx - pos.entry_idx >= config.time_exit_bars or is_last_bar or session_ended:
                         exit_reason = "TIME_EXIT"
@@ -747,21 +868,27 @@ def _run_with_contexts(
                     else:
                         exit_fill = q4(exit_ref * (_ONE + exit_slip))
                     exit_fill = max(ZERO, exit_fill)
-                    exit_notional = q2(exit_fill * Decimal(pos.qty))
-                    exit_comm = compute_commission(exit_notional, config.commission_pct)
-                    if pos.direction == "LONG":
-                        cash = q2(cash + exit_notional - exit_comm)
+                    exit_notional = q2(exit_fill * pos.unit_mult)
+                    exit_comm = spec.leg_commission_rub(exit_notional, pos.lots)
+                    funding_cost = q2(pos.funding_cost_rub)
+                    dir_sign = _ONE if pos.direction == "LONG" else -_ONE
+                    if is_futures:
+                        variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+                        cash = q2(cash + variation_margin - exit_comm - funding_cost)
+                    elif pos.direction == "LONG":
+                        cash = q2(cash + exit_notional - exit_comm - funding_cost)
                     else:
-                        cash = q2(cash - exit_notional - exit_comm)
+                        cash = q2(cash - exit_notional - exit_comm - funding_cost)
                     total_comm = q2(pos.entry_comm + exit_comm)
-                    exit_slip_cost = q2(abs(exit_ref - exit_fill) * Decimal(pos.qty))
+                    exit_slip_cost = q2(abs(exit_ref - exit_fill) * pos.unit_mult)
                     total_slip = q2(pos.entry_slip_cost + exit_slip_cost)
+                    total_costs = q2(total_comm + total_slip + funding_cost)
                     # Cash is the single source of truth: the realised round-trip P&L is the
-                    # exact equity delta, gross is restored by adding both cost legs back.
+                    # exact equity delta, gross is restored by adding all cost legs back.
                     pnl_net = q2(cash - pos.cash_before_entry)
-                    gross = q2(pnl_net + total_comm + total_slip)
+                    gross = q2(pnl_net + total_costs)
                     pnl_r = q4(pnl_net / pos.risk_rub) if pos.risk_rub > ZERO else ZERO
-                    exit_day = ctx.ts.astimezone(MSK_TZ).date().isoformat()
+                    exit_day = cur_msk_day
                     entry_day = pos.entry_ts.astimezone(MSK_TZ).date().isoformat()
                     trade_days.add(exit_day)
                     distinct_days.add(exit_day)
@@ -791,7 +918,8 @@ def _run_with_contexts(
                             pnl_r=pnl_r,
                             commission_rub=total_comm,
                             slippage_cost_rub=total_slip,
-                            total_costs_rub=q2(total_comm + total_slip),
+                            funding_cost_rub=funding_cost,
+                            total_costs_rub=total_costs,
                             session=pos.session,
                             tp_price=pos.tp_price,
                             sl_price=pos.sl_price,
@@ -808,7 +936,16 @@ def _run_with_contexts(
             equity = cash
             if pos is not None:
                 dir_sign = _ONE if pos.direction == "LONG" else -_ONE
-                equity = q2(cash + dir_sign * Decimal(pos.qty) * bar.close)
+                if is_futures:
+                    equity = q2(
+                        cash
+                        + dir_sign * (bar.close - pos.entry_price) * pos.unit_mult
+                        - pos.funding_cost_rub
+                    )
+                else:
+                    equity = q2(
+                        cash + dir_sign * pos.unit_mult * bar.close - pos.funding_cost_rub
+                    )
             if equity > peak_equity:
                 peak_equity = equity
             if peak_equity > ZERO:
@@ -818,8 +955,7 @@ def _run_with_contexts(
                 dd_rub = q2(peak_equity - equity)
                 if dd_rub > max_dd_rub:
                     max_dd_rub = dd_rub
-            msk_day = ctx.ts.astimezone(MSK_TZ).date().isoformat()
-            daily_equity[msk_day] = equity
+            daily_equity[cur_msk_day] = equity
 
             # 4. Evaluate the strategy on the closed bar if flat and no pending entry.
             if pos is None and idx < n - 1:
@@ -877,7 +1013,8 @@ def _run_with_contexts(
     gross_pnl_rub = q2(sum((t.pnl_gross_rub for t in trades), ZERO))
     commission_rub = q2(sum((t.commission_rub for t in trades), ZERO))
     slippage_cost_rub = q2(sum((t.slippage_cost_rub for t in trades), ZERO))
-    total_costs_rub = q2(commission_rub + slippage_cost_rub)
+    funding_rub = q2(sum((t.funding_cost_rub for t in trades), ZERO))
+    total_costs_rub = q2(commission_rub + slippage_cost_rub + funding_rub)
     fees_to_gross_pct: Decimal | None = None
     if gross_pnl_rub != ZERO:
         fees_to_gross_pct = q2(total_costs_rub / abs(gross_pnl_rub) * HUNDRED)
@@ -941,6 +1078,7 @@ def _run_with_contexts(
         gross_pnl_rub=gross_pnl_rub,
         commission_rub=commission_rub,
         slippage_cost_rub=slippage_cost_rub,
+        funding_rub=funding_rub,
         total_costs_rub=total_costs_rub,
         fees_rub=commission_rub,
         slippage_rub=slippage_cost_rub,
@@ -971,6 +1109,10 @@ def _run_with_contexts(
         avg_mfe_r=avg_mfe_r,
         stress_2x_net_pnl_rub=stress_2x_net_pnl_rub,
         stress_2x_expectancy_r=stress_2x_expectancy_r,
+        unfilled_limit_orders=unfilled_limit_orders,
+        asset_class=spec.asset_class,
+        fee_model=spec.fee_model,
+        allow_overnight=allow_overnight,
         session_breakdown=_build_session_breakdown(trades),
         daily_pnl=daily_pnl,
         equity_curve=equity_curve,

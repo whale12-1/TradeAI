@@ -58,10 +58,12 @@ const STRATEGY_FALLBACK_NAMES: Record<string, string> = {
   dip_buy_sweep: "Dip Buy Sweep",
 };
 
-const SEARCH_TIMEFRAMES: Array<{ id: string; label: string }> = [
+const DEFAULT_SEARCH_TIMEFRAMES: Array<{ id: string; label: string }> = [
   { id: "5m", label: "5m" },
   { id: "15m", label: "15m" },
   { id: "1h", label: "1h" },
+  { id: "4h", label: "4h" },
+  { id: "1d", label: "1d" },
 ];
 
 const SEARCH_FILTER_DEFAULTS: BotSearchFilterConfig = {
@@ -682,7 +684,6 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
         timeframes: searchTimeframes,
         max_trials: Math.min(maxTrials, 2000),
         folds: 3,
-        embargo_bars: 20,
         commission_pct_options: searchTariff === "both" ? ["0.05", "0.1"] : [searchTariff],
       };
       if (filtersActive && filters) {
@@ -782,6 +783,13 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
     }
     return map;
   }, [tournament]);
+  const availableTimeframes = useMemo<Array<{ id: string; label: string }>>(() => {
+    const raw = tournament?.available_timeframes;
+    if (!raw || raw.length === 0) {
+      return DEFAULT_SEARCH_TIMEFRAMES;
+    }
+    return raw.map((id) => ({ id, label: id }));
+  }, [tournament]);
   const killSwitchActive = Boolean(tournament?.global_kill_switch);
   const initials = useMemo(
     () => (correlation?.bot_names ?? []).map((name) => name.split(" ")[0] ?? name),
@@ -843,7 +851,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
         <div className="flex items-center gap-2 min-w-0">
           <Bot className="h-4 w-4 text-teal-400 shrink-0" />
           <span className="text-[12px] font-semibold text-[#f1f5f9] truncate">
-            Турнир 4 стратегий
+            {bots.length > 0 ? `Турнир ботов (${bots.length})` : "Турнир стратегий"}
           </span>
           <div
             className="flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5"
@@ -1517,7 +1525,7 @@ export function BotsTournamentTab({ ticker, onJournalEvent }: BotsTournamentTabP
                 Таймфреймы
               </span>
               <div className="flex items-center gap-1">
-                {SEARCH_TIMEFRAMES.map((tf) => {
+                {availableTimeframes.map((tf) => {
                   const active = searchTimeframes.includes(tf.id);
                   return (
                     <button

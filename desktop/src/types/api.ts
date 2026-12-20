@@ -1,6 +1,6 @@
 export type BrokerMode = "paper" | "tinvest_sandbox" | "tinvest_readonly";
 
-export type Timeframe = "1m" | "5m" | "15m" | "1h" | "1d";
+export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
 
 export type AssetClass = "stock" | "futures" | "index";
 
@@ -2041,6 +2041,7 @@ export interface BotLastSearch {
 export interface BotTournamentResponse {
   bots: BotTournamentBot[];
   strategies: BotStrategyMeta[];
+  available_timeframes?: string[];
   global_kill_switch: boolean;
   last_run: BotTournamentLastRun | null;
   last_search?: BotLastSearch | null;
@@ -2224,6 +2225,9 @@ export interface BotSearchRequest {
   cost_dominated_pct?: string;
   use_gates?: boolean;
   auto_promote?: boolean;
+  allow_overnight?: boolean | null;
+  execution_mode?: "market_next_open" | "limit_pullback";
+  overnight_funding_bps_per_day?: string | null;
   preset?: BotSearchPreset | null;
   filters?: BotSearchFilterConfig | null;
 }
@@ -2375,6 +2379,11 @@ export interface BotSearchCandidate {
   stress_2x_positive?: boolean;
   is_funnel?: BotSignalFunnel | null;
   oos_funnel?: BotSignalFunnel | null;
+  asset_class?: string;
+  fee_model?: string;
+  allow_overnight?: boolean;
+  unfilled_limit_orders?: number;
+  funding_rub?: string;
 }
 
 export interface BotSearchTrial {

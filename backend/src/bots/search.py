@@ -27,6 +27,7 @@ from typing import Any, Literal
 from pydantic import Field, field_validator
 
 from src.bots.evaluator import (
+    ExecutionMode,
     GateConfig,
     ReplayConfig,
     SignalFunnel,
@@ -229,6 +230,10 @@ class BotSearchRequest(DecimalModel):
     max_degradation_pct: Decimal = Decimal("50.00")
     use_gates: bool = True
     auto_promote: bool = False
+    allow_overnight: bool | None = None
+    execution_mode: ExecutionMode = "market_next_open"
+    limit_offset_atr: Decimal = ZERO
+    overnight_funding_bps_per_day: Decimal | None = None
     seed: int = Field(default=42, ge=0, le=2_000_000_000)
     filters: SearchFilterConfig | None = None
     preset: SearchPreset | None = None
@@ -301,6 +306,8 @@ class BotSearchRequest(DecimalModel):
         "max_dd_pct",
         "cost_dominated_pct",
         "max_degradation_pct",
+        "limit_offset_atr",
+        "overnight_funding_bps_per_day",
         mode="before",
     )
     @classmethod
@@ -545,6 +552,11 @@ class CandidateResult(DecimalModel):
     stress_2x_positive: bool = False
     is_funnel: SignalFunnel = Field(default_factory=SignalFunnel)
     oos_funnel: SignalFunnel = Field(default_factory=SignalFunnel)
+    asset_class: str = "moex_equity"
+    fee_model: str = "percent_notional"
+    allow_overnight: bool = False
+    unfilled_limit_orders: int = 0
+    funding_rub: Decimal = ZERO
 
     def to_summary(self) -> TrialSummary:
         """Return the compact trial row persisted next to the candidate."""
@@ -635,6 +647,45 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
     if strategy_id == "vwap_pullback":
         return STRATEGIES_BY_ID["vwap_pullback"]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
+
+
+def candidate_rank_key(item: CandidateResult) -> tuple[int, int, int, int, Decimal, str, str, str, str]:
+    """Canonical ranking key keeping live OOS samples above zero-trade candidates.
+
+    Priority (descending on the first 5 elements):
+    ``(passes_filters, oos_trades > 0, passes_stress_2x, not cost_dominated, composite_score)``.
+    """
+    return (
+        -(1 if item.passes_filters else 0),
+        -(1 if item.oos_trades > 0 else 0),
+        -(1 if item.stress_2x_positive else 0),
+        -(0 if item.cost_dominated else 1),
+        -item.composite_score,
+        item.ticker,
+        item.timeframe.value,
+        item.params.strategy_id,
+        item.candidate_id,
+    )
+
+
+def resolve_embargo_bars(
+    timeframe: Timeframe,
+    max_time_exit_bars: int,
+    requested: int,
+    *,
+    explicit: bool = False,
+) -> int:
+    """Resolve Walk-Forward embargo gap preventing barrier overlap without wasting ``1d`` history.
+
+    * Explicit caller values (``embargo_bars`` passed directly) are preserved verbatim.
+    * Automatic values for swing horizons (``4h`` / ``1d``) enforce ``max(5, max_time_exit_bars)``
+      so positions never leak across IS→OOS while avoiding burning excess daily bars.
+    """
+    if explicit:
+        return max(0, requested)
+    if timeframe in (Timeframe.H4, Timeframe.D1):
+        return max(5, max_time_exit_bars)
+    return max(5, requested)
 
 
 def filter_contexts_by_session(
@@ -1403,7 +1454,13 @@ def evaluate_candidate(
         base_slippage_pct=request.base_slippage_pct,
         lot_size=lot_size,
         session_filter=params.session_filter,
+        allow_overnight=request.allow_overnight,
+        execution_mode=request.execution_mode,
+        limit_offset_atr=request.limit_offset_atr,
+        overnight_funding_bps_per_day=request.overnight_funding_bps_per_day,
     )
+    resolved_spec = config.resolved_spec()
+    effective_allow_overnight = config.effective_allow_overnight()
     is_agg = _SideAggregate()
     oos_agg = _SideAggregate()
     fold_metrics: list[FoldMetrics] = []
@@ -1414,6 +1471,8 @@ def evaluate_candidate(
     oos_fold_nets: list[Decimal] = []
     is_funnel = SignalFunnel()
     oos_funnel = SignalFunnel()
+    oos_unfilled_limits = 0
+    oos_funding_rub = ZERO
     for fold in folds:
         train_result = _replay_slice(
             contexts[fold.train_start : fold.train_end],
@@ -1433,6 +1492,8 @@ def evaluate_candidate(
         oos_agg.add(oos_result)
         is_funnel = is_funnel.plus(train_result.funnel())
         oos_funnel = oos_funnel.plus(oos_result.funnel())
+        oos_unfilled_limits += oos_result.unfilled_limit_orders
+        oos_funding_rub = q2(oos_funding_rub + oos_result.funding_rub)
         if oos_result.expectancy_r is not None and oos_result.expectancy_r > ZERO:
             positive_folds += 1
         if oos_result.trades_count > 0:
@@ -1568,6 +1629,11 @@ def evaluate_candidate(
         stress_2x_positive=stress_2x_net_pnl_rub > ZERO,
         is_funnel=is_funnel,
         oos_funnel=oos_funnel,
+        asset_class=resolved_spec.asset_class,
+        fee_model=resolved_spec.fee_model,
+        allow_overnight=effective_allow_overnight,
+        unfilled_limit_orders=oos_unfilled_limits,
+        funding_rub=oos_funding_rub,
     )
 
 
@@ -1595,6 +1661,15 @@ def run_walk_forward_search(
     skipped_datasets: list[str] = []
     results: list[CandidateResult] = []
 
+    explicit_embargo = "embargo_bars" in request.model_fields_set
+    max_te_by_tf: dict[str, int] = {}
+    for spec in selected:
+        tf_val = spec.timeframe.value
+        prev = max_te_by_tf.get(tf_val, 0)
+        if spec.params.time_exit_bars > prev:
+            max_te_by_tf[tf_val] = spec.params.time_exit_bars
+    embargos_used: list[int] = []
+
     for spec in selected:
         dataset_key = (spec.ticker, spec.timeframe.value)
         if dataset_key not in context_cache:
@@ -1610,11 +1685,18 @@ def run_walk_forward_search(
         fold_key = (spec.ticker, spec.timeframe.value, spec.params.session_filter)
         if fold_key not in fold_cache:
             filtered = filter_contexts_by_session(all_contexts, spec.params.session_filter)
+            embargo_for_tf = resolve_embargo_bars(
+                spec.timeframe,
+                max_te_by_tf.get(spec.timeframe.value, 0),
+                request.embargo_bars,
+                explicit=explicit_embargo,
+            )
+            embargos_used.append(embargo_for_tf)
             try:
                 folds = build_walk_forward_folds(
                     len(filtered),
                     folds=request.folds,
-                    embargo_bars=request.embargo_bars,
+                    embargo_bars=embargo_for_tf,
                     min_train_bars=request.min_train_bars,
                     min_test_bars=request.min_test_bars,
                 )
@@ -1644,14 +1726,8 @@ def run_walk_forward_search(
             )
         )
 
-    results.sort(
-        key=lambda item: (
-            -item.composite_score,
-            item.ticker,
-            item.timeframe.value,
-            item.params.strategy_id,
-        )
-    )
+    results.sort(key=candidate_rank_key)
+    reported_embargo = max(embargos_used) if embargos_used else request.embargo_bars
     promoted = sum(1 for item in results if item.verdict == "PROMOTED_SHADOW")
     watch = sum(1 for item in results if item.verdict == "CANDIDATE_WATCH")
     rejected_overfit = sum(1 for item in results if item.verdict == "REJECTED_OVERFIT")
@@ -1679,7 +1755,7 @@ def run_walk_forward_search(
         tickers=list(request.tickers),
         timeframes=[tf.value for tf in request.timeframes],
         folds_requested=request.folds,
-        embargo_bars=request.embargo_bars,
+        embargo_bars=reported_embargo,
         trials_total=len(grid),
         trials_evaluated=len(results),
         trials_skipped=skipped,
