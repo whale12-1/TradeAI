@@ -484,10 +484,14 @@ def test_triple_barrier_take_profit_exact_decimal() -> None:
     qty = Decimal(trade.quantity)
     entry_comm = compute_commission(q2(entry_price * qty), config.commission_pct)
     exit_comm = compute_commission(q2(exit_fill * qty), config.commission_pct)
-    gross = q2((exit_fill - entry_price) * qty)
-    assert trade.pnl_gross_rub == gross
     assert trade.commission_rub == q2(entry_comm + exit_comm)
-    assert trade.pnl_rub == q2(gross - trade.commission_rub)
+    # Stage 11 accounting: gross is pre-cost (before commissions and slippage),
+    # net = gross − fees − slippage holds exactly and equals the realised equity delta.
+    assert trade.pnl_gross_rub == q2(
+        trade.pnl_rub + trade.commission_rub + trade.slippage_cost_rub
+    )
+    assert trade.pnl_gross_rub >= q2((exit_fill - entry_price) * qty)
+    assert trade.pnl_rub == q2(trade.pnl_gross_rub - trade.commission_rub - trade.slippage_cost_rub)
     sl_distance = Decimal("2.0000")
     assert trade.pnl_r == q4(trade.pnl_rub / (sl_distance * qty))
     assert result.net_pnl_rub == trade.pnl_rub
@@ -495,6 +499,15 @@ def test_triple_barrier_take_profit_exact_decimal() -> None:
     assert result.commission_rub > ZERO
     assert result.slippage_cost_rub > ZERO
     assert result.total_costs_rub == q2(result.commission_rub + result.slippage_cost_rub)
+    assert result.fees_rub == result.commission_rub
+    assert result.slippage_rub == result.slippage_cost_rub
+    assert result.net_pnl_rub == q2(
+        result.gross_pnl_rub - result.fees_rub - result.slippage_rub
+    )
+    assert sum(result.daily_pnl.values(), ZERO) == result.net_pnl_rub
+    assert result.fees_to_gross_pct is not None
+    assert result.cost_dominated is False
+    assert result.cost_flag == "OK"
 
 
 def test_triple_barrier_stop_loss_wins_same_bar_and_time_exit() -> None:

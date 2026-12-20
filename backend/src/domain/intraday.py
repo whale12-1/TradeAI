@@ -126,8 +126,8 @@ def _parse_session_date(session_date: date | str | None) -> date | None:
     return date.fromisoformat(session_date.strip())
 
 
-def compute_session_vwap_series(candles: list[Candle]) -> list[VwapTuple]:
-    """Compute session-anchored VWAP and ±1σ / ±2σ population std dev bands (UTC+3 reset)."""
+def _vwap_and_std_series(candles: list[Candle]) -> list[tuple[Decimal, Decimal] | None]:
+    """Causal per-bar ``(vwap, std_dev)`` pairs anchored to the Moscow trading date."""
     if not candles:
         return []
 
@@ -135,7 +135,7 @@ def compute_session_vwap_series(candles: list[Candle]) -> list[VwapTuple]:
     cum_vol_by_day: dict[date, Decimal] = {}
     cum_pv_by_day: dict[date, Decimal] = {}
     cum_p2v_by_day: dict[date, Decimal] = {}
-    results: list[VwapTuple] = []
+    results: list[tuple[Decimal, Decimal] | None] = []
 
     for candle in candles:
         msk_day = _to_msk(candle.ts).date()
@@ -151,14 +151,26 @@ def compute_session_vwap_series(candles: list[Candle]) -> list[VwapTuple]:
         cum_p2v_by_day[msk_day] = cum_p2v
 
         if cum_vol <= ZERO:
-            results.append((None, None, None, None, None))
+            results.append(None)
             continue
 
         vwap = cum_pv / cum_vol
         variance = (cum_p2v / cum_vol) - (vwap * vwap)
         if variance < ZERO:
             variance = ZERO
-        std_dev = variance.sqrt()
+        results.append((vwap, variance.sqrt()))
+
+    return results
+
+
+def compute_session_vwap_series(candles: list[Candle]) -> list[VwapTuple]:
+    """Compute session-anchored VWAP and ±1σ / ±2σ population std dev bands (UTC+3 reset)."""
+    results: list[VwapTuple] = []
+    for point in _vwap_and_std_series(candles):
+        if point is None:
+            results.append((None, None, None, None, None))
+            continue
+        vwap, std_dev = point
         results.append(
             (
                 q4(vwap),
@@ -168,8 +180,12 @@ def compute_session_vwap_series(candles: list[Candle]) -> list[VwapTuple]:
                 q4(vwap - _TWO * std_dev),
             )
         )
-
     return results
+
+
+def compute_session_vwap_std_series(candles: list[Candle]) -> list[Decimal | None]:
+    """Return the causal session VWAP population σ series (UTC+3 reset) in pure Decimal."""
+    return [None if point is None else q4(point[1]) for point in _vwap_and_std_series(candles)]
 
 
 def _fallback_orb_bar_count(timeframe: Timeframe) -> int:

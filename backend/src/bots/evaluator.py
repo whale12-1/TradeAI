@@ -1,9 +1,20 @@
-"""Stage 10 Triple-Barrier evaluator with honest costs, No-Trade gates, and sessions.
+"""Stage 10/11 Triple-Barrier evaluator with honest costs, No-Trade gates, and sessions.
 
 Every number is computed with :class:`decimal.Decimal`. The evaluator runs the same
 :class:`~src.bots.strategies.BarContext` stream twice (``raw`` without gates and
 ``gated`` with the No-Trade Gate) so the tournament can show the ``Gated − Raw``
 delta honestly.
+
+Stage 11 accounting contract (``Decimal``, exact identities):
+
+* ``gross_pnl_rub`` — P&L **before** commissions and slippage;
+* ``fees_rub`` / ``slippage_rub`` — broker commission and adverse slippage;
+* ``net_pnl_rub`` — realised equity change ``gross_pnl_rub − fees_rub − slippage_rub``;
+* ``fees_to_gross_pct`` — ``total_costs / |gross| * 100`` and the ``COST_DOMINATED``
+  flag when costs eat more than ``cost_dominated_pct`` (80% by default) of gross or
+  when the gross result is not positive;
+* ``max_dd_pct`` / ``max_dd_rub`` — true peak-to-trough drawdown of the single
+  per-bar mark-to-market equity curve (same curve that feeds ``equity_curve``).
 """
 
 from __future__ import annotations
@@ -41,6 +52,7 @@ from src.domain.risk_engine import parse_strict_decimal
 ExitReason = Literal["TP", "SL", "TIME_EXIT"]
 BotDecision = Literal["SHADOW_READY", "HOLD", "FROZEN"]
 GateBlockReason = Literal["SPREAD_TO_ATR", "ACTIVE_NEWS_SHOCK", "LOW_ML_SCORE"]
+CostFlag = Literal["OK", "COST_DOMINATED"]
 
 _ONE = Decimal("1")
 _TWO = Decimal("2")
@@ -61,6 +73,7 @@ class GateConfig(DecimalModel):
     max_dd_pct_for_shadow: Decimal = Decimal("12.00")
     min_expectancy_r_for_shadow: Decimal = Decimal("0.05")
     hold_floor_expectancy_r: Decimal = Decimal("-0.05")
+    cost_dominated_pct: Decimal = Decimal("80.00")
 
     @field_validator(
         "max_spread_to_atr_ratio",
@@ -70,13 +83,14 @@ class GateConfig(DecimalModel):
         "max_dd_pct_for_shadow",
         "min_expectancy_r_for_shadow",
         "hold_floor_expectancy_r",
+        "cost_dominated_pct",
         mode="before",
     )
     @classmethod
     def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
         return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
 
-    @field_validator("base_spread_bps", "thin_session_spread_mult")
+    @field_validator("base_spread_bps", "thin_session_spread_mult", "cost_dominated_pct")
     @classmethod
     def _validate_positive(cls, value: Decimal, info: object) -> Decimal:
         if value <= ZERO:
@@ -206,8 +220,15 @@ class StrategyReplayResult(DecimalModel):
     commission_rub: Decimal = ZERO
     slippage_cost_rub: Decimal = ZERO
     total_costs_rub: Decimal = ZERO
+    fees_rub: Decimal = ZERO
+    slippage_rub: Decimal = ZERO
+    fees_to_gross_pct: Decimal | None = None
     cost_share_pct: Decimal | None = None
+    cost_dominated: bool = False
+    cost_flag: CostFlag = "OK"
     max_dd_pct: Decimal = ZERO
+    max_dd_rub: Decimal = ZERO
+    days_traded: int = 0
     avg_bars_held: Decimal | None = None
     blocked_signals: int = 0
     blocked_reasons: dict[str, int] = Field(default_factory=dict)
@@ -254,6 +275,7 @@ class _OpenPosition:
     entry_ts: datetime
     entry_idx: int
     entry_price: Decimal
+    cash_before_entry: Decimal
     qty: int
     lots: int
     tp_price: Decimal
@@ -325,8 +347,15 @@ def decide_status(
     expectancy_r: Decimal | None,
     max_dd_pct: Decimal,
     gate_config: GateConfig,
+    cost_dominated: bool = False,
+    fees_to_gross_pct: Decimal | None = None,
 ) -> tuple[BotDecision, str]:
-    """Classify a strategy into ``SHADOW_READY`` / ``HOLD`` / ``FROZEN``."""
+    """Classify a strategy into ``SHADOW_READY`` / ``HOLD`` / ``FROZEN``.
+
+    ``cost_dominated`` (Stage 11) freezes the strategy before any promotion:
+    trading a configuration whose costs eat the whole gross edge is never a
+    «плюс, который просто пока не виден».
+    """
     if trades_count < gate_config.min_trades_for_shadow:
         return (
             "HOLD",
@@ -336,6 +365,13 @@ def decide_status(
         return (
             "FROZEN",
             f"Просадка {max_dd_pct}% превышает лимит {gate_config.max_dd_pct_for_shadow}%.",
+        )
+    if cost_dominated:
+        pct = format(fees_to_gross_pct, "f") if fees_to_gross_pct is not None else "—"
+        return (
+            "FROZEN",
+            f"COST_DOMINATED: издержки {pct}% валового результата "
+            f"(порог {gate_config.cost_dominated_pct}%) — тариф/ТФ душит стратегию.",
         )
     if expectancy_r is None:
         return "HOLD", "Матожидание не рассчитано."
@@ -443,9 +479,11 @@ def _run_with_contexts(
     cash = q2(config.initial_capital_rub)
     peak_equity = cash
     max_dd_pct = ZERO
+    max_dd_rub = ZERO
     pos: _OpenPosition | None = None
     pending_signal: Signal | None = None
     trades: list[TradeSim] = []
+    trade_days: set[str] = set()
     blocked_signals = 0
     blocked_reasons: dict[str, int] = {}
     daily_equity: dict[str, Decimal] = {}
@@ -490,6 +528,7 @@ def _run_with_contexts(
                             qty = lots * config.lot_size
                             entry_notional = q2(entry_price * Decimal(qty))
                             entry_comm = compute_commission(entry_notional, config.commission_pct)
+                            cash_before_entry = cash
                             if pending_signal.direction == "LONG":
                                 cash = q2(cash - entry_notional - entry_comm)
                                 tp_price = q4(entry_price + tp_dist)
@@ -504,6 +543,7 @@ def _run_with_contexts(
                                 entry_ts=signal_ctx.ts,
                                 entry_idx=idx,
                                 entry_price=entry_price,
+                                cash_before_entry=cash_before_entry,
                                 qty=qty,
                                 lots=lots,
                                 tp_price=tp_price,
@@ -558,17 +598,19 @@ def _run_with_contexts(
                     exit_fill = max(ZERO, exit_fill)
                     exit_notional = q2(exit_fill * Decimal(pos.qty))
                     exit_comm = compute_commission(exit_notional, config.commission_pct)
-                    dir_sign = _ONE if pos.direction == "LONG" else -_ONE
                     if pos.direction == "LONG":
                         cash = q2(cash + exit_notional - exit_comm)
                     else:
                         cash = q2(cash - exit_notional - exit_comm)
-                    gross = q2(dir_sign * (exit_fill - pos.entry_price) * Decimal(pos.qty))
                     total_comm = q2(pos.entry_comm + exit_comm)
-                    pnl_net = q2(gross - total_comm)
                     exit_slip_cost = q2(abs(exit_ref - exit_fill) * Decimal(pos.qty))
                     total_slip = q2(pos.entry_slip_cost + exit_slip_cost)
+                    # Cash is the single source of truth: the realised round-trip P&L is the
+                    # exact equity delta, gross is restored by adding both cost legs back.
+                    pnl_net = q2(cash - pos.cash_before_entry)
+                    gross = q2(pnl_net + total_comm + total_slip)
                     pnl_r = q4(pnl_net / pos.risk_rub) if pos.risk_rub > ZERO else ZERO
+                    trade_days.add(ctx.ts.astimezone(MSK_TZ).date().isoformat())
                     trades.append(
                         TradeSim(
                             entry_ts=pos.entry_ts.isoformat(),
@@ -603,8 +645,11 @@ def _run_with_contexts(
                 peak_equity = equity
             if peak_equity > ZERO:
                 dd = q2((equity - peak_equity) / peak_equity * HUNDRED)
-                if dd < max_dd_pct:
+                if -dd > max_dd_pct:
                     max_dd_pct = -dd
+                dd_rub = q2(peak_equity - equity)
+                if dd_rub > max_dd_rub:
+                    max_dd_rub = dd_rub
             msk_day = ctx.ts.astimezone(MSK_TZ).date().isoformat()
             daily_equity[msk_day] = equity
 
@@ -655,9 +700,17 @@ def _run_with_contexts(
     commission_rub = q2(sum((t.commission_rub for t in trades), ZERO))
     slippage_cost_rub = q2(sum((t.slippage_cost_rub for t in trades), ZERO))
     total_costs_rub = q2(commission_rub + slippage_cost_rub)
-    cost_share_pct: Decimal | None = None
+    fees_to_gross_pct: Decimal | None = None
     if gross_pnl_rub != ZERO:
-        cost_share_pct = q2(total_costs_rub / abs(gross_pnl_rub) * HUNDRED)
+        fees_to_gross_pct = q2(total_costs_rub / abs(gross_pnl_rub) * HUNDRED)
+    cost_dominated = trades_count > 0 and (
+        gross_pnl_rub <= ZERO
+        or (
+            fees_to_gross_pct is not None
+            and fees_to_gross_pct > gate_config.cost_dominated_pct
+        )
+    )
+    cost_flag: CostFlag = "COST_DOMINATED" if cost_dominated else "OK"
     avg_bars_held: Decimal | None = None
     if trades_count:
         avg_bars_held = q2(
@@ -669,6 +722,8 @@ def _run_with_contexts(
         expectancy_r=expectancy_r,
         max_dd_pct=max_dd_pct,
         gate_config=gate_config,
+        cost_dominated=cost_dominated,
+        fees_to_gross_pct=fees_to_gross_pct,
     )
 
     return StrategyReplayResult(
@@ -690,8 +745,15 @@ def _run_with_contexts(
         commission_rub=commission_rub,
         slippage_cost_rub=slippage_cost_rub,
         total_costs_rub=total_costs_rub,
-        cost_share_pct=cost_share_pct,
+        fees_rub=commission_rub,
+        slippage_rub=slippage_cost_rub,
+        fees_to_gross_pct=fees_to_gross_pct,
+        cost_share_pct=fees_to_gross_pct,
+        cost_dominated=cost_dominated,
+        cost_flag=cost_flag,
         max_dd_pct=q2(max_dd_pct),
+        max_dd_rub=q2(max_dd_rub),
+        days_traded=len(trade_days),
         avg_bars_held=avg_bars_held,
         blocked_signals=blocked_signals,
         blocked_reasons=blocked_reasons,

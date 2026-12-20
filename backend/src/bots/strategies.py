@@ -21,6 +21,7 @@ from src.domain.intraday import (
     ORB_START_MSK,
     compute_intraday_atr,
     compute_session_vwap_series,
+    compute_session_vwap_std_series,
 )
 from src.domain.models import (
     ZERO,
@@ -53,6 +54,7 @@ _EMA_FAST = 20
 _EMA_SLOW = 50
 _RVOL_MIN = Decimal("1.5")
 _VOLUME_SPIKE_MULT = Decimal("1.5")
+_TWO = Decimal("2")
 _WICK_DOMINANCE = Decimal("0.5")
 _MIN_BARS_IN_SESSION = 5
 
@@ -119,6 +121,7 @@ class BarContext:
     vwap_lower_1s: Decimal | None = None
     vwap_upper_2s: Decimal | None = None
     vwap_lower_2s: Decimal | None = None
+    vwap_std: Decimal | None = None
     ema20: Decimal | None = None
     ema50: Decimal | None = None
     atr: Decimal | None = None
@@ -172,10 +175,15 @@ class OrbRvolStrategy(BotStrategy):
     )
     default_params = {"rvol_min": "1.5", "atr_period": "14"}
 
+    def __init__(self, *, rvol_min: Decimal = _RVOL_MIN) -> None:
+        if rvol_min <= ZERO:
+            raise ValueError("rvol_min должен быть больше нуля.")
+        self._rvol_min = rvol_min
+
     def on_bar(self, ctx: BarContext) -> Signal | None:
         if not ctx.orb_ready or ctx.or_high is None or ctx.or_low is None:
             return None
-        if ctx.rvol is None or ctx.rvol < _RVOL_MIN or ctx.prev_close is None:
+        if ctx.rvol is None or ctx.rvol < self._rvol_min or ctx.prev_close is None:
             return None
         close = ctx.bar.close
         if ctx.prev_close <= ctx.or_high < close:
@@ -236,29 +244,45 @@ class MeanReversionZScoreStrategy(BotStrategy):
     )
     default_params = {"std_mult": "2.0", "min_bars_in_session": "5"}
 
+    def __init__(self, *, std_mult: Decimal = _TWO) -> None:
+        if std_mult <= ZERO:
+            raise ValueError("std_mult должен быть больше нуля.")
+        self._std_mult = std_mult
+
+    def _bands(self, ctx: BarContext) -> tuple[Decimal | None, Decimal | None]:
+        """Return ``(lower, upper)`` z-score bands for the configured σ multiplier."""
+        if (
+            self._std_mult == _TWO
+            and ctx.vwap_lower_2s is not None
+            and ctx.vwap_upper_2s is not None
+        ):
+            return ctx.vwap_lower_2s, ctx.vwap_upper_2s
+        if ctx.vwap is not None and ctx.vwap_std is not None and ctx.vwap_std > ZERO:
+            delta = q4(self._std_mult * ctx.vwap_std)
+            return q4(ctx.vwap - delta), q4(ctx.vwap + delta)
+        return ctx.vwap_lower_2s, ctx.vwap_upper_2s
+
     def on_bar(self, ctx: BarContext) -> Signal | None:
         if ctx.bars_in_session < _MIN_BARS_IN_SESSION:
             return None
         if ctx.vwap is None:
             return None
+        lower, upper = self._bands(ctx)
         bar = ctx.bar
-        if ctx.vwap_lower_2s is not None and bar.close <= ctx.vwap_lower_2s:
+        mult_label = _fmt(self._std_mult) or "2"
+        if lower is not None and bar.close <= lower:
             if bar.close > bar.open:
                 return Signal(
                     direction="LONG",
-                    reason=f"Возврат к VWAP {_fmt(ctx.vwap)} от −2σ {_fmt(ctx.vwap_lower_2s)}",
-                    meta={"vwap": _fmt(ctx.vwap) or "", "zscore": "-2"},
+                    reason=f"Возврат к VWAP {_fmt(ctx.vwap)} от −{mult_label}σ {_fmt(lower)}",
+                    meta={"vwap": _fmt(ctx.vwap) or "", "zscore": f"-{mult_label}"},
                 )
             return None
-        if (
-            ctx.vwap_upper_2s is not None
-            and bar.close >= ctx.vwap_upper_2s
-            and bar.close < bar.open
-        ):
+        if upper is not None and bar.close >= upper and bar.close < bar.open:
             return Signal(
                 direction="SHORT",
-                reason=f"Возврат к VWAP {_fmt(ctx.vwap)} от +2σ {_fmt(ctx.vwap_upper_2s)}",
-                meta={"vwap": _fmt(ctx.vwap) or "", "zscore": "2"},
+                reason=f"Возврат к VWAP {_fmt(ctx.vwap)} от +{mult_label}σ {_fmt(upper)}",
+                meta={"vwap": _fmt(ctx.vwap) or "", "zscore": mult_label},
             )
         return None
 
@@ -274,6 +298,11 @@ class DipBuySweepStrategy(BotStrategy):
     )
     default_params = {"volume_spike_mult": "1.5", "wick_dominance": "0.5"}
 
+    def __init__(self, *, volume_spike_mult: Decimal = _VOLUME_SPIKE_MULT) -> None:
+        if volume_spike_mult <= ZERO:
+            raise ValueError("volume_spike_mult должен быть больше нуля.")
+        self._volume_spike_mult = volume_spike_mult
+
     def on_bar(self, ctx: BarContext) -> Signal | None:
         bar = ctx.bar
         bar_range = bar.high - bar.low
@@ -286,7 +315,7 @@ class DipBuySweepStrategy(BotStrategy):
             return None
         if ctx.avg_volume is None or ctx.avg_volume <= ZERO:
             return None
-        if bar.volume < _VOLUME_SPIKE_MULT * ctx.avg_volume:
+        if bar.volume < self._volume_spike_mult * ctx.avg_volume:
             return None
         if ctx.prev_low is None or bar.low >= ctx.prev_low:
             return None
@@ -352,6 +381,7 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
         return []
 
     vwap_series = compute_session_vwap_series(ordered)
+    vwap_std_series = compute_session_vwap_std_series(ordered)
     atr_series = compute_intraday_atr(ordered, period=_ATR_PERIOD)
     ema20_series = compute_ema_series([c.close for c in ordered], _EMA_FAST)
     ema50_series = compute_ema_series([c.close for c in ordered], _EMA_SLOW)
@@ -408,6 +438,7 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
                 vwap_lower_1s=lower_1s,
                 vwap_upper_2s=upper_2s,
                 vwap_lower_2s=lower_2s,
+                vwap_std=vwap_std_series[idx],
                 ema20=ema20_series[idx],
                 ema50=ema50_series[idx],
                 atr=atr_series[idx],
