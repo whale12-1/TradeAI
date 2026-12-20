@@ -37,7 +37,9 @@ import type {
   BotAnalyticsResponse,
   BotDecision,
   BotDriftEvent,
+  BotFundingPreset,
   BotLiveSignal,
+  BotMetaLabelMode,
   BotMode,
   BotReplayMetrics,
   BotSearchBreakdownRow,
@@ -51,6 +53,7 @@ import type {
   BotTournamentBot,
   BotTournamentResponse,
   BotTradeView,
+  PortfolioCandidateResult,
   PortfolioSearchReport,
 } from "../types/api";
 
@@ -437,12 +440,13 @@ export function BotsTournamentTab({
   const [tab, setTab] = useState<BotsTab>("tournament");
   const [portfolioBusy, setPortfolioBusy] = useState(false);
   const [portfolioReport, setPortfolioReport] = useState<PortfolioSearchReport | null>(null);
-  const [fundingPreset, setFundingPreset] = useState<"zero" | "asymmetric" | "symmetric">(
-    "asymmetric",
-  );
+  const [selectedPortfolioCand, setSelectedPortfolioCand] =
+    useState<PortfolioCandidateResult | null>(null);
+  const [fundingPreset, setFundingPreset] = useState<BotFundingPreset>("per_instrument_asymmetric");
   const [executionMode, setExecutionMode] = useState<"market_next_open" | "limit_pullback">(
     "market_next_open",
   );
+  const [mlMetaMode, setMlMetaMode] = useState<BotMetaLabelMode>("off");
   const [tournament, setTournament] = useState<BotTournamentResponse | null>(null);
   const [analytics, setAnalytics] = useState<BotAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -780,12 +784,14 @@ export function BotsTournamentTab({
         commission_pct_options: searchTariff === "both" ? ["0.05", "0.1"] : [searchTariff],
         funding_preset: fundingPreset,
         execution_mode: executionMode,
+        enable_meta_labeling: mlMetaMode,
       };
       if (searchPreset) {
         payload.preset = searchPreset;
       }
       const res = await runBotsPortfolioSearch(payload);
       setPortfolioReport(res);
+      setSelectedPortfolioCand(null);
       setSearchNote(
         `Портфельный прогон ${res.run_id}: проверено ${res.trials_evaluated} · ` +
           `PROMOTED_SHADOW ${res.promoted_shadow} · WATCH ${res.candidate_watch} · ` +
@@ -803,6 +809,7 @@ export function BotsTournamentTab({
   }, [
     executionMode,
     fundingPreset,
+    mlMetaMode,
     onJournalEvent,
     searchMaxTrials,
     searchPreset,
@@ -1740,14 +1747,28 @@ export function BotsTournamentTab({
               <select
                 data-testid="bots-portfolio-funding"
                 value={fundingPreset}
-                onChange={(event) =>
-                  setFundingPreset(event.target.value as "zero" | "asymmetric" | "symmetric")
-                }
+                onChange={(event) => setFundingPreset(event.target.value as BotFundingPreset)}
                 className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
               >
+                <option value="per_instrument_asymmetric">per_instrument_asymmetric</option>
                 <option value="asymmetric">asymmetric</option>
                 <option value="zero">zero</option>
                 <option value="symmetric">symmetric</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+                ML Meta-Labeling
+              </span>
+              <select
+                data-testid="bots-portfolio-ml-mode"
+                value={mlMetaMode}
+                onChange={(event) => setMlMetaMode(event.target.value as BotMetaLabelMode)}
+                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+              >
+                <option value="off">Выкл</option>
+                <option value="meta_gate">Gate</option>
+                <option value="meta_sizing">Sizing</option>
               </select>
             </label>
             <label className="flex flex-col gap-1">
@@ -1970,61 +1991,153 @@ export function BotsTournamentTab({
                       <th className="py-1 px-1.5 text-right">Overlap %</th>
                       <th className="py-1 px-1.5 text-right">Heat rej.</th>
                       <th className="py-1 px-1.5 text-right">Max DD %</th>
+                      <th className="py-1 px-1.5 text-right">ML A/B (Δ t)</th>
                       <th className="py-1 pl-1.5 text-right">Stress 2×</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {portfolioReport.candidates.slice(0, 12).map((cand) => (
-                      <tr
-                        key={cand.candidate_id}
-                        data-testid={`portfolio-cand-${cand.candidate_id}`}
-                        className="border-t border-white/[0.04]"
-                      >
-                        <td className="py-1 pr-2 text-left font-sans text-[#e6edf3]">
-                          {cand.params.strategy_id} · {cand.timeframe}
-                        </td>
-                        <td className="py-1 px-1.5 text-left">
-                          <span
-                            className={`px-1 py-px rounded border text-[8.5px] font-semibold ${verdictBadgeClass(cand.verdict)}`}
-                          >
-                            {cand.verdict}
-                          </span>
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
-                          {cand.daily_t_stat ?? "—"}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
-                          {cand.oos_t_stat ?? "—"}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
-                          {cand.daily_sharpe ?? "—"}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
-                          {cand.avg_pairwise_corr ?? "—"}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-[#e6edf3]">
-                          {formatPercent(cand.concurrent_overlap_pct, false, 1)}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-amber-200">
-                          {cand.rejected_portfolio_heat}
-                        </td>
-                        <td className="py-1 px-1.5 text-right text-rose-300">
-                          {formatPercent(cand.portfolio_max_dd_pct, false, 2)}
-                        </td>
-                        <td
-                          className={`py-1 pl-1.5 text-right ${
-                            decimalSign(cand.stress_2x_net_pnl_rub) === -1
-                              ? "text-rose-300"
-                              : "text-emerald-300"
-                          }`}
+                    {portfolioReport.candidates.slice(0, 12).map((cand) => {
+                      const mlActive =
+                        cand.meta_labeling_mode !== undefined &&
+                        cand.meta_labeling_mode !== "off";
+                      const deltaSign = decimalSign(cand.delta_daily_t_stat ?? null);
+                      return (
+                        <tr
+                          key={cand.candidate_id}
+                          data-testid={`portfolio-cand-${cand.candidate_id}`}
+                          onClick={() =>
+                            setSelectedPortfolioCand((prev) =>
+                              prev?.candidate_id === cand.candidate_id ? null : cand,
+                            )
+                          }
+                          className="border-t border-white/[0.04] hover:bg-white/[0.03] cursor-pointer"
                         >
-                          {formatSignedRub(cand.stress_2x_net_pnl_rub)}
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="py-1 pr-2 text-left font-sans text-[#e6edf3]">
+                            {cand.params.strategy_id} · {cand.timeframe}
+                          </td>
+                          <td className="py-1 px-1.5 text-left">
+                            <span
+                              className={`px-1 py-px rounded border text-[8.5px] font-semibold ${verdictBadgeClass(cand.verdict)}`}
+                            >
+                              {cand.verdict}
+                            </span>
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                            {cand.daily_t_stat ?? "—"}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                            {cand.oos_t_stat ?? "—"}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                            {cand.daily_sharpe ?? "—"}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                            {cand.avg_pairwise_corr ?? "—"}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                            {formatPercent(cand.concurrent_overlap_pct, false, 1)}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-amber-200">
+                            {cand.rejected_portfolio_heat}
+                          </td>
+                          <td className="py-1 px-1.5 text-right text-rose-300">
+                            {formatPercent(cand.portfolio_max_dd_pct, false, 2)}
+                          </td>
+                          <td className="py-1 px-1.5 text-right whitespace-nowrap">
+                            {mlActive ? (
+                              <span className="inline-flex items-center gap-1">
+                                <span
+                                  className={
+                                    deltaSign === 1
+                                      ? "text-emerald-300"
+                                      : deltaSign === -1
+                                        ? "text-rose-300"
+                                        : "text-[#8b9bb0]"
+                                  }
+                                >
+                                  {cand.delta_daily_t_stat ?? "—"}
+                                </span>
+                                <span
+                                  className={`px-1 py-px rounded border text-[8px] font-sans ${
+                                    cand.ml_improved_oos
+                                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                                      : "border-white/15 bg-white/5 text-[#9aa8b8]"
+                                  }`}
+                                >
+                                  {cand.ml_improved_oos ? "ML Улучшил" : "Без эффекта"}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-[#64748b]">—</span>
+                            )}
+                          </td>
+                          <td
+                            className={`py-1 pl-1.5 text-right ${
+                              decimalSign(cand.stress_2x_net_pnl_rub) === -1
+                                ? "text-rose-300"
+                                : "text-emerald-300"
+                            }`}
+                          >
+                            {formatSignedRub(cand.stress_2x_net_pnl_rub)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              {selectedPortfolioCand && (
+                <div
+                  data-testid="portfolio-candidate-drawer"
+                  className="mt-1 rounded-lg border border-indigo-400/25 bg-[#0c1117]/90 px-2.5 py-2 text-[10px] text-[#c9d4e0] flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#e6edf3]">
+                      {selectedPortfolioCand.params.strategy_id} · {selectedPortfolioCand.timeframe}{" "}
+                      ({selectedPortfolioCand.tickers.join(", ")})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPortfolioCand(null)}
+                      className="text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+                    >
+                      Закрыть
+                    </button>
+                  </div>
+                  <div className="text-[9.5px] text-[#9aa8b8]">
+                    {selectedPortfolioCand.verdict_reason_ru}
+                  </div>
+                  {selectedPortfolioCand.meta_labeling_mode &&
+                    selectedPortfolioCand.meta_labeling_mode !== "off" && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-num text-[9.5px] text-indigo-200 border-t border-white/[0.06] pt-1">
+                        <span>
+                          ML: {selectedPortfolioCand.meta_labeling_mode} (
+                          {selectedPortfolioCand.meta_model_kind ?? "—"})
+                        </span>
+                        <span>
+                          daily t: {selectedPortfolioCand.baseline_daily_t_stat ?? "—"} →{" "}
+                          {selectedPortfolioCand.ml_daily_t_stat ?? "—"} (Δ{" "}
+                          {selectedPortfolioCand.delta_daily_t_stat ?? "—"})
+                        </span>
+                        <span>
+                          Max DD:{" "}
+                          {formatPercent(
+                            selectedPortfolioCand.baseline_max_dd_pct ?? null,
+                            false,
+                            2,
+                          )}{" "}
+                          → {formatPercent(selectedPortfolioCand.ml_max_dd_pct ?? null, false, 2)}
+                        </span>
+                        <span>
+                          Отфильтровано: {selectedPortfolioCand.ml_filtered_signals_count ?? 0}
+                        </span>
+                        <span>
+                          Purged train: {selectedPortfolioCand.ml_purged_train_events ?? 0}
+                        </span>
+                      </div>
+                    )}
+                </div>
+              )}
             </div>
           )}
 

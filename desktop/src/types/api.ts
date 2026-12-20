@@ -2356,6 +2356,15 @@ export interface BotSearchFilterConfig {
   require_positive_stress_2x: boolean;
 }
 
+export type BotFundingPreset =
+  | "zero"
+  | "asymmetric"
+  | "symmetric"
+  | "per_instrument_asymmetric";
+
+export type BotMetaLabelMode = "off" | "meta_gate" | "meta_sizing";
+export type BotMetaModelKind = "l2_logistic" | "shallow_catboost";
+
 export interface BotSearchRequest {
   tickers: string[];
   timeframes: string[];
@@ -2380,8 +2389,11 @@ export interface BotSearchRequest {
   auto_promote?: boolean;
   allow_overnight?: boolean | null;
   execution_mode?: "market_next_open" | "limit_pullback";
-  funding_preset?: "zero" | "asymmetric" | "symmetric";
+  funding_preset?: BotFundingPreset;
   overnight_funding_bps_per_day?: string | null;
+  enable_meta_labeling?: BotMetaLabelMode;
+  meta_model_kind?: BotMetaModelKind;
+  meta_min_prob?: string;
   preset?: BotSearchPreset | null;
   filters?: BotSearchFilterConfig | null;
 }
@@ -2718,6 +2730,17 @@ export interface PortfolioCandidateResult {
   isolated_peak: boolean;
   filter_reasons: string[];
   passes_filters: boolean;
+  meta_labeling_mode?: BotMetaLabelMode;
+  meta_model_kind?: string | null;
+  baseline_daily_t_stat?: string | null;
+  ml_daily_t_stat?: string | null;
+  delta_daily_t_stat?: string | null;
+  baseline_max_dd_pct?: string | null;
+  ml_max_dd_pct?: string | null;
+  baseline_oos_net_pnl_rub?: string | null;
+  ml_filtered_signals_count?: number;
+  ml_purged_train_events?: number;
+  ml_improved_oos?: boolean;
   per_ticker: PortfolioTickerSummary[];
 }
 
