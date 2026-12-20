@@ -87,14 +87,14 @@ export function MultiChartView({
 
   return (
     <div
-      className="flex-1 min-h-0 min-w-0 flex flex-col gap-1.5"
+      className="flex-1 min-h-0 min-w-0 flex flex-col bg-[var(--bg-canvas)]"
       data-testid="multichart-view"
     >
-      <div className="h-[26px] shrink-0 px-2 rounded-xl bg-white/[0.03] border border-white/[0.05] flex items-center justify-between gap-2">
+      <div className="h-7 shrink-0 px-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Columns2 className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-          <span className="text-[11px] font-medium text-[#f1f5f9] truncate">Мульти-график</span>
-          <span className="text-[10px] text-[#5d6d82] truncate">
+          <Columns2 className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" strokeWidth={1.5} />
+          <span className="text-[11px] font-medium text-[var(--text-primary)] truncate">Мульти-график</span>
+          <span className="text-[10px] text-[var(--text-muted)] truncate">
             синхронный ТФ {timeframe} · {ticker}
           </span>
         </div>
@@ -105,7 +105,7 @@ export function MultiChartView({
               data-testid="multichart-link-group"
               value={linkGroup}
               onChange={(e) => onChangeLinkGroup(e.target.value as LinkGroup)}
-              className="h-[20px] rounded-md bg-[#0b1017] border border-[#2a384b] text-[10px] text-[#e6edf3] px-1 cursor-pointer"
+              className="h-5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-primary)] px-1 cursor-pointer"
             >
               <option value="none">Без группы</option>
               <option value="blue">Синий</option>
@@ -113,7 +113,7 @@ export function MultiChartView({
               <option value="amber">Янтар.</option>
             </select>
           )}
-          <label className="text-[10px] text-[#64748b]" htmlFor="multichart-companion-select">
+          <label className="text-[10px] text-[var(--text-muted)]" htmlFor="multichart-companion-select">
             Поводырь
           </label>
           <select
@@ -121,7 +121,7 @@ export function MultiChartView({
             data-testid="multichart-companion-select"
             value={companion}
             onChange={(e) => handleCompanionChange(e.target.value)}
-            className="h-[20px] rounded-md bg-[#0b1017] border border-[#2a384b] text-[10.5px] text-[#e6edf3] px-1.5 cursor-pointer"
+            className="h-5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-primary)] px-1.5 cursor-pointer"
           >
             {options.map((option) => (
               <option key={option} value={option}>
@@ -134,10 +134,10 @@ export function MultiChartView({
             data-testid="multichart-toggle"
             aria-pressed={split}
             onClick={() => setSplit((value) => !value)}
-            className={`h-[20px] px-2 rounded-md border text-[10px] font-medium cursor-pointer transition-colors ${
+            className={`h-5 px-2 rounded-md border border-transparent text-[10.5px] font-medium cursor-pointer transition-colors ${
               split
-                ? "border-teal-500/45 bg-teal-500/18 text-teal-200"
-                : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0] hover:text-[#e6edf3]"
+                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
             }`}
             title="Показать второй график-поводырь рядом с рабочим тикером"
           >
@@ -148,30 +148,30 @@ export function MultiChartView({
 
       <div
         className={
-          split ? "flex-1 min-h-0 grid grid-cols-2 gap-1.5" : "flex-1 min-h-0 flex"
+          split ? "flex-1 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)]" : "flex-1 min-h-0 flex"
         }
         data-testid="multichart-grid"
         data-split={split ? "true" : "false"}
       >
-        <div className="min-w-0 min-h-0 flex flex-col overflow-hidden rounded-2xl">
+        <div className="min-w-0 min-h-0 flex flex-col overflow-hidden">
           {mainChart}
         </div>
         {split && (
           <div
-            className="min-w-0 min-h-0 flex flex-col overflow-hidden rounded-2xl"
+            className="min-w-0 min-h-0 flex flex-col overflow-hidden"
             data-testid="multichart-companion"
           >
-            <div className="h-[22px] shrink-0 px-2 flex items-center justify-between bg-white/[0.03] border-b border-white/[0.05]">
+            <div className="h-6 shrink-0 px-2.5 flex items-center justify-between bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
               <button
                 type="button"
                 data-testid="multichart-companion-ticker"
                 onClick={() => onSelectTicker?.(companion)}
-                className="text-[11px] font-semibold text-[#e6edf3] hover:text-teal-300 cursor-pointer"
+                className="text-[11px] font-semibold text-[var(--text-primary)] hover:text-white cursor-pointer"
                 title="Открыть тикер-поводырь как рабочий"
               >
                 {companion}
               </button>
-              <span className="text-[10px] text-[#8b9bb0] font-num">
+              <span className="text-[10.5px] text-[var(--text-secondary)] font-num">
                 {companionLoading ? "…" : companionLast !== null ? formatPrice(companionLast, 2) : "—"}
               </span>
             </div>

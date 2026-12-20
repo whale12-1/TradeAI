@@ -72,6 +72,7 @@ import { playAlertChime } from "./lib/sound";
 import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
+import { StatusBar } from "./components/StatusBar";
 import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
@@ -2192,7 +2193,7 @@ export function App() {
   }, [hotkeyBindings, activeTicker, handleFlattenPosition, handleCancelAllOrders]);
 
   const chartNode = (
-    <div className="flex-1 min-h-0 flex flex-col gap-1.5 min-w-0">
+    <div className="flex-1 min-h-0 flex flex-col min-w-0">
       {replayOpen && (
         <BarReplayBar
           ticker={activeTicker}
@@ -2279,57 +2280,30 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden flex flex-col tc-canvas-bg p-2 pt-1.5 gap-2 text-[#f1f5f9]"
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       data-universe-stocks={universeCounts?.stocks ?? undefined}
     >
       <TopBar
-        brokerMode={activeBrokerMode}
         portfolio={portfolio}
         liveSummary={null}
-        hardware={hardware}
         tradingHalted={tradingHalted}
         killSwitchBusy={killSwitchBusy}
-        wsConnected={wsConnected}
         copilotOpen={copilotOpen}
-        onOpenConnectModal={() => setModalOpen(true)}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
-        onFocusModelHub={() => setModelHubOpen(true)}
-        onOpenModelHub={() => setModelHubOpen(true)}
         onOpenCopilot={() => {
           setCopilotOpen(true);
           requestAnimationFrame(() => copilotInputRef.current?.focus());
         }}
-        onRefreshMarket={() => void handleRefreshMarket()}
-        refreshingMarket={refreshingMarket}
-        wsPingMs={wsPingMs}
-        quoteAgeSec={quoteAgeSec}
-        isFeedStale={isFeedStale}
-        clockDriftMs={clockDriftMs}
-        onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
         onDetachWindow={handleDetachWindow}
-        reconciliationStatus={reconciliationStatus}
-        onReconcile={handleReconcile}
-        reconcileBusy={reconcileBusy}
-        lastBarTs={lastBarTs}
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
         onOpenCommandPalette={() => setPaletteOpen(true)}
-        feedStatus={feedStatus}
-        simulatorEnabled={simulatorEnabled}
-        sessionIsOpen={sessionIsOpen ?? sessionStatus?.is_open}
-        onToggleSimulator={handleToggleSimulator}
-        activeModulesCount={activeModulesCount}
-        totalModulesCount={totalModulesCount}
-        onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
         enabledModules={enabledModules}
-        activeProfileId={modulesStatus?.active_profile ?? null}
-        profiles={modulesStatus?.profiles ?? []}
         onSelectWorkspace={setActiveWorkspaceId}
         onCreateWorkspace={handleCreateWorkspace}
         onDeleteWorkspace={handleDeleteWorkspace}
-        onOpenProfilesModal={() => handleOpenExtensionsHub("profiles")}
         activePresetId={modulesStatus?.active_preset ?? null}
         onApplyPreset={handleApplyPreset}
         presetBusy={presetBusy}
@@ -2337,28 +2311,28 @@ export function App() {
       />
 
       {backendError && (
-        <div className="shrink-0 h-7 px-3 rounded-xl bg-amber-500/12 border border-amber-500/25 flex items-center gap-2 text-[11px] text-amber-200">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        <div className="shrink-0 h-7 px-3 bg-[var(--color-warn-tint)] border-b border-[var(--border-subtle)] flex items-center gap-2 text-[11px] text-[#FCD34D]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span className="truncate">{backendError}</span>
         </div>
       )}
 
       {tradingHalted && (
         <div
-          className="shrink-0 h-7 px-3 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center gap-2 text-[11px] font-medium text-red-200"
+          className="shrink-0 h-7 px-3 bg-[var(--color-down-tint)] border-b border-[var(--border-subtle)] flex items-center gap-2 text-[11px] font-medium text-[#FCA5A5]"
           data-testid="halted-banner"
         >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#EF4444]" strokeWidth={1.5} />
           <span>Режим экстренной остановки (Kill Switch) активен — размещение заявок заблокировано.</span>
         </div>
       )}
 
-      {/* Main 3-pane floating workspace with slim translucent splitters */}
+      {/* Flat Obsidian IDE workspace separated by 1px subtle dividers */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {centerViewType !== "quik_table" && centerViewType !== "bonds" && (
           <>
             <div
-              className="shrink-0 flex min-h-0 overflow-hidden rounded-2xl [&>aside]:w-full [&>aside]:min-w-0"
+              className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
               style={{ width: layout.leftWidth }}
             >
               <LeftSidebar
@@ -2392,22 +2366,16 @@ export function App() {
               onPointerDown={(e) => layout.startDrag("left", e)}
               onDoubleClick={() => layout.resetPanel("left")}
               title="Перетащите для изменения ширины · двойной клик — сброс"
-              className="group w-[6px] shrink-0 cursor-col-resize flex items-center justify-center"
+              className="group relative w-px shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
             >
-              <span
-                className={`w-[2px] rounded-full transition-all duration-200 ${
-                  layout.draggingPanel === "left"
-                    ? "h-24 bg-teal-400/80"
-                    : "h-10 bg-transparent group-hover:bg-teal-400/50"
-                }`}
-              />
+              <span className="absolute inset-y-0 -left-1 -right-1" />
             </div>
           </>
         )}
 
         <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
           {centerViewType === "quik_table" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col rounded-2xl">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <MarketScreenerView
                 activeTicker={activeTicker}
                 onSelectTicker={(nextTicker) => {
@@ -2418,7 +2386,7 @@ export function App() {
               />
             </div>
           ) : centerViewType === "bonds" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col rounded-2xl">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <BondsScreenerView onAskCopilot={handleAskCopilotScreenerPrompt} />
             </div>
           ) : (
@@ -2458,18 +2426,12 @@ export function App() {
                 onPointerDown={(e) => layout.startDrag("bottom", e)}
                 onDoubleClick={() => layout.resetPanel("bottom")}
                 title="Перетащите для изменения высоты · двойной клик — сброс"
-                className="group h-[6px] shrink-0 cursor-row-resize flex items-center justify-center"
+                className="group relative h-px shrink-0 cursor-row-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
               >
-                <span
-                  className={`h-[2px] rounded-full transition-all duration-200 ${
-                    layout.draggingPanel === "bottom"
-                      ? "w-24 bg-teal-400/80"
-                      : "w-12 bg-transparent group-hover:bg-teal-400/50"
-                  }`}
-                />
+                <span className="absolute inset-x-0 -top-1 -bottom-1" />
               </div>
 
-              <div className="shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden">
+              <div className="shrink-0 min-h-0 flex flex-col overflow-hidden">
                 <BottomPanel
                   ticker={activeTicker}
                   orderbook={orderbook}
@@ -2546,15 +2508,9 @@ export function App() {
               onPointerDown={(e) => layout.startDrag("copilot", e)}
               onDoubleClick={() => layout.resetPanel("copilot")}
               title="Перетащите для изменения ширины · двойной клик — сброс"
-              className="group w-[6px] shrink-0 cursor-col-resize flex items-center justify-center"
+              className="group relative w-px shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
             >
-              <span
-                className={`w-[2px] rounded-full transition-all duration-200 ${
-                  layout.draggingPanel === "copilot"
-                    ? "h-24 bg-teal-400/80"
-                    : "h-10 bg-transparent group-hover:bg-teal-400/50"
-                }`}
-              />
+              <span className="absolute inset-y-0 -left-1 -right-1" />
             </div>
             <div
               className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
@@ -2593,6 +2549,36 @@ export function App() {
           </>
         )}
       </main>
+
+      <StatusBar
+        brokerMode={activeBrokerMode}
+        wsConnected={wsConnected}
+        feedStatus={feedStatus}
+        simulatorEnabled={simulatorEnabled}
+        sessionIsOpen={sessionIsOpen ?? sessionStatus?.is_open}
+        sessionStatus={sessionStatus}
+        lastBarTs={lastBarTs}
+        refreshingMarket={refreshingMarket}
+        onRefreshMarket={() => void handleRefreshMarket()}
+        reconciliationStatus={reconciliationStatus}
+        reconcileBusy={reconcileBusy}
+        onReconcile={handleReconcile}
+        wsPingMs={wsPingMs}
+        quoteAgeSec={quoteAgeSec}
+        isFeedStale={isFeedStale}
+        clockDriftMs={clockDriftMs}
+        activeModulesCount={activeModulesCount}
+        totalModulesCount={totalModulesCount}
+        activeProfileId={modulesStatus?.active_profile ?? null}
+        profiles={modulesStatus?.profiles ?? []}
+        onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
+        onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
+        hardware={hardware}
+        modelHubStatus={modelHubStatus}
+        mlStatus={mlStatus}
+        onOpenModelHub={() => setModelHubOpen(true)}
+        onOpenConnectModal={() => setModalOpen(true)}
+      />
 
       <NewsShockBanner
         events={newsShocks}

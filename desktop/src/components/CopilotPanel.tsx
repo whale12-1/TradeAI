@@ -28,8 +28,8 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { captureActiveScreen, fetchHardware, submitCopilotFeedback } from "../lib/api";
-import { formatGb, formatTimeShort } from "../lib/format";
+import { captureActiveScreen, submitCopilotFeedback } from "../lib/api";
+import { formatTimeShort } from "../lib/format";
 import type {
   AttachmentMeta,
   ChartAnnotation,
@@ -38,7 +38,6 @@ import type {
   CopilotMessageView,
   HardwareTelemetry,
   MlDiagnosticsStatus,
-  ModelHubMode,
   ModelHubStatus,
   OrderDiffView,
   Quote,
@@ -133,29 +132,6 @@ function formatLevelsCountRu(count: number): string {
   }
   return `${count} уровней`;
 }
-
-const SLOT_BADGE_MAP: Record<ModelHubMode, { label: string; dotClass: string; className: string }> = {
-  fallback: {
-    label: "Fallback",
-    dotClass: "bg-[#64748b]",
-    className: "text-[#94a3b8]",
-  },
-  local_gguf: {
-    label: "Vulkan",
-    dotClass: "bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.6)]",
-    className: "text-emerald-300",
-  },
-  ollama: {
-    label: "Ollama",
-    dotClass: "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.6)]",
-    className: "text-sky-300",
-  },
-  cloud_byok: {
-    label: "BYOK",
-    dotClass: "bg-amber-400 shadow-[0_0_6px_rgba(245,158,11,0.6)]",
-    className: "text-amber-300",
-  },
-};
 
 function findActiveMention(text: string, caret: number): ActiveMentionQuery | null {
   const before = text.slice(0, caret);
@@ -332,21 +308,21 @@ export function CopilotPanel({
   open,
   activeTicker,
   timeframe,
-  hardware,
-  mlStatus,
+  hardware: _hardware,
+  mlStatus: _mlStatus,
   inputRef,
   onClose,
   tickers = [],
   messages = [],
   loading = false,
   tradingHalted = false,
-  modelHubStatus = null,
+  modelHubStatus: _modelHubStatus = null,
   pendingAttachment = null,
   onClearAttachment,
   onAttachScreenshot,
   onSendMessage,
   onClearHistory,
-  onOpenModelHub,
+  onOpenModelHub: _onOpenModelHub,
   onShowDiffOnChart,
   onApproveDiff,
   onRejectDiff,
@@ -377,49 +353,7 @@ export function CopilotPanel({
   const [badEditorMsgId, setBadEditorMsgId] = useState<string | null>(null);
   const [badCorrectionDraft, setBadCorrectionDraft] = useState("");
   const [badNoteDraft, setBadNoteDraft] = useState("");
-  const [fallbackHardware, setFallbackHardware] = useState<HardwareTelemetry | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-
-  const activeMode: ModelHubMode = modelHubStatus?.active_mode ?? "fallback";
-  const slotBadge = SLOT_BADGE_MAP[activeMode];
-  const effectiveHardware = modelHubStatus?.hardware ?? hardware ?? fallbackHardware;
-
-  useEffect(() => {
-    if (!open || modelHubStatus?.hardware || hardware || fallbackHardware) {
-      return;
-    }
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const delays = [900, 2500, 5000];
-
-    const attempt = async (idx: number) => {
-      if (cancelled) return;
-      try {
-        const res = await fetchHardware();
-        if (!cancelled && res?.hardware) {
-          setFallbackHardware(res.hardware);
-          return;
-        }
-      } catch {
-        // Retry below if attempts remain
-      }
-      if (cancelled) return;
-      if (idx + 1 < delays.length) {
-        timer = setTimeout(() => {
-          void attempt(idx + 1);
-        }, delays[idx + 1]);
-      }
-    };
-
-    timer = setTimeout(() => {
-      void attempt(0);
-    }, delays[0]);
-
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [open, modelHubStatus?.hardware, hardware, fallbackHardware]);
 
   useEffect(() => {
     const el = scrollEndRef.current;
@@ -712,6 +646,12 @@ export function CopilotPanel({
     { key: "portfolio", label: "@portfolio" },
   ];
 
+  // Keep references used without ESLint unused-var warnings
+  void _hardware;
+  void _mlStatus;
+  void _modelHubStatus;
+  void _onOpenModelHub;
+
   const suggestions = [
     `Разбери @portfolio`,
     `Стакан и уровни @${activeTicker}`,
@@ -721,29 +661,22 @@ export function CopilotPanel({
 
   const canSend = (prompt.trim().length > 0 || Boolean(pendingAttachment)) && !loading;
 
-  const modelPillTitle =
-    activeMode === "fallback"
-      ? "Сейчас базовый анализатор — нажмите, чтобы подключить Ollama / GGUF"
-      : modelHubStatus?.active_model_name
-        ? `Model Hub · ${modelHubStatus.active_model_name}`
-        : `Открыть Model Hub (1 активный слот${mlStatus?.torch_version ? ` · PyTorch ${mlStatus.torch_version}` : ""})`;
-
   return (
     <aside
-      className="w-[360px] shrink-0 tc-card flex flex-col min-h-0 overflow-hidden"
+      className="w-[360px] shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden"
       data-testid="copilot-panel"
     >
       {/* Minimal Header */}
-      <div className="h-[42px] shrink-0 border-b border-white/[0.04] px-3 flex items-center justify-between gap-2">
+      <div className="h-9 shrink-0 border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Sparkles className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-          <span className="text-[12.5px] font-semibold text-[#f1f5f9] truncate">AI Copilot</span>
-          <kbd className="px-1.5 py-0.5 rounded-md bg-white/[0.05] text-[9px] font-mono text-[#8b9bb0] shrink-0">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" strokeWidth={1.5} />
+          <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">AI Copilot</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[9.5px] font-mono text-[var(--text-muted)] shrink-0">
             Ctrl+K
           </kbd>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {onClearHistory && (
             <button
               type="button"
@@ -752,20 +685,20 @@ export function CopilotPanel({
               data-testid="copilot-clear-history-btn"
               title="Очистить историю диалога"
               aria-label="Очистить историю диалога"
-              className="h-7 w-7 rounded-lg hover:bg-white/[0.06] flex items-center justify-center text-[#8b9bb0] hover:text-rose-300 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[#EF4444] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
             </button>
           )}
 
           <button
             type="button"
             onClick={onClose}
-            className="h-7 w-7 rounded-lg hover:bg-white/[0.06] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer"
+            className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             title="Свернуть панель Copilot"
             aria-label="Свернуть панель Copilot"
           >
-            <PanelRightClose className="h-3.5 w-3.5" />
+            <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>
         </div>
       </div>
@@ -820,7 +753,7 @@ export function CopilotPanel({
                       inputRef.current?.focus();
                     }
                   }}
-                  className="shrink-0 px-2.5 py-1 rounded-full bg-teal-500/12 hover:bg-teal-500/20 border border-teal-500/25 text-[10.5px] font-medium text-teal-200 transition-colors cursor-pointer disabled:opacity-50"
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-[10.5px] font-medium text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Где я теряю деньги @xray?
                 </button>
@@ -874,7 +807,7 @@ export function CopilotPanel({
           if (isUser) {
             return (
               <div key={msg.id} className="flex flex-col items-end gap-1">
-                <div className="max-w-[92%] rounded-2xl bg-teal-500/12 px-3 py-2.5 space-y-1.5">
+                <div className="max-w-[92%] rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3 py-2 space-y-1.5">
                   {(msg.mentions.length > 0 || msg.attachment_meta?.has_screenshot) && (
                     <div className="flex flex-wrap gap-1">
                       {msg.mentions.map((mention) => (
@@ -909,7 +842,7 @@ export function CopilotPanel({
 
           return (
             <div key={msg.id} className="space-y-1.5">
-              <div className="rounded-2xl bg-white/[0.03] px-3 py-2.5 space-y-2">
+              <div className="rounded-lg bg-white/[0.025] px-3 py-2.5 space-y-2">
                 {msg.tool_trace.length > 0 && <ToolTraceBar entries={msg.tool_trace} />}
 
                 {msg.content && <FormattedMessageText text={msg.content} />}
@@ -1147,37 +1080,39 @@ export function CopilotPanel({
           </div>
         )}
 
-        <div className="rounded-2xl bg-[#121822]/90 border border-white/[0.08] focus-within:border-teal-400/50 focus-within:shadow-[0_0_0_3px_rgba(20,184,166,0.12)] transition-all duration-200 p-2.5 space-y-2">
-          {/* Top row: compact @-context chips + live chart context */}
+        <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition-colors p-2 space-y-1.5">
+          {/* Top row: compact single @TICKER chip + optional live chart context */}
           <div className="flex flex-wrap items-center gap-1">
-            {chips.map((chip) => {
-              const active = Boolean(selectedChips[chip.key]);
-              return (
-                <button
-                  key={chip.key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() =>
-                    setSelectedChips((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
-                  }
-                  data-testid={`context-chip-${chip.key}`}
-                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono transition-colors cursor-pointer ${
-                    active
-                      ? "bg-teal-500/15 text-teal-300"
-                      : "bg-white/[0.04] text-[#64748b] hover:text-[#cbd5e1]"
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              );
-            })}
+            {chips
+              .filter((chip) => chip.key === "ticker")
+              .map((chip) => {
+                const active = Boolean(selectedChips[chip.key]);
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setSelectedChips((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
+                    }
+                    data-testid={`context-chip-${chip.key}`}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                      active
+                        ? "bg-white/[0.1] text-[var(--text-primary)]"
+                        : "bg-white/[0.04] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
 
             {chartContext && (
               <div
                 className="flex flex-wrap items-center gap-1"
                 data-testid="copilot-chart-context-chips"
               >
-                <span className="px-1.5 py-0.5 rounded-md bg-white/[0.04] text-[9.5px] font-mono text-[#8b9bb0]">
+                <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-[10px] font-mono text-[var(--text-secondary)]">
                   График: {chartContext.ticker} {chartContext.timeframe.toUpperCase()}
                   {chartContext.user_levels.length > 0
                     ? ` · ${formatLevelsCountRu(chartContext.user_levels.length)}`
@@ -1186,7 +1121,7 @@ export function CopilotPanel({
                 {chartContext.selection && (
                   <span
                     data-testid="copilot-selection-chip"
-                    className="px-1.5 py-0.5 rounded-md bg-teal-500/15 text-[9.5px] font-mono text-teal-200 inline-flex items-center gap-1"
+                    className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] font-mono text-[var(--text-primary)] inline-flex items-center gap-1"
                   >
                     <span>Выделено: {chartContext.selection.bars_count} баров</span>
                     {onClearSelection && (
@@ -1194,9 +1129,9 @@ export function CopilotPanel({
                         type="button"
                         onClick={onClearSelection}
                         aria-label="Убрать выделение из контекста"
-                        className="text-teal-300/80 hover:text-white cursor-pointer"
+                        className="text-[var(--text-secondary)] hover:text-white cursor-pointer"
                       >
-                        <X className="h-2.5 w-2.5" />
+                        <X className="h-2.5 w-2.5" strokeWidth={1.5} />
                       </button>
                     )}
                   </span>
@@ -1224,39 +1159,17 @@ export function CopilotPanel({
             onKeyDown={handleKeyDown}
             placeholder={`Спросить про ${activeTicker} или ввести @…`}
             data-testid="copilot-input"
-            className="w-full resize-none bg-transparent text-[12px] text-[#f1f5f9] placeholder:text-[#5d6d82] focus:outline-none focus-visible:shadow-none leading-snug"
+            className="w-full resize-none bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:shadow-none leading-snug"
           />
 
-          {/* Bottom toolbar inside composer */}
+          {/* Bottom toolbar inside composer (Model/RAM lives in StatusBar) */}
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={onOpenModelHub}
-                data-testid="model-hub-card"
-                title={modelPillTitle}
-                className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[10px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer min-w-0 max-w-[205px]"
-              >
-                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${slotBadge.dotClass}`} />
-                <span
-                  data-testid="copilot-provider-badge"
-                  title={modelPillTitle}
-                  className={`truncate ${slotBadge.className}`}
-                >
-                  {modelHubStatus?.active_model_name ?? slotBadge.label}
-                </span>
-                {effectiveHardware && (
-                  <span className="text-[#64748b] font-num shrink-0 whitespace-nowrap">
-                    · RAM {formatGb(effectiveHardware.ram_used_gb)}
-                  </span>
-                )}
-              </button>
-
               {activeToolsCount !== undefined && totalToolsCount !== undefined && (
                 <span
                   data-testid="copilot-tools-budget-badge"
                   title={`Активно инструментов ИИ: ${activeToolsCount} из ${totalToolsCount} (экономия контекста LLM)`}
-                  className="px-1.5 py-0.5 rounded-md bg-teal-500/10 text-[9.5px] font-mono tabular-nums text-teal-300 shrink-0 whitespace-nowrap"
+                  className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono tabular-nums text-[var(--text-muted)] shrink-0 whitespace-nowrap"
                 >
                   {activeToolsCount}/{totalToolsCount}
                 </span>
@@ -1271,12 +1184,12 @@ export function CopilotPanel({
                 data-testid="copilot-snip-btn"
                 title="Snip-to-Copilot: захватить экран (в desktop-версии Tauri)"
                 aria-label="Снимок экрана в Copilot"
-                className="h-7 w-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[#8b9bb0] hover:text-teal-300 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                className="h-7 w-7 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
               >
                 {snipBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
                 ) : (
-                  <Scissors className="h-3.5 w-3.5" />
+                  <Scissors className="h-3.5 w-3.5" strokeWidth={1.5} />
                 )}
               </button>
 
@@ -1287,16 +1200,16 @@ export function CopilotPanel({
                 data-testid="copilot-send-btn"
                 title="Отправить запрос Copilot (Enter)"
                 aria-label="Отправить"
-                className={`h-7 w-7 rounded-full flex items-center justify-center transition-all duration-200 shrink-0 ${
+                className={`h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0 ${
                   canSend
-                    ? "bg-teal-500 hover:bg-teal-400 text-[#07090d] shadow-[0_0_12px_rgba(20,184,166,0.35)] cursor-pointer"
-                    : "bg-white/[0.06] text-[#5d6d82] cursor-not-allowed"
+                    ? "bg-[#FAFAFA] hover:bg-white/90 text-[#09090B] cursor-pointer"
+                    : "bg-white/[0.06] text-[var(--text-muted)] cursor-not-allowed"
                 }`}
               >
                 {loading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
                 ) : (
-                  <ArrowUp className="h-3.5 w-3.5 stroke-[2.5]" />
+                  <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
                 )}
               </button>
             </div>

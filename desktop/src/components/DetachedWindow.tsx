@@ -148,13 +148,13 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
   return (
     <div
       data-testid={`detached-window-${params.kind}`}
-      className="h-screen w-screen flex flex-col bg-[#090c10] text-[#e6edf3]"
+      className="h-screen w-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
-      <header className="h-10 shrink-0 px-3 flex items-center gap-2 border-b border-white/[0.06]">
+      <header className="h-10 shrink-0 px-3 bg-[var(--bg-surface)] flex items-center gap-2 border-b border-[var(--border-subtle)]">
         <span
           data-testid="detached-link-dot"
           title={`Цветовая линковка: ${params.link}`}
-          className={`h-2.5 w-2.5 rounded-full ${LINK_DOT[params.link]}`}
+          className={`h-2 w-2 rounded-full ${LINK_DOT[params.link]}`}
         />
         <form onSubmit={handleSubmit}>
           <input
@@ -162,7 +162,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
             onChange={(e) => setTickerInput(e.target.value.toUpperCase())}
             data-testid="detached-ticker-input"
             aria-label="Тикер"
-            className="h-7 w-24 px-2 rounded bg-white/[0.05] border border-white/[0.08] text-[12px] font-semibold focus:outline-none focus:border-teal-500/60"
+            className="h-7 w-24 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[12px] font-semibold focus:outline-none focus:border-[var(--border-strong)]"
           />
         </form>
         <span className="text-[12px] font-num tabular-nums">
@@ -170,7 +170,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
         </span>
         <span
           data-testid="detached-ws-state"
-          className={`ml-auto text-[10px] ${wsState === "live" ? "text-emerald-400" : "text-amber-300"}`}
+          className={`ml-auto text-[10.5px] ${wsState === "live" ? "text-[#22C55E]" : "text-[#F59E0B]"}`}
         >
           {wsState === "live" ? "WS live" : wsState === "connecting" ? "подключение…" : "нет связи"}
         </span>
@@ -187,31 +187,31 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
             onChangeTimeframe={setTimeframe}
           />
         ) : (
-          <div className="h-full grid grid-cols-[1fr_180px] gap-2 p-2 text-[11px] font-num tabular-nums">
-            <div className="overflow-y-auto" data-testid="detached-dom-ladder">
+          <div className="h-full grid grid-cols-[1fr_180px] gap-0 text-[11px] font-num tabular-nums bg-[var(--bg-surface)]">
+            <div className="overflow-y-auto p-2" data-testid="detached-dom-ladder">
               {[...(orderbook?.asks ?? [])].reverse().map((lvl) => (
-                <div key={`a-${lvl.price}`} className="flex justify-between text-rose-300">
+                <div key={`a-${lvl.price}`} className="flex justify-between text-[#EF4444]">
                   <span>{formatPrice(lvl.price)}</span>
                   <span>{lvl.quantity}</span>
-                  <span className="text-[#64748b]">{formatRub(lvl.total_rub, 0)}</span>
+                  <span className="text-[var(--text-muted)]">{formatRub(lvl.total_rub, 0)}</span>
                 </div>
               ))}
-              <div className="my-1 text-center text-[10px] text-[#8b9bb0]">
+              <div className="my-1 text-center text-[10px] text-[var(--text-secondary)]">
                 спред {orderbook?.spread_abs ?? "—"}
               </div>
               {(orderbook?.bids ?? []).map((lvl) => (
-                <div key={`b-${lvl.price}`} className="flex justify-between text-emerald-300">
+                <div key={`b-${lvl.price}`} className="flex justify-between text-[#22C55E]">
                   <span>{formatPrice(lvl.price)}</span>
                   <span>{lvl.quantity}</span>
-                  <span className="text-[#64748b]">{formatRub(lvl.total_rub, 0)}</span>
+                  <span className="text-[var(--text-muted)]">{formatRub(lvl.total_rub, 0)}</span>
                 </div>
               ))}
             </div>
-            <div className="overflow-y-auto border-l border-white/[0.06] pl-2" data-testid="detached-tape">
+            <div className="overflow-y-auto border-l border-[var(--border-subtle)] p-2" data-testid="detached-tape">
               {tape.map((p, idx) => (
                 <div
                   key={`${p.ts}-${idx}`}
-                  className={p.side === "BUY" ? "text-emerald-300" : "text-rose-300"}
+                  className={p.side === "BUY" ? "text-[#22C55E]" : "text-[#EF4444]"}
                 >
                   {formatPrice(p.price)} · {p.lots}
                 </div>

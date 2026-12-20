@@ -278,13 +278,13 @@ export function BarReplayBar({
   return (
     <div
       data-testid="bar-replay-bar"
-      className="shrink-0 rounded-2xl border border-amber-500/40 bg-[#12161f]/95 px-3 py-2 flex flex-col gap-2 text-[11px] shadow-[0_0_24px_rgba(245,158,11,0.08)]"
+      className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 flex flex-col gap-1.5 text-[11px]"
     >
       {/* Top row: badge + setup or playback controls */}
       <div className="flex flex-wrap items-center gap-2">
         <span
           data-testid="replay-sim-badge"
-          className="h-6 px-2 rounded-lg border border-amber-400/50 bg-amber-500/20 text-amber-200 font-semibold text-[10px] tracking-wider uppercase inline-flex items-center gap-1 shrink-0"
+          className="h-5 px-2 rounded bg-[var(--color-warn-tint)] text-[#F59E0B] font-semibold text-[10px] tracking-wider uppercase inline-flex items-center gap-1 shrink-0"
         >
           SIMULATION / BAR REPLAY
         </span>
@@ -297,7 +297,7 @@ export function BarReplayBar({
               data-testid="replay-tf-select"
               value={timeframe}
               onChange={(e) => setTimeframe(e.target.value as Timeframe)}
-              className="h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] text-[10.5px]"
+              className="h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[10.5px]"
             >
               {REPLAY_TIMEFRAMES.map((tf) => (
                 <option key={tf} value={tf}>
@@ -311,7 +311,7 @@ export function BarReplayBar({
               data-testid="replay-start-date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] text-[10.5px]"
+              className="h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[10.5px]"
             />
             <input
               type="date"
@@ -319,7 +319,7 @@ export function BarReplayBar({
               data-testid="replay-end-date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] text-[10.5px]"
+              className="h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[10.5px]"
             />
             <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
               <span>Капитал</span>
@@ -328,7 +328,7 @@ export function BarReplayBar({
                 data-testid="replay-capital-input"
                 value={capital}
                 onChange={(e) => setCapital(e.target.value)}
-                className="w-24 h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] font-num text-[10.5px]"
+              className="w-24 h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-num text-[10.5px]"
               />
             </label>
             <button
@@ -466,7 +466,7 @@ export function BarReplayBar({
               data-testid="replay-lots-input"
               value={lots}
               onChange={(e) => setLots(e.target.value)}
-              className="w-12 h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] font-num text-[10.5px]"
+              className="w-12 h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-num text-[10.5px]"
             />
           </label>
 
@@ -479,7 +479,7 @@ export function BarReplayBar({
                 value={limitPrice}
                 onChange={(e) => setLimitPrice(e.target.value)}
                 placeholder={session.current_bar.close}
-                className="w-20 h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] font-num text-[10.5px]"
+                className="w-20 h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-num text-[10.5px]"
               />
             </label>
           )}
@@ -492,7 +492,7 @@ export function BarReplayBar({
               value={stopLoss}
               onChange={(e) => setStopLoss(e.target.value)}
               placeholder="опц."
-              className="w-20 h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] font-num text-[10.5px]"
+              className="w-20 h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-num text-[10.5px]"
             />
           </label>
 
@@ -504,7 +504,7 @@ export function BarReplayBar({
               value={takeProfit}
               onChange={(e) => setTakeProfit(e.target.value)}
               placeholder="опц."
-              className="w-20 h-6 px-1.5 rounded-lg border border-white/[0.1] bg-[#0b0f17] text-[#f1f5f9] font-num text-[10.5px]"
+              className="w-20 h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-num text-[10.5px]"
             />
           </label>
 

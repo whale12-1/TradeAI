@@ -160,7 +160,7 @@ function sourceBadgeLabel(
   if (simulatorEnabled || feedStatus === "simulator" || source === "simulator") {
     return {
       label: "Симулятор",
-      cls: "text-amber-300 border-amber-500/40 bg-amber-500/12",
+      cls: "text-[#F59E0B] bg-[var(--color-warn-tint)]",
     };
   }
   if (
@@ -170,25 +170,25 @@ function sourceBadgeLabel(
   ) {
     return {
       label: "Биржа закрыта · пауза",
-      cls: "text-[#8b9bb0] border-[#2a384b] bg-[#141b24]",
+      cls: "text-[var(--text-secondary)] bg-white/[0.05]",
     };
   }
   if (feedStatus === "broker_degraded") {
     return {
       label: "Брокер недоступен",
-      cls: "text-rose-300 border-rose-500/40 bg-rose-500/15",
+      cls: "text-[#EF4444] bg-[var(--color-down-tint)]",
     };
   }
   if (!source) {
-    return { label: "—", cls: "text-[#5d6d82] border-[#1e2937] bg-[#090c10]" };
+    return { label: "—", cls: "text-[var(--text-muted)] bg-white/[0.03]" };
   }
   if (source === "moex_live" || source === "tinvest_live") {
-    return { label: source, cls: "text-emerald-300 border-emerald-500/30 bg-emerald-500/10" };
+    return { label: source, cls: "text-[#22C55E] bg-[var(--color-up-tint)]" };
   }
   if (source === "tinvest_sandbox") {
-    return { label: source, cls: "text-amber-300 border-amber-500/30 bg-amber-500/10" };
+    return { label: source, cls: "text-[#F59E0B] bg-[var(--color-warn-tint)]" };
   }
-  return { label: source, cls: "text-teal-300 border-teal-500/30 bg-teal-500/10" };
+  return { label: source, cls: "text-[var(--text-secondary)] bg-white/[0.05]" };
 }
 
 /** Compact venue label for DOM badges: server-side (broker) vs local terminal stop. */
@@ -815,81 +815,87 @@ export function BottomPanel({
   return (
     <section
       style={panelStyle}
-      className={`${panelHeightClass} shrink-0 rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex flex-col min-h-0 overflow-hidden`}
+      className={`${panelHeightClass} shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden`}
     >
-      {/* Header tabs */}
-      <div className="h-[40px] shrink-0 border-b border-white/[0.06] bg-white/[0.015] px-2.5 flex items-center justify-between gap-2 overflow-hidden">
-        <div className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1 text-[10.5px] min-[1360px]:text-[11px] xl:text-[11.5px] min-w-0 flex-1 overflow-x-auto no-scrollbar">
-          {visibleTabs.map(([id, label, testId]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              data-testid={testId}
-              title={label}
-              className={`h-[24px] px-1.5 min-[1360px]:px-2 xl:px-2.5 rounded-lg font-medium transition-all duration-200 ease-out cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                tab === id
-                  ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                  : "text-[#8b9bb0] hover:text-[#f1f5f9]"
-              }`}
-            >
-              {id === "orderbook" ? (
-                <span>
-                  Стакан<span className="hidden 2xl:inline"> и Лента</span>
-                </span>
-              ) : id === "journal" ? (
-                <span>
-                  Журнал<span className="hidden 2xl:inline"> и Лимиты</span>
-                </span>
-              ) : id === "ml" ? (
-                <span>
-                  ML<span className="hidden 2xl:inline">-диагностика</span>
-                </span>
-              ) : (
-                <span>{label}</span>
-              )}
-              {id === "orders" && activeOrders.length > 0 && (
-                <span
-                  data-testid="orders-count-badge"
-                  className="px-1.5 py-px rounded-full bg-sky-500/20 border border-sky-500/35 text-[9.5px] font-num font-semibold text-sky-300 leading-tight"
-                >
-                  {activeOrders.length}
-                </span>
-              )}
-              {id === "alerts" && alerts.filter((a) => a.status === "ACTIVE").length > 0 && (
-                <span
-                  data-testid="alerts-count-badge"
-                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/35 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
-                >
-                  {alerts.filter((a) => a.status === "ACTIVE").length}
-                </span>
-              )}
-              {id === "news" && highShockCount > 0 && (
-                <span
-                  data-testid="news-high-count-badge"
-                  title="HIGH-шоковые новости за последний час"
-                  className="px-1.5 py-px rounded-full bg-amber-500/20 border border-amber-500/40 text-[9.5px] font-num font-semibold text-amber-300 leading-tight"
-                >
-                  {highShockCount}
-                </span>
-              )}
-            </button>
-          ))}
+      {/* Flat IDE Header Tabs (VS Code / Cursor / Antigravity style) */}
+      <div className="h-9 shrink-0 border-b border-[var(--border-subtle)] px-2.5 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="flex items-center gap-0.5 h-full text-[11.5px] min-w-0 flex-1 overflow-x-auto no-scrollbar">
+          {visibleTabs.map(([id, label, testId]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                data-testid={testId}
+                title={label}
+                className={`relative h-full px-2.5 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                  active
+                    ? "text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {id === "orderbook" ? (
+                  <span>
+                    Стакан<span className="hidden 2xl:inline"> и Лента</span>
+                  </span>
+                ) : id === "journal" ? (
+                  <span>
+                    Журнал<span className="hidden 2xl:inline"> и Лимиты</span>
+                  </span>
+                ) : id === "ml" ? (
+                  <span>
+                    ML<span className="hidden 2xl:inline">-диагностика</span>
+                  </span>
+                ) : (
+                  <span>{label}</span>
+                )}
+                {id === "orders" && activeOrders.length > 0 && (
+                  <span
+                    data-testid="orders-count-badge"
+                    className="px-1.5 py-px rounded bg-white/[0.08] text-[9.5px] font-num font-semibold text-[var(--text-primary)] leading-tight"
+                  >
+                    {activeOrders.length}
+                  </span>
+                )}
+                {id === "alerts" && alerts.filter((a) => a.status === "ACTIVE").length > 0 && (
+                  <span
+                    data-testid="alerts-count-badge"
+                    className="px-1.5 py-px rounded bg-[var(--color-warn-tint)] text-[9.5px] font-num font-semibold text-[#F59E0B] leading-tight"
+                  >
+                    {alerts.filter((a) => a.status === "ACTIVE").length}
+                  </span>
+                )}
+                {id === "news" && highShockCount > 0 && (
+                  <span
+                    data-testid="news-high-count-badge"
+                    title="HIGH-шоковые новости за последний час"
+                    className="px-1.5 py-px rounded bg-[var(--color-warn-tint)] text-[9.5px] font-num font-semibold text-[#F59E0B] leading-tight"
+                  >
+                    {highShockCount}
+                  </span>
+                )}
+                {active && (
+                  <span className="pointer-events-none absolute bottom-0 left-1.5 right-1.5 h-[2px] bg-[var(--color-accent)]" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {/* Spread & source */}
-        <div className="flex items-center gap-1.5 xl:gap-2 text-[10.5px] xl:text-[11px] shrink-0">
-          <span className="hidden min-[1360px]:inline text-[#64748b] whitespace-nowrap">
+        <div className="flex items-center gap-2 text-[10.5px] shrink-0">
+          <span className="hidden min-[1360px]:inline text-[var(--text-muted)] whitespace-nowrap">
             <span className="hidden 2xl:inline">{ticker} · Спред: </span>
-            <span className="font-num tabular-nums text-[#f1f5f9]">
+            <span className="font-num tabular-nums text-[var(--text-primary)]">
               {formatPrice(orderbook?.spread_abs)} ₽
             </span>{" "}
-            <span className="hidden 2xl:inline font-num tabular-nums text-[#8b9bb0]">
+            <span className="hidden 2xl:inline font-num tabular-nums text-[var(--text-secondary)]">
               ({formatPercent(orderbook?.spread_pct, false, 4)})
             </span>
           </span>
           <span
-            className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono ${badge.cls}`}
+            className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${badge.cls}`}
             data-testid="orderbook-source-badge"
           >
             {badge.label}
@@ -900,9 +906,13 @@ export function BottomPanel({
             data-testid="bottom-panel-expand-btn"
             title={expanded ? "Свернуть панель" : "Развернуть панель"}
             aria-label={expanded ? "Свернуть панель" : "Развернуть панель"}
-            className="h-6 w-6 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer transition-all duration-200 ease-out"
+            className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
           >
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+            {expanded ? (
+              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
           </button>
         </div>
       </div>
@@ -910,63 +920,74 @@ export function BottomPanel({
       {/* Tab Body */}
       {tab === "orderbook" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Compact Microstructure Strip */}
-          <div
-            data-testid="microstructure-strip"
-            className="h-[26px] shrink-0 border-b border-white/[0.05] bg-white/[0.015] px-3 flex items-center justify-between gap-2 text-[10px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="text-[#8b9bb0]">
+          {/* Unified Single Non-Overlapping DOM Control Bar */}
+          <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-3 text-[10.5px] overflow-x-auto no-scrollbar whitespace-nowrap">
+            {/* Left: Microstructure Metrics */}
+            <div data-testid="microstructure-strip" className="flex items-center gap-3 min-w-0 shrink-0">
+              <span className="text-[var(--text-secondary)]">
                 Спред:{" "}
-                <span className="font-num font-medium text-[#e6edf3]">
+                <span className="font-num font-medium text-[var(--text-primary)]">
                   {formatDecimalRu(microstructure?.spread_bps, 1)} б.п.
                 </span>
               </span>
 
               <div className="flex items-center gap-1.5" title="Дисбаланс Bid/Ask в стакане">
-                <span className="text-[#8b9bb0]">Дисбаланс:</span>
-                <div className="w-[64px] h-[6px] rounded-full bg-[#1a2330] overflow-hidden flex shrink-0 border border-[#1e2937]">
+                <span className="text-[var(--text-secondary)]">Дисбаланс:</span>
+                <div className="w-[56px] h-[5px] rounded-full bg-white/[0.06] overflow-hidden flex shrink-0">
                   <div
-                    className="h-full bg-emerald-500/80 transition-[width] duration-150"
+                    className="h-full bg-[#22C55E]/75 transition-[width] duration-150"
                     style={{ width: imbWidths.bidPct }}
                   />
                   <div
-                    className="h-full bg-rose-500/80 transition-[width] duration-150"
+                    className="h-full bg-[#EF4444]/75 transition-[width] duration-150"
                     style={{ width: imbWidths.askPct }}
                   />
                 </div>
-                <span className="font-num font-medium text-[#e6edf3]">
+                <span className="font-num font-medium text-[var(--text-primary)]">
                   {formatSignedDecimalRu(microstructure?.imbalance_ratio, 2)}
                 </span>
               </div>
 
-              <span className="text-[#8b9bb0]">
-                Покупки в ленте:{" "}
-                <span className="font-num font-medium text-emerald-300">
+              <span className="hidden xl:inline text-[var(--text-secondary)]">
+                Покупки:{" "}
+                <span className="font-num font-medium text-[#22C55E]">
                   {formatPercent(microstructure?.tape_buy_pressure_pct, false, 1)}
                 </span>
-                <span className="text-[#5d6d82] font-num ml-1">
-                  · {formatDecimalRu(microstructure?.tape_prints_per_min, 1)} принтов/мин
+                <span className="text-[var(--text-muted)] font-num ml-1">
+                  · {formatDecimalRu(microstructure?.tape_prints_per_min, 1)}
+                  <span className="sr-only"> принтов</span>/мин
                 </span>
               </span>
 
               <span
                 data-testid="tape-cvd-badge"
                 title="Кумулятивная дельта сессии (CVD): покупки минус продажи"
-                className={`px-1.5 py-px rounded border font-num text-[9.5px] font-medium ${
+                className={`px-1.5 py-px rounded font-num text-[10px] font-medium ${
                   decimalSign(microstructure?.cvd_rub) === 1
-                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                    ? "bg-[var(--color-up-tint)] text-[#22C55E]"
                     : decimalSign(microstructure?.cvd_rub) === -1
-                      ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
-                      : "border-white/[0.08] bg-white/[0.03] text-[#8b9bb0]"
+                      ? "bg-[var(--color-down-tint)] text-[#EF4444]"
+                      : "bg-white/[0.04] text-[var(--text-secondary)]"
                 }`}
               >
                 CVD {microstructure?.cvd_lots ?? 0} л. · {formatSignedRub(microstructure?.cvd_rub ?? "0")}
               </span>
+
+              <span
+                className={`hidden min-[1440px]:inline text-[10px] font-num ${
+                  walls.length > 0 ? "text-[#F59E0B]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                Плотности: {walls.length}
+              </span>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="inline-flex items-center gap-0.5 rounded bg-[#090c10] border border-[#1e2937] p-0.5" data-testid="dom-lots-selector">
+            {/* Right: Controls & Restrained Execution Actions */}
+            <div data-testid="execution-pro-bar" className="flex items-center gap-1.5 shrink-0">
+              <div
+                className="inline-flex items-center gap-0.5 rounded-md bg-[var(--bg-elevated)] p-0.5"
+                data-testid="dom-lots-selector"
+              >
                 {[1, 5, 10].map((preset) => (
                   <button
                     key={preset}
@@ -976,10 +997,10 @@ export function BottomPanel({
                       setDomLots(preset);
                       setDomCustomLots(String(preset));
                     }}
-                    className={`h-4 px-1.5 rounded text-[9.5px] font-num cursor-pointer ${
+                    className={`h-[18px] px-1.5 rounded text-[10px] font-num cursor-pointer ${
                       domLots === preset
-                        ? "bg-teal-500/25 text-teal-200 font-semibold"
-                        : "text-[#64748b] hover:text-[#cbd5e1]"
+                        ? "bg-white/[0.12] text-[var(--text-primary)] font-semibold"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {preset}
@@ -999,7 +1020,7 @@ export function BottomPanel({
                     }
                   }}
                   title="Пользовательское кол-во лотов для клика по стакану"
-                  className="w-9 h-4 px-1 bg-transparent text-[9.5px] font-num text-[#f1f5f9] text-right focus:outline-none"
+                  className="w-8 h-[18px] px-1 bg-transparent text-[10px] font-num text-[var(--text-primary)] text-right focus:outline-none"
                 />
               </div>
 
@@ -1009,7 +1030,7 @@ export function BottomPanel({
                   data-testid="dom-link-group"
                   value={domLinkGroup}
                   onChange={(e) => onChangeDomLinkGroup(e.target.value as LinkGroup)}
-                  className="h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] text-[9.5px] text-[#cbd5e1]"
+                  className="h-[22px] px-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]"
                 >
                   <option value="none">Без</option>
                   <option value="blue">Синий</option>
@@ -1023,7 +1044,7 @@ export function BottomPanel({
                 data-testid="tape-size-filter"
                 value={tapeMinNotional}
                 onChange={(e) => setTapeMinNotional(e.target.value)}
-                className="h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] text-[9.5px] text-[#cbd5e1]"
+                className="h-[22px] px-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]"
               >
                 <option value="">Лента: все</option>
                 <option value="50000">≥ 50 тыс. ₽</option>
@@ -1037,45 +1058,30 @@ export function BottomPanel({
                   data-testid="orderbook-simulator-toggle"
                   aria-pressed={simulatorEnabled || feedStatus === "simulator"}
                   onClick={() => void onToggleSimulator(!(simulatorEnabled || feedStatus === "simulator"))}
-                  className={`px-1.5 py-px rounded border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                  className={`h-[22px] px-2 rounded-md border border-transparent text-[10px] font-medium cursor-pointer transition-colors ${
                     simulatorEnabled || feedStatus === "simulator"
-                      ? "border-amber-500/55 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
-                      : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0] hover:border-amber-500/45 hover:text-amber-200"
+                      ? "bg-[var(--color-warn-tint)] text-[#F59E0B]"
+                      : "text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-[#F59E0B]"
                   }`}
                 >
                   Симулятор
                 </button>
               )}
-              <span
-                className={`shrink-0 px-1.5 py-px rounded border text-[9.5px] font-medium font-num ${
-                  walls.length > 0
-                    ? "border-amber-500/40 bg-amber-500/12 text-amber-300"
-                    : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0]"
-                }`}
-              >
-                Плотности: {walls.length}
-              </span>
-            </div>
-          </div>
 
-          {/* Execution Pro Action Bar: Manual OrderTicket + Flatten / Reverse / Cancel All */}
-          <div
-            data-testid="execution-pro-bar"
-            className="h-[30px] shrink-0 border-b border-white/[0.06] bg-[#0c1118]/90 px-3 flex items-center justify-between gap-2 text-[10.5px] overflow-x-auto overflow-y-hidden whitespace-nowrap"
-          >
-            <div className="flex items-center gap-1.5">
+              <span className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" aria-hidden="true" />
+
               <button
                 type="button"
                 data-testid="toggle-order-ticket-btn"
                 onClick={() => setTicketOpen((prev) => !prev)}
-                className={`h-[22px] px-2.5 rounded border font-medium cursor-pointer flex items-center gap-1 transition-colors ${
+                className={`h-[22px] px-2 rounded-md border border-transparent font-medium cursor-pointer inline-flex items-center gap-1 transition-colors ${
                   ticketOpen
-                    ? "border-teal-400/55 bg-teal-500/22 text-teal-200"
-                    : "border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/18 text-teal-300"
+                    ? "bg-[#22C55E]/25 text-[#22C55E]"
+                    : "bg-[var(--color-up-tint)] hover:bg-[#22C55E]/20 text-[#22C55E]"
                 }`}
               >
-                <Plus className="h-3 w-3 shrink-0" />
-                <span>{ticketOpen ? "Скрыть тикет" : `Заявка ${ticker}`}</span>
+                <Plus className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                <span>{ticketOpen ? "Скрыть" : `Заявка`}</span>
               </button>
 
               {onFlattenPosition && (
@@ -1088,9 +1094,10 @@ export function BottomPanel({
                     Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
                   }}
                   title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
-                  className="h-[22px] px-2 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[#F59E0B] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
                 >
-                  {execBusy === "flatten" ? "Закрытие…" : `Flatten ${ticker}`}
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]/70" aria-hidden="true" />
+                  <span>{execBusy === "flatten" ? "Закрытие…" : "Flatten"}</span>
                 </button>
               )}
 
@@ -1104,9 +1111,9 @@ export function BottomPanel({
                     Promise.resolve(onReversePosition(ticker)).finally(() => setExecBusy(null));
                   }}
                   title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
-                  className="h-[22px] px-2 rounded border border-indigo-500/40 bg-indigo-500/12 hover:bg-indigo-500/22 text-indigo-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors"
+                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
                 >
-                  <ArrowLeftRight className="h-3 w-3 shrink-0" />
+                  <ArrowLeftRight className="h-3 w-3 shrink-0" strokeWidth={1.5} />
                   <span>{execBusy === "reverse" ? "Разворот…" : "Reverse"}</span>
                 </button>
               )}
@@ -1118,23 +1125,23 @@ export function BottomPanel({
                   disabled={cancellingAllOrders}
                   onClick={() => void handleCancelAll()}
                   title="Отменить все активные лимитные и условные заявки"
-                  className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/22 text-rose-300 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors"
+                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[#EF4444] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
                 >
-                  <XCircle className="h-3 w-3 shrink-0" />
+                  <XCircle className="h-3 w-3 shrink-0 text-[#EF4444]/75" strokeWidth={1.5} />
                   <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
                 </button>
               )}
-            </div>
 
-            {brokerError && (
-              <span
-                data-testid="broker-degraded-banner"
-                className="text-[10px] text-rose-300 truncate max-w-[320px]"
-                title={brokerError}
-              >
-                Ошибка брокера: {brokerError}
-              </span>
-            )}
+              {brokerError && (
+                <span
+                  data-testid="broker-degraded-banner"
+                  className="text-[10px] text-[#EF4444] truncate max-w-[200px]"
+                  title={brokerError}
+                >
+                  Ошибка: {brokerError}
+                </span>
+              )}
+            </div>
           </div>
 
           {ticketOpen && onApproveOrderDiff && onRejectOrderDiff && (
@@ -1150,9 +1157,9 @@ export function BottomPanel({
             />
           )}
 
-          <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2 p-2 overflow-hidden">
-          {/* Left: Dense Bid/Ask Orderbook */}
-          <div className="min-w-0 min-h-0 grid grid-cols-2 gap-1.5 rounded-xl bg-white/[0.02] p-1.5 overflow-hidden" data-testid="orderbook-panel">
+          <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[var(--border-subtle)] overflow-hidden">
+          {/* Left: Flat Bid/Ask Orderbook */}
+          <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)] overflow-hidden" data-testid="orderbook-panel">
             {/* Bids */}
             <div className="flex flex-col min-h-0 overflow-hidden">
               <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
@@ -1199,14 +1206,14 @@ export function BottomPanel({
                             ? () => onOrderbookPriceClick?.("BID", lvl.price, domLots)
                             : undefined
                         }
-                        className={`relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
+                        className={`relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[var(--bg-hover)] ${
                           wall
-                            ? "border-l-2 border-amber-400 bg-amber-500/8"
+                            ? "border-l-2 border-[#F59E0B]/70 bg-[var(--color-warn-tint)]"
                             : ""
                         } ${orderbookClickable ? "cursor-pointer" : ""}`}
                       >
                         <div
-                          className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
+                          className="absolute inset-y-0 right-0 bg-[#22C55E]/[0.10] pointer-events-none"
                           style={{ width: barWidthPct(lvl, maxTotal) }}
                         />
                         <span className="relative text-[#8b9bb0] truncate flex items-center gap-1 min-w-0">
@@ -1219,7 +1226,7 @@ export function BottomPanel({
                               onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
                               onDragEnd={() => setDraggingOrder(null)}
                               title={`Перетащите на другой уровень · LIMIT ${ord.side.toUpperCase()} ${ord.lots} л.`}
-                              className="px-1 py-px rounded bg-sky-500/25 border border-sky-400/50 text-[8.5px] font-semibold text-sky-200 cursor-grab shrink-0"
+                              className="px-1 py-px rounded bg-[var(--color-accent-tint)] text-[8.5px] font-semibold text-[#93C5FD] cursor-grab shrink-0"
                             >
                               L {ord.lots}
                             </span>
@@ -1235,7 +1242,7 @@ export function BottomPanel({
                               }
                               onDragEnd={() => setDraggingOrder(null)}
                               title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л. · ${venueInfo(cord.execution_venue).full}`}
-                              className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
+                              className="px-1 py-px rounded bg-[var(--color-warn-tint)] text-[#FCD34D] cursor-grab shrink-0"
                             >
                               SL {cord.lots}
                               <span
@@ -1254,7 +1261,7 @@ export function BottomPanel({
                             <span
                               data-testid="orderbook-wall-badge"
                               title={`Плотность BID: ${formatRub(wall.notional_rub, 0)}`}
-                              className="px-1 py-px rounded border border-amber-400/50 bg-amber-500/18 text-[9px] font-semibold text-amber-300 leading-none shrink-0"
+                              className="px-1 py-px rounded bg-[var(--color-warn-tint)] text-[9px] font-semibold text-[#F59E0B] leading-none shrink-0"
                             >
                               ×{formatDecimalRu(wall.multiple_of_median, 1)}
                             </span>
@@ -1320,14 +1327,14 @@ export function BottomPanel({
                             ? () => onOrderbookPriceClick?.("ASK", lvl.price, domLots)
                             : undefined
                         }
-                        className={`relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
+                        className={`relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[var(--bg-hover)] ${
                           wall
-                            ? "border-r-2 border-cyan-400 bg-cyan-500/8"
+                            ? "border-r-2 border-white/40 bg-white/[0.04]"
                             : ""
                         } ${orderbookClickable ? "cursor-pointer" : ""}`}
                       >
                         <div
-                          className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
+                          className="absolute inset-y-0 left-0 bg-[#EF4444]/[0.10] pointer-events-none"
                           style={{ width: barWidthPct(lvl, maxTotal) }}
                         />
                         <span className="relative font-medium text-red-400 truncate">
@@ -1347,7 +1354,7 @@ export function BottomPanel({
                               onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
                               onDragEnd={() => setDraggingOrder(null)}
                               title={`Перетащите на другой уровень · LIMIT ${ord.side.toUpperCase()} ${ord.lots} л.`}
-                              className="px-1 py-px rounded bg-sky-500/25 border border-sky-400/50 text-[8.5px] font-semibold text-sky-200 cursor-grab shrink-0"
+                              className="px-1 py-px rounded bg-[var(--color-accent-tint)] text-[8.5px] font-semibold text-[#93C5FD] cursor-grab shrink-0"
                             >
                               L {ord.lots}
                             </span>
@@ -1363,7 +1370,7 @@ export function BottomPanel({
                               }
                               onDragEnd={() => setDraggingOrder(null)}
                               title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л. · ${venueInfo(cord.execution_venue).full}`}
-                              className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
+                              className="px-1 py-px rounded bg-[var(--color-warn-tint)] text-[#FCD34D] cursor-grab shrink-0"
                             >
                               SL {cord.lots}
                               <span
@@ -1382,7 +1389,7 @@ export function BottomPanel({
                             <span
                               data-testid="orderbook-wall-badge"
                               title={`Плотность ASK: ${formatRub(wall.notional_rub, 0)}`}
-                              className="px-1 py-px rounded border border-cyan-400/50 bg-cyan-500/18 text-[9px] font-semibold text-cyan-300 leading-none shrink-0"
+                              className="px-1 py-px rounded bg-white/[0.08] text-[9px] font-semibold text-[var(--text-primary)] leading-none shrink-0"
                             >
                               ×{formatDecimalRu(wall.multiple_of_median, 1)}
                             </span>
@@ -1397,7 +1404,7 @@ export function BottomPanel({
           </div>
 
           {/* Right: Live Tape (Лента сделок) */}
-          <div className="flex flex-col min-w-0 min-h-0 rounded-xl bg-white/[0.02] p-1.5 overflow-hidden" data-testid="tape-panel">
+          <div className="flex flex-col min-w-0 min-h-0 overflow-hidden" data-testid="tape-panel">
             <div className="h-[22px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
               <span>Время</span>
               <span className="text-right">Цена</span>
