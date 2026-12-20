@@ -123,10 +123,16 @@ def create_market_router(
             board, engine, market = _lookup_instrument_meta(wide_feed, symbol)
             allow_live = bool(getattr(market_hub, "_allow_live_moex", True))
             moex_client = getattr(market_hub, "_moex_client", None)
+            get_ti_fn = getattr(market_hub, "get_tinvest_candles_client", None)
+            tinvest_client = get_ti_fn() if callable(get_ti_fn) else None
+            hub_settings = getattr(market_hub, "_settings", None)
+            prefer_tinvest = bool(getattr(hub_settings, "prefer_tinvest_candles", False))
             candles = await ensure_fn(
                 symbol,
                 timeframe,
                 moex_client=moex_client,
+                tinvest_client=tinvest_client,
+                prefer_tinvest=prefer_tinvest,
                 board=board,
                 engine=engine,
                 market=market,

@@ -367,6 +367,15 @@ def _board_path(ticker: str) -> str:
     return f"engines/{meta.engine}/markets/{meta.market}/boards/{meta.board}"
 
 
+@dataclass(frozen=True)
+class CandleFetchResult:
+    """Historical candle fetch result carrying explicit incompleteness warnings."""
+
+    candles: list[Candle]
+    incomplete: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
 class MoexIssClient:
     """Async HTTP client for MOEX ISS public endpoints."""
 
@@ -375,9 +384,15 @@ class MoexIssClient:
         base_url: str = "https://iss.moex.com/iss",
         timeout: float = 15.0,
         client: httpx.AsyncClient | None = None,
+        *,
+        allow_insecure_http_fallback: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.allow_insecure_http_fallback = bool(allow_insecure_http_fallback)
+        self.last_http_downgrade: bool = False
+        self.last_fetch_incomplete: bool = False
+        self.last_fetch_warnings: list[str] = []
         self._external_client = client
         self._owned_client: httpx.AsyncClient | None = None
 
@@ -430,10 +445,19 @@ class MoexIssClient:
                     )
                 return payload
             except httpx.ConnectError as exc:
-                if active_url.startswith("https://") and not tried_http_fallback:
+                if (
+                    self.allow_insecure_http_fallback
+                    and active_url.startswith("https://")
+                    and not tried_http_fallback
+                ):
                     tried_http_fallback = True
                     http_url = "http://" + active_url.removeprefix("https://")
-                    logger.debug("MOEX HTTPS connect failed; retrying over HTTP: %s", http_url)
+                    self.last_http_downgrade = True
+                    logger.warning(
+                        "MOEX HTTPS connect failed; falling back to plaintext HTTP "
+                        "(opt-in moex_allow_http_fallback=True): %s",
+                        http_url,
+                    )
                     try:
                         response = await client.get(http_url, params=params)
                         response.raise_for_status()
@@ -488,9 +512,9 @@ class MoexIssClient:
         endpoint: str,
         *,
         tolerate_errors: bool = False,
-    ) -> list[Candle]:
+    ) -> CandleFetchResult:
         if start_date > end_date:
-            return []
+            return CandleFetchResult(candles=[], incomplete=False, warnings=[])
         if timeframe not in MOEX_INTERVALS:
             raise ValueError(
                 f"Timeframe {timeframe.value!r} is not directly fetched from MOEX ISS; "
@@ -499,6 +523,8 @@ class MoexIssClient:
         interval = MOEX_INTERVALS[timeframe]
         all_by_ts: dict[datetime, Candle] = {}
         start_offset = 0
+        incomplete = False
+        warnings: list[str] = []
 
         for _ in range(_MAX_PAGES):
             params: dict[str, Any] = {
@@ -512,18 +538,29 @@ class MoexIssClient:
                 payload = await self._get_json(endpoint, params)
             except (httpx.HTTPError, ValueError) as exc:
                 if tolerate_errors:
+                    safe_err = redact_secrets(str(exc))
+                    warn_msg = (
+                        f"Неполная история MOEX для {norm_ticker} ({timeframe.value}, "
+                        f"start={start_offset}): {safe_err}"
+                    )
                     logger.warning(
                         "MOEX candles fetch failed for %s (%s, start=%d): %s",
                         norm_ticker,
                         timeframe.value,
                         start_offset,
-                        redact_secrets(str(exc)),
+                        safe_err,
                     )
+                    incomplete = True
+                    warnings.append(warn_msg)
                     break
                 raise
             raw_rows = _parse_block_rows(payload, "candles")
             if not raw_rows:
                 if tolerate_errors and start_offset == 0:
+                    warn_msg = (
+                        f"MOEX вернул пустую историю для {norm_ticker} ({timeframe.value}, "
+                        f"{start_date.isoformat()}..{end_date.isoformat()})"
+                    )
                     logger.info(
                         "MOEX returned empty candles for %s (%s, %s..%s)",
                         norm_ticker,
@@ -531,6 +568,8 @@ class MoexIssClient:
                         start_date.isoformat(),
                         end_date.isoformat(),
                     )
+                    incomplete = True
+                    warnings.append(warn_msg)
                 break
 
             parsed_page = parse_iss_candles(payload, norm_ticker, timeframe)
@@ -546,9 +585,20 @@ class MoexIssClient:
             if len(raw_rows) < _MOEX_DEFAULT_PAGE_SIZE:
                 break
 
-        return [all_by_ts[ts] for ts in sorted(all_by_ts)]
+        if self.last_http_downgrade:
+            warnings.append(
+                "Использован небезопасный HTTP-фолбэк MOEX (moex_allow_http_fallback=True)."
+            )
 
-    async def fetch_candles_for_board(
+        self.last_fetch_incomplete = incomplete
+        self.last_fetch_warnings = list(warnings)
+        return CandleFetchResult(
+            candles=[all_by_ts[ts] for ts in sorted(all_by_ts)],
+            incomplete=incomplete,
+            warnings=warnings,
+        )
+
+    async def fetch_candles_for_board_with_meta(
         self,
         ticker: str,
         timeframe: Timeframe,
@@ -558,8 +608,8 @@ class MoexIssClient:
         board: str = "TQBR",
         engine: str = "stock",
         market: str = "shares",
-    ) -> list[Candle]:
-        """Fetch paginated OHLCV candles from an explicit MOEX engine/market/board."""
+    ) -> CandleFetchResult:
+        """Fetch paginated candles plus explicit completeness/warning metadata."""
         norm_ticker = ticker.upper().strip()
         norm_engine = engine.strip() or "stock"
         norm_market = market.strip() or "shares"
@@ -577,14 +627,37 @@ class MoexIssClient:
             tolerate_errors=norm_board == "RFUD",
         )
 
-    async def fetch_candles(
+    async def fetch_candles_for_board(
         self,
         ticker: str,
         timeframe: Timeframe,
         start_date: date,
         end_date: date,
+        *,
+        board: str = "TQBR",
+        engine: str = "stock",
+        market: str = "shares",
     ) -> list[Candle]:
-        """Fetch paginated OHLCV candles from MOEX ISS between start_date and end_date."""
+        """Fetch paginated OHLCV candles from an explicit MOEX engine/market/board."""
+        result = await self.fetch_candles_for_board_with_meta(
+            ticker,
+            timeframe,
+            start_date,
+            end_date,
+            board=board,
+            engine=engine,
+            market=market,
+        )
+        return result.candles
+
+    async def fetch_candles_with_meta(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        start_date: date,
+        end_date: date,
+    ) -> CandleFetchResult:
+        """Fetch paginated OHLCV candles plus explicit completeness/warning metadata."""
         norm_ticker = ticker.upper()
         is_futures = _is_futures_ticker(norm_ticker)
         endpoint = f"{_board_path(norm_ticker)}/securities/{norm_ticker}/candles.json"
@@ -596,6 +669,17 @@ class MoexIssClient:
             endpoint,
             tolerate_errors=is_futures,
         )
+
+    async def fetch_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        start_date: date,
+        end_date: date,
+    ) -> list[Candle]:
+        """Fetch paginated OHLCV candles from MOEX ISS between start_date and end_date."""
+        result = await self.fetch_candles_with_meta(ticker, timeframe, start_date, end_date)
+        return result.candles
 
     async def fetch_candles_1m(
         self,

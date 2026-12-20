@@ -539,7 +539,7 @@ def test_bonds_service_default_timeout_and_moex_http_fallback() -> None:
 
     async def _run() -> list[Candle]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
-            moex = MoexIssClient(client=http_client)
+            moex = MoexIssClient(client=http_client, allow_insecure_http_fallback=True)
             return await moex.fetch_candles_for_board(
                 "SIH7",
                 Timeframe.D1,

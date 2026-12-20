@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     # External endpoints.
     moex_base_url: str = "https://iss.moex.com/iss"
+    moex_allow_http_fallback: bool = False
+    prefer_tinvest_candles: bool = False
     tinvest_sandbox_url: str = "https://sandbox-invest-public-api.tinkoff.ru/rest"
     tinvest_prod_url: str = "https://invest-public-api.tinkoff.ru/rest"
 

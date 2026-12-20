@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import logging
 import ssl
@@ -26,14 +27,17 @@ from src.domain.models import (
     ZERO,
     ActiveOrder,
     BrokerMode,
+    Candle,
     Orderbook,
     OrderbookLevel,
     OrderSide,
     PortfolioSummary,
     Position,
     TapePrint,
+    Timeframe,
     compute_spread,
     q2,
+    q4,
 )
 from src.domain.universe import DEFAULT_TICKER_META
 
@@ -44,6 +48,32 @@ _SVC_PREFIX = "tinkoff.public.invest.api.contract.v1."
 
 DEFAULT_SANDBOX_URL = "https://sandbox-invest-public-api.tinkoff.ru/rest"
 DEFAULT_PROD_URL = "https://invest-public-api.tinkoff.ru/rest"
+
+_TINVEST_CANDLE_INTERVALS: dict[Timeframe, tuple[str, timedelta]] = {
+    Timeframe.M1: ("CANDLE_INTERVAL_1_MIN", timedelta(days=1)),
+    Timeframe.M5: ("CANDLE_INTERVAL_5_MIN", timedelta(days=1)),
+    Timeframe.M15: ("CANDLE_INTERVAL_15_MIN", timedelta(days=1)),
+    Timeframe.H1: ("CANDLE_INTERVAL_HOUR", timedelta(days=7)),
+    Timeframe.H4: ("CANDLE_INTERVAL_4_HOUR", timedelta(days=30)),
+    Timeframe.D1: ("CANDLE_INTERVAL_DAY", timedelta(days=365)),
+}
+
+
+def _clean_candle_price(value: Decimal) -> Decimal:
+    dec = q4(value)
+    normalized = dec.normalize()
+    if normalized == 0:
+        return Decimal("0.00")
+    exponent = normalized.as_tuple().exponent
+    if isinstance(exponent, int) and exponent > -2:
+        return q2(dec)
+    return normalized
+
+
+def _ensure_utc_dt(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 _H2_AVAILABLE = importlib.util.find_spec("h2") is not None
@@ -129,6 +159,7 @@ class TInvestAdapter:
         prod_url: str = DEFAULT_PROD_URL,
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        candle_page_delay_sec: float = 0.05,
     ) -> None:
         if mode not in (BrokerMode.TINVEST_SANDBOX, BrokerMode.TINVEST_READONLY):
             raise ValueError(f"Unsupported T-Invest mode: {mode}")
@@ -144,6 +175,7 @@ class TInvestAdapter:
         self._prod_url = prod_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport
+        self._candle_page_delay_sec = max(0.0, float(candle_page_delay_sec))
         # Maps MOEX ticker -> (instrument_id, lot_size)
         self._instrument_cache: dict[str, tuple[str, int]] = {}
 
@@ -540,6 +572,140 @@ class TInvestAdapter:
             updated_at=datetime.now(tz=UTC),
             source="tinvest_live",
         )
+
+    async def get_candles(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        start: datetime,
+        end: datetime,
+        *,
+        only_complete: bool = True,
+        rate_limit_delay_sec: float | None = None,
+    ) -> list[Candle]:
+        """Fetch paginated historical candles from T-Invest MarketDataService/GetCandles.
+
+        Paginates by T-Invest API window limits for each timeframe, resolves shares/futures/bonds
+        via multi-class ``find_instrument``, converts ``Quotation`` strictly to ``Decimal``,
+        deduplicates by UTC timestamp, and gracefully skips empty windows without losing data.
+        """
+        symbol = ticker.upper().strip()
+        if not symbol:
+            return []
+        start_utc = _ensure_utc_dt(start)
+        end_utc = _ensure_utc_dt(end)
+        if start_utc > end_utc:
+            return []
+        interval_spec = _TINVEST_CANDLE_INTERVALS.get(timeframe)
+        if interval_spec is None:
+            raise ValueError(f"Неподдерживаемый таймфрейм для T-Invest GetCandles: {timeframe!r}")
+        interval_enum, max_window = interval_spec
+        delay = (
+            self._candle_page_delay_sec
+            if rate_limit_delay_sec is None
+            else max(0.0, float(rate_limit_delay_sec))
+        )
+
+        instrument_id, _lot_size = await self.find_instrument(symbol)
+        by_ts: dict[datetime, Candle] = {}
+        cursor = start_utc
+        page_index = 0
+        max_pages = 120
+
+        while cursor < end_utc and page_index < max_pages:
+            window_end = min(cursor + max_window, end_utc)
+            if page_index > 0 and delay > 0:
+                await asyncio.sleep(delay)
+
+            payload: dict[str, Any] = {
+                "instrumentId": instrument_id,
+                "from": cursor.isoformat().replace("+00:00", "Z"),
+                "to": window_end.isoformat().replace("+00:00", "Z"),
+                "interval": interval_enum,
+            }
+            try:
+                data = await self._post_json(
+                    "MarketDataService/GetCandles",
+                    payload,
+                    mutating=False,
+                )
+            except BrokerAuthError:
+                raise
+            except BrokerError as exc:
+                logger.warning(
+                    "T-Invest GetCandles failed for %s (%s, %s..%s): %s",
+                    symbol,
+                    timeframe.value,
+                    cursor.isoformat(),
+                    window_end.isoformat(),
+                    redact_secrets(str(exc)),
+                )
+                if not by_ts:
+                    raise
+                break
+
+            raw_candles = data.get("candles")
+            entries = raw_candles if isinstance(raw_candles, list) else []
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                if only_complete and item.get("isComplete") is False:
+                    continue
+                raw_time = item.get("time")
+                if not isinstance(raw_time, str) or not raw_time.strip():
+                    continue
+                try:
+                    parsed_dt = datetime.fromisoformat(raw_time.strip().replace("Z", "+00:00"))
+                    ts = (
+                        parsed_dt if parsed_dt.tzinfo is not None else parsed_dt.replace(tzinfo=UTC)
+                    )
+                    ts = ts.astimezone(UTC)
+                except ValueError:
+                    continue
+                if timeframe == Timeframe.D1:
+                    ts = datetime(ts.year, ts.month, ts.day, tzinfo=UTC)
+
+                open_px = parse_quotation(item.get("open"))
+                high_px = parse_quotation(item.get("high"))
+                low_px = parse_quotation(item.get("low"))
+                close_px = parse_quotation(item.get("close"))
+                if (
+                    open_px is None
+                    or high_px is None
+                    or low_px is None
+                    or close_px is None
+                    or open_px <= ZERO
+                    or high_px <= ZERO
+                    or low_px <= ZERO
+                    or close_px <= ZERO
+                ):
+                    continue
+
+                raw_vol = item.get("volume", 0)
+                try:
+                    vol_dec = Decimal(str(raw_vol)) if raw_vol not in (None, "") else ZERO
+                    if not vol_dec.is_finite() or vol_dec < ZERO:
+                        vol_dec = ZERO
+                except Exception:  # noqa: BLE001
+                    vol_dec = ZERO
+
+                by_ts[ts] = Candle(
+                    ticker=symbol,
+                    timeframe=timeframe,
+                    ts=ts,
+                    open=_clean_candle_price(open_px),
+                    high=_clean_candle_price(high_px),
+                    low=_clean_candle_price(low_px),
+                    close=_clean_candle_price(close_px),
+                    volume=vol_dec.quantize(Decimal("1"))
+                    if vol_dec == vol_dec.to_integral_value()
+                    else vol_dec.normalize(),
+                )
+
+            cursor = window_end
+            page_index += 1
+
+        return [by_ts[ts] for ts in sorted(by_ts)]
 
     async def get_last_prices(self, tickers: list[str]) -> dict[str, Decimal]:
         """Fetch latest prices for MOEX tickers via MarketDataService/GetLastPrices."""

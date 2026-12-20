@@ -286,13 +286,15 @@ class MarketStore:
         timeframe: Timeframe,
         *,
         moex_client: Any | None = None,
+        tinvest_client: Any | None = None,
+        prefer_tinvest: bool = False,
         board: str | None = None,
         engine: str | None = None,
         market: str | None = None,
         limit: int = 500,
         allow_live: bool = True,
     ) -> list[Candle]:
-        """Return cached candles for any ticker, lazily fetching from MOEX ISS when missing."""
+        """Return cached candles for any ticker, lazily fetching from MOEX/T-Invest when missing."""
         norm_ticker = ticker.upper().strip()
         if not norm_ticker or limit <= 0:
             return []
@@ -319,32 +321,71 @@ class MarketStore:
             lookback_days = _LAZY_LOOKBACK_DAYS.get(base_tf, 365)
             end_date = datetime.now(tz=UTC).date()
             start_date = end_date - timedelta(days=lookback_days)
+            start_dt = datetime(start_date.year, start_date.month, start_date.day, tzinfo=UTC)
+            end_dt = datetime.now(tz=UTC)
 
-            try:
-                if moex_client is not None:
-                    fetch_board = getattr(moex_client, "fetch_candles_for_board", None)
-                    if callable(fetch_board):
-                        fetched = await fetch_board(
+            async def _fetch_from_tinvest() -> list[Candle]:
+                if tinvest_client is None:
+                    return []
+                get_candles_fn = getattr(tinvest_client, "get_candles", None)
+                if not callable(get_candles_fn):
+                    return []
+                try:
+                    return list(await get_candles_fn(norm_ticker, base_tf, start_dt, end_dt))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Lazy T-Invest candle fetch failed for %s (%s): %s",
+                        norm_ticker,
+                        base_tf.value,
+                        redact_secrets(str(exc)),
+                    )
+                    return []
+
+            async def _fetch_from_moex() -> tuple[list[Candle], bool]:
+                try:
+                    if moex_client is not None:
+                        fetch_board_meta = getattr(
+                            moex_client, "fetch_candles_for_board_with_meta", None
+                        )
+                        if callable(fetch_board_meta):
+                            res = await fetch_board_meta(
+                                norm_ticker,
+                                base_tf,
+                                start_date,
+                                end_date,
+                                board=eff_board,
+                                engine=eff_engine,
+                                market=eff_market,
+                            )
+                            return list(res.candles), bool(res.incomplete)
+                        fetch_board = getattr(moex_client, "fetch_candles_for_board", None)
+                        if callable(fetch_board):
+                            rows = await fetch_board(
+                                norm_ticker,
+                                base_tf,
+                                start_date,
+                                end_date,
+                                board=eff_board,
+                                engine=eff_engine,
+                                market=eff_market,
+                            )
+                            return list(rows), bool(
+                                getattr(moex_client, "last_fetch_incomplete", False)
+                            )
+                        rows = await moex_client.fetch_candles(
                             norm_ticker,
                             base_tf,
                             start_date,
                             end_date,
-                            board=eff_board,
-                            engine=eff_engine,
-                            market=eff_market,
                         )
-                    else:
-                        fetched = await moex_client.fetch_candles(
-                            norm_ticker,
-                            base_tf,
-                            start_date,
-                            end_date,
+                        return list(rows), bool(
+                            getattr(moex_client, "last_fetch_incomplete", False)
                         )
-                else:
+
                     from src.market_data.moex import MoexIssClient
 
                     async with MoexIssClient(timeout=8.0) as client:
-                        fetched = await client.fetch_candles_for_board(
+                        res = await client.fetch_candles_for_board_with_meta(
                             norm_ticker,
                             base_tf,
                             start_date,
@@ -353,17 +394,31 @@ class MarketStore:
                             engine=eff_engine,
                             market=eff_market,
                         )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Lazy MOEX candle fetch failed for %s (%s, %s/%s/%s): %s",
-                    norm_ticker,
-                    base_tf.value,
-                    eff_engine,
-                    eff_market,
-                    eff_board,
-                    redact_secrets(str(exc)),
-                )
-                return []
+                        return list(res.candles), bool(res.incomplete)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Lazy MOEX candle fetch failed for %s (%s, %s/%s/%s): %s",
+                        norm_ticker,
+                        base_tf.value,
+                        eff_engine,
+                        eff_market,
+                        eff_board,
+                        redact_secrets(str(exc)),
+                    )
+                    return [], True
+
+            fetched: list[Candle] = []
+            if prefer_tinvest and tinvest_client is not None:
+                fetched = await _fetch_from_tinvest()
+                if not fetched:
+                    fetched, _incomplete = await _fetch_from_moex()
+            else:
+                moex_rows, moex_incomplete = await _fetch_from_moex()
+                fetched = moex_rows
+                if (not fetched or moex_incomplete) and tinvest_client is not None:
+                    ti_rows = await _fetch_from_tinvest()
+                    if ti_rows and len(ti_rows) >= len(fetched):
+                        fetched = ti_rows
 
             if not fetched:
                 return []
