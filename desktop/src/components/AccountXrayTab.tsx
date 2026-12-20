@@ -36,6 +36,8 @@ import type {
   XraySummaryResponse,
 } from "../types/api";
 
+import { PostTradePanel } from "./PostTradePanel";
+
 export interface AccountXrayTabProps {
   expanded?: boolean;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
@@ -866,6 +868,8 @@ export function AccountXrayTab({
             <LeakCards leaks={summary.leaks} />
             <SessionBars rows={summary.by_session} />
           </div>
+
+          <PostTradePanel />
         </div>
       )}
     </div>

@@ -86,6 +86,9 @@ import { ExtensionsHubModal } from "./components/ExtensionsHubModal";
 import { MarketScreenerView } from "./components/MarketScreenerView";
 import { BondsScreenerView } from "./components/BondsScreenerView";
 import { ConditionalOrdersModal } from "./components/ConditionalOrdersModal";
+import { NewsShockBanner } from "./components/NewsShockBanner";
+import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
+import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/linkSync";
 import type {
   ActiveOrder,
   AlertEventView,
@@ -113,6 +116,7 @@ import type {
   ModelHubStatus,
   ModulesStatusResponse,
   NewsChartMarker,
+  NewsShockEvent,
   Orderbook,
   OrderDiffView,
   OrderUpdateEvent,
@@ -220,6 +224,7 @@ export function App() {
     null,
   );
   const [reconcileBusy, setReconcileBusy] = useState(false);
+  const [newsShocks, setNewsShocks] = useState<NewsShockEvent[]>([]);
   const [hardware, setHardware] = useState<HardwareTelemetry | null>(null);
   const [mlStatus, setMlStatus] = useState<MlDiagnosticsStatus | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -871,6 +876,14 @@ export function App() {
           }
           if (msg.reconciliation_status) {
             setReconciliationStatus(msg.reconciliation_status);
+          }
+          if (Array.isArray(msg.news_shock_events) && msg.news_shock_events.length > 0) {
+            const incomingShocks = msg.news_shock_events;
+            setNewsShocks((prev) => {
+              const seen = new Set(prev.map((item) => item.id));
+              const fresh = incomingShocks.filter((item) => !seen.has(item.id));
+              return fresh.length > 0 ? [...fresh, ...prev].slice(0, 5) : prev;
+            });
           }
           if (Array.isArray(msg.bot_signals) && msg.bot_signals.length > 0) {
             setBotSignals((prev) => {
@@ -1970,12 +1983,39 @@ export function App() {
     [activeQuote?.last_price, pushEvent, refreshAlertsData],
   );
 
+  const handleDetachWindow = useCallback(
+    (kind: DetachKind) => {
+      const link = kind === "chart" ? chartLinkGroup : domLinkGroup;
+      void openDetachedWindow({ kind, ticker: activeTicker, link }).then((res) => {
+        if (res === "noop") {
+          pushEvent("warn", "Не удалось открыть отдельное окно (всплывающие окна заблокированы).");
+        }
+      });
+    },
+    [activeTicker, chartLinkGroup, domLinkGroup, pushEvent],
+  );
+
+  // Follow ticker changes made in detached tear-off windows of the same color group.
+  useEffect(() => {
+    const unsubs = [chartLinkGroup, domLinkGroup]
+      .filter((g, i, arr) => g !== "none" && arr.indexOf(g) === i)
+      .map((g) =>
+        subscribeLinkedTicker(g, (next) => {
+          setActiveTicker(next);
+        }),
+      );
+    return () => unsubs.forEach((fn) => fn());
+  }, [chartLinkGroup, domLinkGroup]);
+
   // Stage 13B — Color-link sync, Workspace.layout persistence, & customizable hotkeys
   const handleSelectTickerLinked = useCallback(
     (nextTicker: string, sourceGroup: LinkGroup = chartLinkGroup) => {
       const sym = nextTicker.trim().toUpperCase();
       if (!sym) return;
       setActiveTicker(sym);
+      if (sourceGroup !== "none") {
+        publishLinkedTicker(sourceGroup, sym);
+      }
       if (sourceGroup !== "none" && companionLinkGroup === sourceGroup) {
         setCompanionTicker(sym);
       }
@@ -2194,6 +2234,7 @@ export function App() {
         isFeedStale={isFeedStale}
         clockDriftMs={clockDriftMs}
         onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
+        onDetachWindow={handleDetachWindow}
         reconciliationStatus={reconciliationStatus}
         onReconcile={handleReconcile}
         reconcileBusy={reconcileBusy}
@@ -2476,6 +2517,11 @@ export function App() {
           </>
         )}
       </main>
+
+      <NewsShockBanner
+        events={newsShocks}
+        onDismiss={(id) => setNewsShocks((prev) => prev.filter((item) => item.id !== id))}
+      />
 
       <ConnectBrokerModal
         open={modalOpen}

@@ -9,6 +9,8 @@ const apiMocks = vi.hoisted(() => ({
   importXrayTinvest: vi.fn(),
   trainXrayMetaModel: vi.fn(),
   clearXrayTrades: vi.fn(),
+  fetchPostTradeTrades: vi.fn(),
+  runPostTradeCoach: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => apiMocks);
@@ -249,6 +251,12 @@ describe("Stage 6 — AccountXrayTab", () => {
     apiMocks.importXrayTinvest.mockRejectedValue(new Error("Т-Инвестиции не подключены"));
     apiMocks.trainXrayMetaModel.mockResolvedValue(TRAINED_SUMMARY);
     apiMocks.clearXrayTrades.mockResolvedValue(EMPTY_SUMMARY);
+    apiMocks.fetchPostTradeTrades.mockResolvedValue({ items: [] });
+    apiMocks.runPostTradeCoach.mockResolvedValue({
+      facts: {},
+      provider: "deterministic",
+      coach_markdown: "ok",
+    });
   });
 
   it("shows empty state, imports demo trades, renders KPIs, SVG curve, leaks and sessions", async () => {

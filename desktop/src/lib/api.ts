@@ -78,6 +78,8 @@ import type {
   PluginSummary,
   PortfolioDiagnosticsView,
   PortfolioSummary,
+  PostTradeCoachResponse,
+  PostTradeMetric,
   ReconciliationStatus,
   Quote,
   RecorderLabelNowResponse,
@@ -316,6 +318,21 @@ export async function fetchReconciliationStatus(): Promise<ReconciliationStatus>
 export async function triggerReconciliation(): Promise<ReconciliationStatus> {
   return requestJson<ReconciliationStatus>("/api/v1/broker/reconcile", {
     method: "POST",
+  });
+}
+
+export async function fetchPostTradeTrades(
+  limit = 50,
+): Promise<{ items: PostTradeMetric[]; count: number }> {
+  return requestJson<{ items: PostTradeMetric[]; count: number }>(
+    `/api/v1/post-trade/trades?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export async function runPostTradeCoach(limit = 50): Promise<PostTradeCoachResponse> {
+  return requestJson<PostTradeCoachResponse>("/api/v1/post-trade/coach", {
+    method: "POST",
+    body: JSON.stringify({ limit }),
   });
 }
 

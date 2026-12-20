@@ -522,6 +522,70 @@ export function OrderDiffCard({
           );
         })()}
 
+        {diff.pre_trade_checks && (
+          <div
+            data-testid="pre-trade-context"
+            className="rounded border border-white/[0.07] bg-white/[0.025] px-2 py-1.5 space-y-0.5 text-[10px]"
+          >
+            <div className="font-semibold text-[#cbd5e1]">Пред-сделочный контекст</div>
+            {diff.pre_trade_checks.spread && (
+              <div data-testid="pre-trade-spread" className="flex justify-between gap-2">
+                <span className="text-[#8b9bb0]">Спред</span>
+                <span
+                  className={`font-num tabular-nums ${
+                    diff.pre_trade_checks.spread.status === "OK"
+                      ? "text-[#e6edf3]"
+                      : "text-amber-300 font-semibold"
+                  }`}
+                >
+                  {diff.pre_trade_checks.spread.spread_bps ?? "—"} bps
+                  {diff.pre_trade_checks.spread.spread_atr_pct
+                    ? ` · ${diff.pre_trade_checks.spread.spread_atr_pct}% ATR`
+                    : ""}
+                </span>
+              </div>
+            )}
+            {diff.pre_trade_checks.correlation && (
+              <div data-testid="pre-trade-correlation" className="flex justify-between gap-2">
+                <span className="text-[#8b9bb0]">Корреляция / макро</span>
+                <span
+                  className={`font-num tabular-nums ${
+                    diff.pre_trade_checks.correlation.status === "OK"
+                      ? "text-[#e6edf3]"
+                      : "text-amber-300 font-semibold"
+                  }`}
+                >
+                  {diff.pre_trade_checks.correlation.peers.length > 0
+                    ? diff.pre_trade_checks.correlation.peers.map((p) => p.ticker).join(", ")
+                    : "нет пересечений"}
+                  {diff.pre_trade_checks.correlation.group
+                    ? ` · ${diff.pre_trade_checks.correlation.group}`
+                    : ""}
+                </span>
+              </div>
+            )}
+            {diff.pre_trade_checks.portfolio_heat && (
+              <div data-testid="pre-trade-heat" className="flex justify-between gap-2">
+                <span className="text-[#8b9bb0]">Portfolio heat</span>
+                <span className="font-num tabular-nums text-[#e6edf3]">
+                  {diff.pre_trade_checks.portfolio_heat.heat_pct}% (лимит{" "}
+                  {diff.pre_trade_checks.portfolio_heat.max_pct}%)
+                </span>
+              </div>
+            )}
+            {diff.pre_trade_checks.news_shock && (
+              <div data-testid="pre-trade-news" className="text-amber-300">
+                Новостной шок: {diff.pre_trade_checks.news_shock.title}
+              </div>
+            )}
+            {diff.pre_trade_checks.clearing?.in_window && (
+              <div data-testid="pre-trade-clearing" className="text-amber-300">
+                Клиринг FORTS: {diff.pre_trade_checks.clearing.window}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* RiskEngine Checks */}
         {diff.checks.length > 0 && (
           <div className="space-y-1">

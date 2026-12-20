@@ -35,6 +35,8 @@ import type {
   WorkspaceViewType,
 } from "../types/api";
 import { WorkspaceBar } from "./WorkspaceBar";
+import { TearOffControls } from "./TearOffControls";
+import type { DetachKind } from "../lib/tearoff";
 
 interface TopBarProps {
   brokerMode: BrokerMode;
@@ -66,6 +68,7 @@ interface TopBarProps {
   isFeedStale?: boolean;
   clockDriftMs?: number | null;
   onOpenHotkeysModal?: () => void;
+  onDetachWindow?: (kind: DetachKind) => void;
   reconciliationStatus?: ReconciliationStatus | null;
   onReconcile?: () => Promise<void> | void;
   reconcileBusy?: boolean;
@@ -184,6 +187,7 @@ export function TopBar({
   isFeedStale = false,
   clockDriftMs = null,
   onOpenHotkeysModal,
+  onDetachWindow,
   reconciliationStatus = null,
   onReconcile,
   reconcileBusy = false,
@@ -539,6 +543,9 @@ export function TopBar({
               )}
             </span>
           )}
+
+          {/* Tear-off windows (second monitor) */}
+          {onDetachWindow && <TearOffControls onDetach={onDetachWindow} />}
 
           {/* Hotkeys Settings Button */}
           {onOpenHotkeysModal && (

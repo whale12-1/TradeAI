@@ -229,6 +229,7 @@ export interface WsMarketSnapshot {
   order_updates?: OrderUpdateEvent[];
   bot_signals?: BotLiveSignal[];
   alert_events?: AlertEventView[];
+  news_shock_events?: NewsShockEvent[];
   portfolio_summary?: PortfolioSummary | null;
   trading_halted?: boolean;
   reconciliation_status?: ReconciliationStatus | null;
@@ -336,6 +337,88 @@ export interface OrderExecutionResult {
   executed_at: string;
 }
 
+export interface PreTradeChecks {
+  spread?: {
+    spread_abs: string | null;
+    spread_bps: string | null;
+    spread_atr_pct: string | null;
+    status: RiskCheckSeverity;
+  };
+  correlation?: {
+    status: RiskCheckSeverity;
+    group: string | null;
+    max_effective_corr: string;
+    peers: Array<{ ticker: string; corr: string | null; group: string | null; effective: string }>;
+  };
+  news_shock?: ActiveNewsShock | null;
+  portfolio_heat?: {
+    open_risk_rub: string;
+    heat_pct: string;
+    warn_pct: string;
+    max_pct: string;
+  };
+  clearing?: { in_window: boolean; window: string | null };
+}
+
+export interface NewsShockEvent {
+  id: string;
+  title: string;
+  sentiment: string;
+  impact_score: number;
+  shock_level: string;
+  category: string;
+  tickers: string[];
+  primary_source: string;
+  url: string;
+  classified_by?: string;
+  ts_published_utc: string;
+}
+
+export interface PostTradeMetric {
+  ticker: string;
+  side: "LONG" | "SHORT";
+  entry_ts: string;
+  exit_ts: string;
+  entry_price: string;
+  exit_price: string;
+  lots: number;
+  net_pnl_rub: string;
+  commission_rub: string;
+  order_diff_id: string | null;
+  journal_tags: string[];
+  discipline_score: number | null;
+  planned_sl: string | null;
+  planned_risk_rub: string | null;
+  mae: string | null;
+  mfe: string | null;
+  mae_r: string | null;
+  mfe_r: string | null;
+  realized_r: string | null;
+  fees_to_gross_pct: string | null;
+  early_exit_high_mfe: boolean;
+  stop_status: "OK" | "VIOLATED" | "NO_STOP";
+  stop_violated: boolean;
+  stop_reason: string | null;
+}
+
+export interface PostTradeFacts {
+  trades_count: number;
+  win_rate_pct?: string;
+  net_pnl_rub?: string;
+  avg_mae_r?: string | null;
+  avg_mfe_r?: string | null;
+  avg_realized_r?: string | null;
+  stop_violated_count?: number;
+  findings: Array<{ code: string; severity: string; fact: string }>;
+}
+
+export interface PostTradeCoachResponse {
+  provider: string;
+  facts: PostTradeFacts;
+  coach_markdown: string;
+  trades: PostTradeMetric[];
+}
+
 export interface OrderDiffView {
   id: string;
   broker_mode: BrokerMode;
@@ -377,6 +460,7 @@ export interface OrderDiffView {
   is_short_entry?: boolean;
   personal_meta?: PersonalMetaPrediction | null;
   active_news_shock?: ActiveNewsShock | null;
+  pre_trade_checks?: PreTradeChecks | null;
   checks: RiskCheckItem[];
   execution: OrderExecutionResult | null;
   reason: string | null;

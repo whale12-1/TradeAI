@@ -191,6 +191,13 @@ function sourceBadgeLabel(
   return { label: source, cls: "text-teal-300 border-teal-500/30 bg-teal-500/10" };
 }
 
+/** Compact venue label for DOM badges: server-side (broker) vs local terminal stop. */
+function venueInfo(venue: string | undefined): { short: string; full: string } {
+  return venue === "BROKER_SERVER"
+    ? { short: "Серв", full: "Серверная (брокер) — BROKER_SERVER: переживёт выключение ПК" }
+    : { short: "Лок", full: "Локальная (терминал) — LOCAL_TERMINAL: не сработает при выключении ПК" };
+}
+
 function conditionalStatusClass(status: ConditionalOrderStatus): string {
   if (status === "ACTIVE") {
     return "border-emerald-500/40 bg-emerald-500/12 text-emerald-300";
@@ -1227,10 +1234,20 @@ export function BottomPanel({
                                 setDraggingOrder({ kind: "conditional", id: cord.id })
                               }
                               onDragEnd={() => setDraggingOrder(null)}
-                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л.`}
+                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л. · ${venueInfo(cord.execution_venue).full}`}
                               className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
                             >
                               SL {cord.lots}
+                              <span
+                                data-testid={`dom-venue-badge-${cord.id}`}
+                                className={`ml-1 px-0.5 rounded-sm text-[7.5px] font-bold ${
+                                  cord.execution_venue === "BROKER_SERVER"
+                                    ? "bg-emerald-500/30 text-emerald-200"
+                                    : "bg-amber-700/40 text-amber-100"
+                                }`}
+                              >
+                                {venueInfo(cord.execution_venue).short}
+                              </span>
                             </span>
                           ))}
                           {wall ? (
@@ -1345,10 +1362,20 @@ export function BottomPanel({
                                 setDraggingOrder({ kind: "conditional", id: cord.id })
                               }
                               onDragEnd={() => setDraggingOrder(null)}
-                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л.`}
+                              title={`Перетащите на другой уровень · ${cord.order_type} ${cord.lots} л. · ${venueInfo(cord.execution_venue).full}`}
                               className="px-1 py-px rounded bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-semibold text-amber-200 cursor-grab shrink-0"
                             >
                               SL {cord.lots}
+                              <span
+                                data-testid={`dom-venue-badge-${cord.id}`}
+                                className={`ml-1 px-0.5 rounded-sm text-[7.5px] font-bold ${
+                                  cord.execution_venue === "BROKER_SERVER"
+                                    ? "bg-emerald-500/30 text-emerald-200"
+                                    : "bg-amber-700/40 text-amber-100"
+                                }`}
+                              >
+                                {venueInfo(cord.execution_venue).short}
+                              </span>
                             </span>
                           ))}
                           {wall ? (
@@ -2229,3 +2256,4 @@ export function BottomPanel({
     </section>
   );
 }
+

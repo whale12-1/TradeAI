@@ -1,9 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
-  "description": "Default capability for the main TradeCursor window",
-  "windows": ["main"],
+  "description": "Capability for the main TradeCursor window and its detached (tear-off) chart/DOM windows",
+  "windows": ["main", "detached-*"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-available-monitors",
+    "core:window:allow-current-monitor",
+    "core:window:allow-set-position",
+    "core:window:allow-set-focus"
   ]
 }
