@@ -86,7 +86,7 @@ async function run() {
     await page.getByTestId("apply-profile-bonds_investor").click();
     await page.waitForFunction(() => {
       const badge = document.querySelector('[data-testid="ext-hub-copilot-budget"]');
-      return badge && badge.textContent && badge.textContent.includes("Модулей: 3/7");
+      return badge && badge.textContent && badge.textContent.includes("Модулей: 3/10");
     }, { timeout: 10000 });
     const bondsBudgetText = (await page.getByTestId("ext-hub-copilot-budget").textContent())?.trim() || "";
     const bondsToolsMatch = bondsBudgetText.match(/(\d+)\s*\/\s*(\d+)/);
@@ -121,7 +121,7 @@ async function run() {
     await page.getByTestId("apply-profile-quik_pro").click();
     await page.waitForFunction(() => {
       const badge = document.querySelector('[data-testid="ext-hub-copilot-budget"]');
-      return badge && badge.textContent && badge.textContent.includes("Модулей: 7/7");
+      return badge && badge.textContent && badge.textContent.includes("Модулей: 10/10");
     }, { timeout: 10000 });
     const quikBudgetText = (await page.getByTestId("ext-hub-copilot-budget").textContent())?.trim() || "";
     const quikToolsMatch = quikBudgetText.match(/(\d+)\s*\/\s*(\d+)/);

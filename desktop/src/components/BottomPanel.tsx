@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { ChevronDown, ChevronUp, Plus, ScrollText, Shield, XCircle } from "lucide-react";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { BacktestLabTab } from "./BacktestLabTab";
+import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
 import { TradeJournalView } from "./TradeJournalView";
@@ -42,7 +43,15 @@ import type {
   TradeRecordView,
 } from "../types/api";
 
-type BottomTab = "orderbook" | "orders" | "ml" | "backtest" | "xray" | "news" | "journal";
+type BottomTab =
+  | "orderbook"
+  | "orders"
+  | "ml"
+  | "backtest"
+  | "xray"
+  | "news"
+  | "journal"
+  | "bots";
 type JournalSubTab = "trades" | "diffs" | "events";
 type OrdersSubTab = "regular" | "conditional";
 
@@ -90,6 +99,7 @@ export interface BottomPanelProps {
   enabledModules?: string[] | null;
   onOpenConditionalOrderModal?: (ticker?: string) => void;
   conditionalOrdersRefreshKey?: number;
+  onOrderbookPriceClick?: (side: "BID" | "ASK", price: string) => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -296,6 +306,7 @@ export function BottomPanel({
   enabledModules = null,
   onOpenConditionalOrderModal,
   conditionalOrdersRefreshKey = 0,
+  onOrderbookPriceClick,
 }: BottomPanelProps) {
   const allModulesEnabled = enabledModules === null || enabledModules === undefined;
   const intradayEnabled = allModulesEnabled || enabledModules.includes("intraday_micro");
@@ -303,6 +314,10 @@ export function BottomPanel({
   const newsEnabled = allModulesEnabled || enabledModules.includes("news_blackbox");
   const conditionalOrdersEnabled =
     allModulesEnabled || enabledModules.includes("conditional_orders");
+  const botRunnerEnabled = allModulesEnabled || enabledModules.includes("bot_runner");
+  const executionProEnabled =
+    allModulesEnabled || enabledModules.includes("execution_pro");
+  const orderbookClickable = executionProEnabled && Boolean(onOrderbookPriceClick);
 
   const visibleTabs = useMemo(() => {
     const allTabs: [BottomTab, string, string][] = [
@@ -313,14 +328,16 @@ export function BottomPanel({
       ["xray", "Рентген", "bottom-tab-xray"],
       ["news", "Новости", "bottom-tab-news"],
       ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
+      ["bots", "Боты", "bottom-tab-bots"],
     ];
     return allTabs.filter(([id]) => {
       if (id === "orderbook") return intradayEnabled;
       if (id === "ml" || id === "backtest" || id === "xray") return mlXrayEnabled;
       if (id === "news") return newsEnabled;
+      if (id === "bots") return botRunnerEnabled;
       return true;
     });
-  }, [intradayEnabled, mlXrayEnabled, newsEnabled]);
+  }, [intradayEnabled, mlXrayEnabled, newsEnabled, botRunnerEnabled]);
 
   const [tab, setTab] = useState<BottomTab>(() => visibleTabs[0]?.[0] ?? "orders");
   const [expanded, setExpanded] = useState(false);
@@ -827,11 +844,22 @@ export function BottomPanel({
                     return (
                       <div
                         key={`b-${idx}-${lvl.price}`}
+                        data-testid={orderbookClickable ? "orderbook-bid-row" : undefined}
+                        title={
+                          orderbookClickable
+                            ? `Привод: черновик LIMIT BUY по ${formatPrice(lvl.price)}`
+                            : undefined
+                        }
+                        onClick={
+                          orderbookClickable
+                            ? () => onOrderbookPriceClick?.("BID", lvl.price)
+                            : undefined
+                        }
                         className={`relative h-[20px] grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
                           wall
                             ? "border-l-2 border-amber-400 bg-amber-500/8"
                             : ""
-                        }`}
+                        } ${orderbookClickable ? "cursor-pointer" : ""}`}
                       >
                         <div
                           className="absolute inset-y-0 right-0 bg-emerald-500/12 pointer-events-none"
@@ -880,11 +908,22 @@ export function BottomPanel({
                     return (
                       <div
                         key={`a-${idx}-${lvl.price}`}
+                        data-testid={orderbookClickable ? "orderbook-ask-row" : undefined}
+                        title={
+                          orderbookClickable
+                            ? `Привод: черновик LIMIT SELL по ${formatPrice(lvl.price)}`
+                            : undefined
+                        }
+                        onClick={
+                          orderbookClickable
+                            ? () => onOrderbookPriceClick?.("ASK", lvl.price)
+                            : undefined
+                        }
                         className={`relative h-[20px] grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[11px] font-num hover:bg-[#141b24]/70 ${
                           wall
                             ? "border-r-2 border-cyan-400 bg-cyan-500/8"
                             : ""
-                        }`}
+                        } ${orderbookClickable ? "cursor-pointer" : ""}`}
                       >
                         <div
                           className="absolute inset-y-0 left-0 bg-red-500/12 pointer-events-none"
@@ -1283,6 +1322,10 @@ export function BottomPanel({
           onAskCopilot={onAskCopilot}
           onNewsUpdated={handleNewsUpdated}
         />
+      )}
+
+      {tab === "bots" && (
+        <BotsTournamentTab ticker={ticker} onJournalEvent={onJournalEvent} />
       )}
 
       {tab === "journal" && (

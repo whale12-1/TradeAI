@@ -11,6 +11,13 @@ import type {
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
+  BotAnalyticsResponse,
+  BotMode,
+  BotReplayRequest,
+  BotReplayResponse,
+  BotTournamentBot,
+  BotTournamentResponse,
+  BotTradesResponse,
   CancelAllOrdersResponse,
   Candle,
   CloudConfigUpdatePayload,
@@ -1128,4 +1135,110 @@ export async function fetchPluginOverlays(ticker: string): Promise<PluginOverlay
   return requestJson<PluginOverlaysResponse>(
     `/api/v1/plugins/overlays/${encodeURIComponent(ticker)}`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Stage 10: trading bots tournament, replay, and QUIK CSV export
+// ---------------------------------------------------------------------------
+
+export async function fetchBotsTournament(): Promise<BotTournamentResponse> {
+  return requestJson<BotTournamentResponse>("/api/v1/bots/tournament");
+}
+
+export async function runBotsReplay(payload: BotReplayRequest): Promise<BotReplayResponse> {
+  return requestJson<BotReplayResponse>("/api/v1/bots/replay", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function setBotMode(
+  botId: string,
+  mode: BotMode,
+  options?: { reason?: string; daily_stop_limit_rub?: string },
+): Promise<BotTournamentBot> {
+  return requestJson<BotTournamentBot>(`/api/v1/bots/${encodeURIComponent(botId)}/mode`, {
+    method: "POST",
+    body: JSON.stringify({ mode, ...(options ?? {}) }),
+  });
+}
+
+export async function fetchBotTrades(
+  botId: string,
+  params?: { limit?: number; gated?: boolean },
+): Promise<BotTradesResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) {
+    qs.set("limit", String(params.limit));
+  }
+  if (params?.gated !== undefined) {
+    qs.set("gated", String(params.gated));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<BotTradesResponse>(
+    `/api/v1/bots/${encodeURIComponent(botId)}/trades${suffix}`,
+  );
+}
+
+export async function fetchBotsAnalytics(): Promise<BotAnalyticsResponse> {
+  return requestJson<BotAnalyticsResponse>("/api/v1/bots/analytics");
+}
+
+export interface ScreenerCsvExportParams {
+  asset_class?: string;
+  preset?: string;
+  sort_by?: string;
+  sort_dir?: string;
+  search?: string | null;
+  min_turnover_rub?: string | null;
+}
+
+export function buildScreenerCsvExportPath(params?: ScreenerCsvExportParams): string {
+  const qs = new URLSearchParams();
+  if (params?.asset_class) {
+    qs.set("asset_class", params.asset_class);
+  }
+  if (params?.preset) {
+    qs.set("preset", params.preset);
+  }
+  if (params?.sort_by) {
+    qs.set("sort_by", params.sort_by);
+  }
+  if (params?.sort_dir) {
+    qs.set("sort_dir", params.sort_dir);
+  }
+  if (params?.search) {
+    qs.set("search", params.search);
+  }
+  if (params?.min_turnover_rub) {
+    qs.set("min_turnover_rub", params.min_turnover_rub);
+  }
+  const suffix = qs.toString();
+  return `/api/v1/quik/screener/export.csv${suffix ? `?${suffix}` : ""}`;
+}
+
+export async function downloadScreenerCsv(params?: ScreenerCsvExportParams): Promise<string> {
+  const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
+  const headers = new Headers();
+  if (token) {
+    headers.set("X-Session-Token", token);
+  }
+  const response = await fetch(`${base}${buildScreenerCsvExportPath(params)}`, { headers });
+  if (!response.ok) {
+    throw new ApiError(response.status, `Не удалось экспортировать CSV (${response.status})`);
+  }
+  const blob = await response.blob();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+  const filename = `quik_screener_${stamp}.csv`;
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+  return filename;
 }

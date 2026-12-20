@@ -1876,3 +1876,228 @@ export interface PluginOverlaysResponse {
   overlays: PluginOverlay[];
   count: number;
 }
+
+// ---------------------------------------------------------------------------
+// Stage 10: trading bots tournament, replay, and analytics
+// ---------------------------------------------------------------------------
+
+export type BotMode = "STOPPED" | "SHADOW" | "PAPER" | "PAUSED" | "KILLED";
+export type BotDecision = "SHADOW_READY" | "HOLD" | "FROZEN";
+
+export interface BotSessionStats {
+  trades_count: number;
+  wins_count: number;
+  win_rate_pct: string | null;
+  net_pnl_rub: string;
+  expectancy_r: string | null;
+}
+
+export interface BotEquityPoint {
+  date: string;
+  equity_rub: string;
+  drawdown_pct: string;
+}
+
+export interface BotReplayMetrics {
+  strategy_id: string;
+  strategy_name_ru: string;
+  ticker: string;
+  timeframe: string;
+  gated: boolean;
+  use_news_gate: boolean;
+  use_ml_gate: boolean;
+  initial_capital_rub: string;
+  final_equity_rub: string;
+  trades_count: number;
+  wins_count: number;
+  win_rate_pct: string | null;
+  expectancy_r: string | null;
+  net_pnl_rub: string;
+  gross_pnl_rub: string;
+  commission_rub: string;
+  slippage_cost_rub: string;
+  total_costs_rub: string;
+  cost_share_pct: string | null;
+  max_dd_pct: string;
+  avg_bars_held: string | null;
+  blocked_signals: number;
+  blocked_reasons: Record<string, number>;
+  session_breakdown: Record<string, BotSessionStats>;
+  daily_pnl: Record<string, string>;
+  equity_curve: BotEquityPoint[];
+  status: BotDecision;
+  status_reason_ru: string;
+}
+
+export interface BotGatedRawDelta {
+  net_pnl_rub: string;
+  expectancy_r: string | null;
+  trades_count: number;
+  win_rate_pct: string | null;
+  max_dd_pct: string;
+  cost_share_pct: string | null;
+}
+
+export interface BotStrategyMeta {
+  id: string;
+  name_ru: string;
+  description_ru: string;
+  default_params: Record<string, string>;
+}
+
+export interface BotTournamentBot {
+  bot_id: string;
+  strategy_id: string;
+  name_ru: string;
+  description_ru: string;
+  mode: BotMode;
+  decision: BotDecision | null;
+  decision_reason_ru: string | null;
+  note: string | null;
+  daily_pnl_rub: string;
+  daily_stop_limit_rub: string;
+  daily_date: string | null;
+  last_ticker: string | null;
+  last_timeframe: string | null;
+  last_run_at: string | null;
+  raw: BotReplayMetrics | null;
+  gated: BotReplayMetrics | null;
+  delta: BotGatedRawDelta | null;
+  status: BotDecision | null;
+  status_reason_ru: string | null;
+}
+
+export interface BotTournamentLastRun {
+  group_id: string;
+  ticker: string;
+  timeframe: string;
+  bars_count: number;
+  use_gates: boolean;
+  created_at: string;
+}
+
+export interface BotTournamentResponse {
+  bots: BotTournamentBot[];
+  strategies: BotStrategyMeta[];
+  global_kill_switch: boolean;
+  last_run: BotTournamentLastRun | null;
+  total_bots: number;
+}
+
+export interface BotReplayRequest {
+  ticker: string;
+  timeframe?: Timeframe;
+  strategies?: string[] | null;
+  bars?: number;
+  initial_capital_rub?: string;
+  risk_per_trade_pct?: string;
+  tp_atr_mult?: string;
+  sl_atr_mult?: string;
+  time_exit_bars?: number;
+  commission_pct?: string;
+  base_slippage_pct?: string;
+  use_gates?: boolean;
+  apply_news_gate?: boolean;
+}
+
+export interface BotReplayResult {
+  strategy_id: string;
+  strategy_name_ru: string;
+  description_ru: string;
+  ticker: string;
+  timeframe: string;
+  bars_count: number;
+  start_ts: string | null;
+  end_ts: string | null;
+  raw: BotReplayMetrics;
+  gated: BotReplayMetrics;
+  delta: BotGatedRawDelta;
+  status: BotDecision;
+  status_reason_ru: string;
+}
+
+export interface BotReplayResponse {
+  group_id: string;
+  ticker: string;
+  timeframe: string;
+  bars_count: number;
+  start_ts: string | null;
+  end_ts: string | null;
+  use_gates: boolean;
+  news_gate_active: boolean;
+  ml_gate_active: boolean;
+  created_at: string;
+  results: BotReplayResult[];
+}
+
+export interface BotTradeView {
+  id: number;
+  run_id: string;
+  group_id: string;
+  bot_id: string;
+  ticker: string;
+  timeframe: string;
+  direction: "LONG" | "SHORT";
+  is_gated: boolean;
+  entry_ts: string;
+  exit_ts: string;
+  entry_price: string;
+  exit_price: string;
+  lots: number;
+  quantity: number;
+  exit_reason: "TP" | "SL" | "TIME_EXIT";
+  pnl_rub: string;
+  pnl_r: string;
+  commission_rub: string;
+  slippage_cost_rub: string;
+  total_costs_rub: string;
+  session: string;
+  entry_reason: string | null;
+}
+
+export interface BotTradesResponse {
+  bot_id: string;
+  count: number;
+  trades: BotTradeView[];
+}
+
+export interface BotAnalyticsBot {
+  bot_id: string;
+  name_ru: string;
+  ticker: string;
+  timeframe: string;
+  run_id: string;
+  initial_capital_rub: string;
+  net_pnl_rub: string;
+  expectancy_r: string | null;
+  win_rate_pct: string | null;
+  max_dd_pct: string | null;
+  cost_share_pct: string | null;
+  total_costs_rub: string;
+  status: BotDecision | null;
+  daily_pnl: Record<string, string>;
+  equity_curve: BotEquityPoint[];
+}
+
+export interface BotCorrelationMatrix {
+  bot_ids: string[];
+  bot_names: string[];
+  dates: string[];
+  matrix: Array<Array<string | null>>;
+}
+
+export interface BotAnalyticsResponse {
+  has_data: boolean;
+  group_id: string | null;
+  ticker: string | null;
+  timeframe: string | null;
+  created_at: string | null;
+  initial_capital_rub: string;
+  total_net_pnl_rub: string;
+  total_costs_rub: string;
+  cost_share_pct: string | null;
+  combined_max_dd_pct: string;
+  combined_equity_curve: BotEquityPoint[];
+  bots: BotAnalyticsBot[];
+  correlation: BotCorrelationMatrix;
+}

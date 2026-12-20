@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Download,
   LineChart,
   RefreshCw,
   Search,
@@ -13,7 +14,7 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
-import { fetchQuikScreener } from "../lib/api";
+import { downloadScreenerCsv, fetchQuikScreener } from "../lib/api";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
 import type { ScreenerPluginSignal, ScreenerRow, UniverseCounts } from "../types/api";
 
@@ -179,7 +180,26 @@ export function MarketScreenerView({
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(
     () => new Set(BASE_COLUMNS.filter((c) => !c.defaultVisible).map((c) => c.key)),
   );
+  const [exportingCsv, setExportingCsv] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const handleExportCsv = useCallback(async () => {
+    setExportingCsv(true);
+    try {
+      await downloadScreenerCsv({
+        asset_class: assetClass,
+        preset,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+        search: debouncedSearch || null,
+        min_turnover_rub: minTurnover || null,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось экспортировать CSV");
+    } finally {
+      setExportingCsv(false);
+    }
+  }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -509,6 +529,18 @@ export function MarketScreenerView({
               {universeCounts.bonds}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={() => void handleExportCsv()}
+            disabled={exportingCsv}
+            data-testid="screener-export-csv-btn"
+            title="Экспорт текущей отфильтрованной таблицы в CSV (UTF-8 BOM для Excel)"
+            className="h-8 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out whitespace-nowrap"
+          >
+            <Download className="h-3 w-3" />
+            <span>CSV</span>
+          </button>
 
           <button
             type="button"

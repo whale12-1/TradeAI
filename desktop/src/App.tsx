@@ -10,6 +10,7 @@ import {
   cancelAllActiveOrders,
   clearCopilotHistory,
   connectBroker,
+  createOrderDiff,
   createWorkspace,
   deleteWorkspace,
   exportDatasetJsonl,
@@ -55,6 +56,7 @@ import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
+import { MultiChartView } from "./components/MultiChartView";
 import {
   CopilotPanel,
   type CopilotPendingAttachment,
@@ -182,6 +184,7 @@ type ExtensionsTab = "profiles" | "modules" | "storage" | "sdk";
 export function App() {
   const [activeTicker, setActiveTicker] = useState(DEFAULT_TICKER);
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
+  const [companionTicker, setCompanionTicker] = useState("IMOEXF");
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesLoading, setCandlesLoading] = useState(false);
@@ -1159,6 +1162,35 @@ export function App() {
     [pushEvent],
   );
 
+  const handleOrderbookPriceClick = useCallback(
+    async (side: "BID" | "ASK", price: string) => {
+      try {
+        const created = await createOrderDiff({
+          ticker: activeTicker,
+          side: side === "BID" ? "buy" : "sell",
+          order_type: "LIMIT",
+          limit_price: price,
+          lots: 1,
+          source: "quik_execution_pro",
+          reason: `Привод по стакану: ${side} ${price}`,
+        });
+        setOrderDiffs((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
+        setActiveOrderDiff(created);
+        setCopilotOpen(true);
+        pushEvent(
+          "info",
+          `Привод по стакану: черновик LIMIT ${created.ticker} по ${formatPrice(price)}`,
+        );
+      } catch (err) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось создать черновик LIMIT по стакану",
+        );
+      }
+    },
+    [activeTicker, pushEvent],
+  );
+
   const handleSendCopilotMessage = useCallback(
     async (text: string, mentions: string[], selectionOverride?: ChartSelection) => {
       setCopilotLoading(true);
@@ -1402,6 +1434,7 @@ export function App() {
   );
   const intradayEnabled = enabledModules === null || enabledModules.includes("intraday_micro");
   const pythonSdkEnabled = enabledModules === null || enabledModules.includes("python_sdk");
+  const multiChartEnabled = enabledModules === null || enabledModules.includes("multi_chart");
   const activeModulesCount = useMemo(
     () => (modulesStatus ? modulesStatus.modules.filter((m) => m.enabled).length : undefined),
     [modulesStatus],
@@ -1621,6 +1654,52 @@ export function App() {
   const centerViewType =
     activeWorkspace.view_type === "market_table" ? "quik_table" : activeWorkspace.view_type;
 
+  const chartNode = (
+    <CandleChart
+      ticker={activeTicker}
+      quote={activeQuote}
+      timeframe={timeframe}
+      candles={candles}
+      loading={candlesLoading}
+      error={candlesError}
+      onChangeTimeframe={setTimeframe}
+      activeOrderDiff={activeOrderDiff}
+      onCaptureChart={handleCaptureChart}
+      userLevels={activeUserLevels}
+      selection={chartSelection}
+      aiAnnotations={activeAiAnnotations}
+      backtestTrades={activeBacktestTrades}
+      onChangeUserLevels={handleChangeUserLevels}
+      onChangeSelection={(next) => {
+        setChartSelection(next);
+        if (!next) {
+          setZoneAnalysisState(null);
+        }
+      }}
+      onAnalyzeSelection={handleAnalyzeSelection}
+      onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
+      zoneLevelsBusy={zoneLevelsBusy}
+      zoneAnalysis={
+        zoneAnalysisState?.ticker === activeTicker && chartSelection
+          ? zoneAnalysisState.data
+          : null
+      }
+      newsMarkers={newsMarkers}
+      onAskCopilotNews={handleAskCopilotNewsFromChart}
+      onClearAiAnnotations={() => setAiAnnotationsState(null)}
+      onClearBacktestTrades={() => setBacktestOverlay(null)}
+      overlays={overlays}
+      showVwap={showVwap}
+      onToggleVwap={() => setShowVwap((v) => !v)}
+      showOrb={showOrb}
+      onToggleOrb={() => setShowOrb((v) => !v)}
+      intradayEnabled={intradayEnabled}
+      pluginOverlays={pluginOverlays}
+      showPluginOverlays={showPluginOverlays}
+      onTogglePluginOverlays={() => setShowPluginOverlays((v) => !v)}
+    />
+  );
+
   return (
     <div
       className="h-screen w-screen overflow-hidden flex flex-col tc-canvas-bg p-2 pt-1.5 gap-2 text-[#f1f5f9]"
@@ -1754,49 +1833,18 @@ export function App() {
             </div>
           ) : (
             <>
-              <CandleChart
-                ticker={activeTicker}
-                quote={activeQuote}
-                timeframe={timeframe}
-                candles={candles}
-                loading={candlesLoading}
-                error={candlesError}
-                onChangeTimeframe={setTimeframe}
-                activeOrderDiff={activeOrderDiff}
-                onCaptureChart={handleCaptureChart}
-                userLevels={activeUserLevels}
-                selection={chartSelection}
-                aiAnnotations={activeAiAnnotations}
-                backtestTrades={activeBacktestTrades}
-                onChangeUserLevels={handleChangeUserLevels}
-                onChangeSelection={(next) => {
-                  setChartSelection(next);
-                  if (!next) {
-                    setZoneAnalysisState(null);
-                  }
-                }}
-                onAnalyzeSelection={handleAnalyzeSelection}
-                onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
-                zoneLevelsBusy={zoneLevelsBusy}
-                zoneAnalysis={
-                  zoneAnalysisState?.ticker === activeTicker && chartSelection
-                    ? zoneAnalysisState.data
-                    : null
-                }
-                newsMarkers={newsMarkers}
-                onAskCopilotNews={handleAskCopilotNewsFromChart}
-                onClearAiAnnotations={() => setAiAnnotationsState(null)}
-                onClearBacktestTrades={() => setBacktestOverlay(null)}
-                overlays={overlays}
-                showVwap={showVwap}
-                onToggleVwap={() => setShowVwap((v) => !v)}
-                showOrb={showOrb}
-                onToggleOrb={() => setShowOrb((v) => !v)}
-                intradayEnabled={intradayEnabled}
-                pluginOverlays={pluginOverlays}
-                showPluginOverlays={showPluginOverlays}
-                onTogglePluginOverlays={() => setShowPluginOverlays((v) => !v)}
-              />
+              {multiChartEnabled ? (
+                <MultiChartView
+                  ticker={activeTicker}
+                  timeframe={timeframe}
+                  companionTicker={companionTicker}
+                  onChangeCompanionTicker={setCompanionTicker}
+                  onSelectTicker={setActiveTicker}
+                  mainChart={chartNode}
+                />
+              ) : (
+                chartNode
+              )}
 
               <div
                 role="separator"
@@ -1866,6 +1914,7 @@ export function App() {
                   enabledModules={enabledModules}
                   onOpenConditionalOrderModal={handleOpenConditionalOrder}
                   conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
+                  onOrderbookPriceClick={handleOrderbookPriceClick}
                 />
               </div>
             </>
