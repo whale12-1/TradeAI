@@ -17,6 +17,7 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
      - `db/` — SQLite (SQLAlchemy 2.0) and DuckDB + Parquet market candle store.
      - `market_data/` — MOEX ISS client, seed scripts, live quote polling/fan-out.
      - `brokers/` — unified `BrokerAdapter` protocol, `PaperBrokerAdapter`, `TInvestAdapter`.
+     - `bots/` — causal `on_bar` strategies, pure `Decimal` Triple-Barrier evaluator, Walk-Forward search with embargo, `BotRunnerService` & Drift Guard.
      - `ml/` — CPU-first PyTorch diagnostic placeholder/scaffold (never competes with LLM slot).
      - `services/` — application orchestration (market hub, WebSocket broadcaster, risk/kill-switch).
      - `api/` — FastAPI routers, auth middleware, WebSocket `/ws/market`.
@@ -28,6 +29,26 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
    - Atomic local commits using `<scope>: <imperative>` in English.
    - **Never** `git push`.
    - Never commit secrets, `.env`, SQLite DBs, Parquet dumps, screenshots, `node_modules`, `.venv`, or `target/`.
+4. **Strict `Decimal` financial math (backend-only):**
+   - All prices, quantities, lot sizing (`ROUND_FLOOR`), P&L, commissions, slippage, drawdowns, quantiles, and strategy indicators are computed exclusively in Python `Decimal` on the backend.
+   - Floats and booleans are rejected by strict validators (`parse_strict_decimal`) and serialized as plain decimal strings; `desktop/` performs zero financial arithmetic.
+5. **`AI-to-Money` wall & bot promotion safety:**
+   - Automatic promotion or execution in `LIVE` is strictly forbidden. Bot modes are bounded to `STOPPED | SHADOW | PAPER | PAUSED | FROZEN | KILLED`.
+   - Promotion/adoption is allowed **only** into `SHADOW` (manual operator switch to `PAPER`) when the global `Kill Switch` is OFF (fail-closed check), the bot is not `KILLED`, and the candidate is neither `COST_DOMINATED` nor failing active filters.
+   - Drift & Cost Guard automatically switches active `SHADOW`/`PAPER` bots to `PAUSED` or `FROZEN` on daily stop-limit, consecutive loss streak, rolling expectancy drop, or `Max DD` breach.
+6. **Anti-overfitting, honest accounting & candidate ranking:**
+   - Strategy search must run rolling `Walk-Forward (train -> embargo -> test)` with an embargo gap between IS and OOS; promotion verdicts depend on OOS performance only and must never be weakened for cosmetic results.
+   - Exact accounting identities: `Gross P&L` (pre-commission, pre-slippage), `Fees`, `Slippage`, `Net P&L = Gross - Fees - Slippage` anchored to realised equity delta (`final_equity == initial + net`), and `fees_to_gross_pct = total_costs / |gross| * 100`.
+   - `COST_DOMINATED` triggers whenever `trades_count > 0` and (`gross_pnl_rub <= 0` or `fees_to_gross_pct > 80%`) and unconditionally blocks promotion.
+   - `Max DD` (`max_dd_pct` / `max_dd_rub`) is measured as true peak-to-trough drawdown over the single mark-to-market equity curve.
+   - `2×` cost stress test (`fees × 2`, `slippage × 2`, `net = gross - 2 * costs`) is mandatory and non-negotiable.
+   - **Candidate ranking rule:** Live OOS samples (`oos_trades > 0`) always rank above zero-trade candidates (`oos_trades == 0`). Zero-trade candidates remain visible with `filter_reasons` and `SignalFunnel` diagnostics, but must never displace active candidates in top rankings.
+7. **Zero look-ahead bias & conservative execution model:**
+   - All `BarContext` indicators at bar `i` must be strictly causal (bars `<= i` only); signals emit on bar close and never fill earlier than the next bar open.
+   - Conservative limit fills: a limit order fills only when price crosses strictly through the limit by at least 1 `price_step`, never on bare touch (`low <= limit` / `high >= limit`).
+   - Honest overnight gaps: when `allow_overnight` is enabled and an opening gap breaches a stop, execution fills at `bar.open` plus adverse slippage (not at the stop level). Same-bar `SL` vs `TP` conflicts resolve conservatively in favour of `SL`.
+8. **Deterministic tests:**
+   - Tests covering MOEX trading sessions, `RiskEngine`, and `OrderDiffService` must never depend on wall-clock system time. Always inject a fixed `now_utc` / `clock` for `MAIN` session checks and test evening/thin/weekend/closed `WARN` paths explicitly with fixed timestamps.
 
 ## Standard Commands
 ### Backend (`cd backend`)
