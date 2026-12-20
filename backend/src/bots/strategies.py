@@ -36,6 +36,7 @@ MSK_TZ = timezone(timedelta(hours=3))
 
 SignalDirection = Literal["LONG", "SHORT"]
 SessionBucket = Literal["morning", "main", "evening"]
+SessionFilter = Literal["all", "main_only", "no_evening"]
 
 BOT_STRATEGY_IDS: tuple[str, ...] = (
     "orb_rvol",
@@ -45,6 +46,17 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
+SESSION_FILTERS: tuple[str, ...] = ("all", "main_only", "no_evening")
+
+
+def session_allowed(session_filter: SessionFilter, bucket: SessionBucket) -> bool:
+    """Return ``True`` when a signal in ``bucket`` is allowed by ``session_filter``."""
+    if session_filter == "main_only":
+        return bucket == "main"
+    if session_filter == "no_evening":
+        return bucket != "evening"
+    return True
+
 
 _MAIN_START_MIN = 9 * 60
 _MAIN_END_MIN = 18 * 60 + 50

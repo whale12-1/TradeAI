@@ -24,6 +24,8 @@ from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
     CandidateResult,
+    SearchBreakdowns,
+    SearchFunnelSummary,
     SearchReport,
     run_walk_forward_search,
 )
@@ -183,6 +185,47 @@ def _pearson(x: list[Decimal], y: list[Decimal]) -> Decimal | None:
     return q2(cov / (var_x.sqrt() * var_y.sqrt()))
 
 
+def _int_field(source: dict[str, Any], key: str, default: int = 0) -> int:
+    """Read an integer counter from a JSON metric payload without raising."""
+    value = source.get(key, default)
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _funnel_payload(
+    metrics: dict[str, Any] | None,
+    *,
+    strategy_id: str,
+    ticker: str | None = None,
+    timeframe: str | None = None,
+) -> dict[str, Any]:
+    """Normalize Stage 11.2 signal-funnel counters from a replay metrics payload."""
+    source = metrics if isinstance(metrics, dict) else {}
+    executed = _int_field(
+        source,
+        "executed_trades_count",
+        _int_field(source, "trades_count"),
+    )
+    return {
+        "strategy_id": strategy_id,
+        "ticker": source.get("ticker", ticker),
+        "timeframe": source.get("timeframe", timeframe),
+        "raw_signals_count": _int_field(source, "raw_signals_count"),
+        "blocked_by_session": _int_field(source, "blocked_by_session"),
+        "blocked_by_spread_atr": _int_field(source, "blocked_by_spread_atr"),
+        "blocked_by_news_shock": _int_field(source, "blocked_by_news_shock"),
+        "blocked_by_ml_gate": _int_field(source, "blocked_by_ml_gate"),
+        "blocked_by_risk_or_cooldown": _int_field(source, "blocked_by_risk_or_cooldown"),
+        "executed_trades_count": executed,
+    }
+
+
 def _outcome_summary(outcome: ReplayOutcome) -> dict[str, Any]:
     """Serialize a replay outcome without the heavy per-trade arrays."""
     payload = outcome.model_dump(mode="json")
@@ -190,6 +233,13 @@ def _outcome_summary(outcome: ReplayOutcome) -> dict[str, Any]:
         section = payload.get(key)
         if isinstance(section, dict):
             section.pop("trades", None)
+    active = payload.get("gated") if isinstance(payload.get("gated"), dict) else payload.get("raw")
+    payload["signal_funnel"] = _funnel_payload(
+        active if isinstance(active, dict) else None,
+        strategy_id=outcome.strategy_id,
+        ticker=outcome.ticker,
+        timeframe=outcome.timeframe.value,
+    )
     return payload
 
 
@@ -279,10 +329,17 @@ class BotRunnerService:
                 "fees_to_gross_pct", active_metrics.get("cost_share_pct")
             )
             cost_flag = str(
-                active_metrics.get(
-                    "cost_flag", "COST_DOMINATED" if cost_dominated else "OK"
-                )
+                active_metrics.get("cost_flag", "COST_DOMINATED" if cost_dominated else "OK")
             )
+        active_funnel_source: Any = metrics.get("gated")
+        if not isinstance(active_funnel_source, dict):
+            active_funnel_source = metrics.get("raw")
+        signal_funnel = _funnel_payload(
+            active_funnel_source if isinstance(active_funnel_source, dict) else None,
+            strategy_id=strategy.id,
+            ticker=row.last_ticker if row is not None else None,
+            timeframe=row.last_timeframe if row is not None else None,
+        )
         return {
             "bot_id": strategy.id,
             "strategy_id": strategy.id,
@@ -292,6 +349,7 @@ class BotRunnerService:
             "decision": row.decision if row is not None else None,
             "decision_reason_ru": row.decision_reason_ru if row is not None else None,
             "note": row.note if row is not None else None,
+            "signal_funnel": signal_funnel,
             "daily_pnl_rub": _fmt_dec(row.daily_pnl_rub) if row is not None else "0.00",
             "daily_stop_limit_rub": (
                 _fmt_dec(row.daily_stop_limit_rub)
@@ -860,7 +918,6 @@ class BotRunnerService:
             previous_mode = "PAUSED"
             active = False
 
-
         # 3. Rolling Expectancy (R) over the last N closed trades.
         window = trades[-guard.rolling_expectancy_window :]
         rolling_expectancy: Decimal | None = None
@@ -1041,7 +1098,19 @@ class BotRunnerService:
             "cost_dominated_pairs": report.cost_dominated_pairs,
             "oos_survivors": report.oos_survivors,
             "duration_ms": report.duration_ms,
+            "preset": report.preset,
+            "filter_config": report.filter_config.model_dump(mode="json"),
+            "funnel_summary": report.funnel_summary.model_dump(mode="json"),
+            "breakdowns": report.breakdowns.model_dump(mode="json"),
         }
+
+    @staticmethod
+    def _empty_funnel_summary() -> dict[str, Any]:
+        return SearchFunnelSummary().model_dump(mode="json")
+
+    @staticmethod
+    def _empty_breakdowns() -> dict[str, Any]:
+        return SearchBreakdowns().model_dump(mode="json")
 
     def run_search(self, request: BotSearchRequest) -> dict[str, Any]:
         """Run the mass Walk-Forward search, persist trials/candidates, optionally promote."""
@@ -1062,6 +1131,7 @@ class BotRunnerService:
                     status="COMPLETED",
                     request_json=request.model_dump_json(),
                     summary_json=json.dumps(self._search_summary(report), ensure_ascii=False),
+                    filter_config_json=report.filter_config.model_dump_json(),
                     created_at=now,
                 )
             )
@@ -1121,6 +1191,23 @@ class BotRunnerService:
                         stability_pct=candidate.stability_pct,
                         verdict_reason_ru=candidate.verdict_reason_ru,
                         payload_json=candidate.model_dump_json(),
+                        filter_config_json=report.filter_config.model_dump_json(),
+                        funnel_json=json.dumps(
+                            {
+                                "is": candidate.is_funnel.model_dump(mode="json"),
+                                "oos": candidate.oos_funnel.model_dump(mode="json"),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        filter_reasons_json=json.dumps(
+                            candidate.filter_reasons, ensure_ascii=False
+                        ),
+                        passes_filters=candidate.passes_filters,
+                        oos_distinct_days=candidate.oos_distinct_trading_days,
+                        folds_positive_net=candidate.folds_positive_net,
+                        oos_median_r=candidate.median_r,
+                        max_consecutive_losses=candidate.max_consecutive_losses,
+                        oos_stress_2x_net_pnl_rub=candidate.stress_2x_net_pnl_rub,
                         adopted=False,
                         created_at=now,
                     )
@@ -1133,7 +1220,6 @@ class BotRunnerService:
         payload["summary"] = self._search_summary(report)
         payload["auto_promoted"] = auto_promoted
         return payload
-
 
     def _auto_promote_candidates(
         self,
@@ -1176,6 +1262,30 @@ class BotRunnerService:
             if candidate.verdict != "PROMOTED_SHADOW":
                 continue
             if bot_id in promoted_bots:
+                continue
+            if not candidate.passes_filters:
+                now = utc_now()
+                reasons = "; ".join(candidate.filter_reasons[:3]) or "фильтры отбора не пройдены"
+                with self._session_factory() as session:
+                    self._log_drift_event(
+                        session,
+                        bot_id=bot_id,
+                        event_type="FILTER_BLOCK",
+                        severity="WARN",
+                        action="BLOCKED_PROMOTION",
+                        previous_mode=None,
+                        new_mode=None,
+                        reason_ru=(
+                            f"Кандидат {candidate.candidate_id} не прошёл фильтры отбора "
+                            f"({reasons}) — авто-промоут в SHADOW заблокирован."
+                        ),
+                        metrics={
+                            "candidate_id": candidate.candidate_id,
+                            "filter_reasons": list(candidate.filter_reasons),
+                        },
+                        now=now,
+                    )
+                    session.commit()
                 continue
             if kill_active:
                 now = utc_now()
@@ -1368,10 +1478,32 @@ class BotRunnerService:
             "created_at": None,
             "request": None,
             "summary": None,
+            "preset": None,
+            "filter_config": None,
+            "funnel_summary": self._empty_funnel_summary(),
+            "breakdowns": self._empty_breakdowns(),
             "candidates": [],
             "trials": [],
             "total_trials": 0,
         }
+
+    @staticmethod
+    def _candidate_filter_reasons(row: BotCandidateRecord) -> list[str]:
+        try:
+            loaded = json.loads(row.filter_reasons_json or "[]")
+        except ValueError:
+            return []
+        if isinstance(loaded, list):
+            return [str(item) for item in loaded]
+        return []
+
+    @staticmethod
+    def _candidate_funnels(row: BotCandidateRecord) -> dict[str, Any]:
+        try:
+            loaded = json.loads(row.funnel_json or "{}")
+        except ValueError:
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
 
     def _search_run_payload(
         self,
@@ -1387,6 +1519,26 @@ class BotRunnerService:
             summary_payload = json.loads(run.summary_json)
         except ValueError:
             summary_payload = {}
+        request_dict = request_payload if isinstance(request_payload, dict) else {}
+        summary_dict = summary_payload if isinstance(summary_payload, dict) else {}
+        try:
+            run_filter_config = json.loads(run.filter_config_json or "{}")
+        except ValueError:
+            run_filter_config = {}
+        filter_config: dict[str, Any] | None = None
+        if isinstance(run_filter_config, dict) and run_filter_config:
+            filter_config = run_filter_config
+        else:
+            summary_filter = summary_dict.get("filter_config")
+            if isinstance(summary_filter, dict):
+                filter_config = summary_filter
+        preset = summary_dict.get("preset") or request_dict.get("preset")
+        funnel_summary = summary_dict.get("funnel_summary")
+        if not isinstance(funnel_summary, dict):
+            funnel_summary = self._empty_funnel_summary()
+        breakdowns = summary_dict.get("breakdowns")
+        if not isinstance(breakdowns, dict):
+            breakdowns = self._empty_breakdowns()
         candidates_payload: list[dict[str, Any]] = []
         for candidate_row in candidates:
             try:
@@ -1403,6 +1555,31 @@ class BotRunnerService:
                 if candidate_row.adopted_at is not None
                 else None
             )
+            # Stage 11.2 columns keep old payloads compatible with the new diagnostics UI.
+            payload.setdefault("filter_reasons", self._candidate_filter_reasons(candidate_row))
+            payload.setdefault("passes_filters", bool(candidate_row.passes_filters))
+            payload.setdefault(
+                "oos_distinct_trading_days", int(candidate_row.oos_distinct_days or 0)
+            )
+            payload.setdefault("folds_positive_net", int(candidate_row.folds_positive_net or 0))
+            payload.setdefault(
+                "max_consecutive_losses", int(candidate_row.max_consecutive_losses or 0)
+            )
+            if candidate_row.oos_stress_2x_net_pnl_rub is not None:
+                payload.setdefault(
+                    "stress_2x_net_pnl_rub", _fmt_dec(candidate_row.oos_stress_2x_net_pnl_rub)
+                )
+                payload.setdefault(
+                    "stress_2x_positive",
+                    candidate_row.oos_stress_2x_net_pnl_rub > ZERO,
+                )
+            if candidate_row.oos_median_r is not None:
+                payload.setdefault("median_r", _fmt_dec(candidate_row.oos_median_r))
+            funnels = self._candidate_funnels(candidate_row)
+            if isinstance(funnels.get("is"), dict):
+                payload.setdefault("is_funnel", funnels["is"])
+            if isinstance(funnels.get("oos"), dict):
+                payload.setdefault("oos_funnel", funnels["oos"])
             candidates_payload.append(payload)
         trials_payload: list[dict[str, Any]] = []
         for trial_row in trials:
@@ -1433,8 +1610,12 @@ class BotRunnerService:
             "run_id": run.id,
             "status": run.status,
             "created_at": run.created_at.isoformat(),
-            "request": request_payload if isinstance(request_payload, dict) else {},
-            "summary": summary_payload if isinstance(summary_payload, dict) else {},
+            "request": request_dict,
+            "summary": summary_dict,
+            "preset": preset,
+            "filter_config": filter_config,
+            "funnel_summary": funnel_summary,
+            "breakdowns": breakdowns,
             "candidates": candidates_payload,
             "trials": trials_payload,
             "total_trials": len(trials_payload),
@@ -1631,9 +1812,7 @@ class BotRunnerService:
             costs = Decimal(str(gated.get("total_costs_rub", "0")))
             gross = Decimal(str(gated.get("gross_pnl_rub", "0")))
             fees = Decimal(str(gated.get("fees_rub", gated.get("commission_rub", "0"))))
-            slippage = Decimal(
-                str(gated.get("slippage_rub", gated.get("slippage_cost_rub", "0")))
-            )
+            slippage = Decimal(str(gated.get("slippage_rub", gated.get("slippage_cost_rub", "0"))))
             total_net += net
             total_costs += costs
             total_gross += gross

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Engine, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Engine, Integer, String, Text, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.db.sqlite import ExactDecimal, utc_now
@@ -126,6 +126,7 @@ class BotSearchRunRecord(BotBase):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="COMPLETED")
     request_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    filter_config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -189,6 +190,19 @@ class BotCandidateRecord(BotBase):
     stability_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
     verdict_reason_ru: Mapped[str] = mapped_column(Text, nullable=False, default="")
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    filter_config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    funnel_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    filter_reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    passes_filters: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    oos_distinct_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    folds_positive_net: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    oos_median_r: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    max_consecutive_losses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    oos_stress_2x_net_pnl_rub: Mapped[Decimal] = mapped_column(
+        ExactDecimal,
+        nullable=False,
+        default=Decimal("0"),
+    )
     adopted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     adopted_bot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     adopted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -253,6 +267,38 @@ class BotDriftEventRecord(BotBase):
     )
 
 
+_STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "bot_search_runs": [
+        ("filter_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ],
+    "bot_candidates": [
+        ("filter_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("funnel_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("filter_reasons_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("passes_filters", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("oos_distinct_days", "INTEGER NOT NULL DEFAULT 0"),
+        ("folds_positive_net", "INTEGER NOT NULL DEFAULT 0"),
+        ("oos_median_r", "VARCHAR(40)"),
+        ("max_consecutive_losses", "INTEGER NOT NULL DEFAULT 0"),
+        ("oos_stress_2x_net_pnl_rub", "VARCHAR(40) NOT NULL DEFAULT '0'"),
+    ],
+}
+
+
+def _apply_column_migrations(engine: Engine) -> None:
+    """Add Stage 11.2 diagnostic columns to pre-existing SQLite bot tables."""
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table_name, columns in _STAGE_11_2_COLUMNS.items():
+            if not inspector.has_table(table_name):
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table_name)}
+            for name, ddl in columns:
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {ddl}"))
+
+
 def init_bot_db(engine: Engine) -> None:
     """Create all Stage 10/11 bot tables idempotently on ``engine``."""
     BotBase.metadata.create_all(engine)
+    _apply_column_migrations(engine)

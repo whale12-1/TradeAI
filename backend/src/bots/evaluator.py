@@ -33,9 +33,11 @@ from src.bots.strategies import (
     BarContext,
     BotStrategy,
     SessionBucket,
+    SessionFilter,
     Signal,
     SignalDirection,
     build_bar_contexts,
+    session_allowed,
 )
 from src.domain.models import (
     HUNDRED,
@@ -59,6 +61,9 @@ _TWO = Decimal("2")
 _MATH_PRECISION = 34
 _TEN_THOUSAND = Decimal("10000")
 _ATR_SLIPPAGE_SHARE = Decimal("0.10")
+_P25 = Decimal("0.25")
+_P50 = Decimal("0.50")
+_P75 = Decimal("0.75")
 
 
 class GateConfig(DecimalModel):
@@ -118,6 +123,7 @@ class ReplayConfig(DecimalModel):
     commission_pct: Decimal = Decimal("0.05")
     base_slippage_pct: Decimal = Decimal("0.02")
     lot_size: int = Field(default=1, ge=1, le=1_000_000)
+    session_filter: SessionFilter = "all"
 
     @field_validator("ticker", mode="before")
     @classmethod
@@ -157,6 +163,43 @@ class ReplayConfig(DecimalModel):
         return value
 
 
+class SignalFunnel(DecimalModel):
+    """Stage 11.2 signal funnel: why a strategy emitted few or zero executed trades."""
+
+    raw_signals_count: int = 0
+    blocked_by_session: int = 0
+    blocked_by_spread_atr: int = 0
+    blocked_by_news_shock: int = 0
+    blocked_by_ml_gate: int = 0
+    blocked_by_risk_or_cooldown: int = 0
+    executed_trades_count: int = 0
+
+    def plus(self, other: SignalFunnel) -> SignalFunnel:
+        """Return the element-wise sum of two funnels (used to pool folds)."""
+        return SignalFunnel(
+            raw_signals_count=self.raw_signals_count + other.raw_signals_count,
+            blocked_by_session=self.blocked_by_session + other.blocked_by_session,
+            blocked_by_spread_atr=self.blocked_by_spread_atr + other.blocked_by_spread_atr,
+            blocked_by_news_shock=self.blocked_by_news_shock + other.blocked_by_news_shock,
+            blocked_by_ml_gate=self.blocked_by_ml_gate + other.blocked_by_ml_gate,
+            blocked_by_risk_or_cooldown=(
+                self.blocked_by_risk_or_cooldown + other.blocked_by_risk_or_cooldown
+            ),
+            executed_trades_count=self.executed_trades_count + other.executed_trades_count,
+        )
+
+    @property
+    def blocked_total(self) -> int:
+        """Total signals rejected by any gate, session or risk check."""
+        return (
+            self.blocked_by_session
+            + self.blocked_by_spread_atr
+            + self.blocked_by_news_shock
+            + self.blocked_by_ml_gate
+            + self.blocked_by_risk_or_cooldown
+        )
+
+
 class TradeSim(DecimalModel):
     """Closed round-trip produced by the Triple-Barrier engine (strict Decimal)."""
 
@@ -179,6 +222,9 @@ class TradeSim(DecimalModel):
     sl_price: Decimal
     bars_held: int
     entry_reason: str
+    risk_rub: Decimal = ZERO
+    mae_r: Decimal | None = None
+    mfe_r: Decimal | None = None
 
 
 class EquityPoint(DecimalModel):
@@ -229,15 +275,47 @@ class StrategyReplayResult(DecimalModel):
     max_dd_pct: Decimal = ZERO
     max_dd_rub: Decimal = ZERO
     days_traded: int = 0
+    distinct_trading_days: int = 0
     avg_bars_held: Decimal | None = None
     blocked_signals: int = 0
     blocked_reasons: dict[str, int] = Field(default_factory=dict)
+    # Stage 11.2 signal funnel (why a strategy produced 0 executed trades).
+    raw_signals_count: int = 0
+    blocked_by_session: int = 0
+    blocked_by_spread_atr: int = 0
+    blocked_by_news_shock: int = 0
+    blocked_by_ml_gate: int = 0
+    blocked_by_risk_or_cooldown: int = 0
+    executed_trades_count: int = 0
+    # Stage 11.2 trade-distribution & excursion diagnostics.
+    median_r: Decimal | None = None
+    p25_r: Decimal | None = None
+    p75_r: Decimal | None = None
+    max_consecutive_losses: int = 0
+    max_consecutive_wins: int = 0
+    avg_mae_r: Decimal | None = None
+    avg_mfe_r: Decimal | None = None
+    # Stage 11.2 2× cost stress test (fees × 2, slippage × 2).
+    stress_2x_net_pnl_rub: Decimal = ZERO
+    stress_2x_expectancy_r: Decimal | None = None
     session_breakdown: dict[str, SessionStats] = Field(default_factory=dict)
     daily_pnl: dict[str, Decimal] = Field(default_factory=dict)
     equity_curve: list[EquityPoint] = Field(default_factory=list)
     trades: list[TradeSim] = Field(default_factory=list)
     status: BotDecision = "HOLD"
     status_reason_ru: str = ""
+
+    def funnel(self) -> SignalFunnel:
+        """Return the flat funnel counters as a :class:`SignalFunnel` payload."""
+        return SignalFunnel(
+            raw_signals_count=self.raw_signals_count,
+            blocked_by_session=self.blocked_by_session,
+            blocked_by_spread_atr=self.blocked_by_spread_atr,
+            blocked_by_news_shock=self.blocked_by_news_shock,
+            blocked_by_ml_gate=self.blocked_by_ml_gate,
+            blocked_by_risk_or_cooldown=self.blocked_by_risk_or_cooldown,
+            executed_trades_count=self.executed_trades_count,
+        )
 
 
 class GatedRawDelta(DecimalModel):
@@ -285,6 +363,60 @@ class _OpenPosition:
     entry_slip_cost: Decimal
     session: SessionBucket
     reason: str
+    risk_per_unit: Decimal = ZERO
+    min_price: Decimal = ZERO
+    max_price: Decimal = ZERO
+
+
+def _quantile(values: Sequence[Decimal], q: Decimal) -> Decimal | None:
+    """Linear-interpolated Decimal quantile; ``None`` for an empty sample."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return q4(ordered[0])
+    pos = q * Decimal(len(ordered) - 1)
+    lower = int(pos.to_integral_value(rounding=ROUND_FLOOR))
+    upper = min(lower + 1, len(ordered) - 1)
+    frac = pos - Decimal(lower)
+    return q4(ordered[lower] + (ordered[upper] - ordered[lower]) * frac)
+
+
+def _streak_stats(trades: Sequence[TradeSim]) -> tuple[int, int]:
+    """Return ``(max_consecutive_losses, max_consecutive_wins)`` in trade order."""
+    max_losses = 0
+    max_wins = 0
+    run_losses = 0
+    run_wins = 0
+    for trade in trades:
+        if trade.pnl_rub > ZERO:
+            run_wins += 1
+            run_losses = 0
+            if run_wins > max_wins:
+                max_wins = run_wins
+        else:
+            run_losses += 1
+            run_wins = 0
+            if run_losses > max_losses:
+                max_losses = run_losses
+    return max_losses, max_wins
+
+
+def _mean_or_none(values: Sequence[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    return q4(sum(values, ZERO) / Decimal(len(values)))
+
+
+def _trade_msk_date(ts: str) -> str | None:
+    """Convert an ISO timestamp of a trade leg into its MSK calendar date."""
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=MSK_TZ)
+    return parsed.astimezone(MSK_TZ).date().isoformat()
 
 
 def _estimate_spread_bps(ctx: BarContext, gate_config: GateConfig) -> Decimal:
@@ -484,8 +616,15 @@ def _run_with_contexts(
     pending_signal: Signal | None = None
     trades: list[TradeSim] = []
     trade_days: set[str] = set()
+    distinct_days: set[str] = set()
     blocked_signals = 0
     blocked_reasons: dict[str, int] = {}
+    raw_signals_count = 0
+    blocked_by_session = 0
+    blocked_by_spread_atr = 0
+    blocked_by_news_shock = 0
+    blocked_by_ml_gate = 0
+    blocked_by_risk_or_cooldown = 0
     daily_equity: dict[str, Decimal] = {}
 
     with localcontext() as ctx_prec:
@@ -500,6 +639,7 @@ def _run_with_contexts(
                 same_session_day = (
                     signal_ctx.ts.astimezone(MSK_TZ).date() == ctx.ts.astimezone(MSK_TZ).date()
                 )
+                opened = False
                 if atr is not None and atr > ZERO and bar.open > ZERO and same_session_day:
                     slip = slip_rate_series[idx]
                     if pending_signal.direction == "LONG":
@@ -553,11 +693,22 @@ def _run_with_contexts(
                                 entry_slip_cost=entry_slip_cost,
                                 session=ctx.session,
                                 reason=pending_signal.reason,
+                                risk_per_unit=sl_dist,
+                                min_price=bar.low,
+                                max_price=bar.high,
                             )
+                            opened = True
+                if not opened:
+                    # Signal passed the gates but risk sizing / next-day / ATR blocked entry.
+                    blocked_by_risk_or_cooldown += 1
                 pending_signal = None
 
             # 2. Manage the open position: Triple-Barrier with SL priority on same bar.
             if pos is not None:
+                if bar.low < pos.min_price:
+                    pos.min_price = bar.low
+                if bar.high > pos.max_price:
+                    pos.max_price = bar.high
                 exit_reason: ExitReason | None = None
                 exit_ref: Decimal | None = None
                 if pos.direction == "LONG":
@@ -610,7 +761,21 @@ def _run_with_contexts(
                     pnl_net = q2(cash - pos.cash_before_entry)
                     gross = q2(pnl_net + total_comm + total_slip)
                     pnl_r = q4(pnl_net / pos.risk_rub) if pos.risk_rub > ZERO else ZERO
-                    trade_days.add(ctx.ts.astimezone(MSK_TZ).date().isoformat())
+                    exit_day = ctx.ts.astimezone(MSK_TZ).date().isoformat()
+                    entry_day = pos.entry_ts.astimezone(MSK_TZ).date().isoformat()
+                    trade_days.add(exit_day)
+                    distinct_days.add(exit_day)
+                    distinct_days.add(entry_day)
+                    # Intrabar excursions in R (MAE ≤ 0 adverse, MFE ≥ 0 favourable).
+                    mae_r: Decimal | None = None
+                    mfe_r: Decimal | None = None
+                    if pos.risk_per_unit > ZERO:
+                        if pos.direction == "LONG":
+                            mae_r = q4((pos.min_price - pos.entry_price) / pos.risk_per_unit)
+                            mfe_r = q4((pos.max_price - pos.entry_price) / pos.risk_per_unit)
+                        else:
+                            mae_r = q4((pos.entry_price - pos.max_price) / pos.risk_per_unit)
+                            mfe_r = q4((pos.entry_price - pos.min_price) / pos.risk_per_unit)
                     trades.append(
                         TradeSim(
                             entry_ts=pos.entry_ts.isoformat(),
@@ -632,6 +797,9 @@ def _run_with_contexts(
                             sl_price=pos.sl_price,
                             bars_held=idx - pos.entry_idx,
                             entry_reason=pos.reason,
+                            risk_rub=pos.risk_rub,
+                            mae_r=mae_r,
+                            mfe_r=mfe_r,
                         )
                     )
                     pos = None
@@ -657,6 +825,10 @@ def _run_with_contexts(
             if pos is None and idx < n - 1:
                 signal = strategy.on_bar(ctx)
                 if signal is not None:
+                    raw_signals_count += 1
+                    if not session_allowed(config.session_filter, ctx.session):
+                        blocked_by_session += 1
+                        continue
                     if use_gates:
                         blocked = _gate_block_reason(
                             ctx,
@@ -668,6 +840,12 @@ def _run_with_contexts(
                         if blocked is not None:
                             blocked_signals += 1
                             blocked_reasons[blocked] = blocked_reasons.get(blocked, 0) + 1
+                            if blocked == "SPREAD_TO_ATR":
+                                blocked_by_spread_atr += 1
+                            elif blocked == "ACTIVE_NEWS_SHOCK":
+                                blocked_by_news_shock += 1
+                            elif blocked == "LOW_ML_SCORE":
+                                blocked_by_ml_gate += 1
                             continue
                     pending_signal = signal
 
@@ -705,10 +883,7 @@ def _run_with_contexts(
         fees_to_gross_pct = q2(total_costs_rub / abs(gross_pnl_rub) * HUNDRED)
     cost_dominated = trades_count > 0 and (
         gross_pnl_rub <= ZERO
-        or (
-            fees_to_gross_pct is not None
-            and fees_to_gross_pct > gate_config.cost_dominated_pct
-        )
+        or (fees_to_gross_pct is not None and fees_to_gross_pct > gate_config.cost_dominated_pct)
     )
     cost_flag: CostFlag = "COST_DOMINATED" if cost_dominated else "OK"
     avg_bars_held: Decimal | None = None
@@ -716,6 +891,28 @@ def _run_with_contexts(
         avg_bars_held = q2(
             sum((Decimal(t.bars_held) for t in trades), ZERO) / Decimal(trades_count)
         )
+    r_series = [t.pnl_r for t in trades]
+    median_r = _quantile(r_series, _P50)
+    p25_r = _quantile(r_series, _P25)
+    p75_r = _quantile(r_series, _P75)
+    max_consecutive_losses, max_consecutive_wins = _streak_stats(trades)
+    mae_values: list[Decimal] = []
+    mfe_values: list[Decimal] = []
+    for trade in trades:
+        if trade.mae_r is not None:
+            mae_values.append(trade.mae_r)
+        if trade.mfe_r is not None:
+            mfe_values.append(trade.mfe_r)
+    avg_mae_r = _mean_or_none(mae_values)
+    avg_mfe_r = _mean_or_none(mfe_values)
+    # Stress test: fees × 2 and slippage × 2 → net = gross − 2 × (fees + slippage).
+    stress_2x_net_pnl_rub = q2(gross_pnl_rub - _TWO * total_costs_rub)
+    stress_r_values: list[Decimal] = []
+    for trade in trades:
+        if trade.risk_rub > ZERO:
+            trade_stress = q2(trade.pnl_gross_rub - _TWO * trade.total_costs_rub)
+            stress_r_values.append(q4(trade_stress / trade.risk_rub))
+    stress_2x_expectancy_r = _mean_or_none(stress_r_values)
 
     status, status_reason = decide_status(
         trades_count=trades_count,
@@ -754,9 +951,26 @@ def _run_with_contexts(
         max_dd_pct=q2(max_dd_pct),
         max_dd_rub=q2(max_dd_rub),
         days_traded=len(trade_days),
+        distinct_trading_days=len(distinct_days),
         avg_bars_held=avg_bars_held,
         blocked_signals=blocked_signals,
         blocked_reasons=blocked_reasons,
+        raw_signals_count=raw_signals_count,
+        blocked_by_session=blocked_by_session,
+        blocked_by_spread_atr=blocked_by_spread_atr,
+        blocked_by_news_shock=blocked_by_news_shock,
+        blocked_by_ml_gate=blocked_by_ml_gate,
+        blocked_by_risk_or_cooldown=blocked_by_risk_or_cooldown,
+        executed_trades_count=trades_count,
+        median_r=median_r,
+        p25_r=p25_r,
+        p75_r=p75_r,
+        max_consecutive_losses=max_consecutive_losses,
+        max_consecutive_wins=max_consecutive_wins,
+        avg_mae_r=avg_mae_r,
+        avg_mfe_r=avg_mfe_r,
+        stress_2x_net_pnl_rub=stress_2x_net_pnl_rub,
+        stress_2x_expectancy_r=stress_2x_expectancy_r,
         session_breakdown=_build_session_breakdown(trades),
         daily_pnl=daily_pnl,
         equity_curve=equity_curve,
