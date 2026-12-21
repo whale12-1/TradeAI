@@ -403,3 +403,66 @@ async def test_live_ml_meta_gate_marks_weak_signal_ml_filtered(tmp_path: Path) -
         row = session.get(BotLiveSignalRecord, emitted[0]["id"])
         assert row is not None
         assert row.execution_status == "ML_FILTERED"
+
+
+@pytest.mark.asyncio
+async def test_autoconnect_sandbox_from_env_and_forbidden_for_live(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.api.app import _maybe_autoconnect_tinvest_from_env
+    from src.core.config import Settings
+    from src.core.vault import InMemoryVault
+
+    # 1. tinvest_sandbox auto-connects using TRADECURSOR_TINVEST_TOKEN from env.
+    monkeypatch.setenv("TRADECURSOR_TINVEST_TOKEN", "sandbox-env-token-xyz")
+    vault = InMemoryVault()
+    hub = MagicMock()
+    hub._tinvest_adapters = {}
+    info = MagicMock(account_id="sbx-acc-1")
+    hub.connect_tinvest = AsyncMock(return_value=info)
+    cfg_sbx = Settings(data_dir=tmp_path, default_broker_mode="tinvest_sandbox")
+
+    await _maybe_autoconnect_tinvest_from_env(cfg_sbx, hub, vault)
+    hub.connect_tinvest.assert_awaited_once_with(
+        "sandbox-env-token-xyz", preferred_mode=BrokerMode.TINVEST_SANDBOX
+    )
+
+    # 2. tinvest_live MUST NEVER read tokens from env/.env.
+    hub_live = MagicMock()
+    hub_live.connect_tinvest = AsyncMock()
+    cfg_live = Settings(data_dir=tmp_path, default_broker_mode="tinvest_live")
+    await _maybe_autoconnect_tinvest_from_env(cfg_live, hub_live, vault)
+    hub_live.connect_tinvest.assert_not_awaited()
+
+
+def test_workspace_migration_adds_autopilot_when_missing(tmp_path: Path) -> None:
+    from src.core.modules import ModuleRegistry
+    from src.db.sqlite import UserWorkspaceRecord, utc_now
+
+    sf = _make_session_factory(tmp_path)
+    # Seed a legacy pre-Stage-16C DB with only ws_trading (no autopilot).
+    with sf() as session:
+        session.add(
+            UserWorkspaceRecord(
+                id="ws_trading",
+                name="Торговый",
+                description="Trading",
+                view_type="trading",
+                layout_json="{}",
+                is_default=True,
+                sort_order=0,
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+        )
+        session.commit()
+
+    registry = ModuleRegistry(sf)
+    workspaces = registry.list_workspaces()
+    assert any(ws["view_type"] == "autopilot" for ws in workspaces)
+    # Calling again is idempotent (no duplicate autopilot rows).
+    workspaces_again = registry.list_workspaces()
+    assert sum(1 for ws in workspaces_again if ws["view_type"] == "autopilot") == 1

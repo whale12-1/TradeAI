@@ -100,6 +100,70 @@ class KillSwitchRequest(BaseModel):
     reason: str | None = None
 
 
+async def _maybe_autoconnect_tinvest_from_env(
+    cfg: Settings,
+    hub: MarketHub,
+    vault: TokenVault,
+) -> None:
+    """Auto-connect tinvest_sandbox/tinvest_readonly from env/.env when vault is empty.
+
+    Security invariant: ``tinvest_live`` is STRICTLY FORBIDDEN from reading tokens
+    out of ``.env`` or environment variables — it may only use DPAPI ``vault``.
+    """
+    raw_mode = (cfg.default_broker_mode or "paper").strip().lower()
+    if raw_mode == BrokerMode.TINVEST_LIVE.value:
+        logger.debug("[startup] Skipping .env token auto-connect for tinvest_live (DPAPI only).")
+        return
+    if raw_mode not in (BrokerMode.TINVEST_SANDBOX.value, BrokerMode.TINVEST_READONLY.value):
+        return
+    target_mode = BrokerMode(raw_mode)
+    from src.core.vault import vault_key_for_mode
+
+    vault_key = vault_key_for_mode(target_mode)
+    existing = vault.get_token(vault_key)
+    token = (existing or "").strip()
+    if not token:
+        env_token = os.environ.get("TRADECURSOR_TINVEST_TOKEN", "").strip()
+        if not env_token:
+            env_file = cfg.data_dir.parent / "backend" / ".env"
+            if env_file.is_file():
+                try:
+                    for line in env_file.read_text(encoding="utf-8").splitlines():
+                        stripped = line.strip()
+                        if stripped.startswith("TRADECURSOR_TINVEST_TOKEN="):
+                            env_token = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                            break
+                except OSError:
+                    env_token = ""
+        token = env_token
+    if not token:
+        return
+    try:
+        info = await hub.connect_tinvest(token, preferred_mode=target_mode)
+        equity_str = "—"
+        account_id = info.account_id
+        if target_mode == BrokerMode.TINVEST_SANDBOX:
+            adapter = hub._tinvest_adapters.get(BrokerMode.TINVEST_SANDBOX)
+            if adapter is not None:
+                if not account_id:
+                    account_id = await adapter.open_sandbox_account("TradeCursor Sandbox")
+                    await adapter.sandbox_pay_in(Decimal("1000000.00"))
+                portfolio = await adapter.get_portfolio()
+                equity_str = f"{portfolio.total_equity_rub} RUB"
+        logger.info(
+            "[startup] T-Invest %s connected (account=%s, equity=%s)",
+            target_mode.value,
+            account_id or "none",
+            equity_str,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[startup] T-Invest %s auto-connect skipped: %s",
+            target_mode.value,
+            redact_secrets(str(exc)),
+        )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -602,6 +666,7 @@ def create_app(
                 "API and WebSocket are restricted to loopback hosts only."
             )
         news_radar.ensure_builtin_sources()
+        await _maybe_autoconnect_tinvest_from_env(cfg, hub, resolved_vault)
         await bootstrap_service.start_background_warmup()
         await conditional_service.start()
         await alert_service.start()

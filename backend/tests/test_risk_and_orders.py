@@ -132,6 +132,8 @@ def test_tls_truststore_helpers_and_fallback(monkeypatch: pytest.MonkeyPatch) ->
         def SSLContext(_protocol: int) -> ssl.SSLContext:
             raise RuntimeError("boom")
 
+    monkeypatch.delenv("TRADECURSOR_CA_BUNDLE", raising=False)
+    monkeypatch.setattr(tls, "_DEFAULT_RUSSIAN_CA_BUNDLE", Path("__nonexistent_ca_bundle__.pem"))
     monkeypatch.setattr(tls, "_configured", None)
     monkeypatch.setitem(sys.modules, "truststore", _BrokenTruststore())
     assert tls.configure_windows_truststore() is False

@@ -484,6 +484,20 @@ DEFAULT_WORKSPACES: tuple[dict[str, Any], ...] = (
             "active_columns": ["ticker", "regime", "atr_pct", "change_pct"],
         },
     },
+    {
+        "id": "ws_autopilot",
+        "name": "Автопилот",
+        "description": "Фоновый рантайм ботов (PAPER / SANDBOX AUTO).",
+        "view_type": "autopilot",
+        "is_default": True,
+        "sort_order": 4,
+        "layout": {
+            "view_type": "autopilot",
+            "show_sidebar": False,
+            "show_copilot": False,
+            "show_bottom": False,
+        },
+    },
 )
 
 TOTAL_DECLARED_COPILOT_TOOLS: tuple[str, ...] = CORE_COPILOT_TOOLS + tuple(
@@ -579,6 +593,7 @@ class ModuleRegistry:
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
+        self._autopilot_migrated = False
         self._ensure_seeded()
 
     def _ensure_seeded(self) -> None:
@@ -645,6 +660,40 @@ class ModuleRegistry:
                             updated_at=now,
                         )
                     )
+            else:
+                # Idempotent one-time migration for pre-Stage-16C DBs missing Autopilot workspace.
+                if not self._autopilot_migrated:
+                    has_autopilot = (
+                        session.execute(
+                            select(UserWorkspaceRecord.id).where(
+                                UserWorkspaceRecord.view_type == "autopilot"
+                            )
+                        ).first()
+                        is not None
+                    )
+                    if not has_autopilot:
+                        ap = next(ws for ws in DEFAULT_WORKSPACES if ws["view_type"] == "autopilot")
+                        if session.get(UserWorkspaceRecord, ap["id"]) is None:
+                            orders = (
+                                session.execute(select(UserWorkspaceRecord.sort_order))
+                                .scalars()
+                                .all()
+                            )
+                            next_order = (max(orders) + 1) if orders else int(ap["sort_order"])
+                            session.add(
+                                UserWorkspaceRecord(
+                                    id=ap["id"],
+                                    name=ap["name"],
+                                    description=ap["description"],
+                                    view_type=ap["view_type"],
+                                    layout_json=json.dumps(ap["layout"], ensure_ascii=False),
+                                    is_default=bool(ap["is_default"]),
+                                    sort_order=next_order,
+                                    created_at=now,
+                                    updated_at=now,
+                                )
+                            )
+                    self._autopilot_migrated = True
             session.commit()
 
     def _require_module(self, module_id: str) -> ModuleManifest:

@@ -640,7 +640,14 @@ class NewsRadarService:
         client_kwargs: dict[str, Any] = {
             "verify": create_ssl_context(),
             "timeout": 8.0,
-            "headers": {"User-Agent": "TradeCursor-NewsRadar/1.0"},
+            "headers": {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36 TradeCursor/1.0"
+                ),
+                "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+            },
         }
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
@@ -672,7 +679,12 @@ class NewsRadarService:
                 except Exception as exc:  # noqa: BLE001
                     err_msg = f"{type(exc).__name__}: {str(exc)[:240]}"
                     errors[src_id] = err_msg
-                    logger.warning("News source '%s' fetch error: %s", src_id, err_msg)
+                    if "e-disclosure" in src_url.lower() and "403" in err_msg:
+                        logger.debug(
+                            "News source '%s' returned 403 (bot protection): %s", src_id, err_msg
+                        )
+                    else:
+                        logger.warning("News source '%s' fetch error: %s", src_id, err_msg)
                     with self._session_factory() as session:
                         row = session.get(NewsSourceRecord, src_id)
                         if row is not None:

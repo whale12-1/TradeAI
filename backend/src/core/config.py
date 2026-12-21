@@ -9,12 +9,17 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
     """Runtime settings sourced from environment variables."""
 
-    model_config = SettingsConfigDict(env_prefix="TRADECURSOR_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="TRADECURSOR_",
+        env_file=BACKEND_ENV_FILE if BACKEND_ENV_FILE.is_file() else None,
+        extra="ignore",
+    )
 
     app_name: str = "TradeCursor"
     env: str = "dev"
