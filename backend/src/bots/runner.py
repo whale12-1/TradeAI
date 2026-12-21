@@ -402,6 +402,7 @@ class BotRunnerService:
         broker_adapter_provider: Callable[[], Any] | None = None,
         quote_provider: Callable[[str], Any] | None = None,
         basis_collector: BasisCarryCollector | None = None,
+        iv_collector: Any | None = None,
         drift_guard: DriftGuardConfig | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -421,6 +422,7 @@ class BotRunnerService:
             session_factory=session_factory,
             market_store=market_store,
         )
+        self._iv_collector = iv_collector
         self._drift_guard = drift_guard or DriftGuardConfig(
             cost_dominated_pct=self._gate_config.cost_dominated_pct
         )
@@ -2793,6 +2795,14 @@ class BotRunnerService:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.debug("BasisCarryCollector tick skipped: %s", exc)
+            try:
+                now_iv = utc_now()
+                if self._iv_collector is not None and self._iv_collector.should_collect(now_iv):
+                    await asyncio.to_thread(self._iv_collector.collect_once, now_utc=now_iv)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("OptionsIvCollector tick skipped: %s", exc)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_sec)
             except TimeoutError:

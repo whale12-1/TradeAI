@@ -376,6 +376,29 @@ class PerpetualBasisSnapshotRecord(BotBase):
     spread_bps: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
 
 
+class OptionIvSnapshotRecord(BotBase):
+    """Stage 18B causal ATM IV / 25d Skew snapshot for FORTS ROPD options."""
+
+    __tablename__ = "option_iv_snapshots"
+    __table_args__ = (Index("ix_option_iv_underlying_ts", "underlying", "ts_utc"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+    underlying: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    expiry_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    dte: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    underlying_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    atm_iv_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    skew_25d_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    put_call_oi_ratio: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    iv_regime: Mapped[str] = mapped_column(String(16), nullable=False, default="NORMAL")
+
+
 _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "bot_search_runs": [
         ("filter_config_json", "TEXT NOT NULL DEFAULT '{}'"),
@@ -422,6 +445,7 @@ _STAGE_18A_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("ix_bot_drift_events_bot_created", "bot_drift_events", "(bot_id, created_at)"),
     ("ix_bot_drift_events_type_created", "bot_drift_events", "(event_type, created_at)"),
     ("ix_perpetual_basis_perp_ts", "perpetual_basis_snapshots", "(perp_ticker, ts_utc)"),
+    ("ix_option_iv_underlying_ts", "option_iv_snapshots", "(underlying, ts_utc)"),
 )
 
 

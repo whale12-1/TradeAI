@@ -34,6 +34,7 @@ from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.modules import create_modules_router
 from src.api.routers.news import create_news_router
+from src.api.routers.options import create_options_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.replay import create_replay_router
@@ -58,6 +59,8 @@ from src.market_data.moex import MoexIssClient
 from src.market_data.moex_wide import WideMarketFeed
 from src.ml.diagnostics import MlDiagnosticsService
 from src.ml.meta_model import PersonalMetaModel
+from src.options.chain_service import OptionsChainService
+from src.options.iv_collector import OptionsIvCollector
 from src.plugins.manager import PluginManager
 from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
@@ -483,6 +486,11 @@ def create_app(
         q = hub._quote_cache.get(sym)
         return q.model_dump(mode="json") if q is not None else None
 
+    options_chain_service = OptionsChainService()
+    options_iv_collector = OptionsIvCollector(
+        session_factory=session_factory,
+        chain_service=options_chain_service,
+    )
     bot_runner = BotRunnerService(
         session_factory=session_factory,
         market_store=resolved_store,
@@ -496,6 +504,7 @@ def create_app(
         regime_provider=_bot_regime_provider,
         signal_callback=hub.push_bot_signal,
         paper_order_handler=_paper_bot_order_handler,
+        iv_collector=options_iv_collector,
     )
     hub.set_on_enter_live_mode(lambda: bot_runner.demote_paper_bots_for_live())
 
@@ -758,6 +767,8 @@ def create_app(
     application.state.bootstrap_service = bootstrap_service
     application.state.bot_runner = bot_runner
     application.state.post_trade_service = post_trade_service
+    application.state.options_chain_service = options_chain_service
+    application.state.options_iv_collector = options_iv_collector
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -795,6 +806,14 @@ def create_app(
     application.include_router(create_plugins_router(plugin_manager))
     application.include_router(create_replay_router(replay_service))
     application.include_router(create_bots_router(bot_runner))
+    application.include_router(
+        create_options_router(
+            options_chain_service,
+            iv_collector=options_iv_collector,
+            order_service=order_service,
+            market_hub=hub,
+        )
+    )
 
     application.add_middleware(
         SessionAuthMiddleware,
