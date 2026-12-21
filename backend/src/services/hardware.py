@@ -144,5 +144,5 @@ class HardwareTelemetryService:
             await task
         except asyncio.CancelledError:
             pass
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Hardware telemetry refresh task failed during stop: %s", exc)

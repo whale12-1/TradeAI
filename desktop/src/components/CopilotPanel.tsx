@@ -354,6 +354,7 @@ export function CopilotPanel({
   const [badEditorMsgId, setBadEditorMsgId] = useState<string | null>(null);
   const [badCorrectionDraft, setBadCorrectionDraft] = useState("");
   const [badNoteDraft, setBadNoteDraft] = useState("");
+  const [expandedStaleDiffIds, setExpandedStaleDiffIds] = useState<Record<string, boolean>>({});
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -848,16 +849,67 @@ export function CopilotPanel({
 
                 {msg.content && <FormattedMessageText text={msg.content} />}
 
-                {msg.order_diff && (
-                  <OrderDiffCard
-                    diff={msg.order_diff}
-                    tradingHalted={tradingHalted}
-                    busy={diffBusyId === msg.order_diff.id}
-                    onShowOnChart={onShowDiffOnChart}
-                    onApprove={onApproveDiff}
-                    onReject={onRejectDiff}
-                  />
-                )}
+                {msg.order_diff && (() => {
+                  const diff = msg.order_diff;
+                  const normalizedActive = activeTicker.trim().toUpperCase();
+                  const isStaleForeignBlockedDraft =
+                    diff.status === "DRAFT" &&
+                    diff.verdict === "BLOCK" &&
+                    Boolean(normalizedActive) &&
+                    diff.ticker.trim().toUpperCase() !== normalizedActive;
+                  const isExpanded = Boolean(expandedStaleDiffIds[diff.id]);
+                  if (isStaleForeignBlockedDraft && !isExpanded) {
+                    return (
+                      <div
+                        data-testid={`stale-diff-collapsed-${diff.id}`}
+                        className="flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[10.5px] text-[var(--text-secondary)]"
+                      >
+                        <span className="truncate">
+                          Устаревший черновик{" "}
+                          <span className="font-mono text-[var(--text-primary)]">
+                            {diff.ticker}
+                          </span>{" "}
+                          (BLOCK) скрыт — активный тикер{" "}
+                          <span className="font-mono text-[var(--text-primary)]">
+                            {normalizedActive}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`stale-diff-expand-${diff.id}`}
+                            onClick={() =>
+                              setExpandedStaleDiffIds((prev) => ({ ...prev, [diff.id]: true }))
+                            }
+                            className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline-offset-2 hover:underline cursor-pointer"
+                          >
+                            Показать
+                          </button>
+                          {onRejectDiff && (
+                            <button
+                              type="button"
+                              onClick={() => void onRejectDiff(diff.id)}
+                              disabled={diffBusyId === diff.id}
+                              className="text-[10px] text-[var(--text-muted)] hover:text-[#EF4444] cursor-pointer disabled:opacity-40"
+                            >
+                              Убрать
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <OrderDiffCard
+                      diff={diff}
+                      tradingHalted={tradingHalted}
+                      busy={diffBusyId === diff.id}
+                      onShowOnChart={onShowDiffOnChart}
+                      onApprove={onApproveDiff}
+                      onReject={onRejectDiff}
+                    />
+                  );
+                })()}
 
                 {!msg.order_diff &&
                   msg.chart_annotations &&

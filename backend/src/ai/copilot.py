@@ -381,7 +381,17 @@ def _extract_order_intent(
     active_ticker: str,
 ) -> dict[str, Any] | None:
     """Detect Russian buy/sell draft intent and extract exact Decimal parameters."""
-    low = message.lower()
+    low = message.lower().strip()
+    explicit_draft_kw = bool(re.search(r"собери\s+заявк\w*|черновик\s+(?:покуп|продаж|заявк)", low))
+    is_analytical_question = low.endswith("?") or bool(
+        re.search(
+            r"\b(стоит\s+ли|нужно\s+ли|можно\s+ли|разбери|проанализируй|оцени|что\s+думаешь|подскажи|облигаци\w*)\b",
+            low,
+        )
+    )
+    if is_analytical_question and not explicit_draft_kw:
+        return None
+
     buy_kw = bool(
         re.search(
             r"\b(куп\w*|покуп\w*|лонг\w*|long|buy)\b|собери\s+заявк\w*|черновик\s+покуп",
@@ -398,6 +408,8 @@ def _extract_order_intent(
     )
     if ticker not in _UNIVERSE_SET:
         ticker = active_ticker.upper().strip()
+    if not ticker or ticker not in _UNIVERSE_SET:
+        return None
 
     risk_pct = _extract_first_decimal(low, rf"риск\w*\s+({_NUMBER_RE})\s*%")
     risk_rub = _extract_first_decimal(low, rf"риск\w*\s+({_NUMBER_RE})\s*(?:₽|руб)")

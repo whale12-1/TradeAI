@@ -900,8 +900,8 @@ class OrderDiffService:
                         (qty > 0 and crow.side == "sell") or (qty < 0 and crow.side == "buy")
                     ):
                         stops[sym] = crow.trigger_price
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Active conditional stop lookup skipped: %s", exc)
 
             # 2) Fallback to most recent APPROVED_EXECUTED diff with stop_loss for missing tickers.
             missing = [sym for sym in open_syms if sym not in stops]

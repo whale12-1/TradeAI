@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Engine, Integer, String, Text, inspect, text
+from sqlalchemy import Boolean, DateTime, Engine, Index, Integer, String, Text, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.db.sqlite import ExactDecimal, utc_now
@@ -264,6 +264,10 @@ class BotDriftEventRecord(BotBase):
     """Drift & Cost Guard journal: auto-pauses, freezes, blocked promotions, adoptions."""
 
     __tablename__ = "bot_drift_events"
+    __table_args__ = (
+        Index("ix_bot_drift_events_bot_created", "bot_id", "created_at"),
+        Index("ix_bot_drift_events_type_created", "event_type", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -354,6 +358,7 @@ class PerpetualBasisSnapshotRecord(BotBase):
     """Stage 17D live perpetual-vs-spot basis snapshot for future Cash-and-Carry research."""
 
     __tablename__ = "perpetual_basis_snapshots"
+    __table_args__ = (Index("ix_perpetual_basis_perp_ts", "perp_ticker", "ts_utc"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ts_utc: Mapped[datetime] = mapped_column(
@@ -413,8 +418,15 @@ _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
 }
 
 
+_STAGE_18A_INDEXES: tuple[tuple[str, str, str], ...] = (
+    ("ix_bot_drift_events_bot_created", "bot_drift_events", "(bot_id, created_at)"),
+    ("ix_bot_drift_events_type_created", "bot_drift_events", "(event_type, created_at)"),
+    ("ix_perpetual_basis_perp_ts", "perpetual_basis_snapshots", "(perp_ticker, ts_utc)"),
+)
+
+
 def _apply_column_migrations(engine: Engine) -> None:
-    """Add Stage 11.2 diagnostic columns to pre-existing SQLite bot tables."""
+    """Add Stage 11.2 diagnostic columns and Stage 18A indexes to existing SQLite bot tables."""
     inspector = inspect(engine)
     with engine.begin() as connection:
         for table_name, columns in _STAGE_11_2_COLUMNS.items():
@@ -424,6 +436,11 @@ def _apply_column_migrations(engine: Engine) -> None:
             for name, ddl in columns:
                 if name not in existing:
                     connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {ddl}"))
+        for idx_name, table_name, cols_ddl in _STAGE_18A_INDEXES:
+            if inspector.has_table(table_name):
+                connection.execute(
+                    text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} {cols_ddl}")
+                )
 
 
 def init_bot_db(engine: Engine) -> None:
