@@ -279,6 +279,25 @@ async def manage_pending_limit_live(
     return True
 
 
+def _safe_dec(raw: Any, default: Decimal = ZERO) -> Decimal:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        val = Decimal(str(raw))
+        return val if val.is_finite() else default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _safe_int(raw: Any, default: int = 0) -> int:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
+        return default
+
+
 async def manage_open_position_live(
     self: Any,
     *,
@@ -304,10 +323,15 @@ async def manage_open_position_live(
         return
 
     is_long = str(pos_data.get("direction") or "LONG") == "LONG"
-    entry_px = Decimal(str(pos_data.get("entry_price") or "0"))
-    cur_sl = Decimal(str(pos_data.get("stop_loss") or "0"))
-    open_lots = max(1, int(pos_data.get("lots") or 1))
-    risk_per_unit = Decimal(str(pos_data.get("risk_per_unit") or "0"))
+    entry_px = _safe_dec(pos_data.get("entry_price"))
+    cur_sl = _safe_dec(pos_data.get("stop_loss"))
+    open_lots = _safe_int(pos_data.get("lots"), 0)
+    if open_lots <= 0:
+        logger.debug(
+            "Skipping ExitPolicy for %s/%s: non-positive lots=%s", bot_id, ticker, open_lots
+        )
+        return
+    risk_per_unit = _safe_dec(pos_data.get("risk_per_unit"))
     if risk_per_unit <= ZERO and entry_px > ZERO and cur_sl > ZERO:
         risk_per_unit = abs(entry_px - cur_sl)
         pos_data["risk_per_unit"] = _fmt_dec(risk_per_unit)
@@ -315,8 +339,8 @@ async def manage_open_position_live(
         return
 
     cur_close = last_ctx.bar.close
-    prev_high = Decimal(str(pos_data.get("high_watermark") or entry_px))
-    prev_low = Decimal(str(pos_data.get("low_watermark") or entry_px))
+    prev_high = _safe_dec(pos_data.get("high_watermark"), entry_px)
+    prev_low = _safe_dec(pos_data.get("low_watermark"), entry_px)
     high_wm = max(prev_high, last_ctx.bar.high)
     low_wm = min(prev_low, last_ctx.bar.low)
     pos_data["high_watermark"] = _fmt_dec(high_wm)
@@ -344,8 +368,10 @@ async def manage_open_position_live(
             if old_stop and broker is not None:
                 cancel_stop = getattr(broker, "cancel_stop_order", None)
                 if callable(cancel_stop):
-                    with contextlib.suppress(Exception):
+                    try:
                         await cancel_stop(str(old_stop))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Cancel stop failed on EOD_FLAT for %s: %s", bot_id, exc)
             with self._session_factory() as session:
                 cfg_upd = session.get(BotConfigRecord, bot_id)
                 if cfg_upd is not None:
@@ -379,8 +405,10 @@ async def manage_open_position_live(
             if old_stop and broker is not None:
                 cancel_stop = getattr(broker, "cancel_stop_order", None)
                 if callable(cancel_stop):
-                    with contextlib.suppress(Exception):
+                    try:
                         await cancel_stop(str(old_stop))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Cancel stop failed on EOD_FLAT for %s: %s", bot_id, exc)
             with self._session_factory() as session:
                 cfg_upd = session.get(BotConfigRecord, bot_id)
                 if cfg_upd is not None:

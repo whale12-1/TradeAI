@@ -233,29 +233,67 @@ def _detect_uncovered_short(
     legs: Sequence[OptionLeg],
     underlying_leg: UnderlyingLeg | None,
 ) -> bool:
-    """Return True if any short call/put lacks sufficient covering long leg(s) or underlying."""
-    long_call_qty = sum(
-        leg.quantity for leg in legs if leg.option_type == "CALL" and leg.side == "BUY"
+    """Return True if any short call/put lacks sufficient covering long leg(s) or underlying.
+
+    A covering long option must share the exact same ``point_value`` and have an
+    expiration on or after the short leg (so smaller-multiplier or earlier-expiring
+    legs never falsely mask uncovered risk).
+    """
+    avail_long_calls: list[list[Any]] = [
+        [leg.expiry_date, leg.point_value, leg.quantity]
+        for leg in legs
+        if leg.option_type == "CALL" and leg.side == "BUY"
+    ]
+    avail_long_puts: list[list[Any]] = [
+        [leg.expiry_date, leg.point_value, leg.quantity]
+        for leg in legs
+        if leg.option_type == "PUT" and leg.side == "BUY"
+    ]
+    avail_u_long: list[Any] | None = (
+        [underlying_leg.point_value, underlying_leg.quantity]
+        if underlying_leg is not None and underlying_leg.side == "BUY"
+        else None
     )
-    short_call_qty = sum(
-        leg.quantity for leg in legs if leg.option_type == "CALL" and leg.side == "SELL"
-    )
-    long_put_qty = sum(
-        leg.quantity for leg in legs if leg.option_type == "PUT" and leg.side == "BUY"
-    )
-    short_put_qty = sum(
-        leg.quantity for leg in legs if leg.option_type == "PUT" and leg.side == "SELL"
+    avail_u_short: list[Any] | None = (
+        [underlying_leg.point_value, underlying_leg.quantity]
+        if underlying_leg is not None and underlying_leg.side == "SELL"
+        else None
     )
 
-    covered_call_qty = long_call_qty
-    covered_put_qty = long_put_qty
-    if underlying_leg is not None:
-        if underlying_leg.side == "BUY":
-            covered_call_qty += underlying_leg.quantity
+    for leg in sorted(
+        (item for item in legs if item.side == "SELL"),
+        key=lambda item: item.expiry_date,
+        reverse=True,
+    ):
+        rem = leg.quantity
+        if leg.option_type == "CALL":
+            for cov in avail_long_calls:
+                if rem <= 0:
+                    break
+                if cov[2] > 0 and cov[1] == leg.point_value and cov[0] >= leg.expiry_date:
+                    take = min(rem, int(cov[2]))
+                    cov[2] -= take
+                    rem -= take
+            if rem > 0 and avail_u_long is not None and avail_u_long[0] == leg.point_value:
+                take = min(rem, int(avail_u_long[1]))
+                avail_u_long[1] -= take
+                rem -= take
         else:
-            covered_put_qty += underlying_leg.quantity
+            for cov in avail_long_puts:
+                if rem <= 0:
+                    break
+                if cov[2] > 0 and cov[1] == leg.point_value and cov[0] >= leg.expiry_date:
+                    take = min(rem, int(cov[2]))
+                    cov[2] -= take
+                    rem -= take
+            if rem > 0 and avail_u_short is not None and avail_u_short[0] == leg.point_value:
+                take = min(rem, int(avail_u_short[1]))
+                avail_u_short[1] -= take
+                rem -= take
+        if rem > 0:
+            return True
 
-    return short_call_qty > covered_call_qty or short_put_qty > covered_put_qty
+    return False
 
 
 def _estimate_margin_rub(
@@ -484,7 +522,8 @@ def analyze_option_strategy(
     u_px = parse_strict_decimal(underlying_price, field_name="underlying_price")
     r_dec = parse_strict_decimal(risk_free_rate, field_name="risk_free_rate")
     iv_sh = parse_strict_decimal(iv_shift_pct, field_name="iv_shift_pct")
-    assert u_px is not None and r_dec is not None and iv_sh is not None
+    if u_px is None or r_dec is None or iv_sh is None:
+        raise ValueError("underlying_price, risk_free_rate и iv_shift_pct не могут быть пустыми.")
     if u_px <= ZERO:
         raise ValueError("underlying_price должен быть больше нуля.")
 

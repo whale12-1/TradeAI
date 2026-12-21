@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import uuid
+from collections import deque
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -428,16 +429,58 @@ class BotRunnerService:
         )
         self._live_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
+        self._cycle_lock: asyncio.Lock | None = None
+        self._cycle_lock_loop: asyncio.AbstractEventLoop | None = None
         self._seen_signal_keys: set[str] = set()
+        self._seen_signal_order: deque[str] = deque(maxlen=5000)
         self._autopilot_paused: bool = False
         self._started_at: datetime | None = None
         self._last_cycle_at: datetime | None = None
+        self._last_retention_prune_at: datetime | None = None
         self._cycles_count: int = 0
         self._last_bot_errors: dict[str, str] = {}
         self._last_reconcile_status: str = "IDLE"
         self._exit_retry_queue: PendingExitRetryQueue = PendingExitRetryQueue()
         self._ml_daily_cache: dict[tuple[str, str, str, str], Any] = {}
+        self._ml_daily_cache_max_size: int = 64
         self._ensure_seeded()
+
+    def _get_cycle_lock(self) -> asyncio.Lock:
+        """Return a loop-bound asyncio.Lock serializing run_live_cycle invocations."""
+        loop = asyncio.get_running_loop()
+        if self._cycle_lock is None or self._cycle_lock_loop is not loop:
+            self._cycle_lock = asyncio.Lock()
+            self._cycle_lock_loop = loop
+        return self._cycle_lock
+
+    def _remember_signal_key(self, dedup_key: str) -> None:
+        if dedup_key in self._seen_signal_keys:
+            return
+        if len(self._seen_signal_order) == self._seen_signal_order.maxlen:
+            oldest = self._seen_signal_order.popleft()
+            self._seen_signal_keys.discard(oldest)
+        self._seen_signal_order.append(dedup_key)
+        self._seen_signal_keys.add(dedup_key)
+
+    def _store_ml_model_cached(
+        self,
+        cache_key: tuple[str, str, str, str],
+        model: Any,
+        *,
+        current_day: str,
+    ) -> None:
+        # Evict stale previous-day models first so RAM stays flat over weeks of uptime.
+        stale_keys = [k for k in self._ml_daily_cache if k[3] != current_day]
+        for sk in stale_keys:
+            self._ml_daily_cache.pop(sk, None)
+        if (
+            cache_key not in self._ml_daily_cache
+            and len(self._ml_daily_cache) >= self._ml_daily_cache_max_size
+        ):
+            oldest_key = next(iter(self._ml_daily_cache), None)
+            if oldest_key is not None:
+                self._ml_daily_cache.pop(oldest_key, None)
+        self._ml_daily_cache[cache_key] = model
 
     # ------------------------------------------------------------------ seeding
 
@@ -2804,6 +2847,24 @@ class BotRunnerService:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("OptionsIvCollector tick skipped: %s", exc)
             try:
+                now_prune = utc_now()
+                if (
+                    self._last_retention_prune_at is None
+                    or (now_prune - self._last_retention_prune_at).total_seconds() >= 86400.0
+                ):
+                    from src.db.sqlite import prune_telemetry_tables
+
+                    await asyncio.to_thread(
+                        prune_telemetry_tables,
+                        self._session_factory,
+                        now_utc=now_prune,
+                    )
+                    self._last_retention_prune_at = now_prune
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Daily telemetry retention pruning skipped: %s", exc)
+            try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_sec)
             except TimeoutError:
                 continue
@@ -2898,7 +2959,7 @@ class BotRunnerService:
                 last_ctx.ts,
             )
             if model is not None:
-                self._ml_daily_cache[cache_key] = model
+                self._store_ml_model_cached(cache_key, model, current_day=day_key)
 
         if model is None:
             return None, Decimal("1")
@@ -2920,6 +2981,19 @@ class BotRunnerService:
         now_utc: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Evaluate active SHADOW/PAPER bots on the latest closed bar with dedup & isolation."""
+        lock = self._get_cycle_lock()
+        async with lock:
+            return await self._run_live_cycle_locked(
+                closed_bar_only=closed_bar_only,
+                now_utc=now_utc,
+            )
+
+    async def _run_live_cycle_locked(
+        self,
+        *,
+        closed_bar_only: bool = True,
+        now_utc: datetime | None = None,
+    ) -> list[dict[str, Any]]:
         self._ensure_seeded()
         effective_now = (
             now_utc.replace(tzinfo=UTC)
@@ -3068,7 +3142,7 @@ class BotRunnerService:
                     select(BotLiveSignalRecord.id).where(BotLiveSignalRecord.dedup_key == dedup_key)
                 ).scalar_one_or_none()
                 if exists is not None:
-                    self._seen_signal_keys.add(dedup_key)
+                    self._remember_signal_key(dedup_key)
                     continue
 
             entry_px = self._quantize_for_ticker(ticker, last_ctx.bar.close)
@@ -3329,7 +3403,7 @@ class BotRunnerService:
                         cfg_upd.updated_at = now_save
                 session.commit()
                 payload = self._signal_record_to_payload(rec)
-            self._seen_signal_keys.add(dedup_key)
+            self._remember_signal_key(dedup_key)
             if self._signal_callback is not None:
                 with contextlib.suppress(Exception):
                     self._signal_callback(payload)

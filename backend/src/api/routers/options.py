@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 from decimal import Decimal
@@ -55,7 +56,7 @@ def create_options_router(
 
     @router.get("/underlyings")
     async def list_underlyings() -> dict[str, Any]:
-        return chain_service.list_underlyings()
+        return await asyncio.to_thread(chain_service.list_underlyings)
 
     @router.get("/chain")
     async def get_chain(
@@ -63,7 +64,9 @@ def create_options_router(
         expiry: str | None = Query(default=None),
     ) -> dict[str, Any]:
         try:
-            return chain_service.get_chain(underlying=underlying, expiry=expiry)
+            return await asyncio.to_thread(
+                chain_service.get_chain, underlying=underlying, expiry=expiry
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except Exception as exc:  # noqa: BLE001
@@ -76,7 +79,9 @@ def create_options_router(
         preset: Annotated[OptionPresetId, Query()] = "iron_condor",
     ) -> dict[str, Any]:
         try:
-            chain = chain_service.get_chain(underlying=underlying, expiry=expiry)
+            chain = await asyncio.to_thread(
+                chain_service.get_chain, underlying=underlying, expiry=expiry
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
@@ -122,7 +127,10 @@ def create_options_router(
             u_px = parse_strict_decimal(body.underlying_price, field_name="underlying_price")
             r_dec = parse_strict_decimal(body.risk_free_rate, field_name="risk_free_rate")
             iv_sh = parse_strict_decimal(body.iv_shift_pct, field_name="iv_shift_pct")
-            assert u_px is not None and r_dec is not None and iv_sh is not None
+            if u_px is None or r_dec is None or iv_sh is None:
+                raise ValueError(
+                    "underlying_price, risk_free_rate и iv_shift_pct не могут быть пустыми."
+                )
             analysis = analyze_option_strategy(
                 underlying_price=u_px,
                 legs=body.legs,
@@ -143,7 +151,10 @@ def create_options_router(
             u_px = parse_strict_decimal(body.underlying_price, field_name="underlying_price")
             r_dec = parse_strict_decimal(body.risk_free_rate, field_name="risk_free_rate")
             iv_sh = parse_strict_decimal(body.iv_shift_pct, field_name="iv_shift_pct")
-            assert u_px is not None and r_dec is not None and iv_sh is not None
+            if u_px is None or r_dec is None or iv_sh is None:
+                raise ValueError(
+                    "underlying_price, risk_free_rate и iv_shift_pct не могут быть пустыми."
+                )
             analysis = analyze_option_strategy(
                 underlying_price=u_px,
                 legs=body.legs,
@@ -171,21 +182,45 @@ def create_options_router(
                 if raw_risk_pct is not None:
                     max_risk_pct = Decimal(str(raw_risk_pct))
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Could not read risk settings for option preview: %s", exc)
-                kill_switch = False
+                logger.warning(
+                    "Could not read risk settings for option preview (fail-closed): %s", exc
+                )
+                kill_switch = True
 
         if market_hub is not None:
             try:
-                broker_mode = str(getattr(market_hub, "broker_mode", "paper"))
-                summary = await market_hub.get_portfolio_summary()
-                eq = getattr(summary, "total_equity_rub", None) or getattr(
-                    summary, "equity_rub", None
+                if hasattr(market_hub, "is_trading_halted"):
+                    kill_switch = kill_switch or bool(market_hub.is_trading_halted())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not probe hub kill-switch for option preview (fail-closed): %s", exc
                 )
-                cash = getattr(summary, "cash_rub", None)
-                if eq is not None and Decimal(str(eq)) > ZERO:
-                    equity_rub = Decimal(str(eq))
-                if cash is not None and Decimal(str(cash)) >= ZERO:
-                    free_cash_rub = Decimal(str(cash))
+                kill_switch = True
+            try:
+                raw_mode = getattr(market_hub, "active_mode", None) or getattr(
+                    market_hub, "broker_mode", "paper"
+                )
+                broker_mode = str(getattr(raw_mode, "value", raw_mode))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Could not read broker mode for option preview: %s", exc)
+            try:
+                get_port = getattr(market_hub, "get_portfolio", None) or getattr(
+                    market_hub, "get_portfolio_summary", None
+                )
+                if callable(get_port):
+                    summary = await get_port()
+                    eq = getattr(summary, "total_equity_rub", None) or getattr(
+                        summary, "equity_rub", None
+                    )
+                    cash = getattr(summary, "cash_rub", None)
+                    if eq is not None:
+                        eq_dec = Decimal(str(eq))
+                        if eq_dec >= ZERO:
+                            equity_rub = eq_dec
+                    if cash is not None:
+                        cash_dec = Decimal(str(cash))
+                        if cash_dec >= ZERO:
+                            free_cash_rub = cash_dec
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Could not read portfolio summary for option preview: %s", exc)
 

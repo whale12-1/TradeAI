@@ -84,21 +84,34 @@ class OptionsIvCollector:
             now = now.replace(tzinfo=UTC)
         self._last_collected_at = now
 
+        # Fetch live chains outside DB session so slow HTTP calls never hold a SQLite connection.
+        fetched: list[tuple[str, dict[str, Any]]] = []
+        for code in self._underlyings:
+            try:
+                chain = self._chain_service.get_chain(code)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("OptionsIvCollector fetch failed for %s: %s", code, exc)
+                continue
+            fetched.append((code, chain))
+
+        if not fetched:
+            return []
+
         rows: list[OptionIvSnapshotRecord] = []
         with self._session_factory() as session:
-            for code in self._underlyings:
-                try:
-                    chain = self._chain_service.get_chain(code)
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("OptionsIvCollector fetch failed for %s: %s", code, exc)
-                    continue
+            for code, chain in fetched:
                 atm_raw = chain.get("atm_iv_pct")
                 u_px_raw = chain.get("underlying_price")
                 exp_raw = chain.get("expiry_date")
                 if not atm_raw or not u_px_raw or not exp_raw:
                     continue
-                atm_iv = q2(Decimal(str(atm_raw)))
-                u_px = q4(Decimal(str(u_px_raw)))
+                try:
+                    atm_iv = q2(Decimal(str(atm_raw)))
+                    u_px = q4(Decimal(str(u_px_raw)))
+                except Exception:  # noqa: BLE001
+                    continue
+                if atm_iv <= ZERO or u_px <= ZERO:
+                    continue
                 skew_raw = chain.get("skew_25d_pct")
                 pcr_raw = chain.get("put_call_oi_ratio")
 

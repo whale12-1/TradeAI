@@ -272,6 +272,10 @@ def _compute_surface_metrics(
         put = row.get("put")
         c_iv = _to_dec(call.get("iv_pct")) if isinstance(call, dict) else None
         p_iv = _to_dec(put.get("iv_pct")) if isinstance(put, dict) else None
+        if c_iv is not None and not (Decimal("0.10") <= c_iv <= Decimal("500.00")):
+            c_iv = None
+        if p_iv is not None and not (Decimal("0.10") <= p_iv <= Decimal("500.00")):
+            p_iv = None
         if isinstance(call, dict):
             total_call_oi += int(call.get("oi") or 0)
             c_delta = _to_dec(call.get("delta"))
@@ -356,56 +360,83 @@ class OptionsChainService:
         self._clock = clock or (lambda: datetime.now(tz=UTC))
         self._timeout_sec = max(5.0, float(timeout_sec))
         self._lock = threading.Lock()
+        self._fetch_lock = threading.Lock()
+        self._client: httpx.Client | None = None
         self._cached_index: dict[tuple[str, str], list[_ParsedContract]] | None = None
         self._cached_at_mono: float = 0.0
         self._cached_updated_at: datetime | None = None
         self._last_error: str | None = None
 
+    def close(self) -> None:
+        """Close the reusable HTTP client cleanly during application shutdown."""
+        with self._fetch_lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("OptionsChainService client close error: %s", exc)
+                finally:
+                    self._client = None
+
+    def _get_client_locked(self) -> httpx.Client:
+        if self._client is None or self._client.is_closed:
+            ctx = create_ssl_context()
+            self._client = httpx.Client(verify=ctx, timeout=self._timeout_sec)
+        return self._client
+
     def _fetch_live_payload(self) -> dict[str, Any]:
-        ctx = create_ssl_context()
         params = {
             "iss.meta": "off",
             "iss.only": "securities,marketdata",
             "securities.columns": _ROPD_SEC_COLS,
             "marketdata.columns": _ROPD_MD_COLS,
         }
-        with httpx.Client(verify=ctx, timeout=self._timeout_sec) as client:
-            resp = client.get(MOEX_ROPD_URL, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, dict):
-                raise ValueError("Некорректный JSON-ответ MOEX ISS ROPD.")
-            return data
+        client = self._get_client_locked()
+        resp = client.get(MOEX_ROPD_URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Некорректный JSON-ответ MOEX ISS ROPD.")
+        return data
 
     def _ensure_index(self) -> tuple[dict[tuple[str, str], list[_ParsedContract]], str, str | None]:
-        """Return ``(indexed_contracts, source_status, error_ru)`` with safe fallback."""
+        """Return ``(indexed_contracts, source_status, error_ru)`` with singleflight fallback."""
         now_mono = time.monotonic()
         with self._lock:
             if self._cached_index is not None and (now_mono - self._cached_at_mono) < self._ttl_sec:
                 return self._cached_index, "live", None
 
-        try:
-            payload = (
-                self._raw_payload_fetcher()
-                if self._raw_payload_fetcher is not None
-                else self._fetch_live_payload()
-            )
-            now_dt = self._clock()
-            parsed = _parse_ropd_payload(payload, as_of_date=now_dt.date())
+        with self._fetch_lock:
+            # Double-check after acquiring singleflight lock so concurrent misses share 1 fetch.
+            now_mono = time.monotonic()
             with self._lock:
-                self._cached_index = parsed
-                self._cached_at_mono = time.monotonic()
-                self._cached_updated_at = now_dt
-                self._last_error = None
-            return parsed, "live", None
-        except Exception as exc:  # noqa: BLE001
-            err_msg = f"MOEX ISS ROPD временно недоступен: {type(exc).__name__}"
-            logger.warning("%s (%s)", err_msg, exc)
-            with self._lock:
-                self._last_error = err_msg
-                if self._cached_index is not None:
-                    return self._cached_index, "stale_cache", err_msg
-            return {}, "degraded", err_msg
+                if (
+                    self._cached_index is not None
+                    and (now_mono - self._cached_at_mono) < self._ttl_sec
+                ):
+                    return self._cached_index, "live", None
+            try:
+                payload = (
+                    self._raw_payload_fetcher()
+                    if self._raw_payload_fetcher is not None
+                    else self._fetch_live_payload()
+                )
+                now_dt = self._clock()
+                parsed = _parse_ropd_payload(payload, as_of_date=now_dt.date())
+                with self._lock:
+                    self._cached_index = parsed
+                    self._cached_at_mono = time.monotonic()
+                    self._cached_updated_at = now_dt
+                    self._last_error = None
+                return parsed, "live", None
+            except Exception as exc:  # noqa: BLE001
+                err_msg = f"MOEX ISS ROPD временно недоступен: {type(exc).__name__}"
+                logger.warning("%s (%s)", err_msg, exc)
+                with self._lock:
+                    self._last_error = err_msg
+                    if self._cached_index is not None:
+                        return self._cached_index, "stale_cache", err_msg
+                return {}, "degraded", err_msg
 
     def list_underlyings(self) -> dict[str, Any]:
         """Return supported underlyings with active expirations and contract counts."""

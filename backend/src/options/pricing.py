@@ -206,8 +206,15 @@ def price_option(
     r_dec = parse_strict_decimal(risk_free_rate, field_name="risk_free_rate")
     q_dec = parse_strict_decimal(dividend_yield, field_name="dividend_yield")
 
-    assert u_px is not None and k_px is not None and t_dec is not None
-    assert vol_dec is not None and r_dec is not None and q_dec is not None
+    if (
+        u_px is None
+        or k_px is None
+        or t_dec is None
+        or vol_dec is None
+        or r_dec is None
+        or q_dec is None
+    ):
+        raise ValueError("Параметры расчёта опциона не могут быть пустыми.")
     if u_px <= ZERO or k_px <= ZERO:
         raise ValueError("underlying_price и strike должны быть больше нуля.")
 
