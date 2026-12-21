@@ -7,6 +7,7 @@ import contextlib
 import logging
 import os
 import signal
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -226,11 +227,16 @@ def create_app(
     )
     news_llm_holder: dict[str, Any] = {}
     seen_news_shocks: set[str] = set()
+    seen_news_shocks_order: deque[str] = deque(maxlen=512)
 
     def _on_news_item(view: Any) -> None:
         """Push critical (HIGH shock) news into the multi-client WS ring buffer."""
         if getattr(view, "shock_level", "") != "HIGH" or view.id in seen_news_shocks:
             return
+        if len(seen_news_shocks_order) == seen_news_shocks_order.maxlen:
+            evicted = seen_news_shocks_order.popleft()
+            seen_news_shocks.discard(evicted)
+        seen_news_shocks_order.append(view.id)
         seen_news_shocks.add(view.id)
         hub.push_news_shock_event(
             {
@@ -373,7 +379,7 @@ def create_app(
         equity_rub = Decimal("1000000.00")
         with contextlib.suppress(Exception):
             port = await hub.active_broker.get_portfolio()
-            eq = getattr(port, "equity", None)
+            eq = getattr(port, "total_equity_rub", None) or getattr(port, "equity", None)
             if eq is not None and eq > Decimal("0"):
                 equity_rub = eq
         risk_pct = Decimal(str(signal_payload.get("risk_pct") or "1.00"))
@@ -530,12 +536,9 @@ def create_app(
             return None
 
     def _run_coro_from_worker(coro: Any) -> Any:
-        try:
-            main_loop = main_loop_holder.get("loop")
-            if main_loop is not None and main_loop.is_running():
-                return asyncio.run_coroutine_threadsafe(coro, main_loop).result(timeout=5.0)
-        except Exception:  # noqa: BLE001
-            pass
+        main_loop = main_loop_holder.get("loop")
+        if main_loop is not None and main_loop.is_running():
+            return asyncio.run_coroutine_threadsafe(coro, main_loop).result(timeout=5.0)
         return asyncio.run(coro)
 
     main_loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
@@ -709,6 +712,10 @@ def create_app(
                 "TRADECURSOR_SESSION_TOKEN is unset (dev mode): "
                 "API and WebSocket are restricted to loopback hosts only."
             )
+        from src.db.sqlite import prune_telemetry_tables
+
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(prune_telemetry_tables, session_factory)
         news_radar.ensure_builtin_sources()
         await _maybe_autoconnect_tinvest_from_env(cfg, hub, resolved_vault)
         await bootstrap_service.start_background_warmup()
@@ -730,6 +737,9 @@ def create_app(
             await bootstrap_service.stop_background_warmup()
             await recorder.stop()
             await news_radar.stop()
+            await hardware_service.stop()
+            options_chain_service.close()
+            await hub.aclose()
             model_hub.shutdown()
             await resolved_moex.aclose()
             engine.dispose()

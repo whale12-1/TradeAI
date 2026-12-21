@@ -612,6 +612,7 @@ def create_sqlite_engine(db_path: Path) -> Engine:
             cursor.execute("PRAGMA busy_timeout=5000")
             if not is_memory:
                 cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
         finally:
             cursor.close()
 
@@ -672,3 +673,84 @@ def init_sqlite_db(engine: Engine) -> None:
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     """Create a configured SQLAlchemy session factory."""
     return sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+
+
+def prune_telemetry_tables(
+    session_factory: sessionmaker[Session],
+    *,
+    drift_days: int = 30,
+    drift_max_rows: int = 20_000,
+    basis_days: int = 90,
+    iv_days: int = 90,
+    now_utc: datetime | None = None,
+) -> dict[str, int]:
+    """Prune high-growth telemetry tables to bounded retention windows (idempotent).
+
+    Tables managed:
+    - ``bot_drift_events``: last ``drift_days`` days AND at most ``drift_max_rows`` rows.
+    - ``perpetual_basis_snapshots``: last ``basis_days`` days.
+    - ``option_iv_snapshots``: last ``iv_days`` days.
+    """
+    from datetime import timedelta
+
+    from sqlalchemy import delete, func, select
+
+    from src.db.bot_store import (
+        BotDriftEventRecord,
+        OptionIvSnapshotRecord,
+        PerpetualBasisSnapshotRecord,
+    )
+
+    now = now_utc or utc_now()
+    drift_cutoff = now - timedelta(days=max(1, int(drift_days)))
+    basis_cutoff = now - timedelta(days=max(1, int(basis_days)))
+    iv_cutoff = now - timedelta(days=max(1, int(iv_days)))
+
+    deleted_drift = 0
+    deleted_basis = 0
+    deleted_iv = 0
+
+    with session_factory() as session:
+        res_drift = session.execute(
+            delete(BotDriftEventRecord).where(BotDriftEventRecord.created_at < drift_cutoff)
+        )
+        deleted_drift += int(getattr(res_drift, "rowcount", 0) or 0)
+
+        max_rows = max(1, int(drift_max_rows))
+        total_drift = int(session.execute(select(func.count(BotDriftEventRecord.id))).scalar() or 0)
+        if total_drift > max_rows:
+            excess = total_drift - max_rows
+            oldest_ids = (
+                session.execute(
+                    select(BotDriftEventRecord.id)
+                    .order_by(BotDriftEventRecord.created_at.asc(), BotDriftEventRecord.id.asc())
+                    .limit(excess)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_ids:
+                res_cap = session.execute(
+                    delete(BotDriftEventRecord).where(BotDriftEventRecord.id.in_(oldest_ids))
+                )
+                deleted_drift += int(getattr(res_cap, "rowcount", 0) or 0)
+
+        res_basis = session.execute(
+            delete(PerpetualBasisSnapshotRecord).where(
+                PerpetualBasisSnapshotRecord.ts_utc < basis_cutoff
+            )
+        )
+        deleted_basis += int(getattr(res_basis, "rowcount", 0) or 0)
+
+        res_iv = session.execute(
+            delete(OptionIvSnapshotRecord).where(OptionIvSnapshotRecord.ts_utc < iv_cutoff)
+        )
+        deleted_iv += int(getattr(res_iv, "rowcount", 0) or 0)
+
+        session.commit()
+
+    return {
+        "bot_drift_events_deleted": deleted_drift,
+        "perpetual_basis_snapshots_deleted": deleted_basis,
+        "option_iv_snapshots_deleted": deleted_iv,
+    }

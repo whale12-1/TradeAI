@@ -16,6 +16,7 @@ from src.core.hardware import (
     _bytes_to_gb,
     _recommend_llm_slot,
     collect_hardware_telemetry,
+    get_process_rss_mb,
 )
 from src.core.logging import redact_secrets
 
@@ -40,6 +41,7 @@ def _build_fast_fallback_telemetry() -> HardwareTelemetry:
         ram_used_gb=ram_used_gb,
         ram_free_gb=ram_free_gb,
         ram_percent=ram_percent,
+        process_rss_mb=get_process_rss_mb(),
         gpus=[],
         torch_version=None,
         cuda_available=False,
@@ -84,7 +86,7 @@ class HardwareTelemetryService:
     def get_cached_sync(self) -> HardwareTelemetry:
         """Return cached telemetry immediately or an instant fallback without subprocess calls."""
         if self._cached is not None:
-            return self._cached
+            return self._cached.model_copy(update={"process_rss_mb": get_process_rss_mb()})
         return _build_fast_fallback_telemetry()
 
     async def _run_collector_into_cache(self, *, force: bool) -> HardwareTelemetry:
@@ -120,10 +122,11 @@ class HardwareTelemetryService:
     async def get_telemetry(self, *, force: bool = False) -> HardwareTelemetry:
         """Return cached telemetry, revalidating in background when stale."""
         if not force and self._cached is not None:
+            fresh = self._cached.model_copy(update={"process_rss_mb": get_process_rss_mb()})
             if self._is_fresh():
-                return self._cached
+                return fresh
             self._ensure_refresh_task()
-            return self._cached
+            return fresh
         return await self._run_collector_into_cache(force=force)
 
     async def warmup(self) -> None:

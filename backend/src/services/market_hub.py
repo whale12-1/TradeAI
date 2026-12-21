@@ -81,6 +81,21 @@ _TEN_THOUSAND = Decimal("10000")
 _LIVE_QUOTE_TTL_SEC = 15.0
 _STALE_FEED_THRESHOLD_SEC = 30.0
 _TAPE_MAX_LEN = 30
+_MAX_TICKER_CACHE_SIZE = 256
+
+
+def _bounded_set(
+    cache: dict[str, Any], key: str, value: Any, max_size: int = _MAX_TICKER_CACHE_SIZE
+) -> None:
+    """Insert into dict with FIFO eviction when capacity is exceeded."""
+    if key in cache:
+        cache[key] = value
+        return
+    if len(cache) >= max_size:
+        oldest_key = next(iter(cache), None)
+        if oldest_key is not None:
+            cache.pop(oldest_key, None)
+    cache[key] = value
 
 
 class MarketStreamProvider(Protocol):
@@ -150,11 +165,11 @@ class PaperMarketStreamProvider:
         prev_lots = self._session_cvd_lots.get(symbol, 0)
         prev_rub = self._session_cvd_rub.get(symbol, ZERO)
         if pr.side == "BUY":
-            self._session_cvd_lots[symbol] = prev_lots + pr.lots
-            self._session_cvd_rub[symbol] = q2(prev_rub + pr.notional_rub)
+            _bounded_set(self._session_cvd_lots, symbol, prev_lots + pr.lots)
+            _bounded_set(self._session_cvd_rub, symbol, q2(prev_rub + pr.notional_rub))
         else:
-            self._session_cvd_lots[symbol] = prev_lots - pr.lots
-            self._session_cvd_rub[symbol] = q2(prev_rub - pr.notional_rub)
+            _bounded_set(self._session_cvd_lots, symbol, prev_lots - pr.lots)
+            _bounded_set(self._session_cvd_rub, symbol, q2(prev_rub - pr.notional_rub))
 
     def get_session_cvd(self, ticker: str) -> tuple[int, Decimal]:
         symbol = ticker.upper().strip()
@@ -180,7 +195,7 @@ class PaperMarketStreamProvider:
                 pr = _make_simulated_print(symbol, ref_price, lot_size, self._tape_seq, ts)
                 buf.appendleft(pr)
                 self._accumulate_cvd(symbol, pr)
-            self._tapes[symbol] = buf
+            _bounded_set(self._tapes, symbol, buf)
         return buf
 
     def record_tick_prints(
@@ -261,7 +276,7 @@ class TInvestAdaptiveStreamProvider:
             return cached[1]
         try:
             ob = await self._adapter.get_orderbook(symbol, depth=depth)
-            self._orderbook_cache[symbol] = (now, ob)
+            _bounded_set(self._orderbook_cache, symbol, (now, ob))
             self._on_success()
             return ob
         except (BrokerError, BrokerAuthError):
@@ -278,7 +293,7 @@ class TInvestAdaptiveStreamProvider:
             return cached[1][:limit]
         try:
             prints = await self._adapter.get_last_trades(symbol, limit=max(limit, _TAPE_MAX_LEN))
-            self._tape_cache[symbol] = (now, prints)
+            _bounded_set(self._tape_cache, symbol, (now, prints))
             self._on_success()
             return prints[:limit]
         except (BrokerError, BrokerAuthError) as exc:
@@ -579,6 +594,16 @@ class MarketHub:
             self._ws_news_cursors[client_id] = self._news_shock_seq
         return events
 
+    async def aclose(self) -> None:
+        """Release stream caches and adapter references cleanly during shutdown."""
+        self._tinvest_streams.clear()
+        self._tinvest_adapters.clear()
+        self._last_paper_orderbooks.clear()
+        self._last_paper_tapes.clear()
+        self._paper_stream._tapes.clear()
+        self._paper_stream._session_cvd_lots.clear()
+        self._paper_stream._session_cvd_rub.clear()
+
     def unregister_ws_client(self, client_id: str) -> None:
         """Clean up per-client event cursors when a WebSocket client disconnects."""
         self._ws_client_cursors.pop(client_id, None)
@@ -626,7 +651,7 @@ class MarketHub:
             # Never synthesize night-timestamped tape prints while market is closed.
             return list(self._last_paper_tapes.get(symbol, []))[:clamped]
         prints = await self._paper_stream.fetch_tape(symbol, limit=clamped)
-        self._last_paper_tapes[symbol] = list(prints)
+        _bounded_set(self._last_paper_tapes, symbol, list(prints))
         return prints
 
     async def get_active_orders(self) -> list[ActiveOrder]:
@@ -1433,7 +1458,7 @@ class MarketHub:
                             update={"updated_at": active_quote.updated_at}
                         )
                     orderbook = built_ob
-                    self._last_paper_orderbooks[symbol] = orderbook
+                    _bounded_set(self._last_paper_orderbooks, symbol, orderbook)
                 tape = list(self._last_paper_tapes.get(symbol, []))
             else:
                 orderbook = build_simulated_orderbook(
@@ -1444,13 +1469,13 @@ class MarketHub:
                     step_seed=self._tick_seq,
                     source=ob_source,
                 )
-                self._last_paper_orderbooks[symbol] = orderbook
+                _bounded_set(self._last_paper_orderbooks, symbol, orderbook)
                 if should_apply_ticks and self._is_module_enabled("intraday_micro"):
                     tape = self._paper_stream.record_tick_prints(symbol, mid_price, count=2)
-                    self._last_paper_tapes[symbol] = list(tape)
+                    _bounded_set(self._last_paper_tapes, symbol, list(tape))
                 elif self._is_module_enabled("intraday_micro"):
                     tape = await self._paper_stream.fetch_tape(symbol, limit=_TAPE_MAX_LEN)
-                    self._last_paper_tapes[symbol] = list(tape)
+                    _bounded_set(self._last_paper_tapes, symbol, list(tape))
                 else:
                     tape = []
 

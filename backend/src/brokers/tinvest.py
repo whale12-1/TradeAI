@@ -500,7 +500,18 @@ class TInvestAdapter:
         self._live_spec_cache: dict[str, LiveInstrumentSpec] = {}
         # Last known market prices for pre-flight Fat-Finger deviation guard
         self._last_price_cache: dict[str, Decimal] = {}
+        self._max_cache_size: int = 256
         self._exit_retry_queue = PendingExitRetryQueue()
+
+    def _bounded_cache_put(self, cache: dict[str, Any], key: str, value: Any) -> None:
+        if key in cache:
+            cache[key] = value
+            return
+        if len(cache) >= self._max_cache_size:
+            oldest = next(iter(cache), None)
+            if oldest is not None:
+                cache.pop(oldest, None)
+        cache[key] = value
 
     @property
     def mode(self) -> BrokerMode:
@@ -798,8 +809,8 @@ class TInvestAdapter:
                 trading_status="SECURITY_TRADING_STATUS_NORMAL_TRADING",
                 fetched_at=time.monotonic(),
             )
-            self._live_spec_cache[symbol] = spec_obj
-            self._instrument_cache[symbol] = (fm.instrument_id, fm.lot)
+            self._bounded_cache_put(self._live_spec_cache, symbol, spec_obj)
+            self._bounded_cache_put(self._instrument_cache, symbol, (fm.instrument_id, fm.lot))
             return spec_obj
         now_mono = time.monotonic()
         cached_spec = self._live_spec_cache.get(symbol)
@@ -858,8 +869,8 @@ class TInvestAdapter:
             trading_status=trading_status,
             fetched_at=now_mono,
         )
-        self._live_spec_cache[symbol] = spec_obj
-        self._instrument_cache[symbol] = (instrument_id, lot_size)
+        self._bounded_cache_put(self._live_spec_cache, symbol, spec_obj)
+        self._bounded_cache_put(self._instrument_cache, symbol, (instrument_id, lot_size))
         return spec_obj
 
     async def find_instrument(self, ticker: str) -> tuple[str, int]:
@@ -1256,7 +1267,7 @@ class TInvestAdapter:
             px = parse_quotation(entry.get("price"))
             if px is not None and px > ZERO:
                 prices[mapped_sym] = q2(px)
-                self._last_price_cache[mapped_sym] = q2(px)
+                self._bounded_cache_put(self._last_price_cache, mapped_sym, q2(px))
         return prices
 
     async def get_last_trades(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:

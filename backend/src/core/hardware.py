@@ -32,6 +32,7 @@ class HardwareTelemetry(BaseModel):
     ram_used_gb: float
     ram_free_gb: float
     ram_percent: float
+    process_rss_mb: float | None = None
     gpus: list[GpuInfo]
     torch_version: str | None
     cuda_available: bool
@@ -44,6 +45,17 @@ def _bytes_to_gb(value: int | float | None) -> float | None:
     if value is None or value <= 0:
         return None
     return float((Decimal(str(value)) / _GIB).quantize(Decimal("0.1")))
+
+
+def get_process_rss_mb() -> float | None:
+    """Return current TradeCursor backend process RSS memory in MiB."""
+    try:
+        rss_bytes = psutil.Process().memory_info().rss
+        if rss_bytes <= 0:
+            return None
+        return float((Decimal(str(rss_bytes)) / Decimal(1024**2)).quantize(Decimal("0.1")))
+    except (psutil.Error, OSError):
+        return None
 
 
 def _probe_nvidia_smi() -> list[GpuInfo]:
@@ -199,6 +211,7 @@ def collect_hardware_telemetry() -> HardwareTelemetry:
         ram_used_gb=ram_used_gb,
         ram_free_gb=ram_free_gb,
         ram_percent=float(Decimal(str(vm.percent)).quantize(Decimal("0.1"))),
+        process_rss_mb=get_process_rss_mb(),
         gpus=gpus,
         torch_version=torch_version,
         cuda_available=has_cuda,
