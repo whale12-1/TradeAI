@@ -24,7 +24,7 @@ from src.bots.evaluator import (
     StrategyReplayResult,
     evaluate_strategy_pair,
 )
-from src.bots.layers import ExitPolicy, is_at_or_after_eod_msk
+from src.bots.layers import ExitPolicy, compute_edge_to_cost_ratio, is_at_or_after_eod_msk
 from src.bots.portfolio_vol import (
     AllocationMode,
     StrategyRiskParityAllocator,
@@ -162,11 +162,12 @@ class AutopilotBotCreateRequest(DecimalModel):
     ml_min_prob: Decimal = Decimal("0.50")
     mode: Literal["SHADOW", "PAPER", "PAUSED", "shadow", "paper", "paused"] = "SHADOW"
     daily_stop_limit_rub: Decimal = _DEFAULT_DAILY_STOP_LIMIT_RUB
-    # Stage 17A optional modular layers
+    # Stage 17A/17G optional modular layers
     exit_policy: ExitPolicy | None = None
     max_cluster_risk_pct: Decimal | None = None
     dd_throttle_pct: Decimal | None = None
     force_eod_flat: bool = False
+    min_atr_to_cost_ratio: Decimal | None = None
 
     @field_validator("strategy_id")
     @classmethod
@@ -196,6 +197,7 @@ class AutopilotBotCreateRequest(DecimalModel):
         "daily_stop_limit_rub",
         "max_cluster_risk_pct",
         "dd_throttle_pct",
+        "min_atr_to_cost_ratio",
         mode="before",
     )
     @classmethod
@@ -228,11 +230,12 @@ class AutopilotBotUpdateRequest(DecimalModel):
     ml_min_prob: Decimal | None = None
     daily_stop_limit_rub: Decimal | None = None
     reason: str | None = None
-    # Stage 17A optional modular layers
+    # Stage 17A/17G optional modular layers
     exit_policy: ExitPolicy | None = None
     max_cluster_risk_pct: Decimal | None = None
     dd_throttle_pct: Decimal | None = None
     force_eod_flat: bool | None = None
+    min_atr_to_cost_ratio: Decimal | None = None
 
     @field_validator(
         "risk_pct",
@@ -240,6 +243,7 @@ class AutopilotBotUpdateRequest(DecimalModel):
         "daily_stop_limit_rub",
         "max_cluster_risk_pct",
         "dd_throttle_pct",
+        "min_atr_to_cost_ratio",
         mode="before",
     )
     @classmethod
@@ -1416,6 +1420,9 @@ class BotRunnerService:
                 active_layers.append("EOD")
             if cfg.dd_throttle_pct is not None and cfg.dd_throttle_pct > ZERO:
                 active_layers.append("DD")
+            if cfg.min_atr_to_cost_ratio is not None and cfg.min_atr_to_cost_ratio > ZERO:
+                norm_e2c = format(cfg.min_atr_to_cost_ratio.normalize(), "f")
+                active_layers.append(f"E2C ≥ {norm_e2c}")
         active_contracts: dict[str, str] = {}
         for sym in tickers:
             spec = get_instrument_spec(sym)
@@ -1454,6 +1461,11 @@ class BotRunnerService:
                 else None
             ),
             "force_eod_flat": bool(cfg.force_eod_flat) if cfg is not None else False,
+            "min_atr_to_cost_ratio": (
+                _fmt_dec(cfg.min_atr_to_cost_ratio)
+                if cfg is not None and cfg.min_atr_to_cost_ratio is not None
+                else None
+            ),
             "active_layers": active_layers,
             "last_error": self._last_bot_errors.get(row.id),
             "last_signal": (
@@ -1551,6 +1563,37 @@ class BotRunnerService:
                 )
                 for bid in autopilot_ids
             ]
+            # Stage 17G forward-test readiness summary across active autopilot fleet
+            frozen_candidates = [
+                configs[bid].adopted_at
+                for bid in autopilot_ids
+                if bid in configs and configs[bid].adopted_at is not None
+            ]
+            frozen_at = min(frozen_candidates).isoformat() if frozen_candidates else None
+            distinct_days = len({s.created_at.date().isoformat() for s in all_signals})
+            ft_total = len(all_signals)
+            ft_filled = sum(1 for s in all_signals if s.execution_status in _filled_statuses)
+            ft_e2c_filtered = sum(1 for s in all_signals if s.execution_status == "E2C_FILTERED")
+            ft_fill_rate: str | None = (
+                format(q2((Decimal(ft_filled) / Decimal(ft_total)) * Decimal("100")), "f")
+                if ft_total > 0
+                else None
+            )
+            ft_slips = [s.slippage_bps for s in all_signals if s.slippage_bps is not None]
+            ft_avg_slip: str | None = (
+                format(q2(sum(ft_slips, ZERO) / Decimal(len(ft_slips))), "f") if ft_slips else None
+            )
+            forward_test = {
+                "frozen_at": frozen_at,
+                "active_trading_days": distinct_days,
+                "target_days": 20,
+                "signals_total": ft_total,
+                "orders_filled": ft_filled,
+                "e2c_filtered_count": ft_e2c_filtered,
+                "fill_rate_pct": ft_fill_rate,
+                "avg_slippage_bps": ft_avg_slip,
+                "ready_for_review": distinct_days >= 20,
+            }
 
         active_bots_count = sum(1 for b in bots_payload if b["mode"] in _ACTIVE_MODES)
         sandbox_auto_bots_count = sum(1 for b in bots_payload if b["mode"] == "PAPER")
@@ -1586,6 +1629,7 @@ class BotRunnerService:
             "pending_exit_retries": self._exit_retry_queue.list_pending(),
             "last_reconcile_status": self._last_reconcile_status,
             "portfolio_risk": portfolio_risk,
+            "forward_test": forward_test,
             "bots": bots_payload,
             "recent_events": [self._signal_record_to_payload(s) for s in recent_signals[:20]],
         }
@@ -1976,6 +2020,11 @@ class BotRunnerService:
                         request.force_eod_flat
                         or (request.exit_policy is not None and request.exit_policy.force_eod_flat)
                     ),
+                    min_atr_to_cost_ratio=(
+                        q2(request.min_atr_to_cost_ratio)
+                        if request.min_atr_to_cost_ratio is not None
+                        else None
+                    ),
                     source="AUTOPILOT",
                     adopted_at=now,
                     updated_at=now,
@@ -2008,6 +2057,11 @@ class BotRunnerService:
                 cfg.force_eod_flat = bool(
                     request.force_eod_flat
                     or (request.exit_policy is not None and request.exit_policy.force_eod_flat)
+                )
+                cfg.min_atr_to_cost_ratio = (
+                    q2(request.min_atr_to_cost_ratio)
+                    if request.min_atr_to_cost_ratio is not None
+                    else None
                 )
                 cfg.updated_at = now
             session.commit()
@@ -2080,6 +2134,12 @@ class BotRunnerService:
                     )
                 if request.force_eod_flat is not None:
                     cfg.force_eod_flat = bool(request.force_eod_flat)
+                if "min_atr_to_cost_ratio" in request.model_fields_set:
+                    cfg.min_atr_to_cost_ratio = (
+                        q2(request.min_atr_to_cost_ratio)
+                        if request.min_atr_to_cost_ratio is not None
+                        else None
+                    )
                 cfg.updated_at = now
 
             session.commit()
@@ -2140,6 +2200,11 @@ class BotRunnerService:
                 existing_cfg.force_eod_flat = bool(
                     spec.force_eod_flat
                     or (spec.exit_policy is not None and spec.exit_policy.force_eod_flat)
+                )
+                existing_cfg.min_atr_to_cost_ratio = (
+                    q2(spec.min_atr_to_cost_ratio)
+                    if spec.min_atr_to_cost_ratio is not None
+                    else None
                 )
                 existing_cfg.is_autopilot = True
                 existing_cfg.updated_at = now
@@ -2495,6 +2560,148 @@ class BotRunnerService:
             "preset": "sandbox-commodities",
             "created_count": created_count,
             "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
+    def deploy_sandbox_portable_alpha_preset(self) -> dict[str, Any]:
+        """Idempotently deploy Stage 17G 4-leg Stress-Hardened Portable Alpha fleet.
+
+        Hard-blocked in ``tinvest_live`` (``AI-to-Money`` wall). Applies the honest
+        Stage 17G benchmark verdicts:
+        * ``pa_core_vol_squeeze_1d`` (``PROMOTED_SHADOW``: ``S2x=+191.7k``, ``DD=3.29%``,
+          ``dt=2.41``, ``tt=3.22`` with ``min_atr_to_cost_ratio=4.0``) -> ``PAPER``
+          in sandbox (strictly ``SHADOW`` in live).
+        * ``pa_core_carry_trend_1d`` (``PROMOTED_SHADOW``: ``S2x=+83.1k``, ``dt=1.83``,
+          ``tt=2.68`` with ``e2c=OFF``) -> ``PAPER`` in sandbox (strictly ``SHADOW`` in live).
+        * ``pa_comm_vol_squeeze_1d`` (``CANDIDATE_WATCH``: ``dt=1.64 < 1.65``) -> ``SHADOW``.
+        * ``pa_comm_donchian_1d`` (``CANDIDATE_WATCH``: ``dt=1.16 < 1.65``) -> ``SHADOW``.
+
+        Configures portfolio risk to the winning Stage 17G settings:
+        ``allocation_mode="risk_parity"``, ``VT=12%``, ``max_vol_scale=3.00``,
+        ``cash_overlay_enabled=True`` (``LQDT 80%``).
+        """
+        if self._is_live_broker_mode():
+            raise BotBlockedError(
+                "Стена AI-to-Money: пресет Portable Alpha жёстко заблокирован в tinvest_live."
+            )
+        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
+        commodity_basket = [
+            "BR_CONT",
+            "NG_CONT",
+            "SV_CONT",
+            "GD_CONT",
+            "PT_CONT",
+            "PD_CONT",
+            "CE_CONT",
+            "CC_CONT",
+        ]
+        smart_exit = ExitPolicy(
+            breakeven_r=Decimal("1.2"),
+            partial_tp_r=Decimal("1.5"),
+            partial_tp_fraction=Decimal("0.50"),
+            chandelier_atr_mult=Decimal("2.5"),
+            stagnation_bars=12,
+            stagnation_min_r=Decimal("0.30"),
+        )
+        promoted_mode: Literal["SHADOW", "PAPER"] = (
+            "SHADOW" if self._is_live_broker_mode() else "PAPER"
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="pa_core_vol_squeeze_1d",
+                name_ru="PA Core Vol-Squeeze+SE (E2C≥4)",
+                strategy_id="volatility_squeeze",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.50"),
+                exit_policy=smart_exit,
+                min_atr_to_cost_ratio=Decimal("4.00"),
+                mode=promoted_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="pa_core_carry_trend_1d",
+                name_ru="PA Core Carry-Trend+SE",
+                strategy_id="forts_carry_trend",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.50"),
+                exit_policy=smart_exit,
+                min_atr_to_cost_ratio=None,
+                mode=promoted_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="pa_comm_vol_squeeze_1d",
+                name_ru="PA Comm Vol-Squeeze 8B (SHADOW)",
+                strategy_id="volatility_squeeze",
+                timeframe=Timeframe.D1,
+                tickers=commodity_basket,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.50"),
+                exit_policy=smart_exit,
+                min_atr_to_cost_ratio=None,
+                mode="SHADOW",
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="pa_comm_donchian_1d",
+                name_ru="PA Comm Donchian 8B (SHADOW)",
+                strategy_id="donchian_breakout",
+                timeframe=Timeframe.D1,
+                tickers=commodity_basket,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.50"),
+                exit_policy=smart_exit,
+                min_atr_to_cost_ratio=None,
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
+
+        # Persist winning Stage 17G portfolio risk defaults.
+        self.update_portfolio_risk_config(
+            AutopilotPortfolioRiskUpdateRequest(
+                vol_target_enabled=True,
+                target_annual_vol_pct=Decimal("12.00"),
+                max_vol_scale=Decimal("3.00"),
+                cash_overlay_enabled=True,
+                cash_overlay_target_pct=Decimal("80.00"),
+                allocation_mode="risk_parity",
+            )
+        )
+        return {
+            "preset": "sandbox-portable-alpha",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "allocation_mode": "risk_parity",
+            "target_annual_vol_pct": "12.00",
+            "max_vol_scale": "3.00",
             "bots": deployed,
         }
 
@@ -4112,6 +4319,47 @@ class BotRunnerService:
                     ticker, max(Decimal("0.0001"), entry_px - safe_atr * tp_mult)
                 )
 
+            # Stage 17G causal Edge-to-Cost live parity filter (same formula as evaluator.py).
+            e2c_threshold = cfg_row.min_atr_to_cost_ratio if cfg_row is not None else None
+            e2c_filtered = False
+            live_edge_ratio: Decimal | None = None
+            if e2c_threshold is not None and e2c_threshold > ZERO:
+                spec_chk = get_instrument_spec(ticker)
+                if raw_atr is not None and raw_atr > ZERO and entry_px > ZERO:
+                    ten_k = Decimal("10000")
+                    two = Decimal("2")
+                    if spec_chk.fee_model == "fixed_rub_per_contract":
+                        notional_chk = entry_px * spec_chk.unit_multiplier
+                        rt_comm_bps = (
+                            (two * spec_chk.fixed_rub_per_contract / notional_chk) * ten_k
+                            if notional_chk > ZERO
+                            else ZERO
+                        )
+                    else:
+                        rt_comm_bps = two * spec_chk.commission_pct * Decimal("100")
+                    rt_slip_bps = two * Decimal("0.0002") * ten_k
+                    daily_fund_bps = max(
+                        ZERO, spec_chk.effective_funding_bps_per_day(signal.direction)
+                    )
+                    if (
+                        spec_chk.asset_class not in ("forts_futures", "neo_perp")
+                        and signal.direction == "SHORT"
+                    ):
+                        daily_fund_bps = daily_fund_bps + max(
+                            ZERO, spec_chk.short_borrow_bps_per_day
+                        )
+                    hold_days = 8 if timeframe == Timeframe.D1 else 0
+                    live_edge_ratio = compute_edge_to_cost_ratio(
+                        atr=raw_atr,
+                        close_price=entry_px,
+                        round_trip_commission_bps=rt_comm_bps,
+                        round_trip_slippage_bps=rt_slip_bps,
+                        daily_funding_bps=daily_fund_bps,
+                        expected_holding_days=hold_days,
+                    )
+                if live_edge_ratio is None or live_edge_ratio < e2c_threshold:
+                    e2c_filtered = True
+
             # Live ML meta-gate / meta-sizing (optional; default ml_mode="off")
             ml_score: Decimal | None = None
             ml_size_mult: Decimal | None = Decimal("1")
@@ -4197,11 +4445,14 @@ class BotRunnerService:
                 "risk_parity_multiplier": _fmt_dec(bot_rp_mult),
                 "reason": signal.reason,
                 "ml_score": _fmt_dec(ml_score),
+                "edge_to_cost_ratio": _fmt_dec(live_edge_ratio),
                 "regime_id": regime_id,
                 "regime_label_ru": regime_label_ru,
             }
 
-            if ml_mode != "off" and ml_size_mult is None:
+            if e2c_filtered:
+                execution_status = "E2C_FILTERED"
+            elif ml_mode != "off" and ml_size_mult is None:
                 execution_status = "ML_FILTERED"
             elif mode == "PAPER" and heat_blocked:
                 execution_status = "HEAT_CAP_BLOCKED"

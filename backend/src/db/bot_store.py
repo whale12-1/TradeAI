@@ -245,6 +245,7 @@ class BotConfigRecord(BotBase):
     max_cluster_risk_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     dd_throttle_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     force_eod_flat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    min_atr_to_cost_ratio: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="ADOPTED")
     adopted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -398,6 +399,7 @@ _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("max_cluster_risk_pct", "VARCHAR(40)"),
         ("dd_throttle_pct", "VARCHAR(40)"),
         ("force_eod_flat", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("min_atr_to_cost_ratio", "VARCHAR(40)"),
     ],
     "bot_live_signals": [
         ("broker_order_id", "VARCHAR(64)"),
