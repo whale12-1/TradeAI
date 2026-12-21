@@ -348,6 +348,27 @@ class BotLiveSignalRecord(BotBase):
     )
 
 
+class PerpetualBasisSnapshotRecord(BotBase):
+    """Stage 17D live perpetual-vs-spot basis snapshot for future Cash-and-Carry research."""
+
+    __tablename__ = "perpetual_basis_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+    perp_ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    spot_ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    perp_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    spot_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    basis_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    annualized_basis_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    spread_bps: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+
+
 _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "bot_search_runs": [
         ("filter_config_json", "TEXT NOT NULL DEFAULT '{}'"),

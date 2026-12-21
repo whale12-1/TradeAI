@@ -330,6 +330,17 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
+    @router.get("/autopilot/basis-radar")
+    async def get_basis_radar(
+        limit: int = Query(default=12, ge=1, le=100),
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.get_basis_radar(history_limit=limit))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
     @router.post("/bots/presets/sandbox-pairs")
     async def deploy_sandbox_pairs_preset() -> dict[str, Any]:
         if bot_runner is None:

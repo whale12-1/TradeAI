@@ -16,6 +16,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.bots.basis_collector import BasisCarryCollector
 from src.bots.evaluator import (
     GateConfig,
     ReplayConfig,
@@ -47,6 +48,7 @@ from src.bots.strategies import (
     list_bot_strategies,
     session_allowed,
 )
+from src.bots.tsmom import should_rebalance_lots
 from src.brokers.base import OrderRequest, StopOrderRequest
 from src.brokers.tinvest import PendingExitRetryQueue
 from src.db.bot_store import (
@@ -504,6 +506,8 @@ class BotRunnerService:
         signal_callback: Callable[[dict[str, Any]], None] | None = None,
         paper_order_handler: Callable[[dict[str, Any]], Any] | None = None,
         broker_adapter_provider: Callable[[], Any] | None = None,
+        quote_provider: Callable[[str], Any] | None = None,
+        basis_collector: BasisCarryCollector | None = None,
         drift_guard: DriftGuardConfig | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -518,6 +522,11 @@ class BotRunnerService:
         self._signal_callback = signal_callback
         self._paper_order_handler = paper_order_handler
         self._broker_adapter_provider = broker_adapter_provider
+        self._quote_provider = quote_provider
+        self._basis_collector = basis_collector or BasisCarryCollector(
+            session_factory=session_factory,
+            market_store=market_store,
+        )
         self._drift_guard = drift_guard or DriftGuardConfig(
             cost_dominated_pct=self._gate_config.cost_dominated_pct
         )
@@ -2218,20 +2227,18 @@ class BotRunnerService:
         }
 
     def deploy_sandbox_pairs_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17C pairs stat-arb bots.
+        """Idempotently deploy Stage 17C/17D pairs stat-arb bots.
 
-        Only ``SBER/SBERP`` ``long_only_switch`` passed ``PROMOTED_SHADOW``
-        (``N=44``, ``S2x=+383 590 RUB``, ``DD=5.37%``, ``daily_t=2.56``), so it is
-        eligible for ``PAPER`` (always ``SHADOW`` in ``tinvest_live``).
-        ``SNGS/SNGSP`` and ``USDRUBF/CNYRUBF`` stay strictly in ``SHADOW``.
+        Stage 17D honest quant audit demoted ``SBER/SBERP`` ``long_only_switch`` strictly
+        to ``SHADOW``: 91.5% of gross P&L (+412k of +450k RUB) came from accidental long
+        ``SBER`` market beta on rebound days, while pure spread alpha (+38.4k RUB) was
+        smaller than round-trip costs (44.5k RUB). Market-neutral ``long_short`` with
+        16%/yr stock borrow is deeply unprofitable. All three pairs stay in ``SHADOW``.
         """
-        promoted_mode: Literal["SHADOW", "PAPER"] = (
-            "SHADOW" if self._is_live_broker_mode() else "PAPER"
-        )
         preset_specs = [
             AutopilotBotCreateRequest(
                 bot_id="pairs_sber_sberp",
-                name_ru="Пары SBER/SBERP (Switch, PROMOTED)",
+                name_ru="Пары SBER/SBERP (Switch, SHADOW — beta audit)",
                 strategy_id="pairs_zscore_reversion",
                 timeframe=Timeframe.D1,
                 tickers=["SBER", "SBERP"],
@@ -2242,7 +2249,7 @@ class BotRunnerService:
                 time_exit_bars=25,
                 ml_mode="off",
                 max_cluster_risk_pct=Decimal("1.50"),
-                mode=promoted_mode,
+                mode="SHADOW",
             ),
             AutopilotBotCreateRequest(
                 bot_id="pairs_sngs_sngsp",
@@ -3574,6 +3581,31 @@ class BotRunnerService:
                 await self._live_task
             self._live_task = None
 
+    def get_basis_radar(self, *, history_limit: int = 12) -> dict[str, Any]:
+        """Return latest perpetual-vs-spot basis snapshots and historical 1D cache stats."""
+        return self._basis_collector.get_basis_radar(history_limit=history_limit)
+
+    def collect_basis_snapshot(self, *, now_utc: datetime | None = None) -> list[dict[str, Any]]:
+        """Collect one live perpetual-vs-spot basis snapshot without failing the loop."""
+        return self._basis_collector.collect_once(self._quote_provider, now_utc=now_utc)
+
+    @staticmethod
+    def compute_tsmom_rebalance_decision(
+        *,
+        current_lots: int,
+        target_lots: int,
+        buffer_pct: Decimal = Decimal("0.30"),
+    ) -> dict[str, Any]:
+        """Evaluate Stage 17D TSMOM delta-lot rebalance decision under the buffer deadband."""
+        should_trade = should_rebalance_lots(current_lots, target_lots, buffer_pct)
+        return {
+            "current_lots": current_lots,
+            "target_lots": target_lots,
+            "delta_lots": (target_lots - current_lots) if should_trade else 0,
+            "should_rebalance": should_trade,
+            "buffer_pct": format(buffer_pct, "f"),
+        }
+
     async def _live_loop(self, poll_interval_sec: float) -> None:
         while self._stop_event is not None and not self._stop_event.is_set():
             try:
@@ -3582,6 +3614,16 @@ class BotRunnerService:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.debug("BotRunner live cycle error: %s", exc)
+            try:
+                now_utc = utc_now()
+                if self._quote_provider is not None and self._basis_collector.should_collect(
+                    now_utc
+                ):
+                    await asyncio.to_thread(self.collect_basis_snapshot, now_utc=now_utc)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("BasisCarryCollector tick skipped: %s", exc)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_sec)
             except TimeoutError:

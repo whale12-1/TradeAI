@@ -878,7 +878,7 @@ def test_bots_search_api_presets_filters_funnel_and_tournament_funnel(tmp_path: 
         r = client.get("/api/v1/bots/tournament")
         assert r.status_code == 200
         tournament = r.json()
-        assert len(tournament["bots"]) == 19
+        assert len(tournament["bots"]) == 20
         for bot in tournament["bots"]:
             funnel = bot["signal_funnel"]
             assert "raw_signals_count" in funnel

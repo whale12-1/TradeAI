@@ -330,7 +330,8 @@ def test_live_vol_targeter_scaling_clamping_and_live_block(tmp_path: Path) -> No
 
     pairs_preset = runner.deploy_sandbox_pairs_preset()
     by_id_pairs = {b["bot_id"]: b["mode"] for b in pairs_preset["bots"]}
-    assert by_id_pairs["pairs_sber_sberp"] == "PAPER"
+    # Stage 17D honest quant audit demoted SBER/SBERP to SHADOW (91.5% beta, spread < costs).
+    assert by_id_pairs["pairs_sber_sberp"] == "SHADOW"
     assert by_id_pairs["pairs_sngs_sngsp"] == "SHADOW"
     assert by_id_pairs["pairs_fx_usdrubf_cnyrubf"] == "SHADOW"
 

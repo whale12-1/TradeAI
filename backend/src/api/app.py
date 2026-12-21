@@ -478,12 +478,18 @@ def create_app(
             "slippage_bps": slippage_bps,
         }
 
+    def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
+        sym = ticker.upper().strip()
+        q = hub._quote_cache.get(sym)
+        return q.model_dump(mode="json") if q is not None else None
+
     bot_runner = BotRunnerService(
         session_factory=session_factory,
         market_store=resolved_store,
         kill_switch_provider=hub.is_trading_halted,
         broker_mode_provider=lambda: hub.active_mode,
         broker_adapter_provider=lambda: hub.active_broker,
+        quote_provider=_plugin_quote_provider,
         news_radar=news_radar,
         ml_score_provider=_diagnostic_ml_score_provider,
         ml_gate_blocking=False,
@@ -492,11 +498,6 @@ def create_app(
         paper_order_handler=_paper_bot_order_handler,
     )
     hub.set_on_enter_live_mode(lambda: bot_runner.demote_paper_bots_for_live())
-
-    def _plugin_quote_provider(ticker: str) -> dict[str, Any] | None:
-        sym = ticker.upper().strip()
-        q = hub._quote_cache.get(sym)
-        return q.model_dump(mode="json") if q is not None else None
 
     def _plugin_candles_provider(
         ticker: str,
