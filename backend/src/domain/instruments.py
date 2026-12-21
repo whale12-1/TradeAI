@@ -24,10 +24,14 @@ from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import (
     DEFAULT_TICKER_META,
     EXTENDED_FORTS_PERPETUAL_TICKERS,
+    EXTENDED_FORTS_STAGE17A_TICKERS,
+    NEO_PERP_META,
+    NEO_PERP_TICKERS,
     get_ticker_meta,
 )
 
-InstrumentAssetClass = Literal["moex_equity", "forts_futures", "moex_index"]
+InstrumentAssetClass = Literal["moex_equity", "forts_futures", "neo_perp", "moex_index"]
+RiskCluster = Literal["FX_RUB", "RU_INDEX", "RU_EQUITY", "METALS", "CRYPTO", "US_TECH"]
 FeeModel = Literal["percent_notional", "fixed_rub_per_contract"]
 
 _DEFAULT_EQUITY_COMMISSION_PCT = Decimal("0.05")
@@ -73,6 +77,10 @@ class InstrumentSpec(DecimalModel):
     clearing_windows_msk: tuple[tuple[str, str], ...] = ()
     initial_margin_rub: Decimal | None = None
     lot_volume: int | None = None
+    risk_cluster: RiskCluster = "RU_EQUITY"
+    intraday_commission_bps: Decimal | None = None
+    force_eod_flat: bool = False
+    eod_flat_time_msk: str = "23:40"
 
     @field_validator(
         "commission_pct",
@@ -86,6 +94,7 @@ class InstrumentSpec(DecimalModel):
         "default_short_funding_bps_per_day",
         "short_borrow_bps_per_day",
         "initial_margin_rub",
+        "intraday_commission_bps",
         mode="before",
     )
     @classmethod
@@ -120,10 +129,18 @@ class InstrumentSpec(DecimalModel):
         """RUB value of a 1.0 quote move per single lot (``lot_size * point_value``)."""
         return Decimal(self.lot_size) * self.point_value
 
-    def leg_commission_rub(self, notional_rub: Decimal, lots: int) -> Decimal:
+    def leg_commission_rub(
+        self,
+        notional_rub: Decimal,
+        lots: int,
+        *,
+        is_intraday: bool = False,
+    ) -> Decimal:
         """Compute one-leg commission (entry or exit) under the configured fee model."""
         if lots <= 0:
             return ZERO
+        if is_intraday and self.intraday_commission_bps is not None:
+            return q2(notional_rub * self.intraday_commission_bps / Decimal("10000"))
         if self.fee_model == "fixed_rub_per_contract":
             return q2(self.fixed_rub_per_contract * Decimal(lots))
         return compute_commission(notional_rub, self.commission_pct)
@@ -161,7 +178,7 @@ def resolve_funding_preset_bps(
 ) -> tuple[Decimal, Decimal]:
     """Resolve ``(long_bps, short_bps)`` for a named funding preset."""
     if preset == "per_instrument_asymmetric":
-        if spec is not None and spec.asset_class == "forts_futures":
+        if spec is not None and spec.asset_class in ("forts_futures", "neo_perp"):
             return spec.asymmetric_funding_bps()
         if spec is not None:
             return ZERO, ZERO
@@ -215,6 +232,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         initial_margin_rub=Decimal("995.35"),
         lot_volume=1000,
+        risk_cluster="FX_RUB",
     ),
     "GLDRUBF": InstrumentSpec(
         ticker="GLDRUBF",
@@ -235,6 +253,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         initial_margin_rub=Decimal("987.00"),
         lot_volume=1,
+        risk_cluster="METALS",
     ),
     "IMOEXF": InstrumentSpec(
         ticker="IMOEXF",
@@ -255,6 +274,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         initial_margin_rub=Decimal("2182.93"),
         lot_volume=10,
+        risk_cluster="RU_INDEX",
     ),
     "USDRUBF": InstrumentSpec(
         ticker="USDRUBF",
@@ -275,6 +295,7 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
         initial_margin_rub=Decimal("12532.65"),
         lot_volume=1000,
+        risk_cluster="FX_RUB",
     ),
     "EURRUBF": InstrumentSpec(
         ticker="EURRUBF",
@@ -293,8 +314,9 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
-        initial_margin_rub=Decimal("13500.00"),
+        initial_margin_rub=Decimal("13423.72"),
         lot_volume=1000,
+        risk_cluster="FX_RUB",
     ),
     "SBERF": InstrumentSpec(
         ticker="SBERF",
@@ -313,8 +335,9 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
-        initial_margin_rub=Decimal("4500.00"),
+        initial_margin_rub=Decimal("4599.00"),
         lot_volume=100,
+        risk_cluster="RU_EQUITY",
     ),
     "GAZPF": InstrumentSpec(
         ticker="GAZPF",
@@ -333,9 +356,218 @@ FORTS_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
         short_allowed=True,
         sessions=("morning", "main", "evening"),
         clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
-        initial_margin_rub=Decimal("2600.00"),
+        initial_margin_rub=Decimal("1534.76"),
         lot_volume=100,
+        risk_cluster="RU_EQUITY",
     ),
+    # Verified SPBFUT / RFUD Stage 17A perpetuals from T-Invest sandbox (2026-12-21).
+    "BTCUSDF": InstrumentSpec(
+        ticker="BTCUSDF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("1"),
+        step_price=Decimal("0.08345"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("957.65"),
+        lot_volume=1,
+        risk_cluster="CRYPTO",
+    ),
+    "ETHUSDF": InstrumentSpec(
+        ticker="ETHUSDF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.1"),
+        step_price=Decimal("0.08345"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("502.65"),
+        lot_volume=1,
+        risk_cluster="CRYPTO",
+    ),
+    "SOLUSDF": InstrumentSpec(
+        ticker="SOLUSDF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("0.83446"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("2053.17"),
+        lot_volume=1,
+        risk_cluster="CRYPTO",
+    ),
+    "AMDF": InstrumentSpec(
+        ticker="AMDF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("0.83446"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("9180.63"),
+        lot_volume=1,
+        risk_cluster="US_TECH",
+    ),
+    "AMZNF": InstrumentSpec(
+        ticker="AMZNF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("0.83446"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("3310.78"),
+        lot_volume=1,
+        risk_cluster="US_TECH",
+    ),
+    "TSLAF": InstrumentSpec(
+        ticker="TSLAF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("0.83446"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("5.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("7455.99"),
+        lot_volume=1,
+        risk_cluster="US_TECH",
+    ),
+    "SP500F": InstrumentSpec(
+        ticker="SP500F",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.1"),
+        step_price=Decimal("8.34458"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("4.50"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("4879.12"),
+        lot_volume=1,
+        risk_cluster="US_TECH",
+    ),
+    "RGBIF": InstrumentSpec(
+        ticker="RGBIF",
+        asset_class="forts_futures",
+        board="RFUD",
+        fee_model="fixed_rub_per_contract",
+        commission_pct=Decimal("0.01"),
+        fixed_rub_per_contract=Decimal("2.00"),
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=Decimal("1.0"),
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=Decimal("3.00"),
+        default_short_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=_DEFAULT_FORTS_CLEARING_MSK,
+        initial_margin_rub=Decimal("974.75"),
+        lot_volume=100,
+        risk_cluster="RU_INDEX",
+    ),
+}
+
+# Verified SPBDMFUT neo-asset perpetual specs from T-Invest sandbox (2026-12-21).
+# Quoted in USD, settled in RUB: minPriceIncrement=0.01, minPriceIncrementAmount=0.8317
+# => point_value = 0.8317 / 0.01 = 83.17 RUB per $1.00 move.
+# Intraday round-trips have 0% commission; overnight carries key-rate + markup funding.
+_NEO_PERP_STEP_PRICE_RUB = Decimal("0.8317")
+_NEO_PERP_OVERNIGHT_BPS = Decimal("6.50")
+
+
+def _neo_perp_spec(ticker: str) -> InstrumentSpec:
+    return InstrumentSpec(
+        ticker=ticker,
+        asset_class="neo_perp",
+        board="SPBDMFUT",
+        fee_model="percent_notional",
+        commission_pct=ZERO,
+        fixed_rub_per_contract=ZERO,
+        intraday_commission_bps=ZERO,
+        lot_size=1,
+        price_step=Decimal("0.01"),
+        step_price=_NEO_PERP_STEP_PRICE_RUB,
+        overnight_funding_bps_per_day=ZERO,
+        default_long_funding_bps_per_day=_NEO_PERP_OVERNIGHT_BPS,
+        default_short_funding_bps_per_day=_NEO_PERP_OVERNIGHT_BPS,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=True,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=(),
+        initial_margin_rub=None,
+        lot_volume=1,
+        risk_cluster="US_TECH",
+        force_eod_flat=True,
+        eod_flat_time_msk="23:40",
+    )
+
+
+NEO_PERP_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
+    t: _neo_perp_spec(t) for t in NEO_PERP_TICKERS
 }
 
 
@@ -355,7 +587,9 @@ def get_instrument_spec(
     symbol = ticker.upper().strip()
     if symbol in FORTS_INSTRUMENT_SPECS:
         base = FORTS_INSTRUMENT_SPECS[symbol]
-    elif symbol in EXTENDED_FORTS_PERPETUAL_TICKERS:
+    elif symbol in NEO_PERP_INSTRUMENT_SPECS:
+        base = NEO_PERP_INSTRUMENT_SPECS[symbol]
+    elif symbol in EXTENDED_FORTS_PERPETUAL_TICKERS or symbol in EXTENDED_FORTS_STAGE17A_TICKERS:
         base = InstrumentSpec(
             ticker=symbol,
             asset_class="forts_futures",
@@ -421,8 +655,8 @@ def get_instrument_spec(
 
 
 def list_instrument_specs() -> list[InstrumentSpec]:
-    """Return specs for all known MOEX equities and FORTS perpetual futures."""
-    result: list[InstrumentSpec] = []
-    for ticker in sorted(DEFAULT_TICKER_META):
-        result.append(get_instrument_spec(ticker))
-    return result
+    """Return specs for all known MOEX equities, FORTS perpetuals, and neo-assets."""
+    all_tickers = sorted(
+        set(DEFAULT_TICKER_META) | set(FORTS_INSTRUMENT_SPECS) | set(NEO_PERP_META)
+    )
+    return [get_instrument_spec(ticker) for ticker in all_tickers]

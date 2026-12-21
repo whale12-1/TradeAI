@@ -689,7 +689,7 @@ class TInvestAdapter:
         raw_items = data.get("instruments")
         items = raw_items if isinstance(raw_items, list) else []
         chosen: dict[str, Any] | None = None
-        preferred_boards = ("TQBR", "RFUD", "TQOB", "TQCB", "SPBFUT")
+        preferred_boards = ("TQBR", "RFUD", "TQOB", "TQCB", "SPBFUT", "SPBDMFUT")
         for board in preferred_boards:
             for item in items:
                 if not isinstance(item, dict):

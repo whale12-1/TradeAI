@@ -18,7 +18,11 @@ from src.core.config import Settings
 from src.core.logging import redact_secrets
 from src.db.market_store import MarketStore
 from src.domain.models import BrokerMode, Candle, Timeframe
-from src.domain.universe import ALL_UNIVERSE_TICKERS, EXTENDED_FORTS_PERPETUAL_TICKERS
+from src.domain.universe import (
+    ALL_UNIVERSE_TICKERS,
+    EXTENDED_FORTS_STAGE17A_TICKERS,
+    NEO_PERP_TICKERS,
+)
 from src.market_data.moex import MoexIssClient
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,7 @@ class TickerSeedResult:
     ticker: str
     rows_1d: int = 0
     rows_1h: int = 0
+    rows_15m: int = 0
     last_close: str = "—"
     source: str = "moex"
     error: str | None = None
@@ -51,7 +56,7 @@ class TickerSeedResult:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download MOEX / T-Invest candles (up to 5y 1d + 3y 1h) into Parquet.",
+        description="Download MOEX / T-Invest candles (up to 5y 1d + 3y 1h + 15m) into Parquet.",
     )
     parser.add_argument(
         "--tickers",
@@ -64,8 +69,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "Seed the extended FORTS perpetual basket "
-            "(IMOEXF, CNYRUBF, USDRUBF, GLDRUBF, EURRUBF, SBERF, GAZPF) "
+            "(IMOEXF, CNYRUBF, USDRUBF, GLDRUBF, EURRUBF, SBERF, GAZPF, BTCUSDF, "
+            "ETHUSDF, SOLUSDF, AMDF, AMZNF, TSLAF, SP500F, RGBIF) "
             "with deeper defaults (5y 1d + 3y 1h)."
+        ),
+    )
+    parser.add_argument(
+        "--neo-assets",
+        action="store_true",
+        help=(
+            "Seed SPBDMFUT neo-asset perpetuals (TSLAPERPA, NVDAPERPA, AMDPERPA, "
+            "COINPERPA, AAPLPERPA, AMZNPERPA) with 1d, 1h, and 15m candles via T-Invest."
         ),
     )
     parser.add_argument(
@@ -79,6 +93,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=None,
         help="History depth in days for 1h candles (default: 365, or 1095 with --extended-forts).",
+    )
+    parser.add_argument(
+        "--days-15m",
+        type=int,
+        default=None,
+        help="History depth in days for 15m candles (default: 0, or 120 with --neo-assets).",
     )
     parser.add_argument(
         "--skip-1d",
@@ -153,23 +173,27 @@ async def _fetch_ticker_pair(
     end_dt: datetime,
     *,
     fetch_1d: bool = True,
-) -> tuple[str, list[Candle], list[Candle], str, str | None]:
+    start_15m: datetime | None = None,
+) -> tuple[str, list[Candle], list[Candle], list[Candle], str, str | None]:
     async with sem:
         tinvest_err: str | None = None
         if tinvest_client is not None:
             try:
-                if fetch_1d:
-                    candles_1d, candles_1h = await asyncio.gather(
-                        tinvest_client.get_candles(ticker, Timeframe.D1, start_1d, end_dt),
-                        tinvest_client.get_candles(ticker, Timeframe.H1, start_1h, end_dt),
-                    )
-                else:
-                    candles_1d = []
-                    candles_1h = await tinvest_client.get_candles(
-                        ticker, Timeframe.H1, start_1h, end_dt
-                    )
-                if candles_1d or candles_1h:
-                    return ticker, candles_1d, candles_1h, "tinvest", None
+                candles_1d = (
+                    await tinvest_client.get_candles(ticker, Timeframe.D1, start_1d, end_dt)
+                    if fetch_1d
+                    else []
+                )
+                candles_1h = await tinvest_client.get_candles(
+                    ticker, Timeframe.H1, start_1h, end_dt
+                )
+                candles_15m = (
+                    await tinvest_client.get_candles(ticker, Timeframe.M15, start_15m, end_dt)
+                    if start_15m is not None
+                    else []
+                )
+                if candles_1d or candles_1h or candles_15m:
+                    return ticker, candles_1d, candles_1h, candles_15m, "tinvest", None
                 tinvest_err = "T-Invest returned empty candle set"
             except Exception as exc:  # noqa: BLE001
                 tinvest_err = redact_secrets(str(exc))
@@ -189,13 +213,13 @@ async def _fetch_ticker_pair(
                 candles_1h = await moex_client.fetch_candles(
                     ticker, Timeframe.H1, start_1h.date(), end_dt.date()
                 )
-            return ticker, candles_1d, candles_1h, "moex", None
+            return ticker, candles_1d, candles_1h, [], "moex", None
         except Exception as exc:  # noqa: BLE001
             safe_err = redact_secrets(str(exc))
             if tinvest_err:
                 safe_err = f"tinvest={tinvest_err}; moex={safe_err}"
             logger.warning("Failed to fetch %s: %s", ticker, safe_err)
-            return ticker, [], [], "none", safe_err
+            return ticker, [], [], [], "none", safe_err
 
 
 async def seed_market_data(
@@ -206,6 +230,7 @@ async def seed_market_data(
     days_1h: int = 365,
     concurrency: int = 4,
     *,
+    days_15m: int = 0,
     skip_1d: bool = False,
     tinvest_token: str | None = None,
     tinvest_mode: BrokerMode = BrokerMode.TINVEST_READONLY,
@@ -214,7 +239,7 @@ async def seed_market_data(
     tinvest_client: CandleProvider | None = None,
     moex_client: MoexIssClient | None = None,
 ) -> int:
-    """Fetch and persist 1d/1h candles via T-Invest (primary) or secure MOEX ISS (fallback)."""
+    """Fetch and persist 1d/1h/15m candles via T-Invest (primary) or MOEX ISS (fallback)."""
     norm_tickers = list(dict.fromkeys(t.upper() for t in tickers if t.strip()))
     if not norm_tickers:
         print("No tickers specified.")
@@ -222,6 +247,7 @@ async def seed_market_data(
     end_dt = datetime.now(UTC)
     start_1d = end_dt - timedelta(days=days_1d)
     start_1h = end_dt - timedelta(days=days_1h)
+    start_15m = end_dt - timedelta(days=days_15m) if days_15m > 0 else None
 
     active_tinvest = tinvest_client
     if active_tinvest is None and tinvest_token and tinvest_token.strip():
@@ -245,6 +271,7 @@ async def seed_market_data(
     sem = asyncio.Semaphore(max(1, concurrency))
     all_1d: list[Candle] = []
     all_1h: list[Candle] = []
+    all_15m: list[Candle] = []
     results: dict[str, TickerSeedResult] = {}
 
     t_start = time.perf_counter()
@@ -259,6 +286,7 @@ async def seed_market_data(
                 start_1h,
                 end_dt,
                 fetch_1d=not skip_1d,
+                start_15m=start_15m,
             )
             for ticker in norm_tickers
         ]
@@ -286,7 +314,7 @@ async def seed_market_data(
             )
             print(
                 f"Seeding {len(norm_tickers)} tickers from {source_label} -> {market_dir} "
-                f"(1d: {days_1d}d, 1h: {days_1h}d, metadata: {len(meta_map)})"
+                f"(1d: {days_1d}d, 1h: {days_1h}d, 15m: {days_15m}d, metadata: {len(meta_map)})"
             )
             tasks = [
                 _fetch_ticker_pair(
@@ -298,26 +326,31 @@ async def seed_market_data(
                     start_1h,
                     end_dt,
                     fetch_1d=not skip_1d,
+                    start_15m=start_15m,
                 )
                 for ticker in norm_tickers
             ]
             fetched = await asyncio.gather(*tasks)
 
-    for ticker, c_1d, c_1h, source, err in fetched:
-        last_close = format(c_1d[-1].close, "f") if c_1d else "—"
+    for ticker, c_1d, c_1h, c_15m, source, err in fetched:
+        ref = c_1d or c_1h or c_15m
+        last_close = format(ref[-1].close, "f") if ref else "—"
         results[ticker] = TickerSeedResult(
             ticker=ticker,
             rows_1d=len(c_1d),
             rows_1h=len(c_1h),
+            rows_15m=len(c_15m),
             last_close=last_close,
             source=source,
             error=err,
         )
         all_1d.extend(c_1d)
         all_1h.extend(c_1h)
+        all_15m.extend(c_15m)
 
     upserted_1d = store.upsert_candles(Timeframe.D1, all_1d) if all_1d else 0
     upserted_1h = store.upsert_candles(Timeframe.H1, all_1h) if all_1h else 0
+    upserted_15m = store.upsert_candles(Timeframe.M15, all_15m) if all_15m else 0
     elapsed_sec = time.perf_counter() - t_start
 
     # Benchmark DuckDB reads.
@@ -338,24 +371,27 @@ async def seed_market_data(
         size_kb = 0.0
 
     print()
-    print(f"{'TICKER':<8} {'1D ROWS':>8} {'1H ROWS':>8} {'LAST CLOSE':>12} {'SRC':<8} STATUS")
-    print("-" * 68)
+    print(
+        f"{'TICKER':<10} {'1D ROWS':>8} {'1H ROWS':>8} {'15M ROWS':>8} "
+        f"{'LAST CLOSE':>12} {'SRC':<8} STATUS"
+    )
+    print("-" * 76)
     for ticker in norm_tickers:
         row = results[ticker]
         if row.error is not None:
             status = f"ERR: {row.error}"
-        elif row.rows_1d > 0 or row.rows_1h > 0:
+        elif row.rows_1d > 0 or row.rows_1h > 0 or row.rows_15m > 0:
             status = "OK"
         else:
             status = "EMPTY"
         print(
-            f"{row.ticker:<8} {row.rows_1d:>8} {row.rows_1h:>8} "
+            f"{row.ticker:<10} {row.rows_1d:>8} {row.rows_1h:>8} {row.rows_15m:>8} "
             f"{row.last_close:>12} {row.source:<8} {status}"
         )
 
-    print("-" * 68)
+    print("-" * 76)
     print(
-        f"Upserted: 1d={upserted_1d}, 1h={upserted_1h} | "
+        f"Upserted: 1d={upserted_1d}, 1h={upserted_1h}, 15m={upserted_15m} | "
         f"Stored total: {stats['total_rows']} rows ({stats['unique_tickers']} tickers, "
         f"{size_kb:.1f} KB) | Elapsed: {elapsed_sec:.2f}s"
     )
@@ -365,7 +401,7 @@ async def seed_market_data(
         f"{quotes_ms:.2f} ms"
     )
 
-    if upserted_1d == 0 and upserted_1h == 0:
+    if upserted_1d == 0 and upserted_1h == 0 and upserted_15m == 0:
         return 1
     return 0
 
@@ -378,12 +414,25 @@ def main(argv: list[str] | None = None) -> int:
     market_dir = args.market_dir if args.market_dir is not None else settings.resolved_market_dir
     if args.tickers:
         tickers = list(args.tickers)
+    elif args.neo_assets and args.extended_forts:
+        tickers = list(EXTENDED_FORTS_STAGE17A_TICKERS) + list(NEO_PERP_TICKERS)
+    elif args.neo_assets:
+        tickers = list(NEO_PERP_TICKERS)
     elif args.extended_forts:
-        tickers = list(EXTENDED_FORTS_PERPETUAL_TICKERS)
+        tickers = list(EXTENDED_FORTS_STAGE17A_TICKERS)
     else:
         tickers = list(ALL_UNIVERSE_TICKERS)
-    days_1d = args.days_1d if args.days_1d is not None else (1825 if args.extended_forts else 1095)
-    days_1h = args.days_1h if args.days_1h is not None else (1095 if args.extended_forts else 365)
+    days_1d = (
+        args.days_1d
+        if args.days_1d is not None
+        else (1825 if args.extended_forts else (365 if args.neo_assets else 1095))
+    )
+    days_1h = (
+        args.days_1h
+        if args.days_1h is not None
+        else (1095 if args.extended_forts else (180 if args.neo_assets else 365))
+    )
+    days_15m = args.days_15m if args.days_15m is not None else (120 if args.neo_assets else 0)
     tinvest_token = (
         args.tinvest_token
         or os.environ.get("TRADECURSOR_TINVEST_TOKEN")
@@ -401,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=settings.moex_base_url,
             days_1d=days_1d,
             days_1h=days_1h,
+            days_15m=days_15m,
             concurrency=args.concurrency,
             skip_1d=args.skip_1d,
             tinvest_token=tinvest_token,

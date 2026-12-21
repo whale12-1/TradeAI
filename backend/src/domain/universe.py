@@ -43,6 +43,31 @@ EXTENDED_FORTS_PERPETUAL_TICKERS: tuple[str, ...] = (
     "GAZPF",
 )
 
+STAGE17A_FORTS_EXTRA_TICKERS: tuple[str, ...] = (
+    "BTCUSDF",
+    "ETHUSDF",
+    "SOLUSDF",
+    "AMDF",
+    "AMZNF",
+    "TSLAF",
+    "SP500F",
+    "RGBIF",
+)
+
+EXTENDED_FORTS_STAGE17A_TICKERS: tuple[str, ...] = (
+    *EXTENDED_FORTS_PERPETUAL_TICKERS,
+    *STAGE17A_FORTS_EXTRA_TICKERS,
+)
+
+NEO_PERP_TICKERS: tuple[str, ...] = (
+    "TSLAPERPA",
+    "NVDAPERPA",
+    "AMDPERPA",
+    "COINPERPA",
+    "AAPLPERPA",
+    "AMZNPERPA",
+)
+
 IMOEX_TICKER = "IMOEX"
 ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MOEX_TOP20_TICKERS,
@@ -52,6 +77,7 @@ ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
 
 STOCK_COMMISSION_PCT = Decimal("0.05")
 FORTS_COMMISSION_PCT = Decimal("0.01")
+NEO_PERP_COMMISSION_PCT = Decimal("0.00")
 INDEX_COMMISSION_PCT = Decimal("0")
 
 
@@ -127,14 +153,52 @@ DEFAULT_TICKER_META: dict[str, TickerMeta] = {
     ),
 }
 
+
+def _neo_perp(ticker: str, name: str) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector="Неоактивы СПБ",
+        lot_size=1,
+        board="SPBDMFUT",
+        engine="futures",
+        market="forts",
+        asset_class="futures",
+        short_allowed=True,
+        default_commission_pct=NEO_PERP_COMMISSION_PCT,
+        is_index=False,
+    )
+
+
 EXTENDED_FORTS_META: dict[str, TickerMeta] = {
     "EURRUBF": _forts_perp("EURRUBF", "Евро/Рубль (вечн.)"),
     "SBERF": _forts_perp("SBERF", "Сбербанк (вечн.)"),
     "GAZPF": _forts_perp("GAZPF", "Газпром (вечн.)"),
+    "BTCUSDF": _forts_perp("BTCUSDF", "Индекс Bitcoin (вечн.)"),
+    "ETHUSDF": _forts_perp("ETHUSDF", "Индекс Ethereum (вечн.)"),
+    "SOLUSDF": _forts_perp("SOLUSDF", "Индекс Solana (вечн.)"),
+    "AMDF": _forts_perp("AMDF", "AMD (вечн.)"),
+    "AMZNF": _forts_perp("AMZNF", "Amazon (вечн.)"),
+    "TSLAF": _forts_perp("TSLAF", "Tesla (вечн.)"),
+    "SP500F": _forts_perp("SP500F", "SPY ETF (вечн.)"),
+    "RGBIF": _forts_perp("RGBIF", "Индекс ОФЗ RGBI (вечн.)"),
+}
+
+NEO_PERP_META: dict[str, TickerMeta] = {
+    "TSLAPERPA": _neo_perp("TSLAPERPA", "Neo Tesla"),
+    "NVDAPERPA": _neo_perp("NVDAPERPA", "Neo NVIDIA"),
+    "AMDPERPA": _neo_perp("AMDPERPA", "Neo AMD"),
+    "COINPERPA": _neo_perp("COINPERPA", "Neo Coinbase"),
+    "AAPLPERPA": _neo_perp("AAPLPERPA", "Neo Apple"),
+    "AMZNPERPA": _neo_perp("AMZNPERPA", "Neo Amazon"),
 }
 
 
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
-    """Return metadata for any default or extended FORTS perpetual ticker."""
+    """Return metadata for any default, extended FORTS perpetual, or neo-asset ticker."""
     symbol = ticker.upper().strip()
-    return DEFAULT_TICKER_META.get(symbol) or EXTENDED_FORTS_META.get(symbol)
+    return (
+        DEFAULT_TICKER_META.get(symbol)
+        or EXTENDED_FORTS_META.get(symbol)
+        or NEO_PERP_META.get(symbol)
+    )
