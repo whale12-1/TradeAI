@@ -356,6 +356,7 @@ def test_workspace_crud_and_last_workspace_guard(tmp_path: Path) -> None:
             "ws_bonds",
             "ws_analytics",
             "ws_autopilot",
+            "ws_options",
         ]
         assert all(w["is_default"] for w in defaults)
 
@@ -378,10 +379,10 @@ def test_workspace_crud_and_last_workspace_guard(tmp_path: Path) -> None:
         assert updated["layout"]["active_ticker"] == "IMOEXF"
 
         registry.delete_workspace(created["id"])
-        assert len(registry.list_workspaces()) == 5
+        assert len(registry.list_workspaces()) == 6
 
         # Delete down to 1 remaining workspace.
-        for ws_id in ("ws_quik_table", "ws_bonds", "ws_analytics", "ws_autopilot"):
+        for ws_id in ("ws_quik_table", "ws_bonds", "ws_analytics", "ws_autopilot", "ws_options"):
             registry.delete_workspace(ws_id)
         assert len(registry.list_workspaces()) == 1
 
@@ -457,7 +458,7 @@ def test_modules_api_router_endpoints(tmp_path: Path) -> None:
         # Workspaces CRUD
         r = client.get("/api/v1/workspaces")
         assert r.status_code == 200
-        assert len(r.json()["workspaces"]) == 5
+        assert len(r.json()["workspaces"]) == 6
 
         r = client.post(
             "/api/v1/workspaces",
@@ -473,9 +474,15 @@ def test_modules_api_router_endpoints(tmp_path: Path) -> None:
         r = client.delete(f"/api/v1/workspaces/{ws_id}")
         assert r.status_code == 200
         assert r.json()["deleted"] is True
-        assert len(r.json()["workspaces"]) == 5
+        assert len(r.json()["workspaces"]) == 6
 
-        for default_id in ("ws_quik_table", "ws_bonds", "ws_analytics", "ws_autopilot"):
+        for default_id in (
+            "ws_quik_table",
+            "ws_bonds",
+            "ws_analytics",
+            "ws_autopilot",
+            "ws_options",
+        ):
             assert client.delete(f"/api/v1/workspaces/{default_id}").status_code == 200
         r = client.delete("/api/v1/workspaces/ws_trading")
         assert r.status_code == 409
