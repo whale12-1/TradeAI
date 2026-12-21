@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field
 
@@ -19,6 +20,7 @@ _ONE = Decimal("1")
 _SQRT_252 = Decimal("252").sqrt()
 _DAYS_365 = Decimal("365")
 _DEFAULT_CBR_KEY_RATE_PCT = Decimal("14.00")
+CapitalBudgetClass = Literal["margin_futures", "spot_cash"]
 
 
 class VolTargetConfig(DecimalModel):
@@ -57,6 +59,8 @@ class VolTargetPortfolioResult(DecimalModel):
     excess_over_key_rate_pct: Decimal
     excess_overlay_over_key_rate_pct: Decimal
     avg_scale_factor: Decimal
+    effective_overlay_share: Decimal = ZERO
+    capital_class_breakdown: dict[str, str] = Field(default_factory=dict)
     equity_curve_dates: list[str] = Field(default_factory=list)
     equity_curve_rub: list[Decimal] = Field(default_factory=list)
     equity_curve_overlay_rub: list[Decimal] = Field(default_factory=list)
@@ -135,10 +139,20 @@ class PortfolioVolTargeter:
         initial_capital_rub: Decimal,
         strategy_daily_pnl: Mapping[str, Mapping[str, Decimal]],
         strategy_weights: Mapping[str, Decimal] | None = None,
+        strategy_capital_class: Mapping[str, CapitalBudgetClass] | None = None,
         cash_overlay_daily_returns: Mapping[str, Decimal] | None = None,
         use_vol_targeting: bool = True,
     ) -> VolTargetPortfolioResult:
-        """Combine multiple strategy daily P&L maps into a single portfolio report."""
+        """Combine multiple strategy daily P&L maps into a single portfolio report.
+
+        **Honest CapitalBudget invariant (Stage 17D):**
+        * ``margin_futures`` legs consume ~``1 - cash_overlay_share`` (20%) as GO margin
+          buffer and therefore earn ``cash_overlay_daily_returns`` on their free
+          ``cash_overlay_share`` (80%) slice.
+        * ``spot_cash`` legs (TQBR equities, TQOB bonds, spot pairs) consume **100%** of
+          their allocated cash slice and earn **0.00** extra Cash-Overlay yield (no
+          double-counting of ``LQDT`` on top of spot holdings).
+        """
         if not strategy_daily_pnl:
             return VolTargetPortfolioResult(
                 label=label,
@@ -173,6 +187,34 @@ class PortfolioVolTargeter:
         }
 
         cfg = self.config
+        # Compute honest effective Cash-Overlay share per CapitalBudget class.
+        resolved_classes: dict[str, CapitalBudgetClass] = {
+            sid: (
+                strategy_capital_class[sid]
+                if strategy_capital_class and sid in strategy_capital_class
+                else "margin_futures"
+            )
+            for sid in strategy_daily_pnl
+        }
+        total_abs_w = sum((abs(w) for w in weights.values()), ZERO)
+        if total_abs_w > ZERO:
+            margin_share = (
+                sum(
+                    (
+                        abs(weights[sid])
+                        for sid in strategy_daily_pnl
+                        if resolved_classes[sid] == "margin_futures"
+                    ),
+                    ZERO,
+                )
+                / total_abs_w
+            )
+        else:
+            margin_share = ZERO
+        effective_overlay_share = q4(
+            max(ZERO, min(cfg.cash_overlay_share, cfg.cash_overlay_share * margin_share))
+        )
+
         target_daily_vol = (cfg.target_annual_vol_pct / HUNDRED) / _SQRT_252
         equity = q2(initial_capital_rub)
         equity_overlay = q2(initial_capital_rub)
@@ -216,13 +258,18 @@ class PortfolioVolTargeter:
             unscaled_returns.append(unscaled_ret)
             curve.append(equity)
 
-            # Cash-Overlay: park `cash_overlay_share` (default 80%) in LQDT/TMON daily return.
+            # Cash-Overlay: park ONLY free margin-futures capital slice in LQDT/TMON.
+            # Spot legs (`spot_cash`) already consume 100% cash -> 0 extra overlay yield.
             mmf_ret = (
                 cash_overlay_daily_returns.get(d, ZERO)
                 if cash_overlay_daily_returns is not None
                 else ZERO
             )
-            overlay_gain = q2(equity_overlay * cfg.cash_overlay_share * mmf_ret)
+            overlay_gain = (
+                q2(equity_overlay * effective_overlay_share * mmf_ret)
+                if effective_overlay_share > ZERO
+                else ZERO
+            )
             overlay_income_total = q2(overlay_income_total + overlay_gain)
             equity_overlay = q2(equity_overlay + day_pnl + overlay_gain)
             curve_overlay.append(equity_overlay)
@@ -271,6 +318,8 @@ class PortfolioVolTargeter:
             excess_over_key_rate_pct=q2(cagr - cfg.cbr_key_rate_pct),
             excess_overlay_over_key_rate_pct=q2(cagr_overlay - cfg.cbr_key_rate_pct),
             avg_scale_factor=avg_scale,
+            effective_overlay_share=effective_overlay_share,
+            capital_class_breakdown={sid: resolved_classes[sid] for sid in strategy_daily_pnl},
             equity_curve_dates=all_dates,
             equity_curve_rub=curve,
             equity_curve_overlay_rub=curve_overlay,

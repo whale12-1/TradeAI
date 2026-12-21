@@ -40,6 +40,33 @@ def _sample_std(values: Sequence[Decimal]) -> Decimal:
     return var.sqrt() if var > ZERO else ZERO
 
 
+class PairsTradeDetail(DecimalModel):
+    """Exact audit record for a single closed pairs trade (beta vs spread decomposition)."""
+
+    ticker: str
+    direction: str
+    signal_date: str
+    entry_date: str
+    exit_date: str
+    bars_held: int
+    lots: int
+    entry_price: Decimal
+    exit_price: Decimal
+    entry_z: Decimal
+    exit_z: Decimal
+    beta: Decimal
+    gross_pnl_rub: Decimal
+    fees_rub: Decimal
+    slippage_rub: Decimal
+    borrow_cost_rub: Decimal = ZERO
+    net_pnl_rub: Decimal
+    long_ret_pct: Decimal = ZERO
+    other_ret_pct: Decimal = ZERO
+    spread_ret_pct: Decimal = ZERO
+    market_beta_pnl_rub: Decimal = ZERO
+    spread_alpha_pnl_rub: Decimal = ZERO
+
+
 class Stage17CEngineResult(DecimalModel):
     """Exact accounting result for cross-sectional rotation or pairs stat-arb replays."""
 
@@ -66,6 +93,12 @@ class Stage17CEngineResult(DecimalModel):
     daily_pnl: dict[str, Decimal] = Field(default_factory=dict)
     cash_parking_income_rub: Decimal = ZERO
     avg_cash_parked_pct: Decimal = ZERO
+    in_market_pct: Decimal = ZERO
+    market_beta_pnl_rub: Decimal = ZERO
+    spread_alpha_pnl_rub: Decimal = ZERO
+    beta_share_of_gross_pct: Decimal | None = None
+    spread_wins_count: int = 0
+    trades: list[PairsTradeDetail] = Field(default_factory=list)
     accounting_ok: bool = True
 
 
@@ -404,6 +437,8 @@ class PairsZScoreConfig(DecimalModel):
     max_hold_bars: int = Field(default=25, ge=2, le=252)
     equity_commission_pct: Decimal = TQBR_ACTIVE_COMMISSION_PCT
     slippage_bps: Decimal = TQBR_DEFAULT_SLIPPAGE_BPS
+    equity_short_borrow_annual_pct: Decimal = Decimal("16.00")
+    record_trades: bool = False
 
 
 def compute_causal_pair_spread_series(
@@ -514,40 +549,78 @@ def run_pairs_zscore_replay(
     cash = init_eq
     total_fees = ZERO
     total_slip = ZERO
+    total_borrow_debit = ZERO
     trades_count = 0
     wins_count = 0
+    spread_wins_count = 0
+    days_in_position = 0
+    total_market_beta_pnl = ZERO
+    total_spread_alpha_pnl = ZERO
+    recorded_trades: list[PairsTradeDetail] = []
+
+    borrow_daily_rate = (
+        ZERO
+        if is_futures or config.equity_short_borrow_annual_pct <= ZERO
+        else (config.equity_short_borrow_annual_pct / HUNDRED) / _DAYS_365
+    )
 
     # Active position state:
     # dir: "SHORT_SPREAD" (short A / long B), "LONG_SPREAD" (long A / short B),
     #      "HOLD_B" (switch to B), "HOLD_A" (switch to A)
     active_dir: str | None = None
     entry_idx = 0
+    entry_date = ""
+    signal_date = ""
+    entry_z_val = ZERO
+    entry_beta_val = _ONE
     lots_a = 0
     lots_b = 0
     entry_px_a = ZERO
     entry_px_b = ZERO
+    entry_ref_a = ZERO
+    entry_ref_b = ZERO
     entry_comm_total = ZERO
+    entry_slip_total = ZERO
+    trade_borrow_debit = ZERO
 
-    pending_action: tuple[str, Decimal] | None = None  # ("ENTER_*"|"EXIT", beta)
+    pending_action: tuple[str, Decimal, str, Decimal] | None = None
     curve: list[Decimal] = []
     daily_pnl_map: dict[str, Decimal] = {}
     daily_rets: list[Decimal] = []
     prev_eq = init_eq
 
-    def _close_pair(px_a_ref: Decimal, px_b_ref: Decimal) -> None:
+    def _close_pair(
+        px_a_ref: Decimal,
+        px_b_ref: Decimal,
+        *,
+        exit_date: str,
+        exit_idx: int,
+        exit_z_val: Decimal,
+    ) -> Decimal:
         nonlocal active_dir, lots_a, lots_b, cash, total_fees, total_slip, trades_count, wins_count
-        nonlocal entry_comm_total
+        nonlocal entry_comm_total, entry_slip_total, trade_borrow_debit
+        nonlocal spread_wins_count, total_market_beta_pnl, total_spread_alpha_pnl
         if active_dir is None:
-            return
+            return ZERO
+        prev_cash = cash
         pnl_price = ZERO
         exit_comm = ZERO
         exit_slip = ZERO
+        long_ret_pct = ZERO
+        other_ret_pct = ZERO
+        spread_ret_pct = ZERO
+        mkt_beta_pnl = ZERO
+        spr_alpha_pnl = ZERO
+        trade_ticker = config.ticker_a
+        trade_lots = lots_a
+        trade_entry_px = entry_px_a
+        trade_exit_px = px_a_ref
 
         if active_dir in ("SHORT_SPREAD", "LONG_SPREAD"):
             sign_a = -_ONE if active_dir == "SHORT_SPREAD" else _ONE
             sign_b = -sign_a
-            fill_a = q4(px_a_ref * (_ONE - sign_a * slip_rate))
-            fill_b = q4(px_b_ref * (_ONE - sign_b * slip_rate))
+            fill_a = q4(max(ZERO, px_a_ref * (_ONE - sign_a * slip_rate)))
+            fill_b = q4(max(ZERO, px_b_ref * (_ONE - sign_b * slip_rate)))
             mult_a = Decimal(lots_a) * spec_a.unit_multiplier
             mult_b = Decimal(lots_b) * spec_b.unit_multiplier
             pnl_a = q2(sign_a * (fill_a - entry_px_a) * mult_a)
@@ -558,6 +631,17 @@ def run_pairs_zscore_replay(
             exit_comm = q2(comm_a + comm_b)
             exit_slip = q2(abs(fill_a - px_a_ref) * mult_a + abs(fill_b - px_b_ref) * mult_b)
             cash = q2(cash + pnl_price - exit_comm)
+            trade_ticker = f"{config.ticker_a}/{config.ticker_b}"
+            trade_lots = lots_a + lots_b
+            trade_entry_px = entry_px_a
+            trade_exit_px = fill_a
+            ret_a = (px_a_ref - entry_ref_a) / entry_ref_a * HUNDRED if entry_ref_a > ZERO else ZERO
+            ret_b = (px_b_ref - entry_ref_b) / entry_ref_b * HUNDRED if entry_ref_b > ZERO else ZERO
+            long_ret_pct = q2(sign_a * ret_a)
+            other_ret_pct = q2(sign_b * ret_b)
+            spread_ret_pct = q2(long_ret_pct + other_ret_pct)
+            spr_alpha_pnl = pnl_price
+            mkt_beta_pnl = ZERO
         elif active_dir == "HOLD_A":
             fill_a = q4(max(ZERO, px_a_ref * (_ONE - slip_rate)))
             mult_a = Decimal(lots_a) * spec_a.unit_multiplier
@@ -566,6 +650,22 @@ def run_pairs_zscore_replay(
             exit_slip = q2(abs(px_a_ref - fill_a) * mult_a)
             pnl_price = q2((fill_a - entry_px_a) * mult_a)
             cash = q2(cash + notional_a - exit_comm)
+            trade_ticker = config.ticker_a
+            trade_lots = lots_a
+            trade_entry_px = entry_px_a
+            trade_exit_px = fill_a
+            long_ret = (
+                (px_a_ref - entry_ref_a) / entry_ref_a * HUNDRED if entry_ref_a > ZERO else ZERO
+            )
+            other_ret = (
+                (px_b_ref - entry_ref_b) / entry_ref_b * HUNDRED if entry_ref_b > ZERO else ZERO
+            )
+            long_ret_pct = q2(long_ret)
+            other_ret_pct = q2(other_ret)
+            spread_ret_pct = q2(long_ret - other_ret)
+            entry_notional = entry_px_a * mult_a
+            mkt_beta_pnl = q2(entry_notional * other_ret / HUNDRED)
+            spr_alpha_pnl = q2(pnl_price - mkt_beta_pnl)
         elif active_dir == "HOLD_B":
             fill_b = q4(max(ZERO, px_b_ref * (_ONE - slip_rate)))
             mult_b = Decimal(lots_b) * spec_b.unit_multiplier
@@ -574,17 +674,69 @@ def run_pairs_zscore_replay(
             exit_slip = q2(abs(px_b_ref - fill_b) * mult_b)
             pnl_price = q2((fill_b - entry_px_b) * mult_b)
             cash = q2(cash + notional_b - exit_comm)
+            trade_ticker = config.ticker_b
+            trade_lots = lots_b
+            trade_entry_px = entry_px_b
+            trade_exit_px = fill_b
+            long_ret = (
+                (px_b_ref - entry_ref_b) / entry_ref_b * HUNDRED if entry_ref_b > ZERO else ZERO
+            )
+            other_ret = (
+                (px_a_ref - entry_ref_a) / entry_ref_a * HUNDRED if entry_ref_a > ZERO else ZERO
+            )
+            long_ret_pct = q2(long_ret)
+            other_ret_pct = q2(other_ret)
+            spread_ret_pct = q2(long_ret - other_ret)
+            entry_notional = entry_px_b * mult_b
+            mkt_beta_pnl = q2(entry_notional * other_ret / HUNDRED)
+            spr_alpha_pnl = q2(pnl_price - mkt_beta_pnl)
 
         total_fees = q2(total_fees + exit_comm)
         total_slip = q2(total_slip + exit_slip)
-        trade_net = q2(pnl_price - entry_comm_total - exit_comm)
+        trade_net = q2(pnl_price - entry_comm_total - exit_comm - trade_borrow_debit)
+        trade_gross = q2(pnl_price + entry_slip_total + exit_slip)
+        total_market_beta_pnl = q2(total_market_beta_pnl + mkt_beta_pnl)
+        total_spread_alpha_pnl = q2(total_spread_alpha_pnl + spr_alpha_pnl)
+        if spread_ret_pct > ZERO:
+            spread_wins_count += 1
         trades_count += 1
         if trade_net > ZERO:
             wins_count += 1
+        if config.record_trades:
+            recorded_trades.append(
+                PairsTradeDetail(
+                    ticker=trade_ticker,
+                    direction=active_dir,
+                    signal_date=signal_date,
+                    entry_date=entry_date,
+                    exit_date=exit_date,
+                    bars_held=max(1, exit_idx - entry_idx),
+                    lots=trade_lots,
+                    entry_price=trade_entry_px,
+                    exit_price=trade_exit_px,
+                    entry_z=entry_z_val,
+                    exit_z=exit_z_val,
+                    beta=entry_beta_val,
+                    gross_pnl_rub=trade_gross,
+                    fees_rub=q2(entry_comm_total + exit_comm),
+                    slippage_rub=q2(entry_slip_total + exit_slip),
+                    borrow_cost_rub=trade_borrow_debit,
+                    net_pnl_rub=trade_net,
+                    long_ret_pct=long_ret_pct,
+                    other_ret_pct=other_ret_pct,
+                    spread_ret_pct=spread_ret_pct,
+                    market_beta_pnl_rub=mkt_beta_pnl,
+                    spread_alpha_pnl_rub=spr_alpha_pnl,
+                )
+            )
+        delta_cash = q2(cash - prev_cash)
         active_dir = None
         lots_a = 0
         lots_b = 0
         entry_comm_total = ZERO
+        entry_slip_total = ZERO
+        trade_borrow_debit = ZERO
+        return delta_cash
 
     with localcontext() as ctx_prec:
         ctx_prec.prec = _MATH_PREC
@@ -594,19 +746,25 @@ def run_pairs_zscore_replay(
 
             # 1. Execute pending signal at day open (zero look-ahead).
             if pending_action is not None:
-                act, beta_val = pending_action
+                act, beta_val, sig_day, sig_z = pending_action
                 pending_action = None
                 if act == "EXIT" and active_dir is not None:
-                    _close_pair(bar_a.open, bar_b.open)
+                    _close_pair(
+                        bar_a.open,
+                        bar_b.open,
+                        exit_date=day,
+                        exit_idx=idx,
+                        exit_z_val=sig_z,
+                    )
                 elif act.startswith("ENTER_") and active_dir is None:
                     alloc_rub = q2(cash * config.allocation_pct / HUNDRED)
-                    if act in ("ENTER_SHORT_SPREAD", "ENTER_LONG_SPREAD") and is_futures:
+                    if act in ("ENTER_SHORT_SPREAD", "ENTER_LONG_SPREAD"):
                         sign_a = -_ONE if act == "ENTER_SHORT_SPREAD" else _ONE
                         sign_b = -sign_a
                         ref_a = bar_a.open
                         ref_b = bar_b.open
-                        fill_a = q4(ref_a * (_ONE + sign_a * slip_rate))
-                        fill_b = q4(ref_b * (_ONE + sign_b * slip_rate))
+                        fill_a = q4(max(ZERO, ref_a * (_ONE + sign_a * slip_rate)))
+                        fill_b = q4(max(ZERO, ref_b * (_ONE + sign_b * slip_rate)))
                         unit_notional_a = fill_a * spec_a.unit_multiplier
                         unit_notional_b = fill_b * spec_b.unit_multiplier
                         la = (
@@ -634,20 +792,27 @@ def run_pairs_zscore_replay(
                             ca = _leg_comm(spec_a, q2(fill_a * mult_a), la)
                             cb = _leg_comm(spec_b, q2(fill_b * mult_b), lb)
                             entry_comm_total = q2(ca + cb)
-                            entry_slip = q2(
+                            entry_slip_total = q2(
                                 abs(fill_a - ref_a) * mult_a + abs(fill_b - ref_b) * mult_b
                             )
                             cash = q2(cash - entry_comm_total)
                             total_fees = q2(total_fees + entry_comm_total)
-                            total_slip = q2(total_slip + entry_slip)
+                            total_slip = q2(total_slip + entry_slip_total)
                             active_dir = (
                                 "SHORT_SPREAD" if act == "ENTER_SHORT_SPREAD" else "LONG_SPREAD"
                             )
                             entry_idx = idx
+                            entry_date = day
+                            signal_date = sig_day
+                            entry_z_val = sig_z
+                            entry_beta_val = beta_val
                             lots_a = la
                             lots_b = lb
                             entry_px_a = fill_a
                             entry_px_b = fill_b
+                            entry_ref_a = ref_a
+                            entry_ref_b = ref_b
+                            trade_borrow_debit = ZERO
                     elif act == "ENTER_HOLD_A":
                         ref_a = bar_a.open
                         fill_a = q4(ref_a * (_ONE + slip_rate))
@@ -670,14 +835,22 @@ def run_pairs_zscore_replay(
                                 entry_slip = q2(abs(fill_a - ref_a) * mult_a)
                                 cash = q2(cash - notional_a - ca)
                                 entry_comm_total = ca
+                                entry_slip_total = entry_slip
                                 total_fees = q2(total_fees + ca)
                                 total_slip = q2(total_slip + entry_slip)
                                 active_dir = "HOLD_A"
                                 entry_idx = idx
+                                entry_date = day
+                                signal_date = sig_day
+                                entry_z_val = sig_z
+                                entry_beta_val = beta_val
                                 lots_a = la
                                 lots_b = 0
                                 entry_px_a = fill_a
                                 entry_px_b = ZERO
+                                entry_ref_a = ref_a
+                                entry_ref_b = bar_b.open
+                                trade_borrow_debit = ZERO
                     elif act == "ENTER_HOLD_B":
                         ref_b = bar_b.open
                         fill_b = q4(ref_b * (_ONE + slip_rate))
@@ -700,16 +873,45 @@ def run_pairs_zscore_replay(
                                 entry_slip = q2(abs(fill_b - ref_b) * mult_b)
                                 cash = q2(cash - notional_b - cb)
                                 entry_comm_total = cb
+                                entry_slip_total = entry_slip
                                 total_fees = q2(total_fees + cb)
                                 total_slip = q2(total_slip + entry_slip)
                                 active_dir = "HOLD_B"
                                 entry_idx = idx
+                                entry_date = day
+                                signal_date = sig_day
+                                entry_z_val = sig_z
+                                entry_beta_val = beta_val
                                 lots_a = 0
                                 lots_b = lb
                                 entry_px_a = ZERO
                                 entry_px_b = fill_b
+                                entry_ref_a = bar_a.open
+                                entry_ref_b = ref_b
+                                trade_borrow_debit = ZERO
 
-            # 2. Mark-to-market equity at close.
+            # 2. Accrue daily short borrow fee for equity long_short positions.
+            if active_dir is not None:
+                days_in_position += 1
+                if borrow_daily_rate > ZERO and active_dir in ("SHORT_SPREAD", "LONG_SPREAD"):
+                    if active_dir == "SHORT_SPREAD":
+                        short_notional = bar_a.close * Decimal(lots_a) * spec_a.unit_multiplier
+                    else:
+                        short_notional = bar_b.close * Decimal(lots_b) * spec_b.unit_multiplier
+                    if idx > 0:
+                        cal_delta = max(
+                            1,
+                            (date.fromisoformat(day) - date.fromisoformat(days[idx - 1])).days,
+                        )
+                    else:
+                        cal_delta = 1
+                    borrow_fee = q2(short_notional * borrow_daily_rate * Decimal(cal_delta))
+                    if borrow_fee > ZERO:
+                        cash = q2(cash - borrow_fee)
+                        trade_borrow_debit = q2(trade_borrow_debit + borrow_fee)
+                        total_borrow_debit = q2(total_borrow_debit + borrow_fee)
+
+            # 3. Mark-to-market equity at close.
             eq_now = cash
             if active_dir in ("SHORT_SPREAD", "LONG_SPREAD"):
                 sign_a = -_ONE if active_dir == "SHORT_SPREAD" else _ONE
@@ -732,20 +934,20 @@ def run_pairs_zscore_replay(
                 daily_rets.append((eq_now - prev_eq) / prev_eq)
             prev_eq = eq_now
 
-            # 3. Schedule next-bar action strictly from current closed-bar z-score.
+            # 4. Schedule next-bar action strictly from current closed-bar z-score.
             beta_val_opt, z_opt = spread_stats[idx]
             if idx < len(days) - 1 and beta_val_opt is not None and z_opt is not None:
                 if active_dir is None:
-                    if config.mode == "long_short" and is_futures:
+                    if config.mode == "long_short":
                         if z_opt >= config.entry_z:
-                            pending_action = ("ENTER_SHORT_SPREAD", beta_val_opt)
+                            pending_action = ("ENTER_SHORT_SPREAD", beta_val_opt, day, z_opt)
                         elif z_opt <= -config.entry_z:
-                            pending_action = ("ENTER_LONG_SPREAD", beta_val_opt)
+                            pending_action = ("ENTER_LONG_SPREAD", beta_val_opt, day, z_opt)
                     elif config.mode == "long_only_switch":
                         if z_opt >= config.entry_z:
-                            pending_action = ("ENTER_HOLD_B", beta_val_opt)
+                            pending_action = ("ENTER_HOLD_B", beta_val_opt, day, z_opt)
                         elif z_opt <= -config.entry_z:
-                            pending_action = ("ENTER_HOLD_A", beta_val_opt)
+                            pending_action = ("ENTER_HOLD_A", beta_val_opt, day, z_opt)
                 else:
                     bars_held = idx - entry_idx
                     should_exit = bars_held >= config.max_hold_bars or abs(z_opt) >= config.stop_z
@@ -755,17 +957,30 @@ def run_pairs_zscore_replay(
                     ):
                         should_exit = True
                     if should_exit:
-                        pending_action = ("EXIT", beta_val_opt)
+                        pending_action = ("EXIT", beta_val_opt, day, z_opt)
 
-        # Force close at final bar for clean accounting identity.
+        # Force close at final bar and sync last day's MTM delta so sum(daily_pnl) == net_pnl.
         if active_dir is not None:
-            _close_pair(map_a[days[-1]].close, map_b[days[-1]].close)
+            last_day = days[-1]
+            _, last_z_opt = spread_stats[-1]
+            prev_final_eq = curve[-1]
+            _close_pair(
+                map_a[last_day].close,
+                map_b[last_day].close,
+                exit_date=last_day,
+                exit_idx=len(days) - 1,
+                exit_z_val=last_z_opt if last_z_opt is not None else ZERO,
+            )
+            close_delta = q2(cash - prev_final_eq)
+            if close_delta != ZERO:
+                curve[-1] = q2(cash)
+                daily_pnl_map[last_day] = q2(daily_pnl_map[last_day] + close_delta)
 
     final_eq = q2(cash)
     net_pnl = q2(final_eq - init_eq)
     total_costs = q2(total_fees + total_slip)
-    gross_pnl = q2(net_pnl + total_costs)
-    stress_2x = q2(net_pnl - total_fees - total_slip)
+    gross_pnl = q2(net_pnl + total_costs + total_borrow_debit)
+    stress_2x = q2(net_pnl - total_fees - total_slip - total_borrow_debit)
     start_dt = date.fromisoformat(days[0])
     end_dt = date.fromisoformat(days[-1])
     years = max(Decimal("0.01"), q4(Decimal(max(1, (end_dt - start_dt).days)) / _DAYS_365))
@@ -775,7 +990,17 @@ def run_pairs_zscore_replay(
     sharpe = q2(cagr / ann_vol) if ann_vol > ZERO else None
     calmar = q2(cagr / max_dd_pct) if max_dd_pct > ZERO else None
     daily_t = _compute_daily_t_stat(list(daily_pnl_map.values()))
-    acct_ok = final_eq == q2(init_eq + gross_pnl - total_costs)
+    in_mkt_pct = q2(Decimal(days_in_position) / Decimal(len(days)) * HUNDRED) if days else ZERO
+    raw_gross_price = q2(total_market_beta_pnl + total_spread_alpha_pnl)
+    beta_share_pct = (
+        q2(total_market_beta_pnl / abs(raw_gross_price) * HUNDRED)
+        if raw_gross_price != ZERO
+        else None
+    )
+    acct_ok = (
+        final_eq == q2(init_eq + gross_pnl - total_costs - total_borrow_debit)
+        and q2(sum(daily_pnl_map.values(), ZERO)) == net_pnl
+    )
 
     return Stage17CEngineResult(
         label=res_label,
@@ -784,6 +1009,8 @@ def run_pairs_zscore_replay(
         gross_pnl_rub=gross_pnl,
         fees_rub=total_fees,
         slippage_rub=total_slip,
+        funding_debit_rub=total_borrow_debit,
+        funding_credit_rub=ZERO,
         total_costs_rub=total_costs,
         net_pnl_rub=net_pnl,
         stress_2x_net_pnl_rub=stress_2x,
@@ -797,5 +1024,11 @@ def run_pairs_zscore_replay(
         calmar=calmar,
         daily_t_stat=daily_t,
         daily_pnl=daily_pnl_map,
+        in_market_pct=in_mkt_pct,
+        market_beta_pnl_rub=total_market_beta_pnl,
+        spread_alpha_pnl_rub=total_spread_alpha_pnl,
+        beta_share_of_gross_pct=beta_share_pct,
+        spread_wins_count=spread_wins_count,
+        trades=recorded_trades,
         accounting_ok=acct_ok,
     )
