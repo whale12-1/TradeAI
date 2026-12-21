@@ -22,6 +22,7 @@ from src.domain.universe import (
     ALL_UNIVERSE_TICKERS,
     EXTENDED_FORTS_STAGE17A_TICKERS,
     LIQUID_BONDS_UNIVERSE_TICKERS,
+    LIQUID_EQUITIES_STAGE17C_TICKERS,
     NEO_PERP_TICKERS,
 )
 from src.market_data.moex import MoexIssClient
@@ -90,6 +91,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Seed liquid long OFZ-PD bonds (SU26238RMFS4, SU26243RMFS4, SU26244RMFS2, "
             "SU26246RMFS7, SU26247RMFS5, SU26248RMFS3) and money-market funds (LQDT, TMON) "
             "with up to 5y 1d history via T-Invest."
+        ),
+    )
+    parser.add_argument(
+        "--liquid-equities",
+        action="store_true",
+        help=(
+            "Seed Stage 17C liquid TQBR blue-chips + preferred shares "
+            "(SBER, SBERP, LKOH, GAZP, ROSN, NVTK, YDEX, T, GMKN, PLZL, MOEX, VTBR, "
+            "TATN, TATNP, SNGS, SNGSP, NLMK, CHMF, MTSS, ALRS, PHOR) "
+            "with up to 5y 1d history via T-Invest / MOEX ISS."
         ),
     )
     parser.add_argument(
@@ -432,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
         tickers = list(EXTENDED_FORTS_STAGE17A_TICKERS)
     elif args.liquid_bonds:
         tickers = list(LIQUID_BONDS_UNIVERSE_TICKERS)
+    elif args.liquid_equities:
+        tickers = list(LIQUID_EQUITIES_STAGE17C_TICKERS)
     else:
         tickers = list(ALL_UNIVERSE_TICKERS)
     days_1d = (
@@ -439,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.days_1d is not None
         else (
             1825
-            if (args.extended_forts or args.liquid_bonds)
+            if (args.extended_forts or args.liquid_bonds or args.liquid_equities)
             else (365 if args.neo_assets else 1095)
         )
     )
@@ -449,7 +462,11 @@ def main(argv: list[str] | None = None) -> int:
         else (
             1095
             if args.extended_forts
-            else (180 if args.neo_assets else (60 if args.liquid_bonds else 365))
+            else (
+                180
+                if args.neo_assets
+                else (60 if (args.liquid_bonds or args.liquid_equities) else 365)
+            )
         )
     )
     days_15m = args.days_15m if args.days_15m is not None else (120 if args.neo_assets else 0)

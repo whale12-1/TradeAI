@@ -29,6 +29,36 @@ MOEX_TOP20_TICKERS: tuple[str, ...] = (
     "SNGS",
 )
 
+PREF_EQUITY_TICKERS: tuple[str, ...] = (
+    "SBERP",
+    "TATNP",
+    "SNGSP",
+)
+
+LIQUID_EQUITIES_STAGE17C_TICKERS: tuple[str, ...] = (
+    "SBER",
+    "SBERP",
+    "LKOH",
+    "GAZP",
+    "ROSN",
+    "NVTK",
+    "YDEX",
+    "T",
+    "GMKN",
+    "PLZL",
+    "MOEX",
+    "VTBR",
+    "TATN",
+    "TATNP",
+    "SNGS",
+    "SNGSP",
+    "NLMK",
+    "CHMF",
+    "MTSS",
+    "ALRS",
+    "PHOR",
+)
+
 FORTS_PERPETUAL_TICKERS: tuple[str, ...] = (
     "IMOEXF",
     "CNYRUBF",
@@ -256,12 +286,19 @@ LIQUID_BONDS_META: dict[str, TickerMeta] = {
     "TMON": _money_market_etf("TMON", "Т-Капитал Денежный рынок"),
 }
 
+PREF_EQUITY_META: dict[str, TickerMeta] = {
+    "SBERP": _stock("SBERP", "Сбербанк (прив.)", "Финансы", 10),
+    "TATNP": _stock("TATNP", "Татнефть (прив.)", "Нефть и газ", 1),
+    "SNGSP": _stock("SNGSP", "Сургутнефтегаз (прив.)", "Нефть и газ", 100),
+}
+
 
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
-    """Return metadata for any default, extended FORTS perpetual, neo-asset, or bond ticker."""
+    """Return metadata for any default, pref, extended FORTS perpetual, neo-asset, or bond."""
     symbol = ticker.upper().strip()
     return (
         DEFAULT_TICKER_META.get(symbol)
+        or PREF_EQUITY_META.get(symbol)
         or EXTENDED_FORTS_META.get(symbol)
         or NEO_PERP_META.get(symbol)
         or LIQUID_BONDS_META.get(symbol)

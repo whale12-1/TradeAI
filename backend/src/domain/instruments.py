@@ -27,6 +27,7 @@ from src.domain.universe import (
     EXTENDED_FORTS_STAGE17A_TICKERS,
     NEO_PERP_META,
     NEO_PERP_TICKERS,
+    PREF_EQUITY_META,
     get_ticker_meta,
 )
 
@@ -34,11 +35,27 @@ InstrumentAssetClass = Literal[
     "moex_equity", "forts_futures", "neo_perp", "moex_index", "moex_bond", "moex_etf"
 ]
 RiskCluster = Literal[
-    "FX_RUB", "RU_INDEX", "RU_EQUITY", "METALS", "CRYPTO", "US_TECH", "RU_BOND", "MONEY_MARKET"
+    "FX_RUB",
+    "RU_INDEX",
+    "RU_EQUITY",
+    "RU_BANKS",
+    "RU_OIL",
+    "RU_METALS",
+    "RU_TECH",
+    "RU_TELECOM",
+    "RU_FERT",
+    "METALS",
+    "CRYPTO",
+    "US_TECH",
+    "RU_BOND",
+    "MONEY_MARKET",
 ]
 FeeModel = Literal["percent_notional", "fixed_rub_per_contract"]
 
 _DEFAULT_EQUITY_COMMISSION_PCT = Decimal("0.05")
+# Stage 17C realistic TQBR active tariff (4 bps per side, 0 bps daily funding).
+TQBR_ACTIVE_COMMISSION_PCT = Decimal("0.04")
+TQBR_DEFAULT_SLIPPAGE_BPS = Decimal("4.0")
 _DEFAULT_EQUITY_MINSTEP = Decimal("0.01")
 FORTS_ASYMMETRIC_LONG_FUNDING_BPS = Decimal("5.00")
 FORTS_ASYMMETRIC_SHORT_FUNDING_BPS = Decimal("0.00")
@@ -238,11 +255,39 @@ EQUITY_PRICE_STEPS: dict[str, Decimal] = {
     "PLZL": Decimal("0.2"),
     "ROSN": Decimal("0.05"),
     "SBER": Decimal("0.01"),
+    "SBERP": Decimal("0.01"),
     "SNGS": Decimal("0.005"),
+    "SNGSP": Decimal("0.005"),
     "T": Decimal("0.02"),
     "TATN": Decimal("0.1"),
+    "TATNP": Decimal("0.1"),
     "VTBR": Decimal("0.005"),
     "YDEX": Decimal("0.5"),
+}
+
+# Explicit sector risk clusters for TQBR equities & prefs (Stage 17C ClusterCap).
+EQUITY_RISK_CLUSTERS: dict[str, RiskCluster] = {
+    "SBER": "RU_BANKS",
+    "SBERP": "RU_BANKS",
+    "T": "RU_BANKS",
+    "VTBR": "RU_BANKS",
+    "MOEX": "RU_BANKS",
+    "LKOH": "RU_OIL",
+    "GAZP": "RU_OIL",
+    "ROSN": "RU_OIL",
+    "NVTK": "RU_OIL",
+    "TATN": "RU_OIL",
+    "TATNP": "RU_OIL",
+    "SNGS": "RU_OIL",
+    "SNGSP": "RU_OIL",
+    "GMKN": "RU_METALS",
+    "PLZL": "RU_METALS",
+    "CHMF": "RU_METALS",
+    "NLMK": "RU_METALS",
+    "ALRS": "RU_METALS",
+    "YDEX": "RU_TECH",
+    "MTSS": "RU_TELECOM",
+    "PHOR": "RU_FERT",
 }
 
 
@@ -730,6 +775,7 @@ def get_instrument_spec(
         else:
             step = EQUITY_PRICE_STEPS.get(symbol, _DEFAULT_EQUITY_MINSTEP)
             lot = meta.lot_size if meta is not None else 1
+            cluster: RiskCluster = EQUITY_RISK_CLUSTERS.get(symbol, "RU_EQUITY")
             base = InstrumentSpec(
                 ticker=symbol,
                 asset_class="moex_equity",
@@ -740,7 +786,11 @@ def get_instrument_spec(
                 lot_size=lot,
                 price_step=step,
                 step_price=step,
+                overnight_funding_bps_per_day=ZERO,
+                default_long_funding_bps_per_day=ZERO,
+                default_short_funding_bps_per_day=ZERO,
                 short_allowed=bool(meta.short_allowed) if meta is not None else False,
+                risk_cluster=cluster,
             )
 
     updates: dict[str, object] = {}
@@ -765,9 +815,10 @@ def get_instrument_spec(
 
 
 def list_instrument_specs() -> list[InstrumentSpec]:
-    """Return specs for all known MOEX equities, FORTS perpetuals, neo-assets, and bonds."""
+    """Return specs for all known MOEX equities, prefs, FORTS perpetuals, neo-assets, and bonds."""
     all_tickers = sorted(
         set(DEFAULT_TICKER_META)
+        | set(PREF_EQUITY_META)
         | set(FORTS_INSTRUMENT_SPECS)
         | set(NEO_PERP_META)
         | set(LIQUID_BOND_INSTRUMENT_SPECS)
