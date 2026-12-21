@@ -276,3 +276,56 @@ class PortfolioVolTargeter:
             equity_curve_overlay_rub=curve_overlay,
             accounting_ok=acct_ok,
         )
+
+
+def compute_live_vol_scale(
+    daily_returns: Sequence[Decimal],
+    *,
+    target_annual_vol_pct: Decimal,
+    min_leverage: Decimal = Decimal("0.25"),
+    max_leverage: Decimal = Decimal("2.50"),
+    lookback_days: int = 60,
+) -> Decimal:
+    """Return strictly causal live Vol-Target scale factor clamped to ``[min, max]``.
+
+    Uses only trailing closed daily returns. When ``target_annual_vol_pct <= 0`` or
+    fewer than 20 daily returns exist, safely returns ``Decimal("1.0000")``.
+    """
+    if target_annual_vol_pct <= ZERO or len(daily_returns) < min(20, max(1, lookback_days)):
+        return q4(_ONE)
+    window = daily_returns[-lookback_days:]
+    realized_daily_vol = _sample_std(window)
+    if realized_daily_vol <= ZERO:
+        return q4(_ONE)
+    target_daily_vol = (target_annual_vol_pct / HUNDRED) / _SQRT_252
+    raw_scale = target_daily_vol / realized_daily_vol
+    return q4(max(min_leverage, min(max_leverage, raw_scale)))
+
+
+def compute_cash_overlay_plan(
+    *,
+    equity_rub: Decimal,
+    used_margin_rub: Decimal,
+    cash_overlay_target_pct: Decimal = Decimal("80.00"),
+    current_lqdt_rub: Decimal = ZERO,
+    estimated_carry_annual_pct: Decimal = _DEFAULT_CBR_KEY_RATE_PCT,
+) -> dict[str, str]:
+    """Compute conservative LQDT parking target preserving >= 20% RUB GO buffer."""
+    safe_target_pct = max(ZERO, min(Decimal("80.00"), cash_overlay_target_pct))
+    eq = max(ZERO, q2(equity_rub))
+    used = max(ZERO, q2(used_margin_rub))
+    free_cash = max(ZERO, q2(eq - used))
+    min_buffer = q2(eq * (HUNDRED - safe_target_pct) / HUNDRED)
+    target_by_share = q2(eq * safe_target_pct / HUNDRED)
+    parkable = max(ZERO, q2(free_cash - min_buffer))
+    target_lqdt = min(target_by_share, max(current_lqdt_rub, parkable + current_lqdt_rub))
+    delta_rub = q2(target_lqdt - q2(current_lqdt_rub))
+    return {
+        "equity_rub": format(eq, "f"),
+        "idle_cash_rub": format(free_cash, "f"),
+        "min_margin_buffer_rub": format(min_buffer, "f"),
+        "current_lqdt_rub": format(q2(current_lqdt_rub), "f"),
+        "target_lqdt_rub": format(q2(target_lqdt), "f"),
+        "rebalance_delta_rub": format(delta_rub, "f"),
+        "estimated_carry_annual_pct": format(q2(estimated_carry_annual_pct), "f"),
+    }

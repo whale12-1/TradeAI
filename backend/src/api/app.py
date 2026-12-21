@@ -375,6 +375,8 @@ def create_app(
                 equity_rub = eq
         risk_pct = Decimal(str(signal_payload.get("risk_pct") or "1.00"))
         ml_mult = Decimal(str(signal_payload.get("ml_size_mult") or "1"))
+        vol_scale = Decimal(str(signal_payload.get("vol_scale") or "1"))
+        max_vol_scale = Decimal(str(signal_payload.get("max_vol_scale") or "2.50"))
         ref_entry = Decimal(str(entry_raw)) if entry_raw else Decimal("0")
         ref_sl = Decimal(str(sl_raw)) if sl_raw else Decimal("0")
         sized_lots = compute_one_r_lots(
@@ -384,6 +386,8 @@ def create_app(
             stop_loss=ref_sl,
             spec=spec,
             ml_size_mult=ml_mult,
+            vol_scale=vol_scale,
+            max_vol_scale=max_vol_scale,
             min_lots=1,
         )
 

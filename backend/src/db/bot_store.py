@@ -281,6 +281,35 @@ class BotDriftEventRecord(BotBase):
     )
 
 
+class AutopilotRiskConfigRecord(BotBase):
+    """Persisted Stage 17C portfolio-level Vol-Targeting & Cash-Overlay settings."""
+
+    __tablename__ = "autopilot_risk_config"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="default")
+    vol_target_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    target_annual_vol_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("12.00")
+    )
+    max_vol_scale: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("2.50")
+    )
+    max_portfolio_heat_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("8.00")
+    )
+    cash_overlay_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cash_overlay_ticker: Mapped[str] = mapped_column(String(16), nullable=False, default="LQDT")
+    cash_overlay_target_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("80.00")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
 class BotLiveSignalRecord(BotBase):
     """Persisted causal live signal emitted on a closed bar by a SHADOW/PAPER bot."""
 

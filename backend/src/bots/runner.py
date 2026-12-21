@@ -24,6 +24,7 @@ from src.bots.evaluator import (
     evaluate_strategy_pair,
 )
 from src.bots.layers import ExitPolicy, is_at_or_after_eod_msk
+from src.bots.portfolio_vol import compute_cash_overlay_plan, compute_live_vol_scale
 from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
@@ -49,6 +50,7 @@ from src.bots.strategies import (
 from src.brokers.base import OrderRequest, StopOrderRequest
 from src.brokers.tinvest import PendingExitRetryQueue
 from src.db.bot_store import (
+    AutopilotRiskConfigRecord,
     BotCandidateRecord,
     BotConfigRecord,
     BotDriftEventRecord,
@@ -295,6 +297,68 @@ class BotReplayRequest(DecimalModel):
         return clean
 
 
+class AutopilotPortfolioRiskUpdateRequest(DecimalModel):
+    """Stage 17C hot-update payload for live Vol-Targeting & Cash-Overlay settings."""
+
+    vol_target_enabled: bool | None = None
+    target_annual_vol_pct: Decimal | None = None
+    max_vol_scale: Decimal | None = None
+    max_portfolio_heat_pct: Decimal | None = None
+    cash_overlay_enabled: bool | None = None
+    cash_overlay_ticker: str | None = None
+    cash_overlay_target_pct: Decimal | None = None
+
+    @field_validator(
+        "target_annual_vol_pct",
+        "max_vol_scale",
+        "max_portfolio_heat_pct",
+        "cash_overlay_target_pct",
+        mode="before",
+    )
+    @classmethod
+    def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
+
+    @field_validator("target_annual_vol_pct")
+    @classmethod
+    def _validate_target_vol(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        allowed = {Decimal("0"), Decimal("10"), Decimal("12"), Decimal("15")}
+        if q2(value) not in {q2(v) for v in allowed}:
+            raise ValueError("target_annual_vol_pct должен быть одним из: 0, 10, 12, 15.")
+        return q2(value)
+
+    @field_validator("max_vol_scale")
+    @classmethod
+    def _validate_max_scale(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if value < Decimal("0.50") or value > Decimal("3.00"):
+            raise ValueError("max_vol_scale должен быть в диапазоне [0.50, 3.00].")
+        return q2(value)
+
+    @field_validator("max_portfolio_heat_pct")
+    @classmethod
+    def _validate_heat(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if value <= ZERO or value > Decimal("20.00"):
+            raise ValueError("max_portfolio_heat_pct должен быть в диапазоне (0, 20].")
+        return q2(value)
+
+    @field_validator("cash_overlay_target_pct")
+    @classmethod
+    def _validate_overlay_pct(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if value < ZERO or value > Decimal("80.00"):
+            raise ValueError(
+                "cash_overlay_target_pct должен быть в [0, 80] (минимум 20% буфер под ГО)."
+            )
+        return q2(value)
+
+
 def compute_one_r_lots(
     equity_rub: Decimal,
     risk_pct: Decimal,
@@ -303,6 +367,8 @@ def compute_one_r_lots(
     spec: InstrumentSpec,
     *,
     ml_size_mult: Decimal = Decimal("1"),
+    vol_scale: Decimal = Decimal("1"),
+    max_vol_scale: Decimal = Decimal("2.50"),
     min_lots: int = 1,
 ) -> int:
     """Compute exact ``Decimal`` 1R position size in lots (``ROUND_FLOOR``).
@@ -323,7 +389,9 @@ def compute_one_r_lots(
     risk_per_lot = sl_dist * unit_mult
     if risk_per_lot <= ZERO:
         return min_lots
-    risk_budget = equity_rub * (risk_pct / Decimal("100")) * max(ZERO, ml_size_mult)
+    clamped_vol = max(ZERO, min(max_vol_scale, vol_scale))
+    effective_mult = max(ZERO, ml_size_mult) * clamped_vol
+    risk_budget = equity_rub * (risk_pct / Decimal("100")) * effective_mult
     raw_lots = int((risk_budget / risk_per_lot).to_integral_value(rounding=ROUND_FLOOR))
     # Ensure notional/margin sanity when capital is available.
     if spec.initial_margin_rub is not None and spec.initial_margin_rub > ZERO:
@@ -336,7 +404,7 @@ def compute_one_r_lots(
     return (
         max(min_lots, raw_lots)
         if raw_lots >= min_lots
-        else (0 if ml_size_mult <= ZERO else min_lots)
+        else (0 if effective_mult <= ZERO else min_lots)
     )
 
 
@@ -1485,8 +1553,189 @@ class BotRunnerService:
             "sandbox_auto_bots_count": sandbox_auto_bots_count,
             "pending_exit_retries": self._exit_retry_queue.list_pending(),
             "last_reconcile_status": self._last_reconcile_status,
+            "portfolio_risk": self.get_portfolio_risk_status(bots_payload=bots_payload),
             "bots": bots_payload,
             "recent_events": [self._signal_record_to_payload(s) for s in recent_signals[:20]],
+        }
+
+    def _get_or_create_risk_config_row(self, session: Session) -> AutopilotRiskConfigRecord:
+        row = session.get(AutopilotRiskConfigRecord, "default")
+        if row is None:
+            row = AutopilotRiskConfigRecord(
+                id="default",
+                vol_target_enabled=False,
+                target_annual_vol_pct=Decimal("12.00"),
+                max_vol_scale=Decimal("2.50"),
+                max_portfolio_heat_pct=Decimal("8.00"),
+                cash_overlay_enabled=False,
+                cash_overlay_ticker="LQDT",
+                cash_overlay_target_pct=Decimal("80.00"),
+                updated_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+        return row
+
+    def compute_current_vol_scale(
+        self,
+        daily_returns: Sequence[Decimal] | None = None,
+    ) -> Decimal:
+        """Compute strictly causal live Vol-Target scale factor clamped to ``max_vol_scale``."""
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_config_row(session)
+            if not row.vol_target_enabled or row.target_annual_vol_pct <= ZERO:
+                return Decimal("1.0000")
+            target_vol = row.target_annual_vol_pct
+            max_scale = row.max_vol_scale
+        series = list(daily_returns) if daily_returns is not None else []
+        if not series:
+            return Decimal("1.0000")
+        return compute_live_vol_scale(
+            series,
+            target_annual_vol_pct=target_vol,
+            max_leverage=max_scale,
+        )
+
+    def get_portfolio_risk_status(
+        self,
+        *,
+        bots_payload: list[dict[str, Any]] | None = None,
+        daily_returns: Sequence[Decimal] | None = None,
+        equity_rub: Decimal = Decimal("1000000.00"),
+        used_margin_rub: Decimal = ZERO,
+        current_lqdt_rub: Decimal = ZERO,
+    ) -> dict[str, Any]:
+        """Return persisted Vol-Target / Cash-Overlay settings plus live runtime telemetry."""
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_config_row(session)
+            session.commit()
+            vt_enabled = bool(row.vol_target_enabled)
+            target_vol = q2(row.target_annual_vol_pct)
+            max_scale = q2(row.max_vol_scale)
+            max_heat = q2(row.max_portfolio_heat_pct)
+            ov_enabled = bool(row.cash_overlay_enabled)
+            ov_ticker = str(row.cash_overlay_ticker or "LQDT").upper()
+            ov_target_pct = q2(row.cash_overlay_target_pct)
+
+        vol_scale = (
+            compute_live_vol_scale(
+                list(daily_returns),
+                target_annual_vol_pct=target_vol,
+                max_leverage=max_scale,
+            )
+            if vt_enabled and target_vol > ZERO and daily_returns
+            else Decimal("1.0000")
+        )
+
+        # Current heat across active bots with open positions (bounded by max_portfolio_heat_pct).
+        current_heat = ZERO
+        if bots_payload:
+            for b in bots_payload:
+                if b.get("mode") in _ACTIVE_MODES and b.get("open_position") is not None:
+                    try:
+                        current_heat += Decimal(str(b.get("risk_pct") or "0"))
+                    except Exception:  # noqa: BLE001
+                        continue
+        current_heat = q2(current_heat * vol_scale)
+
+        overlay_plan = compute_cash_overlay_plan(
+            equity_rub=equity_rub,
+            used_margin_rub=used_margin_rub,
+            cash_overlay_target_pct=ov_target_pct,
+            current_lqdt_rub=current_lqdt_rub,
+        )
+        return {
+            "vol_target_enabled": vt_enabled,
+            "target_annual_vol_pct": format(target_vol, "f"),
+            "max_vol_scale": format(max_scale, "f"),
+            "max_portfolio_heat_pct": format(max_heat, "f"),
+            "current_vol_scale": format(vol_scale, "f"),
+            "current_heat_pct": format(current_heat, "f"),
+            "cash_overlay_enabled": ov_enabled,
+            "cash_overlay_ticker": ov_ticker,
+            "cash_overlay_target_pct": format(ov_target_pct, "f"),
+            "cash_overlay_blocked_live": self._is_live_broker_mode(),
+            **overlay_plan,
+        }
+
+    def update_portfolio_risk_config(
+        self,
+        request: AutopilotPortfolioRiskUpdateRequest,
+    ) -> dict[str, Any]:
+        """Persist Stage 17C portfolio Vol-Targeting & Cash-Overlay settings."""
+        with self._session_factory() as session:
+            row = self._get_or_create_risk_config_row(session)
+            if request.target_annual_vol_pct is not None:
+                if request.target_annual_vol_pct == ZERO:
+                    row.vol_target_enabled = False
+                    row.target_annual_vol_pct = ZERO
+                else:
+                    row.target_annual_vol_pct = request.target_annual_vol_pct
+                    if request.vol_target_enabled is None:
+                        row.vol_target_enabled = True
+            if request.vol_target_enabled is not None:
+                row.vol_target_enabled = bool(request.vol_target_enabled)
+                if row.vol_target_enabled and row.target_annual_vol_pct <= ZERO:
+                    row.target_annual_vol_pct = Decimal("12.00")
+            if request.max_vol_scale is not None:
+                row.max_vol_scale = request.max_vol_scale
+            if request.max_portfolio_heat_pct is not None:
+                row.max_portfolio_heat_pct = request.max_portfolio_heat_pct
+            if request.cash_overlay_enabled is not None:
+                row.cash_overlay_enabled = bool(request.cash_overlay_enabled)
+            if request.cash_overlay_ticker is not None:
+                clean_t = request.cash_overlay_ticker.upper().strip()
+                if clean_t in ("LQDT", "TMON"):
+                    row.cash_overlay_ticker = clean_t
+            if request.cash_overlay_target_pct is not None:
+                row.cash_overlay_target_pct = request.cash_overlay_target_pct
+            row.updated_at = utc_now()
+            session.add(
+                BotDriftEventRecord(
+                    bot_id="autopilot",
+                    event_type="PORTFOLIO_RISK_UPDATED",
+                    severity="INFO",
+                    action="UPDATED",
+                    reason_ru=(
+                        f"Vol-Target: {'ВКЛ' if row.vol_target_enabled else 'ВЫКЛ'} "
+                        f"({row.target_annual_vol_pct}%), "
+                        f"Cash-Overlay: {'ВКЛ' if row.cash_overlay_enabled else 'ВЫКЛ'} "
+                        f"({row.cash_overlay_ticker} {row.cash_overlay_target_pct}%)"
+                    ),
+                    metrics_json="{}",
+                    created_at=utc_now(),
+                )
+            )
+            session.commit()
+        return self.get_autopilot_status()
+
+    def rebalance_sandbox_cash_overlay(
+        self,
+        *,
+        equity_rub: Decimal,
+        used_margin_rub: Decimal,
+        current_lqdt_rub: Decimal = ZERO,
+    ) -> dict[str, Any]:
+        """Compute (and block in ``tinvest_live``) sandbox LQDT cash-overlay rebalance plan."""
+        if self._is_live_broker_mode():
+            raise BotBlockedError(
+                "Стена AI-to-Money: авто-парковка LQDT жёстко заблокирована в tinvest_live."
+            )
+        if self._is_readonly_broker_mode():
+            raise BotBlockedError("Авто-парковка LQDT недоступна в режиме tinvest_readonly.")
+        status = self.get_portfolio_risk_status(
+            equity_rub=equity_rub,
+            used_margin_rub=used_margin_rub,
+            current_lqdt_rub=current_lqdt_rub,
+        )
+        return {
+            "status": "PLAN_READY" if status["cash_overlay_enabled"] else "DISABLED",
+            "broker_mode": (
+                self._broker_mode_provider().value
+                if self._broker_mode_provider is not None
+                else BrokerMode.PAPER.value
+            ),
+            **status,
         }
 
     def pause_autopilot(self, reason: str | None = None) -> dict[str, Any]:
@@ -1869,6 +2118,172 @@ class BotRunnerService:
                 created_count += 1
         return {
             "preset": "sandbox-forts-1d",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
+    def deploy_sandbox_equities_preset(self) -> dict[str, Any]:
+        """Idempotently deploy Stage 17C TQBR & FORTS Carry-Trend bots.
+
+        Only ``forts_carry_trend`` passed ``PROMOTED_SHADOW`` in Experiment 2
+        (``N=211``, ``S2x=+34 123 RUB``, ``DD=9.42%``, ``daily_t=1.75``, ``trade_t=2.24``),
+        so it is eligible for ``PAPER`` (always ``SHADOW`` in ``tinvest_live``).
+        ``tqbr_cross_sectional_momentum`` and ``tqbr_ibs_mean_reversion`` stay strictly
+        in ``SHADOW`` (observation only).
+        """
+        tqbr_common = [
+            "SBER",
+            "LKOH",
+            "GAZP",
+            "ROSN",
+            "NVTK",
+            "YDEX",
+            "T",
+            "GMKN",
+            "PLZL",
+            "MOEX",
+            "VTBR",
+            "TATN",
+            "SNGS",
+            "NLMK",
+            "CHMF",
+            "MTSS",
+            "ALRS",
+            "PHOR",
+        ]
+        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
+        promoted_mode: Literal["SHADOW", "PAPER"] = (
+            "SHADOW" if self._is_live_broker_mode() else "PAPER"
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="forts_1d_carry_trend",
+                name_ru="FORTS 1D Carry-Trend (асимметр.)",
+                strategy_id="forts_carry_trend",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.75"),
+                tp_atr_mult=Decimal("3.5"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.25"),
+                mode=promoted_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="tqbr_1d_xmom",
+                name_ru="TQBR 1D X-Sectional Momentum",
+                strategy_id="tqbr_cross_sectional_momentum",
+                timeframe=Timeframe.D1,
+                tickers=tqbr_common,
+                execution_mode="market_open",
+                risk_pct=Decimal("0.75"),
+                tp_atr_mult=Decimal("4.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=20,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.50"),
+                mode="SHADOW",
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="tqbr_1d_ibs_mr",
+                name_ru="TQBR 1D IBS Mean-Reversion",
+                strategy_id="tqbr_ibs_mean_reversion",
+                timeframe=Timeframe.D1,
+                tickers=tqbr_common,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.50"),
+                tp_atr_mult=Decimal("3.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=7,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.50"),
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
+        return {
+            "preset": "sandbox-equities",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
+    def deploy_sandbox_pairs_preset(self) -> dict[str, Any]:
+        """Idempotently deploy Stage 17C pairs stat-arb bots.
+
+        Only ``SBER/SBERP`` ``long_only_switch`` passed ``PROMOTED_SHADOW``
+        (``N=44``, ``S2x=+383 590 RUB``, ``DD=5.37%``, ``daily_t=2.56``), so it is
+        eligible for ``PAPER`` (always ``SHADOW`` in ``tinvest_live``).
+        ``SNGS/SNGSP`` and ``USDRUBF/CNYRUBF`` stay strictly in ``SHADOW``.
+        """
+        promoted_mode: Literal["SHADOW", "PAPER"] = (
+            "SHADOW" if self._is_live_broker_mode() else "PAPER"
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="pairs_sber_sberp",
+                name_ru="Пары SBER/SBERP (Switch, PROMOTED)",
+                strategy_id="pairs_zscore_reversion",
+                timeframe=Timeframe.D1,
+                tickers=["SBER", "SBERP"],
+                execution_mode="market_open",
+                risk_pct=Decimal("0.75"),
+                tp_atr_mult=Decimal("3.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.50"),
+                mode=promoted_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="pairs_sngs_sngsp",
+                name_ru="Пары SNGS/SNGSP (Switch, SHADOW)",
+                strategy_id="pairs_zscore_reversion",
+                timeframe=Timeframe.D1,
+                tickers=["SNGS", "SNGSP"],
+                execution_mode="market_open",
+                risk_pct=Decimal("0.50"),
+                tp_atr_mult=Decimal("3.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.00"),
+                mode="SHADOW",
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="pairs_fx_usdrubf_cnyrubf",
+                name_ru="Пары FX USDRUBF/CNYRUBF (SHADOW)",
+                strategy_id="pairs_zscore_reversion",
+                timeframe=Timeframe.D1,
+                tickers=["USDRUBF", "CNYRUBF"],
+                execution_mode="market_open",
+                risk_pct=Decimal("0.50"),
+                tp_atr_mult=Decimal("3.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.00"),
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
+        return {
+            "preset": "sandbox-pairs",
             "created_count": created_count,
             "total_bots": len(deployed),
             "bots": deployed,
@@ -3499,6 +3914,13 @@ class BotRunnerService:
             execution_venue: str | None = None
             slippage_bps: Decimal | None = None
             sig_id = f"sig_{uuid.uuid4().hex[:12]}"
+            risk_status = self.get_portfolio_risk_status()
+            eff_vol_scale = Decimal(str(risk_status["current_vol_scale"]))
+            eff_max_vol_scale = Decimal(str(risk_status["max_vol_scale"]))
+            eff_max_heat = Decimal(str(risk_status["max_portfolio_heat_pct"]))
+            current_heat = Decimal(str(risk_status["current_heat_pct"]))
+            heat_blocked = current_heat >= eff_max_heat
+
             signal_dict: dict[str, Any] = {
                 "id": sig_id,
                 "dedup_key": dedup_key,
@@ -3516,6 +3938,8 @@ class BotRunnerService:
                 "execution_mode": cfg_row.execution_mode if cfg_row is not None else "market_open",
                 "risk_pct": _fmt_dec(cfg_row.risk_pct) if cfg_row is not None else "1.00",
                 "ml_size_mult": _fmt_dec(ml_size_mult) if ml_size_mult is not None else "1",
+                "vol_scale": _fmt_dec(eff_vol_scale),
+                "max_vol_scale": _fmt_dec(eff_max_vol_scale),
                 "reason": signal.reason,
                 "ml_score": _fmt_dec(ml_score),
                 "regime_id": regime_id,
@@ -3524,6 +3948,8 @@ class BotRunnerService:
 
             if ml_mode != "off" and ml_size_mult is None:
                 execution_status = "ML_FILTERED"
+            elif mode == "PAPER" and heat_blocked:
+                execution_status = "HEAT_CAP_BLOCKED"
             elif mode == "PAPER" and self._paper_order_handler is not None:
                 # AI-to-Money Wall: strictly blocked in tinvest_live and tinvest_readonly.
                 if self._is_live_broker_mode():
