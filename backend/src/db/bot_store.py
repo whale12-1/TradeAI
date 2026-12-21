@@ -241,6 +241,10 @@ class BotConfigRecord(BotBase):
     is_autopilot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     broker_stop_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     open_position_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exit_policy_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    max_cluster_risk_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    dd_throttle_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    force_eod_flat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="ADOPTED")
     adopted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -339,6 +343,10 @@ _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("is_autopilot", "BOOLEAN NOT NULL DEFAULT 0"),
         ("broker_stop_order_id", "VARCHAR(64)"),
         ("open_position_json", "TEXT"),
+        ("exit_policy_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("max_cluster_risk_pct", "VARCHAR(40)"),
+        ("dd_throttle_pct", "VARCHAR(40)"),
+        ("force_eod_flat", "BOOLEAN NOT NULL DEFAULT 0"),
     ],
     "bot_live_signals": [
         ("broker_order_id", "VARCHAR(64)"),

@@ -3030,6 +3030,17 @@ export interface AutopilotSignalEvent {
   created_at: string;
 }
 
+export interface AutopilotExitPolicy {
+  breakeven_r?: string | null;
+  partial_tp_r?: string | null;
+  partial_tp_fraction?: string | null;
+  chandelier_atr_mult?: string | null;
+  stagnation_bars?: number | null;
+  stagnation_min_r?: string | null;
+  force_eod_flat?: boolean;
+  eod_flat_time_msk?: string;
+}
+
 export interface AutopilotBot {
   bot_id: string;
   strategy_id: string;
@@ -3050,6 +3061,11 @@ export interface AutopilotBot {
   daily_stop_limit_rub: string;
   broker_stop_order_id: string | null;
   open_position: Record<string, unknown> | null;
+  exit_policy?: AutopilotExitPolicy | null;
+  max_cluster_risk_pct?: string | null;
+  dd_throttle_pct?: string | null;
+  force_eod_flat?: boolean;
+  active_layers?: string[];
   last_error: string | null;
   last_signal: AutopilotSignalEvent | null;
   updated_at: string | null;
@@ -3098,6 +3114,10 @@ export interface CreateAutopilotBotPayload {
   ml_min_prob?: string;
   mode: "SHADOW" | "PAPER" | "PAUSED";
   daily_stop_limit_rub?: string;
+  exit_policy?: AutopilotExitPolicy | null;
+  max_cluster_risk_pct?: string | null;
+  dd_throttle_pct?: string | null;
+  force_eod_flat?: boolean;
 }
 
 export interface UpdateAutopilotBotPayload {
@@ -3108,6 +3128,10 @@ export interface UpdateAutopilotBotPayload {
   ml_mode?: AutopilotMlMode;
   ml_min_prob?: string;
   reason?: string;
+  exit_policy?: AutopilotExitPolicy | null;
+  max_cluster_risk_pct?: string | null;
+  dd_throttle_pct?: string | null;
+  force_eod_flat?: boolean;
 }
 
 export interface DeploySandboxFortsPresetResponse {

@@ -16,6 +16,7 @@ import {
   createAutopilotBot,
   deleteAutopilotBot,
   deploySandboxFortsPreset,
+  deploySandboxNeoIntradayPreset,
   fetchAutopilotStatus,
   pauseAutopilot,
   resumeAutopilot,
@@ -33,8 +34,10 @@ import type {
 import { Badge, Button, type BadgeVariant } from "./ui";
 
 const STRATEGY_OPTIONS = [
+  { id: "adaptive_multi_layer_swing", label: "Adaptive Multi-Layer Swing (1D)" },
   { id: "volatility_squeeze", label: "Volatility Squeeze" },
   { id: "donchian_breakout", label: "Donchian Breakout" },
+  { id: "neo_intraday_momentum", label: "Neo Intraday Momentum (SPB 15m/1h)" },
   { id: "composite_regime_orchestrator", label: "Composite Regime Orchestrator" },
   { id: "keltner_impulse", label: "Keltner Impulse" },
   { id: "breakout_retest", label: "Breakout Retest" },
@@ -138,6 +141,23 @@ export function AutopilotView({
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось развернуть пресет FORTS 1D");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployNeoPreset = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxNeoIntradayPreset();
+      onEvent?.(
+        "info",
+        `Пресет Neo Intraday (SHADOW) развёрнут (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось развернуть пресет Neo Intraday");
     } finally {
       setBusy(false);
     }
@@ -312,12 +332,23 @@ export function AutopilotView({
           <Button
             variant="secondary"
             size="sm"
+            data-testid="autopilot-deploy-neo-preset-btn"
+            onClick={() => void handleDeployNeoPreset()}
+            disabled={busy}
+            title="Развернуть Neo Intraday в безопасном режиме SHADOW"
+          >
+            <Bot className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
+            <span>Neo (SHADOW)</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="autopilot-deploy-preset-btn"
             onClick={() => void handleDeployPreset()}
             disabled={busy}
           >
             <Rocket className="h-3.5 w-3.5 text-[#3B82F6]" strokeWidth={1.5} />
-            <span>Развернуть флот FORTS 1D</span>
+            <span>Флот FORTS 1D</span>
           </Button>
           <Button
             variant="primary"
@@ -348,10 +379,10 @@ export function AutopilotView({
         </div>
       )}
 
-      {/* Main content split: Running Bots Table + Event Feed */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {/* Block 2: Fleet Table */}
-        <div className="flex-1 min-h-0 min-w-0 flex flex-col border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] overflow-hidden">
+        <div className="flex-1 min-h-0 min-w-0 flex flex-col border-b border-[var(--border-subtle)] overflow-hidden">
           <div className="h-8 shrink-0 px-3 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
             <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>Работающие боты ({status?.bots.length ?? 0})</span>
@@ -363,8 +394,8 @@ export function AutopilotView({
               <div className="p-6 text-[12px] text-[var(--text-muted)] flex flex-col items-start gap-2">
                 <span>Активных ботов автопилота пока нет.</span>
                 <span className="text-[11px]">
-                  Нажмите «Развернуть флот FORTS 1D» для проверенного портфеля (volatility_squeeze +
-                  donchian_breakout, 1d, limit_pullback) или «+ Добавить бота».
+                  Нажмите «Флот FORTS 1D» для проверенного портфеля (volatility_squeeze +
+                  donchian_breakout, 1d, limit_pullback, ClusterCap 1.25%) или «+ Добавить бота».
                 </span>
               </div>
             ) : (
@@ -372,13 +403,13 @@ export function AutopilotView({
                 <thead className="sticky top-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)] uppercase tracking-wider">
                   <tr>
                     <th className="py-2 px-3 font-medium">Стратегия</th>
-                    <th className="py-2 px-2 font-medium">ТФ</th>
+                    <th className="py-2 px-2 font-medium whitespace-nowrap">ТФ</th>
                     <th className="py-2 px-2 font-medium">Тикеры</th>
-                    <th className="py-2 px-2 font-medium">Режим</th>
-                    <th className="py-2 px-2 font-medium">ML Gate</th>
-                    <th className="py-2 px-2 font-medium">Стоп</th>
-                    <th className="py-2 px-2 font-medium text-right">P&amp;L</th>
-                    <th className="py-2 px-3 font-medium text-right">Управление</th>
+                    <th className="py-2 px-2 font-medium whitespace-nowrap">Слои</th>
+                    <th className="py-2 px-2 font-medium whitespace-nowrap">Режим</th>
+                    <th className="py-2 px-2 font-medium whitespace-nowrap">Стоп</th>
+                    <th className="py-2 px-2 font-medium text-right whitespace-nowrap">P&amp;L</th>
+                    <th className="py-2 px-3 font-medium text-right whitespace-nowrap">Управление</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -386,6 +417,7 @@ export function AutopilotView({
                     const isActive = bot.mode === "SHADOW" || bot.mode === "PAPER";
                     const isAuto = bot.mode === "PAPER";
                     const pnlNum = Number(bot.daily_pnl_rub || 0);
+                    const layers = bot.active_layers ?? [];
                     return (
                       <tr
                         key={bot.bot_id}
@@ -393,8 +425,10 @@ export function AutopilotView({
                         className="hover:bg-[var(--bg-hover)]/50 transition-colors"
                       >
                         <td className="py-2 px-3">
-                          <div className="font-medium text-[var(--text-primary)]">{bot.name_ru}</div>
-                          <div className="text-[10px] text-[var(--text-muted)] font-mono">
+                          <div className="font-medium text-[var(--text-primary)] whitespace-nowrap">
+                            {bot.name_ru}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)] font-mono whitespace-nowrap">
                             {bot.strategy_id} · {bot.execution_mode}
                           </div>
                           {bot.last_error && (
@@ -403,13 +437,26 @@ export function AutopilotView({
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-2 font-mono text-[var(--text-secondary)]">
+                        <td className="py-2 px-2 font-mono text-[var(--text-secondary)] whitespace-nowrap">
                           {bot.timeframe}
                         </td>
-                        <td className="py-2 px-2 text-[var(--text-secondary)] max-w-[180px] truncate">
+                        <td className="py-2 px-2 text-[var(--text-secondary)] max-w-[200px] truncate">
                           {bot.tickers.join(", ")}
                         </td>
-                        <td className="py-2 px-2">
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          {layers.length > 0 ? (
+                            <div className="flex flex-wrap gap-1" data-testid={`bot-layers-${bot.bot_id}`}>
+                              {layers.map((lbl) => (
+                                <Badge key={lbl} variant="neutral">
+                                  {lbl}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">—</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-2 whitespace-nowrap">
                           <Badge variant={isAuto ? "positive" : isActive ? "accent" : "neutral"}>
                             {isAuto
                               ? brokerMode === "tinvest_sandbox"
@@ -418,10 +465,7 @@ export function AutopilotView({
                               : bot.mode}
                           </Badge>
                         </td>
-                        <td className="py-2 px-2 font-mono text-[var(--text-muted)]">
-                          {bot.ml_mode === "off" ? "off" : `${bot.ml_mode} (${bot.ml_min_prob})`}
-                        </td>
-                        <td className="py-2 px-2">
+                        <td className="py-2 px-2 whitespace-nowrap">
                           {bot.broker_stop_order_id ? (
                             <span className="inline-flex items-center gap-1 text-[10.5px] text-[#22C55E]">
                               <ShieldCheck className="h-3 w-3" strokeWidth={1.5} />
@@ -432,7 +476,7 @@ export function AutopilotView({
                           )}
                         </td>
                         <td
-                          className={`py-2 px-2 text-right font-num ${
+                          className={`py-2 px-2 text-right font-num whitespace-nowrap ${
                             pnlNum > 0
                               ? "text-[#22C55E]"
                               : pnlNum < 0
@@ -442,7 +486,7 @@ export function AutopilotView({
                         >
                           {formatPrice(bot.daily_pnl_rub)} ₽
                         </td>
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-3 whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
                             <Button
                               variant="ghost"
@@ -492,10 +536,16 @@ export function AutopilotView({
           </div>
         </div>
 
-        {/* Block 3: Event Feed */}
-        <div className="w-full lg:w-[340px] shrink-0 flex flex-col bg-[var(--bg-surface)] min-h-[180px] overflow-hidden">
-          <div className="h-8 shrink-0 px-3 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center text-[11px] font-medium text-[var(--text-secondary)]">
+        {/* Block 3: Event Feed (full-width below bots table) */}
+        <div
+          data-testid="autopilot-event-feed"
+          className="h-[190px] w-full shrink-0 flex flex-col bg-[var(--bg-surface)] overflow-hidden"
+        >
+          <div className="h-8 shrink-0 px-3 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
             <span>Лента событий автопилота</span>
+            <span className="text-[10px] font-num text-[var(--text-muted)]">
+              {status?.recent_events.length ?? 0} событий
+            </span>
           </div>
           <div className="flex-1 min-h-0 overflow-auto divide-y divide-[var(--border-subtle)]">
             {status?.pending_exit_retries && status.pending_exit_retries.length > 0 && (
@@ -509,9 +559,12 @@ export function AutopilotView({
               </div>
             ) : (
               status.recent_events.map((ev) => (
-                <div key={ev.id} className="px-3 py-2 text-[11px] flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-[var(--text-primary)]">
+                <div
+                  key={ev.id}
+                  className="px-3 py-1.5 text-[11px] flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-medium text-[var(--text-primary)] whitespace-nowrap">
                       {ev.ticker}{" "}
                       <span
                         className={
@@ -521,14 +574,14 @@ export function AutopilotView({
                         {ev.direction}
                       </span>
                     </span>
-                    <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                      {ev.execution_status}
+                    <span className="text-[10px] text-[var(--text-muted)] font-num truncate">
+                      {ev.strategy_id} ({ev.timeframe}) · {formatPrice(ev.entry_price)} ₽
+                      {ev.execution_venue ? ` · ${ev.execution_venue}` : ""}
                     </span>
                   </div>
-                  <div className="text-[10px] text-[var(--text-muted)] font-num">
-                    {ev.strategy_id} ({ev.timeframe}) · {formatPrice(ev.entry_price)} ₽
-                    {ev.execution_venue ? ` · ${ev.execution_venue}` : ""}
-                  </div>
+                  <span className="text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                    {ev.execution_status}
+                  </span>
                 </div>
               ))
             )}

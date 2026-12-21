@@ -1663,3 +1663,12 @@ export async function deploySandboxFortsPreset(): Promise<DeploySandboxFortsPres
     method: "POST",
   });
 }
+
+export async function deploySandboxNeoIntradayPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>(
+    "/api/v1/bots/presets/sandbox-neo-intraday",
+    {
+      method: "POST",
+    },
+  );
+}

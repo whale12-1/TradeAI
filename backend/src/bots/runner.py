@@ -23,6 +23,7 @@ from src.bots.evaluator import (
     StrategyReplayResult,
     evaluate_strategy_pair,
 )
+from src.bots.layers import ExitPolicy
 from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
@@ -151,6 +152,11 @@ class AutopilotBotCreateRequest(DecimalModel):
     ml_min_prob: Decimal = Decimal("0.50")
     mode: Literal["SHADOW", "PAPER", "PAUSED", "shadow", "paper", "paused"] = "SHADOW"
     daily_stop_limit_rub: Decimal = _DEFAULT_DAILY_STOP_LIMIT_RUB
+    # Stage 17A optional modular layers
+    exit_policy: ExitPolicy | None = None
+    max_cluster_risk_pct: Decimal | None = None
+    dd_throttle_pct: Decimal | None = None
+    force_eod_flat: bool = False
 
     @field_validator("strategy_id")
     @classmethod
@@ -178,6 +184,8 @@ class AutopilotBotCreateRequest(DecimalModel):
         "sl_atr_mult",
         "ml_min_prob",
         "daily_stop_limit_rub",
+        "max_cluster_risk_pct",
+        "dd_throttle_pct",
         mode="before",
     )
     @classmethod
@@ -210,8 +218,20 @@ class AutopilotBotUpdateRequest(DecimalModel):
     ml_min_prob: Decimal | None = None
     daily_stop_limit_rub: Decimal | None = None
     reason: str | None = None
+    # Stage 17A optional modular layers
+    exit_policy: ExitPolicy | None = None
+    max_cluster_risk_pct: Decimal | None = None
+    dd_throttle_pct: Decimal | None = None
+    force_eod_flat: bool | None = None
 
-    @field_validator("risk_pct", "ml_min_prob", "daily_stop_limit_rub", mode="before")
+    @field_validator(
+        "risk_pct",
+        "ml_min_prob",
+        "daily_stop_limit_rub",
+        "max_cluster_risk_pct",
+        "dd_throttle_pct",
+        mode="before",
+    )
     @classmethod
     def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
         return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
@@ -1235,6 +1255,34 @@ class BotRunnerService:
             except ValueError:
                 open_pos = None
         strategy = STRATEGIES_BY_ID.get(row.strategy_id)
+        exit_policy_dict: dict[str, Any] | None = None
+        if (
+            cfg is not None
+            and cfg.exit_policy_json
+            and cfg.exit_policy_json.strip() not in ("", "{}")
+        ):
+            try:
+                loaded_ep = json.loads(cfg.exit_policy_json)
+                if isinstance(loaded_ep, dict) and loaded_ep:
+                    exit_policy_dict = loaded_ep
+            except ValueError:
+                exit_policy_dict = None
+        active_layers: list[str] = []
+        if cfg is not None:
+            if cfg.max_cluster_risk_pct is not None and cfg.max_cluster_risk_pct > ZERO:
+                active_layers.append("Cluster")
+            if exit_policy_dict:
+                try:
+                    ep_obj = ExitPolicy.model_validate(exit_policy_dict)
+                    for lbl in ep_obj.active_labels():
+                        if lbl not in active_layers:
+                            active_layers.append(lbl)
+                except ValueError:
+                    pass
+            if bool(cfg.force_eod_flat) and "EOD" not in active_layers:
+                active_layers.append("EOD")
+            if cfg.dd_throttle_pct is not None and cfg.dd_throttle_pct > ZERO:
+                active_layers.append("DD")
         return {
             "bot_id": row.id,
             "strategy_id": row.strategy_id,
@@ -1255,6 +1303,19 @@ class BotRunnerService:
             "daily_stop_limit_rub": _fmt_dec(row.daily_stop_limit_rub),
             "broker_stop_order_id": cfg.broker_stop_order_id if cfg is not None else None,
             "open_position": open_pos,
+            "exit_policy": exit_policy_dict,
+            "max_cluster_risk_pct": (
+                _fmt_dec(cfg.max_cluster_risk_pct)
+                if cfg is not None and cfg.max_cluster_risk_pct is not None
+                else None
+            ),
+            "dd_throttle_pct": (
+                _fmt_dec(cfg.dd_throttle_pct)
+                if cfg is not None and cfg.dd_throttle_pct is not None
+                else None
+            ),
+            "force_eod_flat": bool(cfg.force_eod_flat) if cfg is not None else False,
+            "active_layers": active_layers,
             "last_error": self._last_bot_errors.get(row.id),
             "last_signal": (
                 self._signal_record_to_payload(last_signal) if last_signal is not None else None
@@ -1442,6 +1503,23 @@ class BotRunnerService:
                     ml_mode=request.ml_mode,
                     ml_min_prob=q4(request.ml_min_prob),
                     is_autopilot=True,
+                    exit_policy_json=(
+                        request.exit_policy.model_dump_json(exclude_none=True)
+                        if request.exit_policy is not None
+                        else "{}"
+                    ),
+                    max_cluster_risk_pct=(
+                        q2(request.max_cluster_risk_pct)
+                        if request.max_cluster_risk_pct is not None
+                        else None
+                    ),
+                    dd_throttle_pct=(
+                        q2(request.dd_throttle_pct) if request.dd_throttle_pct is not None else None
+                    ),
+                    force_eod_flat=bool(
+                        request.force_eod_flat
+                        or (request.exit_policy is not None and request.exit_policy.force_eod_flat)
+                    ),
                     source="AUTOPILOT",
                     adopted_at=now,
                     updated_at=now,
@@ -1461,6 +1539,20 @@ class BotRunnerService:
                 cfg.ml_mode = request.ml_mode
                 cfg.ml_min_prob = q4(request.ml_min_prob)
                 cfg.is_autopilot = True
+                if request.exit_policy is not None:
+                    cfg.exit_policy_json = request.exit_policy.model_dump_json(exclude_none=True)
+                cfg.max_cluster_risk_pct = (
+                    q2(request.max_cluster_risk_pct)
+                    if request.max_cluster_risk_pct is not None
+                    else None
+                )
+                cfg.dd_throttle_pct = (
+                    q2(request.dd_throttle_pct) if request.dd_throttle_pct is not None else None
+                )
+                cfg.force_eod_flat = bool(
+                    request.force_eod_flat
+                    or (request.exit_policy is not None and request.exit_policy.force_eod_flat)
+                )
                 cfg.updated_at = now
             session.commit()
             return self._serialize_autopilot_bot(state, cfg)
@@ -1518,6 +1610,20 @@ class BotRunnerService:
                     cfg.ml_mode = request.ml_mode
                 if request.ml_min_prob is not None:
                     cfg.ml_min_prob = q4(request.ml_min_prob)
+                if request.exit_policy is not None:
+                    cfg.exit_policy_json = request.exit_policy.model_dump_json(exclude_none=True)
+                if "max_cluster_risk_pct" in request.model_fields_set:
+                    cfg.max_cluster_risk_pct = (
+                        q2(request.max_cluster_risk_pct)
+                        if request.max_cluster_risk_pct is not None
+                        else None
+                    )
+                if "dd_throttle_pct" in request.model_fields_set:
+                    cfg.dd_throttle_pct = (
+                        q2(request.dd_throttle_pct) if request.dd_throttle_pct is not None else None
+                    )
+                if request.force_eod_flat is not None:
+                    cfg.force_eod_flat = bool(request.force_eod_flat)
                 cfg.updated_at = now
 
             session.commit()
@@ -1547,10 +1653,24 @@ class BotRunnerService:
         return {"deleted": True, "bot_id": bot_id}
 
     def deploy_sandbox_forts_preset(self) -> dict[str, Any]:
-        """Idempotently deploy the verified 1D FORTS fleet without duplicates."""
+        """Idempotently deploy the verified 1D FORTS fleet without duplicates.
+
+        Stage 17A ablation-verified defaults:
+        * ``max_cluster_risk_pct=1.25`` on all 3 bots (boosted Donchian daily_t 1.63 -> 1.97).
+        * Smart Exit (BE +1.0R, Partial TP 50% @ +1.5R, Chandelier 2.5x ATR, Stagnation 12b)
+          enabled ONLY on ``volatility_squeeze`` (daily_t 1.75 -> 2.17, Max DD 4.48% -> 3.17%).
+        * ``dd_throttle_pct`` intentionally kept OFF (reduced OOS return/t-stat in ablation).
+        """
         forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
         target_active_mode: Literal["SHADOW", "PAPER"] = (
             "SHADOW" if self._is_live_broker_mode() else "PAPER"
+        )
+        squeeze_smart_exit = ExitPolicy(
+            breakeven_r=Decimal("1.0"),
+            partial_tp_r=Decimal("1.5"),
+            partial_tp_fraction=Decimal("0.50"),
+            chandelier_atr_mult=Decimal("2.5"),
+            stagnation_bars=12,
         )
         preset_specs = [
             AutopilotBotCreateRequest(
@@ -1562,6 +1682,8 @@ class BotRunnerService:
                 execution_mode="limit_pullback",
                 risk_pct=Decimal("0.75"),
                 ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.25"),
+                exit_policy=squeeze_smart_exit,
                 mode=target_active_mode,
             ),
             AutopilotBotCreateRequest(
@@ -1573,6 +1695,7 @@ class BotRunnerService:
                 execution_mode="limit_pullback",
                 risk_pct=Decimal("0.75"),
                 ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.25"),
                 mode=target_active_mode,
             ),
             AutopilotBotCreateRequest(
@@ -1584,6 +1707,7 @@ class BotRunnerService:
                 execution_mode="limit_pullback",
                 risk_pct=Decimal("0.50"),
                 ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.25"),
                 mode="SHADOW",
             ),
         ]
@@ -1603,6 +1727,67 @@ class BotRunnerService:
             created_count += 1
         return {
             "preset": "sandbox-forts-1d",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
+    def deploy_sandbox_neo_intraday_preset(self) -> dict[str, Any]:
+        """Idempotently deploy SPBDMFUT neo-asset intraday bots in safe SHADOW mode.
+
+        Stage 17A ablation showed negative OOS expectancy after realistic 6 bps spread
+        on 1h/15m intraday neo-assets, so this preset strictly defaults to ``SHADOW``
+        for live signal observation without auto-execution.
+        """
+        neo_basket = [
+            "TSLAPERPA",
+            "NVDAPERPA",
+            "AMDPERPA",
+            "COINPERPA",
+            "AAPLPERPA",
+            "AMZNPERPA",
+        ]
+        neo_exit = ExitPolicy(
+            breakeven_r=Decimal("1.0"),
+            chandelier_atr_mult=Decimal("2.0"),
+            force_eod_flat=True,
+            eod_flat_time_msk="23:40",
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="neo_1h_intraday_momentum",
+                name_ru="Neo 1H Intraday Momentum",
+                strategy_id="neo_intraday_momentum",
+                timeframe=Timeframe.H1,
+                tickers=neo_basket,
+                execution_mode="market_open",
+                risk_pct=Decimal("0.50"),
+                tp_atr_mult=Decimal("2.5"),
+                sl_atr_mult=Decimal("1.5"),
+                time_exit_bars=12,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.00"),
+                exit_policy=neo_exit,
+                force_eod_flat=True,
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            with self._session_factory() as session:
+                existed = session.get(BotStateRecord, spec.bot_id or "") is not None
+            if existed:
+                with self._session_factory() as session:
+                    existing_state = session.get(BotStateRecord, spec.bot_id or "")
+                    existing_cfg = session.get(BotConfigRecord, spec.bot_id or "")
+                    if existing_state is not None:
+                        deployed.append(self._serialize_autopilot_bot(existing_state, existing_cfg))
+                continue
+            deployed.append(self.create_autopilot_bot(spec))
+            created_count += 1
+        return {
+            "preset": "sandbox-neo-intraday",
             "created_count": created_count,
             "total_bots": len(deployed),
             "bots": deployed,
