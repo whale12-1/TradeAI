@@ -3067,6 +3067,9 @@ export interface AutopilotBot {
   dd_throttle_pct?: string | null;
   force_eod_flat?: boolean;
   active_layers?: string[];
+  allocation_weight?: string | null;
+  allocation_weight_pct?: string | null;
+  risk_parity_multiplier?: string | null;
   signals_total?: number;
   orders_filled?: number;
   fill_rate_pct?: string | null;
@@ -3092,6 +3095,8 @@ export interface PendingExitRetryItem {
   status: string;
 }
 
+export type AutopilotAllocationMode = "equal" | "risk_parity";
+
 export interface AutopilotPortfolioRisk {
   vol_target_enabled: boolean;
   target_annual_vol_pct: string;
@@ -3103,6 +3108,9 @@ export interface AutopilotPortfolioRisk {
   cash_overlay_ticker: string;
   cash_overlay_target_pct: string;
   cash_overlay_blocked_live: boolean;
+  allocation_mode?: AutopilotAllocationMode;
+  allocation_weights?: Record<string, string>;
+  allocation_multipliers?: Record<string, string>;
   equity_rub: string;
   idle_cash_rub: string;
   min_margin_buffer_rub: string;
@@ -3118,6 +3126,7 @@ export interface UpdateAutopilotPortfolioRiskPayload {
   cash_overlay_enabled?: boolean;
   cash_overlay_ticker?: string;
   cash_overlay_target_pct?: string;
+  allocation_mode?: AutopilotAllocationMode;
 }
 
 export interface AutopilotBasisSnapshot {

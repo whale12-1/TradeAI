@@ -223,6 +223,26 @@ export function AutopilotView({
     }
   };
 
+  const handleSetAllocationMode = async (mode: "equal" | "risk_parity") => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await updateAutopilotPortfolioRisk({ allocation_mode: mode });
+      setStatus(next);
+      onStatusChange?.(next);
+      onEvent?.(
+        "info",
+        mode === "risk_parity"
+          ? "Аллокация: Risk Parity (обратно пропорционально 60д волатильности)"
+          : "Аллокация: Равные веса",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось обновить режим аллокации");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleToggleCashOverlay = async () => {
     const current = status?.portfolio_risk?.cash_overlay_enabled ?? false;
     setBusy(true);
@@ -585,6 +605,38 @@ export function AutopilotView({
             </strong>
           </span>
 
+          <span className="text-[var(--text-muted)] whitespace-nowrap">Аллокация:</span>
+          <div
+            data-testid="allocation-mode-toggle"
+            className="inline-flex items-center rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5"
+          >
+            {(
+              [
+                { value: "equal", label: "Равные" },
+                { value: "risk_parity", label: "Risk Parity" },
+              ] as const
+            ).map((opt) => {
+              const activeMode = status?.portfolio_risk?.allocation_mode ?? "equal";
+              const isSelected = activeMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`allocation-mode-btn-${opt.value}`}
+                  disabled={busy}
+                  onClick={() => void handleSetAllocationMode(opt.value)}
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? "bg-[#3B82F6]/20 text-[#93C5FD]"
+                      : "text-[var(--text-secondary)] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
             data-testid="cash-overlay-toggle-btn"
@@ -721,6 +773,7 @@ export function AutopilotView({
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Слои</th>
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Режим</th>
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Стоп</th>
+                    <th className="py-2 px-2 font-medium text-right whitespace-nowrap">Weight %</th>
                     <th className="py-2 px-2 font-medium text-right whitespace-nowrap">Fill% / Slip</th>
                     <th className="py-2 px-2 font-medium text-right whitespace-nowrap">P&amp;L</th>
                     <th className="py-2 px-3 font-medium text-right whitespace-nowrap">Управление</th>
@@ -807,6 +860,19 @@ export function AutopilotView({
                           ) : (
                             <span className="text-[var(--text-muted)]">—</span>
                           )}
+                        </td>
+                        <td
+                          className="py-2 px-2 text-right font-num text-[var(--text-secondary)] whitespace-nowrap"
+                          data-testid={`bot-weight-${bot.bot_id}`}
+                          title={
+                            bot.risk_parity_multiplier
+                              ? `Множитель риска: ${formatPrice(bot.risk_parity_multiplier)}×`
+                              : undefined
+                          }
+                        >
+                          {bot.allocation_weight_pct != null
+                            ? `${formatPrice(bot.allocation_weight_pct)}%`
+                            : "—"}
                         </td>
                         <td
                           className="py-2 px-2 text-right font-num text-[var(--text-secondary)] whitespace-nowrap"
