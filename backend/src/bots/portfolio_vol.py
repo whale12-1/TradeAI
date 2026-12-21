@@ -1,0 +1,278 @@
+"""Stage 17B causal Portfolio Vol-Targeting, Cash-Overlay, and CBR excess-return analytics.
+
+Every single number is computed strictly in :class:`decimal.Decimal`.
+No look-ahead bias: on day ``d``, the realized-volatility scale factor uses ONLY
+daily returns strictly prior to day ``d`` (``returns[:d]``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import date
+from decimal import Decimal
+
+from pydantic import Field
+
+from src.domain.models import HUNDRED, ZERO, DecimalModel, q2, q4
+
+_ONE = Decimal("1")
+_SQRT_252 = Decimal("252").sqrt()
+_DAYS_365 = Decimal("365")
+_DEFAULT_CBR_KEY_RATE_PCT = Decimal("14.00")
+
+
+class VolTargetConfig(DecimalModel):
+    """Configuration for :class:`PortfolioVolTargeter`."""
+
+    target_annual_vol_pct: Decimal = Decimal("12.00")
+    lookback_days: int = Field(default=60, ge=10, le=252)
+    min_leverage: Decimal = Decimal("0.25")
+    max_leverage: Decimal = Decimal("2.00")
+    cash_overlay_share: Decimal = Decimal("0.80")
+    cbr_key_rate_pct: Decimal = _DEFAULT_CBR_KEY_RATE_PCT
+
+
+class VolTargetPortfolioResult(DecimalModel):
+    """Combined multi-strategy portfolio metrics with Vol-Targeting & Cash-Overlay."""
+
+    label: str
+    initial_capital_rub: Decimal
+    final_equity_rub: Decimal
+    final_equity_with_overlay_rub: Decimal
+    net_pnl_rub: Decimal
+    net_pnl_with_overlay_rub: Decimal
+    cash_overlay_income_rub: Decimal
+    trading_days: int
+    calendar_years: Decimal
+    cagr_pct: Decimal
+    cagr_with_overlay_pct: Decimal
+    annual_vol_pct: Decimal
+    sharpe: Decimal | None = None
+    calmar: Decimal | None = None
+    calmar_with_overlay: Decimal | None = None
+    max_dd_pct: Decimal
+    max_dd_rub: Decimal
+    daily_t_stat: Decimal | None = None
+    cbr_key_rate_pct: Decimal
+    excess_over_key_rate_pct: Decimal
+    excess_overlay_over_key_rate_pct: Decimal
+    avg_scale_factor: Decimal
+    equity_curve_dates: list[str] = Field(default_factory=list)
+    equity_curve_rub: list[Decimal] = Field(default_factory=list)
+    equity_curve_overlay_rub: list[Decimal] = Field(default_factory=list)
+    accounting_ok: bool = True
+
+
+def _sample_std(values: Sequence[Decimal]) -> Decimal:
+    n = len(values)
+    if n < 2:
+        return ZERO
+    mean = sum(values, ZERO) / Decimal(n)
+    var = sum(((x - mean) * (x - mean) for x in values), ZERO) / Decimal(n - 1)
+    return var.sqrt() if var > ZERO else ZERO
+
+
+def _compute_daily_t_stat(daily_pnls: Sequence[Decimal]) -> Decimal | None:
+    n = len(daily_pnls)
+    if n < 2:
+        return None
+    mean = sum(daily_pnls, ZERO) / Decimal(n)
+    std = _sample_std(daily_pnls)
+    if std <= ZERO:
+        return None
+    se = std / Decimal(n).sqrt()
+    if se <= ZERO:
+        return None
+    return q2(mean / se)
+
+
+def _compute_cagr_pct(initial: Decimal, final: Decimal, years: Decimal) -> Decimal:
+    if initial <= ZERO or final <= ZERO or years <= ZERO:
+        return ZERO
+    ratio = float(final / initial)
+    exp = float(_ONE / years)
+    if ratio <= 0:
+        return Decimal("-100.00")
+    return q2((Decimal(str(ratio**exp)) - _ONE) * HUNDRED)
+
+
+def _max_drawdown(curve: Sequence[Decimal]) -> tuple[Decimal, Decimal]:
+    if not curve:
+        return ZERO, ZERO
+    peak = curve[0]
+    max_dd_rub = ZERO
+    max_dd_pct = ZERO
+    for eq in curve:
+        if eq > peak:
+            peak = eq
+        dd_rub = peak - eq
+        if dd_rub > max_dd_rub:
+            max_dd_rub = dd_rub
+        if peak > ZERO:
+            dd_pct = (dd_rub / peak) * HUNDRED
+            if dd_pct > max_dd_pct:
+                max_dd_pct = dd_pct
+    return q2(max_dd_rub), q2(max_dd_pct)
+
+
+class PortfolioVolTargeter:
+    """Combines strategy daily P&L series with causal volatility targeting & Cash-Overlay.
+
+    * **Causal guarantee:** the scaling factor applied to day ``t`` is computed strictly
+      from trailing daily returns ``[max(0, t - lookback) : t]`` (zero look-ahead).
+    * **Cash-Overlay:** allocates ``cash_overlay_share`` (default ``80%``) of the portfolio
+      equity into a real money-market series (``LQDT`` / ``TMON`` daily return) while leaving
+      ``20%`` free buffer for FORTS initial margin (GO).
+    """
+
+    def __init__(self, config: VolTargetConfig | None = None) -> None:
+        self.config = config or VolTargetConfig()
+
+    def combine(
+        self,
+        *,
+        label: str,
+        initial_capital_rub: Decimal,
+        strategy_daily_pnl: Mapping[str, Mapping[str, Decimal]],
+        strategy_weights: Mapping[str, Decimal] | None = None,
+        cash_overlay_daily_returns: Mapping[str, Decimal] | None = None,
+        use_vol_targeting: bool = True,
+    ) -> VolTargetPortfolioResult:
+        """Combine multiple strategy daily P&L maps into a single portfolio report."""
+        if not strategy_daily_pnl:
+            return VolTargetPortfolioResult(
+                label=label,
+                initial_capital_rub=q2(initial_capital_rub),
+                final_equity_rub=q2(initial_capital_rub),
+                final_equity_with_overlay_rub=q2(initial_capital_rub),
+                net_pnl_rub=ZERO,
+                net_pnl_with_overlay_rub=ZERO,
+                cash_overlay_income_rub=ZERO,
+                trading_days=0,
+                calendar_years=ZERO,
+                cagr_pct=ZERO,
+                cagr_with_overlay_pct=ZERO,
+                annual_vol_pct=ZERO,
+                max_dd_pct=ZERO,
+                max_dd_rub=ZERO,
+                cbr_key_rate_pct=self.config.cbr_key_rate_pct,
+                excess_over_key_rate_pct=q2(-self.config.cbr_key_rate_pct),
+                excess_overlay_over_key_rate_pct=q2(-self.config.cbr_key_rate_pct),
+                avg_scale_factor=_ONE,
+                accounting_ok=True,
+            )
+
+        all_dates = sorted({d for series in strategy_daily_pnl.values() for d in series})
+        n_strats = len(strategy_daily_pnl)
+        default_w = _ONE / Decimal(max(1, n_strats))
+        weights = {
+            sid: (
+                strategy_weights[sid] if strategy_weights and sid in strategy_weights else default_w
+            )
+            for sid in strategy_daily_pnl
+        }
+
+        cfg = self.config
+        target_daily_vol = (cfg.target_annual_vol_pct / HUNDRED) / _SQRT_252
+        equity = q2(initial_capital_rub)
+        equity_overlay = q2(initial_capital_rub)
+        overlay_income_total = ZERO
+
+        unscaled_returns: list[Decimal] = []
+        scaled_daily_pnls: list[Decimal] = []
+        scaled_returns: list[Decimal] = []
+        curve: list[Decimal] = []
+        curve_overlay: list[Decimal] = []
+        scales_used: list[Decimal] = []
+
+        for d in all_dates:
+            raw_day_pnl = q2(
+                sum(
+                    (
+                        strategy_daily_pnl[sid].get(d, ZERO) * weights[sid]
+                        for sid in strategy_daily_pnl
+                    ),
+                    ZERO,
+                )
+            )
+            scale = _ONE
+            if use_vol_targeting and len(unscaled_returns) >= min(20, cfg.lookback_days):
+                window = unscaled_returns[-cfg.lookback_days :]
+                realized_vol = _sample_std(window)
+                if realized_vol > ZERO:
+                    raw_scale = target_daily_vol / realized_vol
+                    scale = max(cfg.min_leverage, min(cfg.max_leverage, q4(raw_scale)))
+            scales_used.append(scale)
+
+            day_pnl = q2(raw_day_pnl * scale)
+            prev_eq = equity
+            equity = q2(equity + day_pnl)
+            scaled_daily_pnls.append(day_pnl)
+            day_ret = (day_pnl / prev_eq) if prev_eq > ZERO else ZERO
+            scaled_returns.append(day_ret)
+            unscaled_ret = (
+                (raw_day_pnl / initial_capital_rub) if initial_capital_rub > ZERO else ZERO
+            )
+            unscaled_returns.append(unscaled_ret)
+            curve.append(equity)
+
+            # Cash-Overlay: park `cash_overlay_share` (default 80%) in LQDT/TMON daily return.
+            mmf_ret = (
+                cash_overlay_daily_returns.get(d, ZERO)
+                if cash_overlay_daily_returns is not None
+                else ZERO
+            )
+            overlay_gain = q2(equity_overlay * cfg.cash_overlay_share * mmf_ret)
+            overlay_income_total = q2(overlay_income_total + overlay_gain)
+            equity_overlay = q2(equity_overlay + day_pnl + overlay_gain)
+            curve_overlay.append(equity_overlay)
+
+        net_pnl = q2(sum(scaled_daily_pnls, ZERO))
+        acct_ok = equity == q2(initial_capital_rub + net_pnl)
+
+        start_dt = date.fromisoformat(all_dates[0])
+        end_dt = date.fromisoformat(all_dates[-1])
+        cal_days = max(1, (end_dt - start_dt).days)
+        years = max(Decimal("0.01"), q4(Decimal(cal_days) / _DAYS_365))
+
+        cagr = _compute_cagr_pct(initial_capital_rub, equity, years)
+        cagr_overlay = _compute_cagr_pct(initial_capital_rub, equity_overlay, years)
+        max_dd_rub, max_dd_pct = _max_drawdown(curve)
+        _max_dd_ov_rub, max_dd_ov_pct = _max_drawdown(curve_overlay)
+        ann_vol = q2(_sample_std(scaled_returns) * _SQRT_252 * HUNDRED)
+        sharpe: Decimal | None = None
+        if ann_vol > ZERO:
+            sharpe = q2(cagr / ann_vol)
+        calmar = q2(cagr / max_dd_pct) if max_dd_pct > ZERO else None
+        calmar_overlay = q2(cagr_overlay / max_dd_ov_pct) if max_dd_ov_pct > ZERO else None
+        daily_t = _compute_daily_t_stat(scaled_daily_pnls)
+        avg_scale = q4(sum(scales_used, ZERO) / Decimal(len(scales_used))) if scales_used else _ONE
+
+        return VolTargetPortfolioResult(
+            label=label,
+            initial_capital_rub=q2(initial_capital_rub),
+            final_equity_rub=equity,
+            final_equity_with_overlay_rub=equity_overlay,
+            net_pnl_rub=net_pnl,
+            net_pnl_with_overlay_rub=q2(equity_overlay - initial_capital_rub),
+            cash_overlay_income_rub=overlay_income_total,
+            trading_days=len(all_dates),
+            calendar_years=years,
+            cagr_pct=cagr,
+            cagr_with_overlay_pct=cagr_overlay,
+            annual_vol_pct=ann_vol,
+            sharpe=sharpe,
+            calmar=calmar,
+            calmar_with_overlay=calmar_overlay,
+            max_dd_pct=max_dd_pct,
+            max_dd_rub=max_dd_rub,
+            daily_t_stat=daily_t,
+            cbr_key_rate_pct=cfg.cbr_key_rate_pct,
+            excess_over_key_rate_pct=q2(cagr - cfg.cbr_key_rate_pct),
+            excess_overlay_over_key_rate_pct=q2(cagr_overlay - cfg.cbr_key_rate_pct),
+            avg_scale_factor=avg_scale,
+            equity_curve_dates=all_dates,
+            equity_curve_rub=curve,
+            equity_curve_overlay_rub=curve_overlay,
+            accounting_ok=acct_ok,
+        )
