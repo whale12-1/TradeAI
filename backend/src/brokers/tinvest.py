@@ -167,6 +167,94 @@ def _pick_first_account(accounts: list[dict[str, Any]]) -> tuple[str | None, str
 DEFAULT_FAT_FINGER_MAX_DEVIATION_PCT = Decimal("5.00")
 DEFAULT_FAT_FINGER_MAX_ORDER_RUB = Decimal("2000000.00")
 DEFAULT_LIVE_SPEC_TTL_SEC = 300.0
+_FUTURES_MONTH_CODES = frozenset("FGHJKMNQUVXZ")
+
+
+@dataclass(frozen=True, slots=True)
+class FrontMonthResolution:
+    """Resolved live front-month contract for a continuous commodity ticker."""
+
+    symbolic_ticker: str
+    contract_ticker: str
+    instrument_id: str
+    last_trade_date: str
+    days_to_expiry: int
+    lot: int = 1
+    min_price_increment: Decimal | None = None
+    min_price_increment_amount: Decimal | None = None
+    initial_margin_rub: Decimal | None = None
+    roll_warning: bool = False
+
+
+def select_front_month_contract(
+    symbolic_ticker: str,
+    futures_payload: list[dict[str, Any]],
+    *,
+    min_days_to_expiry: int = 5,
+    roll_warning_days: int = 8,
+    now_utc: datetime | None = None,
+) -> FrontMonthResolution | None:
+    """Pure causal selector picking the earliest liquid dated contract >= ``min_days_to_expiry``.
+
+    Strictly matches standard 4-char MOEX tickers ``<PREFIX><MONTH_CODE><DIGIT>``
+    (e.g. ``BRF7``, ``NGF7``, ``SVH7``, ``GDH7``) so mini contracts like ``BMF7`` are
+    never confused with benchmark contracts.
+    """
+    symbol = symbolic_ticker.upper().strip()
+    spec = get_instrument_spec(symbol)
+    prefix = spec.underlying_prefix or symbol.removesuffix("_CONT")
+    if len(prefix) != 2:
+        return None
+    ref_dt = _ensure_utc_dt(now_utc) if now_utc is not None else datetime.now(tz=UTC)
+    ref_date = ref_dt.date()
+
+    candidates: list[tuple[str, int, dict[str, Any]]] = []
+    for item in futures_payload:
+        if not isinstance(item, dict):
+            continue
+        if item.get("apiTradeAvailableFlag") is False:
+            continue
+        ticker = str(item.get("ticker") or "").upper().strip()
+        if (
+            len(ticker) != 4
+            or not ticker.startswith(prefix)
+            or ticker[2] not in _FUTURES_MONTH_CODES
+            or not ticker[3].isdigit()
+        ):
+            continue
+        raw_last = str(item.get("lastTradeDate") or "").strip()
+        if len(raw_last) < 10:
+            continue
+        try:
+            exp_date = datetime.fromisoformat(raw_last.replace("Z", "+00:00")).date()
+        except ValueError:
+            continue
+        days_left = (exp_date - ref_date).days
+        if days_left < min_days_to_expiry:
+            continue
+        uid = str(item.get("uid") or item.get("figi") or "").strip()
+        if not uid:
+            continue
+        candidates.append((exp_date.isoformat(), days_left, item))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], str(x[2].get("ticker") or "")))
+    exp_iso, days_left, chosen = candidates[0]
+    raw_lot = chosen.get("lot")
+    lot_val = int(raw_lot) if isinstance(raw_lot, (int, float)) and raw_lot > 0 else 1
+    return FrontMonthResolution(
+        symbolic_ticker=symbol,
+        contract_ticker=str(chosen.get("ticker") or "").upper().strip(),
+        instrument_id=str(chosen.get("uid") or chosen.get("figi") or "").strip(),
+        last_trade_date=exp_iso,
+        days_to_expiry=days_left,
+        lot=lot_val,
+        min_price_increment=parse_quotation(chosen.get("minPriceIncrement")),
+        min_price_increment_amount=parse_quotation(chosen.get("minPriceIncrementAmount")),
+        initial_margin_rub=parse_quotation(chosen.get("initialMarginOnBuy")),
+        roll_warning=days_left <= roll_warning_days,
+    )
 
 
 @dataclass(slots=True)
@@ -662,6 +750,35 @@ class TInvestAdapter:
             with contextlib.suppress(Exception):
                 self._audit_callback(event_type, reason, previous_value)
 
+    async def resolve_front_month_contract(
+        self,
+        symbolic_ticker: str,
+        *,
+        min_days_to_expiry: int = 5,
+        roll_warning_days: int = 8,
+        now_utc: datetime | None = None,
+    ) -> FrontMonthResolution:
+        """Resolve a continuous commodity symbol (``BR_CONT`` etc.) to front-month."""
+        symbol = symbolic_ticker.upper().strip()
+        data = await self._post_json(
+            "InstrumentsService/Futures",
+            {"instrumentStatus": "INSTRUMENT_STATUS_BASE"},
+        )
+        raw_items = data.get("instruments")
+        items = raw_items if isinstance(raw_items, list) else []
+        res = select_front_month_contract(
+            symbol,
+            items,
+            min_days_to_expiry=min_days_to_expiry,
+            roll_warning_days=roll_warning_days,
+            now_utc=now_utc,
+        )
+        if res is None:
+            raise BrokerError(
+                f"Не найден активный контракт для {symbol} (запас >= {min_days_to_expiry} дн.)."
+            )
+        return res
+
     async def get_live_instrument_spec(
         self,
         ticker: str,
@@ -670,6 +787,20 @@ class TInvestAdapter:
     ) -> LiveInstrumentSpec:
         """Fetch and TTL-cache live instrument specs (lot, tick size, trading status)."""
         symbol = ticker.upper().strip()
+        meta_spec = get_instrument_spec(symbol)
+        if meta_spec.is_continuous_future:
+            fm = await self.resolve_front_month_contract(symbol)
+            spec_obj = LiveInstrumentSpec(
+                instrument_id=fm.instrument_id,
+                ticker=fm.contract_ticker,
+                lot=fm.lot,
+                min_price_increment=fm.min_price_increment,
+                trading_status="SECURITY_TRADING_STATUS_NORMAL_TRADING",
+                fetched_at=time.monotonic(),
+            )
+            self._live_spec_cache[symbol] = spec_obj
+            self._instrument_cache[symbol] = (fm.instrument_id, fm.lot)
+            return spec_obj
         now_mono = time.monotonic()
         cached_spec = self._live_spec_cache.get(symbol)
         if (

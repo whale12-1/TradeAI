@@ -25,6 +25,11 @@ from src.domain.universe import (
     LIQUID_EQUITIES_STAGE17C_TICKERS,
     NEO_PERP_TICKERS,
 )
+from src.market_data.continuous_futures import (
+    COMMODITY_SERIES_SPECS,
+    fetch_and_stitch_commodity_series,
+    save_continuous_bundle,
+)
 from src.market_data.moex import MoexIssClient
 
 logger = logging.getLogger(__name__)
@@ -101,6 +106,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(SBER, SBERP, LKOH, GAZP, ROSN, NVTK, YDEX, T, GMKN, PLZL, MOEX, VTBR, "
             "TATN, TATNP, SNGS, SNGSP, NLMK, CHMF, MTSS, ALRS, PHOR) "
             "with up to 5y 1d history via T-Invest / MOEX ISS."
+        ),
+    )
+    parser.add_argument(
+        "--commodity-futures",
+        action="store_true",
+        help=(
+            "Fetch dated FORTS commodity futures (BR, NG monthly; SV, GD quarterly) "
+            "for 2022-2026 via strict-TLS MOEX ISS, stitch causally, and store "
+            "BR_CONT, NG_CONT, SV_CONT, GD_CONT + roll metadata."
         ),
     )
     parser.add_argument(
@@ -427,12 +441,65 @@ async def seed_market_data(
     return 0
 
 
+async def seed_commodity_futures(
+    market_dir: Path,
+    base_url: str = "https://iss.moex.com",
+    *,
+    start_year: int = 2022,
+    end_year: int = 2027,
+    concurrency: int = 6,
+) -> int:
+    """Download, causally stitch, and save BR_CONT, NG_CONT, SV_CONT, GD_CONT."""
+    t_start = time.perf_counter()
+    store = MarketStore(market_dir)
+    all_candles: list[Candle] = []
+    print()
+    print(
+        f"{'SYMBOL':<10} {'BARS':>6} {'CONTRACTS':>10} {'ROLLS':>6} "
+        f"{'FIRST DATE':<11} {'LAST DATE':<11} {'LAST RAW':>10} {'LAST ADJ':>10}"
+    )
+    print("-" * 86)
+    for spec in COMMODITY_SERIES_SPECS.values():
+        bundle = await fetch_and_stitch_commodity_series(
+            spec,
+            base_url=base_url,
+            start_year=start_year,
+            end_year=end_year,
+            concurrency=concurrency,
+        )
+        if not bundle.bars:
+            print(f"{spec.symbol:<10} {'0':>6} {'0':>10} {'0':>6} EMPTY")
+            continue
+        save_continuous_bundle(market_dir, bundle)
+        candles = bundle.to_adjusted_candles()
+        all_candles.extend(candles)
+        last_bar = bundle.bars[-1]
+        print(
+            f"{bundle.symbol:<10} {len(bundle.bars):>6} {len(bundle.contracts_used):>10} "
+            f"{bundle.roll_count:>6} {bundle.first_date:<11} {bundle.last_date:<11} "
+            f"{last_bar.raw_close:>10} {last_bar.adj_close:>10}"
+        )
+    upserted = store.upsert_candles(Timeframe.D1, all_candles) if all_candles else 0
+    elapsed = time.perf_counter() - t_start
+    print("-" * 86)
+    print(f"Upserted 1d continuous candles: {upserted} | Elapsed: {elapsed:.2f}s")
+    return 0 if upserted > 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     _load_dotenv_defaults(Path(__file__).resolve().parents[1] / ".env")
     args = _parse_args(argv)
     settings = Settings()
     market_dir = args.market_dir if args.market_dir is not None else settings.resolved_market_dir
+    if args.commodity_futures:
+        return asyncio.run(
+            seed_commodity_futures(
+                market_dir=market_dir,
+                base_url=settings.moex_base_url,
+                concurrency=max(1, args.concurrency),
+            )
+        )
     if args.tickers:
         tickers = list(args.tickers)
     elif args.neo_assets and args.extended_forts:

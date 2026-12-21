@@ -117,6 +117,13 @@ LIQUID_BONDS_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MONEY_MARKET_TICKERS,
 )
 
+COMMODITY_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    "BR_CONT",
+    "NG_CONT",
+    "SV_CONT",
+    "GD_CONT",
+)
+
 IMOEX_TICKER = "IMOEX"
 ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MOEX_TOP20_TICKERS,
@@ -292,14 +299,22 @@ PREF_EQUITY_META: dict[str, TickerMeta] = {
     "SNGSP": _stock("SNGSP", "Сургутнефтегаз (прив.)", "Нефть и газ", 100),
 }
 
+COMMODITY_FUTURES_META: dict[str, TickerMeta] = {
+    "BR_CONT": _forts_perp("BR_CONT", "Нефть Brent (срочн. склейка)"),
+    "NG_CONT": _forts_perp("NG_CONT", "Природный газ HH (срочн. склейка)"),
+    "SV_CONT": _forts_perp("SV_CONT", "Серебро (срочн. склейка)"),
+    "GD_CONT": _forts_perp("GD_CONT", "Золото USD (срочн. склейка)"),
+}
+
 
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
-    """Return metadata for any default, pref, extended FORTS perpetual, neo-asset, or bond."""
+    """Return metadata for any default, pref, extended FORTS, commodity, neo-asset, or bond."""
     symbol = ticker.upper().strip()
     return (
         DEFAULT_TICKER_META.get(symbol)
         or PREF_EQUITY_META.get(symbol)
         or EXTENDED_FORTS_META.get(symbol)
+        or COMMODITY_FUTURES_META.get(symbol)
         or NEO_PERP_META.get(symbol)
         or LIQUID_BONDS_META.get(symbol)
     )
