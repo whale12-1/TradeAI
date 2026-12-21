@@ -3066,6 +3066,12 @@ export interface AutopilotBot {
   dd_throttle_pct?: string | null;
   force_eod_flat?: boolean;
   active_layers?: string[];
+  signals_total?: number;
+  orders_filled?: number;
+  fill_rate_pct?: string | null;
+  avg_slippage_bps?: string | null;
+  server_stop_active?: boolean;
+  last_reconcile_status?: string | null;
   last_error: string | null;
   last_signal: AutopilotSignalEvent | null;
   updated_at: string | null;
@@ -3098,6 +3104,7 @@ export interface AutopilotStatus {
   active_bots_count: number;
   sandbox_auto_bots_count: number;
   pending_exit_retries: PendingExitRetryItem[];
+  last_reconcile_status?: string | null;
   bots: AutopilotBot[];
   recent_events: AutopilotSignalEvent[];
 }

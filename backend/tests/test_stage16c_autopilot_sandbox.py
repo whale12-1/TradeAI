@@ -284,9 +284,9 @@ async def test_hot_add_delete_and_per_bot_error_isolation(tmp_path: Path) -> Non
     # Preset deployment is idempotent.
     p1 = runner.deploy_sandbox_forts_preset()
     p2 = runner.deploy_sandbox_forts_preset()
-    assert p1["created_count"] == 3
+    assert p1["created_count"] == 4
     assert p2["created_count"] == 0
-    assert p2["total_bots"] == 3
+    assert p2["total_bots"] == 4
 
 
 @pytest.mark.asyncio

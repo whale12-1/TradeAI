@@ -1672,3 +1672,9 @@ export async function deploySandboxNeoIntradayPreset(): Promise<DeploySandboxFor
     },
   );
 }
+
+export async function deploySandboxBondsPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-bonds", {
+    method: "POST",
+  });
+}

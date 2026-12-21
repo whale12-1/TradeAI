@@ -15,6 +15,7 @@ import {
 import {
   createAutopilotBot,
   deleteAutopilotBot,
+  deploySandboxBondsPreset,
   deploySandboxFortsPreset,
   deploySandboxNeoIntradayPreset,
   fetchAutopilotStatus,
@@ -34,6 +35,8 @@ import type {
 import { Badge, Button, type BadgeVariant } from "./ui";
 
 const STRATEGY_OPTIONS = [
+  { id: "bond_carry_rotation", label: "Ротация ОФЗ (Carry + Trend)" },
+  { id: "passive_pullback_reversion", label: "Пассивный откат (Limit Pullback)" },
   { id: "adaptive_multi_layer_swing", label: "Adaptive Multi-Layer Swing (1D)" },
   { id: "volatility_squeeze", label: "Volatility Squeeze" },
   { id: "donchian_breakout", label: "Donchian Breakout" },
@@ -158,6 +161,23 @@ export function AutopilotView({
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось развернуть пресет Neo Intraday");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployBondsPreset = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxBondsPreset();
+      onEvent?.(
+        "ok",
+        `Пресет ОФЗ (Ротация) развёрнут (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось развернуть пресет ОФЗ");
     } finally {
       setBusy(false);
     }
@@ -343,6 +363,17 @@ export function AutopilotView({
           <Button
             variant="secondary"
             size="sm"
+            data-testid="autopilot-deploy-bonds-preset-btn"
+            onClick={() => void handleDeployBondsPreset()}
+            disabled={busy}
+            title="Развернуть пресет ликвидных ОФЗ-ПД (bond_carry_rotation, SHADOW)"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-[#22C55E]" strokeWidth={1.5} />
+            <span>ОФЗ (Ротация)</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="autopilot-deploy-preset-btn"
             onClick={() => void handleDeployPreset()}
             disabled={busy}
@@ -408,6 +439,7 @@ export function AutopilotView({
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Слои</th>
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Режим</th>
                     <th className="py-2 px-2 font-medium whitespace-nowrap">Стоп</th>
+                    <th className="py-2 px-2 font-medium text-right whitespace-nowrap">Fill% / Slip</th>
                     <th className="py-2 px-2 font-medium text-right whitespace-nowrap">P&amp;L</th>
                     <th className="py-2 px-3 font-medium text-right whitespace-nowrap">Управление</th>
                   </tr>
@@ -466,14 +498,27 @@ export function AutopilotView({
                           </Badge>
                         </td>
                         <td className="py-2 px-2 whitespace-nowrap">
-                          {bot.broker_stop_order_id ? (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] text-[#22C55E]">
+                          {bot.broker_stop_order_id || bot.server_stop_active ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10.5px] text-[#22C55E]"
+                              data-testid={`bot-stop-status-${bot.bot_id}`}
+                            >
                               <ShieldCheck className="h-3 w-3" strokeWidth={1.5} />
-                              BROKER_SERVER
+                              {bot.open_position?.stop_loss
+                                ? `Активен ${formatPrice(String(bot.open_position.stop_loss))}`
+                                : "BROKER_SERVER"}
                             </span>
                           ) : (
                             <span className="text-[var(--text-muted)]">—</span>
                           )}
+                        </td>
+                        <td
+                          className="py-2 px-2 text-right font-num text-[var(--text-secondary)] whitespace-nowrap"
+                          data-testid={`bot-telemetry-${bot.bot_id}`}
+                        >
+                          {bot.fill_rate_pct != null ? `${bot.fill_rate_pct}%` : "—"}
+                          {" / "}
+                          {bot.avg_slippage_bps != null ? `${bot.avg_slippage_bps} б.п.` : "—"}
                         </td>
                         <td
                           className={`py-2 px-2 text-right font-num whitespace-nowrap ${
