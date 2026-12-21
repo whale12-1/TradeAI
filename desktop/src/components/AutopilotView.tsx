@@ -21,6 +21,7 @@ import {
   deploySandboxFortsPreset,
   deploySandboxNeoIntradayPreset,
   deploySandboxPairsPreset,
+  deploySandboxPortableAlphaPreset,
   fetchAutopilotStatus,
   fetchBasisRadar,
   pauseAutopilot,
@@ -311,6 +312,26 @@ export function AutopilotView({
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Не удалось развернуть пресет Товары FORTS",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployPortableAlphaPreset = async () => {
+    if (isLiveBlocked) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxPortableAlphaPreset();
+      onEvent?.(
+        "ok",
+        `Portable Alpha (4 ноги) развёрнут: Risk Parity, VT ${res.target_annual_vol_pct ?? "12"}% (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Не удалось развернуть пресет Portable Alpha",
       );
     } finally {
       setBusy(false);
@@ -689,6 +710,21 @@ export function AutopilotView({
           >
             <span>Товары (BR/NG/SV/GD)</span>
           </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="autopilot-deploy-portable-alpha-btn"
+            onClick={() => void handleDeployPortableAlphaPreset()}
+            disabled={busy || isLiveBlocked}
+            title={
+              isLiveBlocked
+                ? "Заблокировано в tinvest_live (стена AI-to-Money)"
+                : "Развернуть проверенный 4-ногий Portable Alpha (Risk Parity, VT 12%, LQDT 80%)"
+            }
+          >
+            <Rocket className="h-3.5 w-3.5 text-[#3B82F6]" strokeWidth={1.5} />
+            <span>Portable Alpha (4 ноги)</span>
+          </Button>
         </div>
       </div>
 
@@ -739,9 +775,36 @@ export function AutopilotView({
             })
           )}
         </div>
-        <span className="text-[10px] font-num text-[var(--text-muted)] whitespace-nowrap">
-          Снимков: {basisRadar?.snapshots_count ?? 0}
-        </span>
+        <div className="flex items-center gap-3 shrink-0 font-num">
+          {status?.forward_test && (
+            <span
+              data-testid="autopilot-forward-test-badge"
+              className="inline-flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)] whitespace-nowrap"
+              title={
+                status.forward_test.frozen_at
+                  ? `Заморозка параметров: ${status.forward_test.frozen_at}`
+                  : "Параметры ещё не заморожены"
+              }
+            >
+              <Badge variant={status.forward_test.ready_for_review ? "positive" : "neutral"}>
+                Форвард-тест: {status.forward_test.active_trading_days}/{status.forward_test.target_days} дн.
+              </Badge>
+              <span>
+                Fill {status.forward_test.fill_rate_pct != null ? `${formatPrice(status.forward_test.fill_rate_pct)}%` : "—"}
+                {" / "}
+                Slip {status.forward_test.avg_slippage_bps != null ? `${formatPrice(status.forward_test.avg_slippage_bps)} б.п.` : "—"}
+              </span>
+              {status.forward_test.e2c_filtered_count > 0 && (
+                <span className="text-[#F59E0B]">
+                  E2C: {status.forward_test.e2c_filtered_count}
+                </span>
+              )}
+            </span>
+          )}
+          <span className="text-[10px] font-num text-[var(--text-muted)] whitespace-nowrap">
+            Снимков: {basisRadar?.snapshots_count ?? 0}
+          </span>
+        </div>
       </div>
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
@@ -784,7 +847,14 @@ export function AutopilotView({
                     const isActive = bot.mode === "SHADOW" || bot.mode === "PAPER";
                     const isAuto = bot.mode === "PAPER";
                     const pnlNum = Number(bot.daily_pnl_rub || 0);
-                    const layers = bot.active_layers ?? [];
+                    const rawLayers = bot.active_layers ?? [];
+                    const hasE2cBadge = rawLayers.some((l) => l.startsWith("E2C"));
+                    const layers =
+                      !hasE2cBadge &&
+                      bot.min_atr_to_cost_ratio != null &&
+                      Number(bot.min_atr_to_cost_ratio) > 0
+                        ? [...rawLayers, `E2C ≥ ${formatPrice(bot.min_atr_to_cost_ratio)}`]
+                        : rawLayers;
                     return (
                       <tr
                         key={bot.bot_id}
@@ -986,7 +1056,14 @@ export function AutopilotView({
                       {ev.execution_venue ? ` · ${ev.execution_venue}` : ""}
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                  <span
+                    data-testid={`event-status-${ev.id}`}
+                    className={`text-[10px] font-mono whitespace-nowrap shrink-0 ${
+                      ev.execution_status === "E2C_FILTERED"
+                        ? "text-[#F59E0B]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
                     {ev.execution_status}
                   </span>
                 </div>

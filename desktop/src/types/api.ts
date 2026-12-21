@@ -3066,6 +3066,7 @@ export interface AutopilotBot {
   max_cluster_risk_pct?: string | null;
   dd_throttle_pct?: string | null;
   force_eod_flat?: boolean;
+  min_atr_to_cost_ratio?: string | null;
   active_layers?: string[];
   allocation_weight?: string | null;
   allocation_weight_pct?: string | null;
@@ -3164,6 +3165,18 @@ export interface AutopilotBasisRadarResponse {
   note_ru: string;
 }
 
+export interface AutopilotForwardTestStatus {
+  frozen_at: string | null;
+  active_trading_days: number;
+  target_days: number;
+  signals_total: number;
+  orders_filled: number;
+  e2c_filtered_count: number;
+  fill_rate_pct: string | null;
+  avg_slippage_bps: string | null;
+  ready_for_review: boolean;
+}
+
 export interface AutopilotStatus {
   autopilot_paused: boolean;
   running: boolean;
@@ -3179,6 +3192,7 @@ export interface AutopilotStatus {
   pending_exit_retries: PendingExitRetryItem[];
   last_reconcile_status?: string | null;
   portfolio_risk?: AutopilotPortfolioRisk;
+  forward_test?: AutopilotForwardTestStatus;
   bots: AutopilotBot[];
   recent_events: AutopilotSignalEvent[];
 }
@@ -3199,6 +3213,7 @@ export interface CreateAutopilotBotPayload {
   max_cluster_risk_pct?: string | null;
   dd_throttle_pct?: string | null;
   force_eod_flat?: boolean;
+  min_atr_to_cost_ratio?: string | null;
 }
 
 export interface UpdateAutopilotBotPayload {
@@ -3213,12 +3228,16 @@ export interface UpdateAutopilotBotPayload {
   max_cluster_risk_pct?: string | null;
   dd_throttle_pct?: string | null;
   force_eod_flat?: boolean;
+  min_atr_to_cost_ratio?: string | null;
 }
 
 export interface DeploySandboxFortsPresetResponse {
   preset: string;
   created_count: number;
   total_bots: number;
+  allocation_mode?: AutopilotAllocationMode;
+  target_annual_vol_pct?: string;
+  max_vol_scale?: string;
   bots: AutopilotBot[];
 }
 
