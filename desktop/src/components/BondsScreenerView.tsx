@@ -3,15 +3,20 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  Calculator,
-  Landmark,
   RefreshCw,
   Search,
-  Sparkles,
 } from "lucide-react";
-import { calculateBondPurchase, fetchBonds, refreshBonds } from "../lib/api";
-import { formatDateShort, formatPercent, formatRub, toChartNumber } from "../lib/format";
-import type { BondPurchaseCalc, BondSnapshot, BondType, CreditTier } from "../types/api";
+import { calculateBondPurchase, fetchBonds, fetchBondsGCurve, refreshBonds } from "../lib/api";
+import { formatPercent, formatRub, toChartNumber } from "../lib/format";
+import type {
+  BondPurchaseCalc,
+  BondSnapshot,
+  BondType,
+  CreditTier,
+  GCurveResponse,
+} from "../types/api";
+import { BondCalculatorDrawer } from "./bonds/BondCalculatorDrawer";
+import { BondGCurveChart } from "./bonds/BondGCurveChart";
 import { Badge, Button, Input, SegmentedControl, type BadgeVariant } from "./ui";
 
 export interface BondsScreenerViewProps {
@@ -83,10 +88,13 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
 
   const [selectedSecid, setSelectedSecid] = useState<string | null>(null);
   const [lotsInput, setLotsInput] = useState("10");
+  const [pricePctInput, setPricePctInput] = useState("");
   const [commissionInput, setCommissionInput] = useState("0,05");
   const [calcResult, setCalcResult] = useState<BondPurchaseCalc | null>(null);
   const [calcLoading, setCalcLoading] = useState(false);
   const [calcError, setCalcError] = useState<string | null>(null);
+  const [gcurve, setGcurve] = useState<GCurveResponse | null>(null);
+  const [gcurveLoading, setGcurveLoading] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -99,6 +107,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
   const bondsSeqRef = useRef(0);
   const calcAbortRef = useRef<AbortController | null>(null);
   const calcSeqRef = useRef(0);
+  const gcurveAbortRef = useRef<AbortController | null>(null);
 
   const isAborted = (err: unknown): boolean =>
     (err instanceof DOMException && err.name === "AbortError") ||
@@ -143,14 +152,38 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
     }
   }, [bondType, minYtmInput, maxYearsInput, debouncedSearch, sortBy, sortDir]);
 
+  const loadGCurve = useCallback(async (forceRefresh = false) => {
+    gcurveAbortRef.current?.abort();
+    const controller = new AbortController();
+    gcurveAbortRef.current = controller;
+    setGcurveLoading(true);
+    try {
+      const res = await fetchBondsGCurve(forceRefresh, controller.signal);
+      if (!controller.signal.aborted) {
+        setGcurve(res);
+      }
+    } catch {
+      // Safe silent fallback if gcurve endpoint unavailable in offline tests
+    } finally {
+      if (!controller.signal.aborted) {
+        setGcurveLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void loadBonds();
   }, [loadBonds]);
 
   useEffect(() => {
+    void loadGCurve(false);
+  }, [loadGCurve]);
+
+  useEffect(() => {
     return () => {
       bondsAbortRef.current?.abort();
       calcAbortRef.current?.abort();
+      gcurveAbortRef.current?.abort();
     };
   }, []);
 
@@ -179,8 +212,20 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
     [bonds, selectedSecid],
   );
 
+  useEffect(() => {
+    if (selectedBond) {
+      setPricePctInput(selectedBond.price_pct.replace(".", ","));
+    } else {
+      setPricePctInput("");
+    }
+    // Reset override only when selected issue changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBond?.secid]);
+
+  const selectedBondPricePct = selectedBond?.price_pct ?? null;
+
   const runCalculation = useCallback(
-    async (secid: string, rawLots: string, rawComm: string) => {
+    async (secid: string, rawLots: string, rawComm: string, rawPricePct?: string) => {
       const parsedLots = Number.parseInt(rawLots.trim(), 10);
       if (!Number.isFinite(parsedLots) || parsedLots <= 0) {
         setCalcError("Укажите положительное количество лотов");
@@ -196,11 +241,17 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
       setCalcError(null);
       try {
         const comm = normalizeDecimalParam(rawComm);
+        const priceOverride = rawPricePct ? normalizeDecimalParam(rawPricePct) : undefined;
+        const selectedPriceNorm = selectedBondPricePct
+          ? normalizeDecimalParam(selectedBondPricePct)
+          : undefined;
+        const includePriceOverride = Boolean(priceOverride && priceOverride !== selectedPriceNorm);
         const res = await calculateBondPurchase(
           {
             secid,
             lots: parsedLots,
             commission_pct: comm ?? null,
+            ...(includePriceOverride ? { price_pct: priceOverride } : {}),
           },
           controller.signal,
         );
@@ -216,7 +267,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         }
       }
     },
-    [],
+    [selectedBondPricePct],
   );
 
   useEffect(() => {
@@ -226,10 +277,10 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
       return;
     }
     const timer = window.setTimeout(() => {
-      void runCalculation(selectedSecid, lotsInput, commissionInput);
+      void runCalculation(selectedSecid, lotsInput, commissionInput, pricePctInput);
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [selectedSecid, lotsInput, commissionInput, runCalculation]);
+  }, [selectedSecid, lotsInput, commissionInput, pricePctInput, runCalculation]);
 
   const handleSort = (colKey: string) => {
     if (sortBy === colKey) {
@@ -325,6 +376,15 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
           </Button>
         </div>
 
+        {/* Stage 19B: Interactive OFZ G-Curve Chart */}
+        <BondGCurveChart
+          data={gcurve}
+          loading={gcurveLoading}
+          selectedSecid={selectedSecid}
+          onSelectBond={(secid) => setSelectedSecid(secid)}
+          onRefresh={() => void loadGCurve(true)}
+        />
+
         {/* Table */}
         <div className="flex-1 min-h-0 overflow-auto">
           {error && (
@@ -391,7 +451,7 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                     </span>
                   </th>
                   <th className="h-8 px-2 text-right font-medium whitespace-nowrap hidden xl:table-cell">
-                    Спред КС
+                    G-spread
                   </th>
                   <th
                     onClick={() => handleSort("turnover_rub")}
@@ -461,8 +521,14 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
                       <td className="px-2 text-right font-num tabular-nums text-[#A1A1AA] whitespace-nowrap">
                         {formatDecimalNoPercent(bond.years_to_maturity, 2)}&nbsp;л.
                       </td>
-                      <td className="px-2 text-right font-num tabular-nums text-[#71717A] whitespace-nowrap hidden xl:table-cell">
-                        {formatSpreadBps(bond.spread_to_key_rate_bps)}
+                      <td
+                        className={`px-2 text-right font-num tabular-nums whitespace-nowrap hidden xl:table-cell ${
+                          (bond.g_spread_bps ?? bond.spread_to_key_rate_bps) > 0
+                            ? "text-[#22C55E]"
+                            : "text-[#71717A]"
+                        }`}
+                      >
+                        {formatSpreadBps(bond.g_spread_bps ?? bond.spread_to_key_rate_bps)}
                       </td>
                       <td className="px-3 text-right font-num tabular-nums text-[#71717A] whitespace-nowrap">
                         {formatRub(bond.turnover_rub, 0)}
@@ -485,197 +551,25 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         </div>
       </div>
 
-      {/* Right: Bond Purchase Calculator */}
-      <aside
-        data-testid="bond-calculator-panel"
-        className="w-[264px] xl:w-[288px] shrink-0 bg-[#111113] flex flex-col min-h-0 overflow-hidden"
-      >
-        <div className="h-10 shrink-0 px-3 border-b border-white/[0.07] flex items-center gap-2">
-          <Calculator className="h-3.5 w-3.5 text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
-          <span className="text-[12px] font-semibold text-[#FAFAFA] truncate">
-            Калькулятор покупки
-          </span>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
-          {!selectedBond ? (
-            <div className="py-8 text-center text-[11.5px] text-[#71717A] flex flex-col items-center gap-2">
-              <Landmark className="h-6 w-6 text-[#71717A]" strokeWidth={1.5} />
-              <span>Выберите облигацию в таблице слева</span>
-            </div>
-          ) : (
-            <>
-              {/* Selected bond meta card */}
-              <div className="rounded-lg bg-[#18181B] border border-white/[0.07] p-3 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-semibold text-[#FAFAFA] truncate">
-                      {selectedBond.short_name}
-                    </div>
-                    <div className="text-[10px] font-mono text-[#71717A] truncate">
-                      {selectedBond.secid} · {selectedBond.isin}
-                    </div>
-                  </div>
-                  <Badge variant={tierBadgeVariant(selectedBond.credit_tier)}>
-                    {selectedBond.credit_tier}
-                  </Badge>
-                </div>
-
-                <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-2 border-t border-white/[0.07] text-[10.5px]">
-                  <div className="text-[#71717A]">Номинал:</div>
-                  <div className="text-right font-num tabular-nums text-[#FAFAFA]">
-                    {formatRub(selectedBond.face_value_rub, 0)}
-                  </div>
-                  <div className="text-[#71717A]">След. купон:</div>
-                  <div className="text-right font-num tabular-nums text-[#A1A1AA]">
-                    {formatDateShort(selectedBond.next_coupon_date)}
-                  </div>
-                  <div className="text-[#71717A]">Погашение:</div>
-                  <div className="text-right font-num tabular-nums text-[#A1A1AA]">
-                    {formatDateShort(selectedBond.maturity_date)}
-                  </div>
-                  <div className="text-[#71717A]">Дюрация:</div>
-                  <div className="text-right font-num tabular-nums text-[#A1A1AA]">
-                    {formatDecimalNoPercent(selectedBond.duration_years, 2)}&nbsp;л.
-                  </div>
-                </div>
-              </div>
-
-              {/* Inputs */}
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
-                  <span>Количество лотов</span>
-                  <Input
-                    type="text"
-                    uiSize="md"
-                    inputMode="numeric"
-                    value={lotsInput}
-                    onChange={(e) => setLotsInput(e.target.value)}
-                    data-testid="bond-calc-lots-input"
-                    className="text-right font-num"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
-                  <span>Комиссия, %</span>
-                  <Input
-                    type="text"
-                    uiSize="md"
-                    inputMode="decimal"
-                    value={commissionInput}
-                    onChange={(e) => setCommissionInput(e.target.value)}
-                    placeholder="0,05"
-                    data-testid="bond-calc-comm-input"
-                    className="text-right font-num"
-                  />
-                </label>
-              </div>
-
-              <Button
-                variant="secondary"
-                size="md"
-                disabled={calcLoading}
-                onClick={() => void runCalculation(selectedBond.secid, lotsInput, commissionInput)}
-                data-testid="bond-calc-submit-btn"
-                className="w-full"
-              >
-                {calcLoading ? "Расчёт…" : "Пересчитать"}
-              </Button>
-
-              {calcError && (
-                <div className="px-2.5 py-2 rounded-md border border-red-500/25 bg-red-500/10 text-[11px] text-red-300">
-                  {calcError}
-                </div>
-              )}
-
-              {/* Calc Results */}
-              {calcResult && (
-                <div data-testid="bond-calc-result" className="space-y-2.5">
-                  <div className="rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                      Итого к списанию
-                    </div>
-                    <div
-                      data-testid="bond-calc-total-debit"
-                      className="text-[18px] font-semibold font-num tabular-nums text-[#FAFAFA] mt-0.5"
-                    >
-                      {formatRub(calcResult.total_debit_rub, 2)}
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg bg-[#18181B]/60 border border-white/[0.07] p-3 space-y-1.5 text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">Чистая цена</span>
-                      <span className="font-num tabular-nums text-[#FAFAFA]">
-                        {formatRub(calcResult.clean_cost_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">НКД</span>
-                      <span className="font-num tabular-nums text-[#A1A1AA]">
-                        {formatRub(calcResult.accrued_interest_total_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">
-                        Комиссия ({formatPercent(calcResult.commission_pct, false, 2)})
-                      </span>
-                      <span className="font-num tabular-nums text-[#A1A1AA]">
-                        {formatRub(calcResult.commission_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="border-t border-white/[0.07] pt-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">Годовой купон</span>
-                      <span className="font-num tabular-nums text-[#FAFAFA]">
-                        {formatRub(calcResult.annual_coupon_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">НДФЛ 13%</span>
-                      <span className="font-num tabular-nums text-[#EF4444]">
-                        {formatRub(calcResult.tax_13_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">Чистый купон / год</span>
-                      <span className="font-num tabular-nums font-medium text-[#22C55E]">
-                        {formatRub(calcResult.net_annual_coupon_rub, 2)}
-                      </span>
-                    </div>
-                    <div className="border-t border-white/[0.07] pt-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">Текущая доходность</span>
-                      <span className="font-num tabular-nums text-[#A1A1AA]">
-                        {formatPercent(calcResult.current_yield_pct, false, 2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#71717A]">YTM к погашению</span>
-                      <span className="font-num tabular-nums font-semibold text-[#FAFAFA]">
-                        {formatPercent(calcResult.ytm_pct, false, 2)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() =>
-                  onAskCopilot(
-                    `Разбери выпуск облигации ${selectedBond.short_name} (${selectedBond.secid}, ISIN ${selectedBond.isin}): тип ${bondTypeLabel(selectedBond.bond_type)}, рейтинг ${selectedBond.credit_tier}, YTM ${formatPercent(selectedBond.ytm_pct, false, 2)}, купон ${formatPercent(selectedBond.coupon_rate_pct, false, 2)}, погашение через ${formatDecimalNoPercent(selectedBond.years_to_maturity, 2)} лет, спред к КС ${formatSpreadBps(selectedBond.spread_to_key_rate_bps)}. Стоит ли покупать на ${lotsInput} лотов?`,
-                  )
-                }
-                data-testid="bond-ask-copilot-btn"
-                className="mt-auto w-full"
-              >
-                <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                <span>Разобрать выпуск в Copilot</span>
-              </Button>
-            </>
-          )}
-        </div>
-      </aside>
+      {/* Right: Interactive Bond Calculator Drawer (Stage 19B) */}
+      <BondCalculatorDrawer
+        bond={selectedBond}
+        lotsInput={lotsInput}
+        pricePctInput={pricePctInput}
+        commissionInput={commissionInput}
+        calcResult={calcResult}
+        calcLoading={calcLoading}
+        calcError={calcError}
+        onChangeLots={setLotsInput}
+        onChangePricePct={setPricePctInput}
+        onChangeCommission={setCommissionInput}
+        onRecalculate={() => {
+          if (selectedBond) {
+            void runCalculation(selectedBond.secid, lotsInput, commissionInput, pricePctInput);
+          }
+        }}
+        onAskCopilot={onAskCopilot}
+      />
     </section>
   );
 }

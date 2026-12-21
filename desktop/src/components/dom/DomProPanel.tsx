@@ -1,0 +1,647 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { ShieldAlert, ShieldCheck, X, Zap } from "lucide-react";
+import { domClickOrder, domPreviewBracket } from "../../lib/api";
+import { formatPrice, formatRub, formatSignedRub } from "../../lib/format";
+import type {
+  ActiveOrder,
+  BrokerMode,
+  ConditionalOrderView,
+  DomBracketPreview,
+  Orderbook,
+  OrderbookLevel,
+  OrderDiffView,
+  OrderSide,
+  Position,
+} from "../../types/api";
+import { Badge, Button, Input } from "../ui";
+
+export interface DomProPanelProps {
+  ticker: string;
+  orderbook: Orderbook | null;
+  brokerMode?: BrokerMode;
+  tradingHalted: boolean;
+  position?: Position | null;
+  activeOrders?: ActiveOrder[];
+  conditionalOrders?: ConditionalOrderView[];
+  onOrderDiffCreated?: (diff: OrderDiffView) => void;
+  onOrderbookPriceClick?: (side: "BID" | "ASK", price: string, lots?: number) => void;
+  onCancelOrder?: (orderId: string) => Promise<void> | void;
+  onCancelConditionalOrder?: (orderId: string) => Promise<void> | void;
+  onFlattenPosition?: (ticker: string) => Promise<void> | void;
+  onCancelAllOrders?: (ticker?: string) => Promise<void> | void;
+  onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+}
+
+type SizingMode = "fixed" | "one_r";
+type BracketMode = "pct" | "atr";
+
+function formatDecimalRuSimple(raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const cleaned = String(raw).trim();
+  if (!cleaned) return "—";
+  return cleaned.replace(".", ",");
+}
+
+function isSamePriceLevel(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const na = Number(String(a).replace(",", "."));
+  const nb = Number(String(b).replace(",", "."));
+  return Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) < 1e-6;
+}
+
+function barWidthPct(level: OrderbookLevel, maxTotal: number): string {
+  const val = Number(level.total_rub);
+  if (!Number.isFinite(val) || val <= 0 || maxTotal <= 0) return "0%";
+  const pct = Math.min(100, Math.max(2, (val / maxTotal) * 100));
+  return `${pct.toFixed(1)}%`;
+}
+
+export function DomProPanel({
+  ticker,
+  orderbook,
+  brokerMode = "paper",
+  tradingHalted,
+  position = null,
+  activeOrders = [],
+  conditionalOrders = [],
+  onOrderDiffCreated,
+  onOrderbookPriceClick,
+  onCancelOrder,
+  onCancelConditionalOrder,
+  onFlattenPosition,
+  onCancelAllOrders,
+  onJournalEvent,
+}: DomProPanelProps): JSX.Element {
+  const [sizingMode, setSizingMode] = useState<SizingMode>("fixed");
+  const [lots, setLots] = useState<number>(1);
+  const [customLotsInput, setCustomLotsInput] = useState<string>("1");
+
+  const [autoBracket, setAutoBracket] = useState<boolean>(true);
+  const [bracketMode, setBracketMode] = useState<BracketMode>("pct");
+  const [slInput, setSlInput] = useState<string>("1.0");
+  const [tpInput, setTpInput] = useState<string>("2.5");
+
+  const [oneClickArmed, setOneClickArmed] = useState<boolean>(false);
+  const [busyPrice, setBusyPrice] = useState<string | null>(null);
+  const [execBusy, setExecBusy] = useState<"flatten" | "cancel" | null>(null);
+  const [hoverPreview, setHoverPreview] = useState<DomBracketPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  const isLiveOrReadonly = brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly";
+
+  useEffect(() => {
+    if (isLiveOrReadonly && oneClickArmed) {
+      setOneClickArmed(false);
+    }
+  }, [isLiveOrReadonly, oneClickArmed]);
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort();
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const bids = useMemo(() => orderbook?.bids ?? [], [orderbook?.bids]);
+  const asks = useMemo(() => orderbook?.asks ?? [], [orderbook?.asks]);
+  const maxTotal = useMemo(() => {
+    let m = 0;
+    for (const lvl of [...bids, ...asks]) {
+      const v = Number(lvl.total_rub);
+      if (Number.isFinite(v) && v > m) m = v;
+    }
+    return m;
+  }, [bids, asks]);
+
+  const tickerOrders = useMemo(
+    () => activeOrders.filter((o) => o.ticker.toUpperCase() === ticker.toUpperCase()),
+    [activeOrders, ticker],
+  );
+  const tickerConds = useMemo(
+    () =>
+      conditionalOrders.filter(
+        (c) =>
+          c.ticker.toUpperCase() === ticker.toUpperCase() &&
+          (c.status === "ACTIVE" || c.status === "DRAFT"),
+      ),
+    [conditionalOrders, ticker],
+  );
+
+  const spreadText = useMemo(() => {
+    if (!orderbook?.spread_abs) return "—";
+    const absStr = formatPrice(orderbook.spread_abs);
+    if (!orderbook.spread_pct) return `${absStr} ₽`;
+    // Convert decimal pct string strictly for display
+    const pctNum = Number(orderbook.spread_pct);
+    const bpsLabel = Number.isFinite(pctNum) ? (pctNum * 100).toFixed(1).replace(".", ",") : "—";
+    return `${absStr} ₽ · ${bpsLabel} б.п.`;
+  }, [orderbook?.spread_abs, orderbook?.spread_pct]);
+
+  const handleSelectBracketMode = (nextMode: BracketMode) => {
+    setBracketMode(nextMode);
+    if (nextMode === "atr") {
+      setSlInput("1.5");
+      setTpInput("3.0");
+    } else {
+      setSlInput("1.0");
+      setTpInput("2.5");
+    }
+  };
+
+  const handleHoverLevel = useCallback(
+    (side: "BID" | "ASK", price: string) => {
+      if (!autoBracket) {
+        setHoverPreview(null);
+        return;
+      }
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const orderSide: OrderSide = side === "BID" ? "buy" : "sell";
+        void domPreviewBracket(
+          {
+            ticker,
+            side: orderSide,
+            price,
+            sizing_mode: sizingMode,
+            lots,
+            bracket_mode: bracketMode,
+            sl_value: slInput.replace(",", "."),
+            tp_value: tpInput.replace(",", "."),
+          },
+          controller.signal,
+        )
+          .then((res) => {
+            if (!controller.signal.aborted) {
+              setHoverPreview(res);
+            }
+          })
+          .catch(() => {
+            // Silent ignore on abort/transient error
+          });
+      }, 90);
+    },
+    [autoBracket, bracketMode, lots, sizingMode, slInput, ticker, tpInput],
+  );
+
+  const handleClickLevel = useCallback(
+    async (side: "BID" | "ASK", price: string) => {
+      setError(null);
+      if (tradingHalted) {
+        setError("Kill Switch активен — выставление заявок заблокировано.");
+        return;
+      }
+      const orderSide: OrderSide = side === "BID" ? "buy" : "sell";
+      setBusyPrice(`${side}-${price}`);
+      try {
+        const res = await domClickOrder({
+          ticker,
+          side: orderSide,
+          price,
+          sizing_mode: sizingMode,
+          lots,
+          auto_bracket: autoBracket,
+          bracket_mode: bracketMode,
+          sl_value: autoBracket ? slInput.replace(",", ".") : null,
+          tp_value: autoBracket ? tpInput.replace(",", ".") : null,
+          one_click: oneClickArmed && !isLiveOrReadonly,
+          armed: oneClickArmed && !isLiveOrReadonly,
+        });
+        if (res.diff) {
+          onOrderDiffCreated?.(res.diff);
+        }
+        if (res.executed) {
+          onJournalEvent?.(
+            "ok",
+            `DOM 1-Click: ${orderSide === "buy" ? "BUY" : "SELL"} ${ticker} @ ${formatPrice(price)} (${lots} л.)`,
+          );
+        } else {
+          onOrderbookPriceClick?.(side, price, res.diff?.lots ?? lots);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Ошибка отправки заявки из стакана";
+        setError(message);
+        onOrderbookPriceClick?.(side, price, lots);
+      } finally {
+        setBusyPrice(null);
+      }
+    },
+    [
+      autoBracket,
+      bracketMode,
+      isLiveOrReadonly,
+      lots,
+      onJournalEvent,
+      onOrderDiffCreated,
+      onOrderbookPriceClick,
+      oneClickArmed,
+      sizingMode,
+      slInput,
+      ticker,
+      tpInput,
+      tradingHalted,
+    ],
+  );
+
+  const renderOrderBadges = (lvlPrice: string) => {
+    const matchedLimits = tickerOrders.filter((o) => isSamePriceLevel(o.limit_price, lvlPrice));
+    const matchedConds = tickerConds.filter((c) => isSamePriceLevel(c.trigger_price, lvlPrice));
+    if (matchedLimits.length === 0 && matchedConds.length === 0) return null;
+    return (
+      <span className="inline-flex items-center gap-1 ml-1 shrink-0">
+        {matchedLimits.map((ord) => (
+          <span
+            key={ord.id}
+            className="inline-flex items-center gap-0.5 px-1 rounded bg-[#3B82F6]/20 text-[#93C5FD] text-[9px] font-num"
+          >
+            {ord.lots}л
+            {onCancelOrder && (
+              <button
+                type="button"
+                aria-label={`Снять заявку ${ord.id}`}
+                data-testid={`dom-cancel-order-${ord.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onCancelOrder(ord.id);
+                }}
+                className="hover:text-[#FAFAFA] cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" strokeWidth={2} />
+              </button>
+            )}
+          </span>
+        ))}
+        {matchedConds.map((c) => (
+          <span
+            key={c.id}
+            className="inline-flex items-center gap-0.5 px-1 rounded bg-amber-500/20 text-[#F59E0B] text-[9px] font-num"
+          >
+            {c.order_type === "STOP_LIMIT" ? "SL" : "TP"}
+            {onCancelConditionalOrder && (
+              <button
+                type="button"
+                aria-label={`Снять стоп ${c.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onCancelConditionalOrder(c.id);
+                }}
+                className="hover:text-[#FAFAFA] cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" strokeWidth={2} />
+              </button>
+            )}
+          </span>
+        ))}
+      </span>
+    );
+  };
+
+  return (
+    <div
+      data-testid="dom-pro-panel"
+      className="flex flex-col flex-1 min-h-0 bg-[#111113] text-[#FAFAFA] overflow-hidden"
+    >
+      {/* DOM Pro Quick Controls Bar */}
+      <div className="shrink-0 px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Volume presets: 1R, 1, 5, 10, 25 + custom */}
+          <div
+            data-testid="dom-pro-lots-bar"
+            className="inline-flex items-center gap-0.5 rounded-md bg-[#18181B] border border-white/[0.07] p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="dom-pro-lots-1r"
+              onClick={() => setSizingMode("one_r")}
+              className={`h-[20px] px-1.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                sizingMode === "one_r"
+                  ? "bg-[#3B82F6] text-[#FAFAFA]"
+                  : "text-[#A1A1AA] hover:text-[#FAFAFA]"
+              }`}
+              title="Автоматический расчёт объёма 1R от капитала и стоп-дистанции (Decimal)"
+            >
+              1R
+            </button>
+            {[1, 5, 10, 25].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                data-testid={`dom-pro-lots-${preset}`}
+                onClick={() => {
+                  setSizingMode("fixed");
+                  setLots(preset);
+                  setCustomLotsInput(String(preset));
+                }}
+                className={`h-[20px] px-1.5 rounded text-[10px] font-num cursor-pointer transition-colors ${
+                  sizingMode === "fixed" && lots === preset
+                    ? "bg-white/[0.12] text-[#FAFAFA] font-semibold"
+                    : "text-[#A1A1AA] hover:text-[#FAFAFA]"
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+            <Input
+              type="number"
+              uiSize="sm"
+              min={1}
+              max={10000}
+              data-testid="dom-pro-lots-custom"
+              value={customLotsInput}
+              onChange={(e) => {
+                setCustomLotsInput(e.target.value);
+                const parsed = Number.parseInt(e.target.value, 10);
+                if (Number.isFinite(parsed) && parsed >= 1) {
+                  setSizingMode("fixed");
+                  setLots(parsed);
+                }
+              }}
+              className="w-10 h-[20px] px-1 text-right text-[10px] font-num border-0 bg-transparent"
+            />
+          </div>
+
+          {/* Auto SL/TP Bracket controls */}
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="dom-pro-bracket-toggle"
+              aria-pressed={autoBracket}
+              onClick={() => setAutoBracket((v) => !v)}
+              className={`h-6 px-2 rounded-md border text-[10px] font-medium cursor-pointer transition-colors ${
+                autoBracket
+                  ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
+                  : "border-white/[0.08] bg-[#18181B] text-[#71717A] hover:text-[#FAFAFA]"
+              }`}
+              title="Автоматически привязывать защитный BROKER_SERVER SL/TP брэкет"
+            >
+              Auto SL/TP
+            </button>
+            {autoBracket && (
+              <>
+                <div className="inline-flex rounded bg-[#18181B] border border-white/[0.07] p-0.5 text-[9.5px]">
+                  <button
+                    type="button"
+                    data-testid="dom-pro-bracket-pct"
+                    onClick={() => handleSelectBracketMode("pct")}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                      bracketMode === "pct"
+                        ? "bg-white/[0.12] text-[#FAFAFA]"
+                        : "text-[#71717A]"
+                    }`}
+                  >
+                    %
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="dom-pro-bracket-atr"
+                    onClick={() => handleSelectBracketMode("atr")}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                      bracketMode === "atr"
+                        ? "bg-white/[0.12] text-[#FAFAFA]"
+                        : "text-[#71717A]"
+                    }`}
+                  >
+                    ATR
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-1 text-[10px] text-[#71717A]">
+                  <span>SL</span>
+                  <Input
+                    type="text"
+                    uiSize="sm"
+                    value={slInput}
+                    onChange={(e) => setSlInput(e.target.value)}
+                    data-testid="dom-pro-sl-input"
+                    className="w-10 h-6 px-1 text-right text-[10px] font-num"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[10px] text-[#71717A]">
+                  <span>TP</span>
+                  <Input
+                    type="text"
+                    uiSize="sm"
+                    value={tpInput}
+                    onChange={(e) => setTpInput(e.target.value)}
+                    data-testid="dom-pro-tp-input"
+                    className="w-10 h-6 px-1 text-right text-[10px] font-num"
+                  />
+                </label>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Execution mode: Preview vs 1-Click Armed */}
+          <div className="inline-flex items-center gap-0.5 rounded-md bg-[#18181B] border border-white/[0.07] p-0.5">
+            <button
+              type="button"
+              data-testid="dom-pro-mode-preview"
+              onClick={() => setOneClickArmed(false)}
+              className={`h-[20px] px-2 rounded text-[10px] cursor-pointer inline-flex items-center gap-1 ${
+                !oneClickArmed
+                  ? "bg-white/[0.12] text-[#FAFAFA] font-medium"
+                  : "text-[#71717A] hover:text-[#FAFAFA]"
+              }`}
+            >
+              <ShieldCheck className="h-3 w-3" strokeWidth={1.5} />
+              <span>Предпросмотр</span>
+            </button>
+            <button
+              type="button"
+              data-testid="dom-pro-mode-oneclick"
+              disabled={isLiveOrReadonly}
+              title={
+                isLiveOrReadonly
+                  ? "В боевом контуре подтверждение обязательно"
+                  : "1-Click исполнение (только Paper / Sandbox после прохождения RiskEngine)"
+              }
+              onClick={() => {
+                if (!isLiveOrReadonly) setOneClickArmed(true);
+              }}
+              className={`h-[20px] px-2 rounded text-[10px] inline-flex items-center gap-1 transition-colors ${
+                isLiveOrReadonly
+                  ? "opacity-40 cursor-not-allowed text-[#71717A]"
+                  : oneClickArmed
+                    ? "bg-[#F59E0B]/20 text-[#F59E0B] font-semibold cursor-pointer"
+                    : "text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+              }`}
+            >
+              <Zap className="h-3 w-3" strokeWidth={1.5} />
+              <span>1-Click</span>
+            </button>
+          </div>
+
+          {onFlattenPosition && (
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="dom-pro-flatten-btn"
+              disabled={tradingHalted || execBusy !== null}
+              onClick={() => {
+                setExecBusy("flatten");
+                Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
+              }}
+              className="h-6 px-2 text-[10px]"
+            >
+              Закрыть (Flatten)
+            </Button>
+          )}
+          {onCancelAllOrders && (
+            <Button
+              variant="danger"
+              size="xs"
+              data-testid="dom-pro-cancel-all-btn"
+              disabled={execBusy !== null}
+              onClick={() => {
+                setExecBusy("cancel");
+                Promise.resolve(onCancelAllOrders(ticker)).finally(() => setExecBusy(null));
+              }}
+              className="h-6 px-2 text-[10px]"
+            >
+              Снять заявки
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Position + Spread + Hover Risk/RR Strip */}
+      <div className="shrink-0 px-2.5 h-6 border-b border-white/[0.06] bg-[#09090B] flex items-center justify-between gap-2 text-[10px]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span data-testid="dom-pro-spread" className="text-[#A1A1AA] whitespace-nowrap">
+            Спред: <span className="font-num text-[#FAFAFA] font-medium">{spreadText}</span>
+          </span>
+          {position && position.lots !== 0 && (
+            <Badge variant="neutral" className="text-[9.5px] font-num">
+              Поз.: {position.lots > 0 ? `+${position.lots}` : position.lots} л. · Ср.{" "}
+              {formatPrice(position.avg_price)} ₽ · {formatSignedRub(position.unrealized_pnl)}
+            </Badge>
+          )}
+        </div>
+        <div className="flex items-center gap-2 text-[#A1A1AA] font-num whitespace-nowrap truncate">
+          {hoverPreview ? (
+            <span data-testid="dom-pro-hover-risk">
+              Риск:{" "}
+              <span className="text-[#EF4444]">
+                {hoverPreview.risk_rub ? formatRub(hoverPreview.risk_rub, 0) : "—"}
+              </span>{" "}
+              · R/R:{" "}
+              <span className="text-[#22C55E]">
+                {hoverPreview.rr_ratio ? formatDecimalRuSimple(hoverPreview.rr_ratio) : "—"}
+              </span>{" "}
+              · {hoverPreview.lots} л.
+            </span>
+          ) : isLiveOrReadonly ? (
+            <span className="inline-flex items-center gap-1 text-[#F59E0B]">
+              <ShieldAlert className="h-3 w-3" strokeWidth={1.5} />
+              В боевом контуре подтверждение обязательно
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {error && (
+        <div className="shrink-0 px-2.5 py-1 bg-red-500/10 border-b border-red-500/20 text-[10px] text-red-300">
+          {error}
+        </div>
+      )}
+
+      {/* Split Bid / Ask Orderbook */}
+      <div
+        className="flex-1 min-h-0 grid grid-cols-2 divide-x divide-white/[0.07] overflow-hidden"
+        data-testid="dom-pro-ladder"
+      >
+        {/* Bids */}
+        <div className="flex flex-col min-h-0 overflow-hidden">
+          <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 px-2 items-center text-[9.5px] uppercase tracking-wider text-[#71717A]">
+            <span>Сумма</span>
+            <span className="text-right">Лоты</span>
+            <span className="text-right text-emerald-400">Bid</span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {bids.map((lvl, idx) => {
+              const isAvg = position ? isSamePriceLevel(position.avg_price, lvl.price) : false;
+              const isBusy = busyPrice === `BID-${lvl.price}`;
+              return (
+                <button
+                  key={`b-${idx}-${lvl.price}`}
+                  type="button"
+                  data-testid={`dom-bid-row-${idx}`}
+                  onMouseEnter={() => handleHoverLevel("BID", lvl.price)}
+                  onClick={() => void handleClickLevel("BID", lvl.price)}
+                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
+                    isAvg ? "shadow-[inset_2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
+                  } ${isBusy ? "opacity-60" : ""}`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0 top-0 bottom-0 bg-[#22C55E]/[0.12] pointer-events-none"
+                    style={{ width: barWidthPct(lvl, maxTotal) }}
+                  />
+                  <span className="relative text-left text-[#71717A] truncate">
+                    {formatRub(lvl.total_rub, 0)}
+                  </span>
+                  <span className="relative text-right text-[#A1A1AA]">{lvl.quantity}</span>
+                  <span className="relative text-right text-[#22C55E] font-medium flex items-center justify-end">
+                    {formatPrice(lvl.price)}
+                    {renderOrderBadges(lvl.price)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Asks */}
+        <div className="flex flex-col min-h-0 overflow-hidden">
+          <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 px-2 items-center text-[9.5px] uppercase tracking-wider text-[#71717A]">
+            <span className="text-red-400">Ask</span>
+            <span className="text-right">Лоты</span>
+            <span className="text-right">Сумма</span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {asks.map((lvl, idx) => {
+              const isAvg = position ? isSamePriceLevel(position.avg_price, lvl.price) : false;
+              const isBusy = busyPrice === `ASK-${lvl.price}`;
+              return (
+                <button
+                  key={`a-${idx}-${lvl.price}`}
+                  type="button"
+                  data-testid={`dom-ask-row-${idx}`}
+                  onMouseEnter={() => handleHoverLevel("ASK", lvl.price)}
+                  onClick={() => void handleClickLevel("ASK", lvl.price)}
+                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
+                    isAvg ? "shadow-[inset_-2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
+                  } ${isBusy ? "opacity-60" : ""}`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-0 bottom-0 bg-[#EF4444]/[0.12] pointer-events-none"
+                    style={{ width: barWidthPct(lvl, maxTotal) }}
+                  />
+                  <span className="relative text-left text-[#EF4444] font-medium flex items-center">
+                    {formatPrice(lvl.price)}
+                    {renderOrderBadges(lvl.price)}
+                  </span>
+                  <span className="relative text-right text-[#A1A1AA]">{lvl.quantity}</span>
+                  <span className="relative text-right text-[#71717A] truncate">
+                    {formatRub(lvl.total_rub, 0)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

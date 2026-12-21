@@ -3,6 +3,7 @@ import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Plus, ScrollText, Set
 import { Button, IconButton } from "./ui";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { AlertsPanel } from "./AlertsPanel";
+import { DomProPanel } from "./dom/DomProPanel";
 import { BacktestLabTab } from "./BacktestLabTab";
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
@@ -123,6 +124,8 @@ export interface BottomPanelProps {
   onReversePosition?: (ticker: string) => Promise<void> | void;
   onOrderDiffCreated?: (diff: OrderDiffView) => void;
   brokerError?: string | null;
+  brokerMode?: import("../types/api").BrokerMode;
+  activePosition?: import("../types/api").Position | null;
   liveBotSignals?: BotLiveSignal[];
   onAcceptBotSignal?: (signal: BotLiveSignal) => void;
   alerts?: AlertView[];
@@ -358,6 +361,8 @@ export function BottomPanel({
   onReversePosition,
   onOrderDiffCreated,
   brokerError = null,
+  brokerMode = "paper",
+  activePosition = null,
   liveBotSignals = [],
   onAcceptBotSignal,
   alerts = [],
@@ -368,6 +373,7 @@ export function BottomPanel({
   onRefreshAlerts,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [domProOpen, setDomProOpen] = useState(false);
   const [domSettingsOpen, setDomSettingsOpen] = useState(false);
   const domSettingsRef = useRef<HTMLDivElement | null>(null);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
@@ -1146,6 +1152,17 @@ export function BottomPanel({
               <span className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" aria-hidden="true" />
 
               <Button
+                variant={domProOpen ? "secondary" : "ghost"}
+                size="xs"
+                data-testid="toggle-dom-pro-btn"
+                onClick={() => setDomProOpen((prev) => !prev)}
+                title="Переключить QUIK DOM Pro (1R, Auto SL/TP, 1-Click Sandbox/Paper)"
+                className="h-[22px] px-2 text-[10.5px]"
+              >
+                <span>{domProOpen ? "Классика" : "DOM Pro"}</span>
+              </Button>
+
+              <Button
                 variant={ticketOpen ? "secondary" : "success"}
                 size="xs"
                 data-testid="toggle-order-ticket-btn"
@@ -1231,6 +1248,23 @@ export function BottomPanel({
             />
           )}
 
+          {domProOpen ? (
+            <DomProPanel
+              ticker={ticker}
+              orderbook={orderbook}
+              brokerMode={brokerMode}
+              tradingHalted={tradingHalted}
+              position={activePosition}
+              activeOrders={activeOrders}
+              conditionalOrders={conditionalOrders}
+              onOrderDiffCreated={onOrderDiffCreated}
+              onOrderbookPriceClick={onOrderbookPriceClick}
+              onCancelOrder={onCancelOrder}
+              onFlattenPosition={onFlattenPosition}
+              onCancelAllOrders={onCancelAllOrders}
+              onJournalEvent={onJournalEvent}
+            />
+          ) : (
           <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[var(--border-subtle)] overflow-hidden">
           {/* Left: Flat Bid/Ask Orderbook */}
           <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)] overflow-hidden" data-testid="orderbook-panel">
@@ -1533,6 +1567,7 @@ export function BottomPanel({
             </div>
           </div>
           </div>
+          )}
         </div>
       )}
 

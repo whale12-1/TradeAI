@@ -448,6 +448,8 @@ export interface BondSnapshot {
   ytm_pct: string;
   duration_years: string;
   spread_to_key_rate_bps: number;
+  g_curve_ytm_pct?: string | null;
+  g_spread_bps?: number | null;
   turnover_rub: string;
   updated_at: string;
 }
@@ -457,12 +459,58 @@ export interface BondsListResponse {
   count: number;
 }
 
+export interface BondRateShock {
+  shift_bps: number;
+  shift_label: string;
+  new_ytm_pct: string;
+  new_price_pct: string;
+  price_change_pct: string;
+  pnl_rub: string;
+}
+
+export interface BondCouponEvent {
+  payment_date: string;
+  coupon_per_bond_rub: string;
+  total_coupon_rub: string;
+  net_coupon_rub: string;
+}
+
+export interface GCurvePoint {
+  tenor_years: string;
+  ytm_pct: string;
+}
+
+export interface GCurveBondPoint {
+  secid: string;
+  short_name: string;
+  bond_type: BondType;
+  credit_tier: CreditTier | string;
+  duration_years: string;
+  ytm_pct: string;
+  g_spread_bps: number;
+}
+
+export interface GCurveResponse {
+  source: "moex_zcyc" | "ofz_fit_fallback" | "static_fallback";
+  as_of: string;
+  key_rate_pct: string;
+  points: GCurvePoint[];
+  bonds: GCurveBondPoint[];
+}
+
 export interface BondPurchaseCalc {
   secid: string;
+  name?: string;
   lots: number;
+  face_value_rub?: string;
+  price_pct?: string;
+  clean_price_rub?: string;
+  dirty_price_rub?: string;
+  accrued_interest_rub?: string;
   commission_pct: string;
   clean_cost_rub: string;
   accrued_interest_total_rub: string;
+  dirty_cost_rub?: string;
   commission_rub: string;
   total_debit_rub: string;
   annual_coupon_rub: string;
@@ -471,6 +519,13 @@ export interface BondPurchaseCalc {
   current_yield_pct: string;
   ytm_pct: string;
   years_to_maturity: string;
+  macaulay_duration_years?: string;
+  modified_duration_years?: string;
+  convexity?: string;
+  g_spread_bps?: number | null;
+  g_curve_ytm_pct?: string | null;
+  rate_shocks?: BondRateShock[];
+  upcoming_coupons?: BondCouponEvent[];
 }
 
 // Conditional & Linked Orders

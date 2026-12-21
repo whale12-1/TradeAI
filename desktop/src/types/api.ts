@@ -1306,7 +1306,13 @@ export interface RiskSizeResponse {
   verdict: RiskCheckSeverity;
 }
 
-export type AlertRuleType = "price_above" | "price_below" | "vwap_cross" | "rvol_above";
+export type AlertRuleType =
+  | "price_above"
+  | "price_below"
+  | "change_pct_above"
+  | "iv_above"
+  | "vwap_cross"
+  | "rvol_above";
 export type AlertTriggerMode = "one_shot" | "repeatable";
 export type AlertStatus = "ACTIVE" | "TRIGGERED" | "DISABLED";
 
@@ -1337,9 +1343,73 @@ export interface AlertView {
   cooldown_sec: number;
   note: string | null;
   trigger_count: number;
+  triggered_value?: string | null;
   last_triggered_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/* ============================================================================
+ * Stage 19B — Unified Trade Journal & DOM Pro
+ * ========================================================================== */
+
+export type UnifiedJournalSource = "MANUAL" | "AUTOPILOT";
+
+export interface UnifiedJournalTrade {
+  id: string;
+  trade_id: number | null;
+  source: UnifiedJournalSource;
+  bot_id: string | null;
+  ticker: string;
+  ticker_name: string;
+  side: OrderSide;
+  lots: number;
+  entry_price: string;
+  exit_price: string | null;
+  commission_rub: string;
+  slippage_bps: string | null;
+  realized_pnl_rub: string | null;
+  r_multiple: string | null;
+  hold_duration_sec: number | null;
+  executed_at: string;
+  tags: string[];
+  note: string;
+}
+
+export interface UnifiedJournalSummary {
+  total_trades: number;
+  closed_trades: number;
+  winrate_pct: string | null;
+  profit_factor: string | null;
+  realized_pnl_rub: string;
+  total_commission_rub: string;
+  avg_r_multiple: string | null;
+}
+
+export interface UnifiedJournalResponse {
+  items: UnifiedJournalTrade[];
+  summary: UnifiedJournalSummary;
+}
+
+export interface DomBracketPreview {
+  ticker: string;
+  lots: number;
+  entry_price: string;
+  stop_loss: string | null;
+  take_profit: string | null;
+  stop_venue: string;
+  atr: string | null;
+  risk_rub: string | null;
+  reward_rub: string | null;
+  rr_ratio: string | null;
+}
+
+export interface DomClickResponse {
+  executed: boolean;
+  stop_venue: string;
+  diff?: OrderDiffView;
+  blocked_reason?: string;
+  detail?: string;
 }
 
 export interface AlertEventView {

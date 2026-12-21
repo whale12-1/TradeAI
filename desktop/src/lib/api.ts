@@ -1189,6 +1189,7 @@ export async function calculateBondPurchase(
     secid: string;
     lots: number;
     commission_pct?: string | null;
+    price_pct?: string | null;
   },
   signal?: AbortSignal,
 ): Promise<BondPurchaseCalc> {
@@ -1197,6 +1198,106 @@ export async function calculateBondPurchase(
     body: JSON.stringify(payload),
     ...(signal ? { signal } : {}),
   });
+}
+
+export async function fetchBondsGCurve(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<import("../types/market").GCurveResponse> {
+  const qs = refresh ? "?refresh=true" : "";
+  return requestJson<import("../types/market").GCurveResponse>(
+    `/api/v1/bonds/gcurve${qs}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+export async function fetchUnifiedJournalTrades(
+  params?: { source?: string; ticker?: string; tag?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<import("../types/api").UnifiedJournalResponse> {
+  const sp = new URLSearchParams();
+  if (params?.source && params.source !== "ALL") sp.set("source", params.source);
+  if (params?.ticker) sp.set("ticker", params.ticker);
+  if (params?.tag) sp.set("tag", params.tag);
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return requestJson<import("../types/api").UnifiedJournalResponse>(
+    `/api/v1/journal/trades${qs ? `?${qs}` : ""}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+export async function patchUnifiedJournalNote(
+  tradeId: number,
+  payload: { tags?: string[]; note?: string },
+): Promise<import("../types/api").UnifiedJournalTrade> {
+  return requestJson<import("../types/api").UnifiedJournalTrade>(
+    `/api/v1/journal/trades/${tradeId}/note`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getUnifiedJournalExportUrl(params?: {
+  source?: string;
+  ticker?: string;
+  tag?: string;
+}): string {
+  const sp = new URLSearchParams();
+  if (params?.source && params.source !== "ALL") sp.set("source", params.source);
+  if (params?.ticker) sp.set("ticker", params.ticker);
+  if (params?.tag) sp.set("tag", params.tag);
+  const qs = sp.toString();
+  const base = cachedApiBase ?? "";
+  return `${base}/api/v1/journal/export.csv${qs ? `?${qs}` : ""}`;
+}
+
+export async function domClickOrder(
+  payload: {
+    ticker: string;
+    side: "buy" | "sell";
+    price: string;
+    sizing_mode: "fixed" | "one_r";
+    lots: number;
+    auto_bracket: boolean;
+    bracket_mode: "pct" | "atr";
+    sl_value?: string | null;
+    tp_value?: string | null;
+    one_click: boolean;
+    armed: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<import("../types/api").DomClickResponse> {
+  return requestJson<import("../types/api").DomClickResponse>("/api/v1/orders/dom-click", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
+  });
+}
+
+export async function domPreviewBracket(
+  payload: {
+    ticker: string;
+    side: "buy" | "sell";
+    price: string;
+    sizing_mode: "fixed" | "one_r";
+    lots: number;
+    bracket_mode: "pct" | "atr";
+    sl_value?: string | null;
+    tp_value?: string | null;
+  },
+  signal?: AbortSignal,
+): Promise<import("../types/api").DomBracketPreview> {
+  return requestJson<import("../types/api").DomBracketPreview>(
+    "/api/v1/orders/dom-preview-bracket",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
+    },
+  );
 }
 
 export async function fetchConditionalOrders(params?: {
