@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { captureActiveScreen, submitCopilotFeedback } from "../lib/api";
 import { formatTimeShort } from "../lib/format";
+import type { WorkspaceAiContext } from "../lib/aiContext";
 import type {
   AttachmentMeta,
   ChartAnnotation,
@@ -81,6 +82,7 @@ export interface CopilotPanelProps {
   onFeedbackSaved?: (feedback: CopilotFeedbackView) => void;
   activeToolsCount?: number;
   totalToolsCount?: number;
+  workspaceAiContext?: WorkspaceAiContext | null;
 }
 
 interface MentionCandidate {
@@ -334,6 +336,7 @@ export function CopilotPanel({
   onFeedbackSaved,
   activeToolsCount,
   totalToolsCount,
+  workspaceAiContext = null,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -1162,6 +1165,35 @@ export function CopilotPanel({
                   </button>
                 );
               })}
+
+            {workspaceAiContext && (
+              <div
+                data-testid="copilot-workspace-context"
+                className="flex flex-col gap-1.5"
+              >
+                <div
+                  data-testid="copilot-workspace-summary"
+                  className="text-[10px] text-[#71717A] truncate font-mono"
+                >
+                  {workspaceAiContext.summaryLine}
+                </div>
+                <div className="flex flex-wrap gap-1" data-testid="copilot-quick-prompts">
+                  {workspaceAiContext.quickPrompts.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => {
+                        setPrompt(chip);
+                        inputRef.current?.focus();
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors cursor-pointer text-left"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {chartContext && (
               <div

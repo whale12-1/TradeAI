@@ -80,6 +80,27 @@ export function HotkeysModal({
             Горячие клавиши автоматически игнорируются внутри полей ввода. Аварийные команды
             (Flatten / Cancel All) требуют подтверждения.
           </div>
+          <div className="rounded-lg border border-white/[0.06] bg-[#09090B] p-2 mb-2 space-y-1 text-[10.5px]">
+            <div className="text-[9.5px] uppercase tracking-wider text-[#71717A] pb-0.5">
+              Навигация терминала
+            </div>
+            {[
+              ["Ctrl + K / Ctrl + P", "Палитра команд и поиск"],
+              ["Alt + 1…6", "Переключение рабочих столов"],
+              ["Alt + J", "Единый журнал сделок"],
+              ["Alt + A", "Создать алерт"],
+              ["Alt + I", "Показать / скрыть AI Copilot"],
+              ["Shift + Esc", "Снять заявки тикера"],
+              ["?", "Справка по горячим клавишам"],
+            ].map(([key, label]) => (
+              <div key={key} className="flex items-center justify-between">
+                <span className="text-[#A1A1AA]">{label}</span>
+                <span className="font-mono text-[10px] px-1.5 py-px rounded bg-white/[0.05] text-[#FAFAFA]">
+                  {key}
+                </span>
+              </div>
+            ))}
+          </div>
           {ACTION_ORDER.map((action) => {
             const isCap = capturing === action;
             return (

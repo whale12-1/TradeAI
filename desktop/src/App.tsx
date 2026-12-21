@@ -70,6 +70,9 @@ import {
   type HotkeyBindings,
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
+import { useWorkspaceAiContext } from "./lib/aiContext";
+import { AlertsPopover } from "./components/command/AlertsPopover";
+import { TradeJournalPanel } from "./components/journal/TradeJournalPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
@@ -280,6 +283,8 @@ export function App() {
   const [activeOrderDiff, setActiveOrderDiff] = useState<OrderDiffView | null>(null);
   // Stage 13A state — Alerts & Conditional chart overlay
   const [alerts, setAlerts] = useState<AlertView[]>([]);
+  const [alertsPopoverOpen, setAlertsPopoverOpen] = useState(false);
+  const [unifiedJournalOpen, setUnifiedJournalOpen] = useState(false);
   const [alertEvents, setAlertEvents] = useState<AlertEventView[]>([]);
   const [alertToasts, setAlertToasts] = useState<AlertEventView[]>([]);
   const [alertSoundEnabled, setAlertSoundEnabled] = useState<boolean>(() => {
@@ -1052,22 +1057,12 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const keyLower = e.key.toLowerCase();
 
-      if ((e.ctrlKey || e.metaKey) && keyLower === "p") {
+      if ((e.ctrlKey || e.metaKey) && (keyLower === "p" || keyLower === "k")) {
+        if (keyLower === "k" && isEditableTarget(e.target)) {
+          return;
+        }
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && keyLower === "k") {
-        e.preventDefault();
-        setPaletteOpen(false);
-        setCopilotOpen(true);
-        requestAnimationFrame(() => {
-          const domInput = document.querySelector<HTMLTextAreaElement>(
-            '[data-testid="copilot-input"]',
-          );
-          (domInput ?? copilotInputRef.current)?.focus();
-        });
         return;
       }
 
@@ -2253,6 +2248,48 @@ export function App() {
         return;
       }
       const combo = formatEventCombo(e);
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const keyLower = e.key.toLowerCase();
+        if (keyLower >= "1" && keyLower <= "6") {
+          const idx = Number.parseInt(keyLower, 10) - 1;
+          const targetWs = workspaces[idx];
+          if (targetWs) {
+            e.preventDefault();
+            setActiveWorkspaceId(targetWs.id);
+          }
+          return;
+        }
+        if (keyLower === "j") {
+          e.preventDefault();
+          setUnifiedJournalOpen((prev) => !prev);
+          return;
+        }
+        if (keyLower === "a") {
+          e.preventDefault();
+          setAlertsPopoverOpen((prev) => !prev);
+          return;
+        }
+        if (keyLower === "i") {
+          e.preventDefault();
+          setCopilotOpen((prev) => !prev);
+          return;
+        }
+      }
+      if (e.shiftKey && e.key === "Escape") {
+        e.preventDefault();
+        if (
+          activeBrokerMode !== "tinvest_live" ||
+          window.confirm(`Снять все заявки по ${activeTicker}?`)
+        ) {
+          void handleCancelAllOrders();
+        }
+        return;
+      }
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setHotkeysModalOpen(true);
+        return;
+      }
       if (!combo) return;
       if (combo === hotkeyBindings.orderTicket) {
         e.preventDefault();
@@ -2292,7 +2329,14 @@ export function App() {
     };
     window.addEventListener("keydown", onHotkeyDown);
     return () => window.removeEventListener("keydown", onHotkeyDown);
-  }, [hotkeyBindings, activeTicker, handleFlattenPosition, handleCancelAllOrders]);
+  }, [
+    hotkeyBindings,
+    activeTicker,
+    activeBrokerMode,
+    workspaces,
+    handleFlattenPosition,
+    handleCancelAllOrders,
+  ]);
 
   const chartNode = (
     <div className="flex-1 min-h-0 flex flex-col min-w-0">
@@ -2380,6 +2424,11 @@ export function App() {
     </div>
   );
 
+  const workspaceAiContext = useWorkspaceAiContext(
+    unifiedJournalOpen ? "journal" : centerViewType,
+    activeTicker,
+  );
+
   return (
     <div
       className="h-screen w-screen overflow-hidden flex flex-col bg-[#09090B] text-[var(--text-primary)]"
@@ -2410,6 +2459,17 @@ export function App() {
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        alertsSlot={
+          <AlertsPopover
+            activeTicker={activeTicker}
+            lastPrice={activeQuote?.last_price ?? null}
+            alerts={alerts}
+            open={alertsPopoverOpen}
+            onToggle={() => setAlertsPopoverOpen((prev) => !prev)}
+            onRefresh={refreshAlertsData}
+            onJournalEvent={pushEvent}
+          />
+        }
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
         enabledModules={enabledModules}
@@ -2602,6 +2662,12 @@ export function App() {
                   onReversePosition={handleReversePosition}
                   onOrderDiffCreated={handleManualDiffCreated}
                   brokerError={brokerError}
+                  brokerMode={activeBrokerMode}
+                  activePosition={
+                    portfolio?.positions.find(
+                      (p) => p.ticker.toUpperCase() === activeTicker.toUpperCase(),
+                    ) ?? null
+                  }
                   liveBotSignals={botSignals}
                   onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
                   alerts={alerts}
@@ -2665,6 +2731,7 @@ export function App() {
                 onShowAnnotations={handleShowAnnotations}
                 activeToolsCount={modulesStatus?.active_copilot_tools_count}
                 totalToolsCount={modulesStatus?.total_copilot_tools_count}
+                workspaceAiContext={workspaceAiContext}
               />
             </div>
           </>
@@ -2769,6 +2836,16 @@ export function App() {
         onApplyProfile={(profileId) => void handleApplyProfile(profileId)}
         onSelectWorkspace={setActiveWorkspaceId}
         onOpenExtensionsHub={handleOpenExtensionsHub}
+        onOpenJournal={() => setUnifiedJournalOpen(true)}
+        onCreateAlert={() => setAlertsPopoverOpen(true)}
+        onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
+        onOpenHotkeys={() => setHotkeysModalOpen(true)}
+      />
+
+      <TradeJournalPanel
+        open={unifiedJournalOpen}
+        onClose={() => setUnifiedJournalOpen(false)}
+        onJournalEvent={pushEvent}
       />
 
       <ExtensionsHubModal

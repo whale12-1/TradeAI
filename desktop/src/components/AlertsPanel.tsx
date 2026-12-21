@@ -24,6 +24,8 @@ export interface AlertsPanelProps {
 const RULE_LABELS_RU: Record<AlertRuleType, string> = {
   price_above: "Цена ≥",
   price_below: "Цена ≤",
+  change_pct_above: "Изм. % ≥",
+  iv_above: "ATM IV ≥",
   vwap_cross: "Кросс VWAP",
   rvol_above: "RVOL ≥",
 };
@@ -138,6 +140,8 @@ export function AlertsPanel({
           >
             <option value="price_above">Цена ≥</option>
             <option value="price_below">Цена ≤</option>
+            <option value="change_pct_above">Изм. % ≥</option>
+            <option value="iv_above">ATM IV ≥</option>
             <option value="vwap_cross">Пересечение VWAP</option>
             <option value="rvol_above">RVOL ≥</option>
           </Select>

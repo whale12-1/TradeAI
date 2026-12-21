@@ -1,0 +1,207 @@
+import { useState, type FormEvent, type JSX } from "react";
+import { Bell, Plus, Trash2 } from "lucide-react";
+import { createAlert, deleteAlert } from "../../lib/api";
+import { formatPrice } from "../../lib/format";
+import type { AlertRuleType, AlertView } from "../../types/api";
+import { Badge, Button, IconButton, Input, Select } from "../ui";
+
+export interface AlertsPopoverProps {
+  activeTicker: string;
+  lastPrice?: string | null;
+  alerts: AlertView[];
+  open: boolean;
+  onToggle: () => void;
+  onRefresh: () => Promise<void> | void;
+  onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+}
+
+const RULE_LABEL: Record<AlertRuleType, string> = {
+  price_above: "Цена ≥",
+  price_below: "Цена ≤",
+  change_pct_above: "Изм. % ≥",
+  iv_above: "ATM IV ≥",
+  vwap_cross: "VWAP кросс",
+  rvol_above: "RVOL ≥",
+};
+
+export function AlertsPopover({
+  activeTicker,
+  lastPrice = null,
+  alerts,
+  open,
+  onToggle,
+  onRefresh,
+  onJournalEvent,
+}: AlertsPopoverProps): JSX.Element {
+  const [ruleType, setRuleType] = useState<AlertRuleType>("price_above");
+  const [threshold, setThreshold] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const triggeredCount = alerts.filter((a) => a.status === "TRIGGERED").length;
+  const activeCount = alerts.filter((a) => a.status === "ACTIVE").length;
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const norm = threshold.trim().replace(",", ".");
+    if (!/^\d+(?:\.\d+)?$/.test(norm)) {
+      setError("Введите положительный порог.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await createAlert({
+        ticker: activeTicker,
+        rule_type: ruleType,
+        threshold: norm,
+        mode: "one_shot",
+      });
+      setThreshold("");
+      onJournalEvent?.("ok", `Алерт ${RULE_LABEL[ruleType]} ${norm} по ${activeTicker}`);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка создания алерта");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setBusy(true);
+    try {
+      await deleteAlert(id);
+      await onRefresh();
+    } catch {
+      // keep silent
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="relative" data-testid="alerts-popover-root">
+      <IconButton
+        size="sm"
+        active={open}
+        data-testid="topbar-alerts-btn"
+        aria-label="Алерты"
+        title={`Алерты (${activeCount} активных, ${triggeredCount} сработало)`}
+        onClick={onToggle}
+        className="relative"
+      >
+        <Bell className="h-3.5 w-3.5" strokeWidth={1.5} />
+        {(triggeredCount > 0 || activeCount > 0) && (
+          <span
+            data-testid="topbar-alerts-badge"
+            className={`absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-semibold font-num flex items-center justify-center ${
+              triggeredCount > 0 ? "bg-[#F59E0B] text-[#09090B]" : "bg-[#3B82F6] text-[#FAFAFA]"
+            }`}
+          >
+            {triggeredCount > 0 ? triggeredCount : activeCount}
+          </span>
+        )}
+      </IconButton>
+
+      {open && (
+        <div
+          data-testid="alerts-popover-panel"
+          className="absolute right-0 top-full mt-1.5 w-[310px] rounded-xl border border-white/[0.12] bg-[#18181B] shadow-2xl shadow-black/80 z-[95] overflow-hidden text-[11px] text-[#FAFAFA]"
+        >
+          <div className="px-3 py-2 border-b border-white/[0.07] flex items-center justify-between">
+            <span className="font-semibold">Алерты · {activeTicker}</span>
+            <Badge variant="neutral">{activeCount} акт.</Badge>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSubmit(e)}
+            className="p-2.5 border-b border-white/[0.07] flex items-center gap-1.5"
+          >
+            <Select
+              uiSize="sm"
+              value={ruleType}
+              data-testid="alerts-popover-rule"
+              onChange={(e) => setRuleType(e.target.value as AlertRuleType)}
+              className="h-6 text-[10px] w-28"
+            >
+              <option value="price_above">Цена ≥</option>
+              <option value="price_below">Цена ≤</option>
+              <option value="change_pct_above">Изм. % ≥</option>
+              <option value="iv_above">ATM IV ≥</option>
+            </Select>
+            <Input
+              type="text"
+              uiSize="sm"
+              inputMode="decimal"
+              value={threshold}
+              data-testid="alerts-popover-threshold"
+              onChange={(e) => setThreshold(e.target.value)}
+              placeholder={
+                ruleType === "iv_above"
+                  ? "35"
+                  : ruleType === "change_pct_above"
+                    ? "2,5"
+                    : lastPrice
+                      ? formatPrice(lastPrice)
+                      : "Порог"
+              }
+              className="h-6 flex-1 min-w-0 font-num text-[10.5px]"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="xs"
+              disabled={busy}
+              data-testid="alerts-popover-create-btn"
+              className="h-6 px-2"
+            >
+              <Plus className="h-3 w-3" strokeWidth={1.5} />
+            </Button>
+          </form>
+
+          {error && (
+            <div className="px-3 py-1 bg-red-500/10 text-[10px] text-red-300">{error}</div>
+          )}
+
+          <div className="max-h-[220px] overflow-y-auto divide-y divide-white/[0.05]">
+            {alerts.length === 0 ? (
+              <div className="p-4 text-center text-[10.5px] text-[#71717A]">
+                Нет активных алертов
+              </div>
+            ) : (
+              alerts.slice(0, 12).map((a) => (
+                <div
+                  key={a.id}
+                  data-testid={`alerts-popover-row-${a.id}`}
+                  className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-white/[0.03]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-[#FAFAFA]">{a.ticker}</span>
+                      <span className="text-[#A1A1AA] text-[10px]">
+                        {RULE_LABEL[a.rule_type]} {a.threshold ?? "—"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Badge variant={a.status === "TRIGGERED" ? "warning" : "positive"}>
+                      {a.status === "TRIGGERED" ? "Сраб." : "Акт."}
+                    </Badge>
+                    <button
+                      type="button"
+                      aria-label={`Удалить алерт ${a.id}`}
+                      onClick={() => void handleDelete(a.id)}
+                      className="text-[#71717A] hover:text-[#EF4444] cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

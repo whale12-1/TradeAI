@@ -93,6 +93,7 @@ export interface TopBarProps {
   presetBusy?: boolean;
   copilotAllowed?: boolean;
   showWindowControls?: boolean;
+  alertsSlot?: React.ReactNode;
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -128,6 +129,7 @@ export function TopBar({
   presetBusy = false,
   copilotAllowed = true,
   showWindowControls,
+  alertsSlot,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -360,6 +362,8 @@ export function TopBar({
               })}
             </div>
           )}
+
+          {alertsSlot}
 
           {onDetachWindow && <TearOffControls onDetach={onDetachWindow} />}
 

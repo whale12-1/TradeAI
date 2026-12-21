@@ -63,6 +63,10 @@ interface CommandPaletteProps {
   onApplyProfile?: (profileId: string) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onOpenExtensionsHub?: (tab?: ExtensionsHubTab) => void;
+  onOpenJournal?: () => void;
+  onCreateAlert?: () => void;
+  onToggleCopilot?: () => void;
+  onOpenHotkeys?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -216,6 +220,10 @@ export function CommandPalette({
   onApplyProfile,
   onSelectWorkspace,
   onOpenExtensionsHub,
+  onOpenJournal,
+  onCreateAlert,
+  onToggleCopilot,
+  onOpenHotkeys,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -324,6 +332,56 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenJournal
+        ? [
+            {
+              id: "action-journal",
+              group: "actions" as const,
+              label: "Журнал сделок",
+              sublabel: "Ручные + Автопилот, теги, заметки и CSV",
+              hint: "Alt+J",
+              keywords: "journal журнал сделки trade log csv заметки",
+              execute: onOpenJournal,
+            },
+          ]
+        : []),
+      ...(onCreateAlert
+        ? [
+            {
+              id: "action-create-alert",
+              group: "actions" as const,
+              label: "Создать алерт",
+              sublabel: `По тикеру ${activeTicker} (цена / % / IV)`,
+              hint: "Alt+A",
+              keywords: "alert алерт уведомление iv price цена",
+              execute: onCreateAlert,
+            },
+          ]
+        : []),
+      ...(onToggleCopilot
+        ? [
+            {
+              id: "action-toggle-copilot",
+              group: "actions" as const,
+              label: "Открыть/скрыть AI Copilot",
+              hint: "Alt+I",
+              keywords: "copilot ai ии помощник чат",
+              execute: onToggleCopilot,
+            },
+          ]
+        : []),
+      ...(onOpenHotkeys
+        ? [
+            {
+              id: "action-hotkeys",
+              group: "actions" as const,
+              label: "Справка по горячим клавишам",
+              hint: "?",
+              keywords: "hotkeys клавиши шорткаты справка помощь",
+              execute: onOpenHotkeys,
+            },
+          ]
+        : []),
       {
         id: "action-vwap",
         group: "actions",
@@ -498,6 +556,10 @@ export function CommandPalette({
     onApplyProfile,
     onSelectWorkspace,
     onOpenExtensionsHub,
+    onOpenJournal,
+    onCreateAlert,
+    onToggleCopilot,
+    onOpenHotkeys,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {
