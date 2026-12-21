@@ -354,6 +354,7 @@ export function App() {
   const [modulesStatus, setModulesStatus] = useState<ModulesStatusResponse | null>(null);
   const [workspaces, setWorkspaces] = useState<UserWorkspace[]>(DEFAULT_WORKSPACES);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState("ws_trading");
+  const [autopilotFallbackOpen, setAutopilotFallbackOpen] = useState(false);
   const [autopilotStatus, setAutopilotStatus] = useState<AutopilotStatus | null>(null);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [extensionsInitialTab, setExtensionsInitialTab] = useState<ExtensionsTab>("modules");
@@ -1772,8 +1773,18 @@ export function App() {
 
   const handleOpenAutopilot = useCallback(() => {
     const existing = workspaces.find((ws) => ws.view_type === "autopilot" || ws.id === "ws_autopilot");
-    setActiveWorkspaceId(existing?.id ?? "ws_autopilot");
+    if (existing) {
+      setAutopilotFallbackOpen(false);
+      setActiveWorkspaceId(existing.id);
+    } else {
+      setAutopilotFallbackOpen(true);
+    }
   }, [workspaces]);
+
+  const handleSelectWorkspace = useCallback((workspaceId: string) => {
+    setAutopilotFallbackOpen(false);
+    setActiveWorkspaceId(workspaceId);
+  }, []);
 
   // Gracefully fall back to ws_trading if active workspace's required module gets disabled
   useEffect(() => {
@@ -2008,8 +2019,11 @@ export function App() {
   const activeBrokerMode: BrokerMode =
     brokerStatus?.mode ?? portfolio?.broker_mode ?? health?.broker_mode ?? "paper";
 
-  const centerViewType =
-    activeWorkspace.view_type === "market_table" ? "quik_table" : activeWorkspace.view_type;
+  const centerViewType = autopilotFallbackOpen
+    ? "autopilot"
+    : activeWorkspace.view_type === "market_table"
+      ? "quik_table"
+      : activeWorkspace.view_type;
 
   const refreshAlertsData = useCallback(async () => {
     try {
@@ -2361,7 +2375,7 @@ export function App() {
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
         enabledModules={enabledModules}
-        onSelectWorkspace={setActiveWorkspaceId}
+        onSelectWorkspace={handleSelectWorkspace}
         onCreateWorkspace={handleCreateWorkspace}
         onDeleteWorkspace={handleDeleteWorkspace}
         activePresetId={modulesStatus?.active_preset ?? null}
@@ -2648,6 +2662,20 @@ export function App() {
         autopilotActiveCount={autopilotStatus?.active_bots_count ?? 0}
         autopilotPaused={autopilotStatus?.autopilot_paused ?? false}
         onOpenAutopilot={handleOpenAutopilot}
+        brokerConnected={
+          activeBrokerMode === "paper"
+            ? true
+            : Boolean(
+                brokerStatus?.connections?.find((c) => c.mode === activeBrokerMode)?.connected ??
+                  brokerStatus?.tinvest?.connected,
+              )
+        }
+        brokerAccountId={
+          brokerStatus?.connections?.find((c) => c.mode === activeBrokerMode)?.account_id ??
+          brokerStatus?.tinvest?.account_id ??
+          null
+        }
+        brokerError={brokerError}
       />
 
       <NewsShockBanner

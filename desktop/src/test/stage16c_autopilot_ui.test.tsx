@@ -122,4 +122,37 @@ describe("Stage 16C Autopilot UI", () => {
     fireEvent.click(btn);
     expect(onOpenAutopilot).toHaveBeenCalledTimes(1);
   });
+
+  it("shows green SANDBOX dot when connected and amber/red when disconnected or errored", () => {
+    const { rerender } = render(
+      <StatusBar
+        brokerMode="tinvest_sandbox"
+        wsConnected={true}
+        brokerConnected={true}
+        brokerAccountId="sbx-123"
+        brokerError={null}
+      />,
+    );
+    expect(screen.getByTestId("broker-mode-badge").className).toContain("bg-[#22C55E]");
+
+    rerender(
+      <StatusBar
+        brokerMode="tinvest_sandbox"
+        wsConnected={true}
+        brokerConnected={false}
+        brokerError={null}
+      />,
+    );
+    expect(screen.getByTestId("broker-mode-badge").className).toContain("bg-[#F59E0B]");
+
+    rerender(
+      <StatusBar
+        brokerMode="tinvest_sandbox"
+        wsConnected={true}
+        brokerConnected={true}
+        brokerError="503 unavailable"
+      />,
+    );
+    expect(screen.getByTestId("broker-mode-badge").className).toContain("bg-[#EF4444]");
+  });
 });

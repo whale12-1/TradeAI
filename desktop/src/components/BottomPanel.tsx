@@ -395,14 +395,14 @@ export function BottomPanel({
 
   const visibleTabs = useMemo(() => {
     const allTabs: [BottomTab, string, string][] = [
-      ["orderbook", "Стакан и Лента", "bottom-tab-orderbook"],
+      ["orderbook", "Стакан", "bottom-tab-orderbook"],
       ["orders", "Заявки", "tab-orders"],
       ["alerts", "Алерты", "bottom-tab-alerts"],
-      ["ml", "ML-диагностика", "bottom-tab-ml"],
+      ["ml", "ML", "bottom-tab-ml"],
       ["backtest", "Бэктест", "bottom-tab-backtest"],
       ["xray", "Рентген", "bottom-tab-xray"],
       ["news", "Новости", "bottom-tab-news"],
-      ["journal", "Журнал и Лимиты", "bottom-tab-journal"],
+      ["journal", "Журнал", "bottom-tab-journal"],
       ["bots", "Боты", "bottom-tab-bots"],
     ];
     return allTabs.filter(([id]) => {

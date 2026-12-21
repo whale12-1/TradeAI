@@ -56,6 +56,9 @@ export interface StatusBarProps {
   autopilotActiveCount?: number;
   autopilotPaused?: boolean;
   onOpenAutopilot?: () => void;
+  brokerConnected?: boolean;
+  brokerAccountId?: string | null;
+  brokerError?: string | null;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -147,6 +150,9 @@ export function StatusBar({
   autopilotActiveCount = 0,
   autopilotPaused = false,
   onOpenAutopilot,
+  brokerConnected,
+  brokerAccountId = null,
+  brokerError = null,
 }: StatusBarProps) {
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -212,25 +218,49 @@ export function StatusBar({
     >
       {/* Left: Broker, Feed, Session, Refresh, Reconciliation, Telemetry */}
       <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-        <button
-          type="button"
-          onClick={onOpenConnectModal}
-          data-testid="connect-broker-btn"
-          title={`Брокер: ${MODE_LABELS[brokerMode]} — нажмите для настройки`}
-          className={`h-5 px-1.5 rounded inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border border-transparent transition-colors ${
-            brokerMode === "tinvest_live"
-              ? "bg-[#EF4444]/15 text-[#FCA5A5] font-semibold hover:bg-[#EF4444]/25"
-              : "hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <span
-            data-testid="broker-mode-badge"
-            className={`h-1.5 w-1.5 rounded-full shrink-0 ${MODE_DOT_CLASSES[brokerMode]}`}
-          />
-          <span className="text-[10.5px] font-medium tracking-wide">
-            {MODE_LABELS[brokerMode]}
-          </span>
-        </button>
+        {(() => {
+          const isSandbox = brokerMode === "tinvest_sandbox";
+          const dotClass = brokerError
+            ? "bg-[#EF4444]"
+            : isSandbox
+              ? brokerConnected
+                ? "bg-[#22C55E]"
+                : "bg-[#F59E0B] animate-pulse"
+              : MODE_DOT_CLASSES[brokerMode];
+          const textClass = brokerError
+            ? "text-[#FCA5A5]"
+            : isSandbox && brokerConnected
+              ? "text-emerald-400"
+              : "";
+          const badgeTitle = brokerError
+            ? `Ошибка брокера: ${brokerError}`
+            : isSandbox
+              ? brokerConnected
+                ? `Подключено к песочнице Т-Банка${brokerAccountId ? ` (счёт ${brokerAccountId})` : ""}`
+                : "Режим SANDBOX выбран, но токен не подключён — нажмите для настройки"
+              : `Брокер: ${MODE_LABELS[brokerMode]} — нажмите для настройки`;
+          return (
+            <button
+              type="button"
+              onClick={onOpenConnectModal}
+              data-testid="connect-broker-btn"
+              title={badgeTitle}
+              className={`h-5 px-1.5 rounded inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border border-transparent transition-colors ${
+                brokerMode === "tinvest_live"
+                  ? "bg-[#EF4444]/15 text-[#FCA5A5] font-semibold hover:bg-[#EF4444]/25"
+                  : "hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span
+                data-testid="broker-mode-badge"
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+              />
+              <span className={`text-[10.5px] font-medium tracking-wide ${textClass}`}>
+                {MODE_LABELS[brokerMode]}
+              </span>
+            </button>
+          );
+        })()}
 
         <span className="h-3 w-px bg-[var(--border-subtle)] shrink-0" aria-hidden="true" />
 
