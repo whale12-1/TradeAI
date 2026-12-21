@@ -24,6 +24,7 @@ import {
   deploySandboxPortableAlphaPreset,
   fetchAutopilotStatus,
   fetchBasisRadar,
+  fetchOptionsIvRadar,
   pauseAutopilot,
   resumeAutopilot,
   updateAutopilotBot,
@@ -39,6 +40,7 @@ import type {
   BrokerMode,
   Timeframe,
 } from "../types/api";
+import type { OptionIvRadarResponse } from "../types/options";
 import { Badge, Button, type BadgeVariant } from "./ui";
 import { AutopilotBasisStrip } from "./autopilot/AutopilotBasisStrip";
 import { AutopilotBotRow } from "./autopilot/AutopilotBotRow";
@@ -91,6 +93,7 @@ export function AutopilotView({
 }: AutopilotViewProps) {
   const [status, setStatus] = useState<AutopilotStatus | null>(null);
   const [basisRadar, setBasisRadar] = useState<AutopilotBasisRadarResponse | null>(null);
+  const [ivRadar, setIvRadar] = useState<OptionIvRadarResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,6 +127,12 @@ export function AutopilotView({
       setBasisRadar(radar);
     } catch {
       // Non-critical telemetry strip: keep UI responsive if basis radar is unavailable.
+    }
+    try {
+      const iv = await fetchOptionsIvRadar(12);
+      setIvRadar(iv);
+    } catch {
+      // Non-critical telemetry strip: keep UI responsive if IV radar is unavailable.
     }
   }, [onStatusChange]);
 
@@ -603,8 +612,8 @@ export function AutopilotView({
         onDeployGlobalMacroPreset={() => void handleDeployGlobalMacroPreset()}
       />
 
-      {/* Stage 17D/17G: Compact Perpetual-vs-Spot Basis Radar strip */}
-      <AutopilotBasisStrip basisRadar={basisRadar} status={status} />
+      {/* Stage 17D/17G/18B: Compact Basis Radar & Options IV Radar strip */}
+      <AutopilotBasisStrip basisRadar={basisRadar} ivRadar={ivRadar} status={status} />
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

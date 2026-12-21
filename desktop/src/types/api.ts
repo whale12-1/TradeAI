@@ -1132,7 +1132,14 @@ export interface RetentionUpdateResponse {
   updated_at: string;
 }
 
-export type WorkspaceViewType = "trading" | "quik_table" | "bonds" | "analytics" | "autopilot" | string;
+export type WorkspaceViewType =
+  | "trading"
+  | "quik_table"
+  | "bonds"
+  | "analytics"
+  | "autopilot"
+  | "options"
+  | string;
 
 export interface WorkspaceLayout {
   sidebar_open?: boolean;

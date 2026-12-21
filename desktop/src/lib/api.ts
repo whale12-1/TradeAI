@@ -1734,3 +1734,76 @@ export async function fetchBasisRadar(limit = 12): Promise<AutopilotBasisRadarRe
     `/api/v1/autopilot/basis-radar?limit=${encodeURIComponent(String(limit))}`,
   );
 }
+
+// ------------------------------------------------------------------ Stage 18B Options Ecosystem
+
+import type {
+  OptionChainResponse,
+  OptionIvRadarResponse,
+  OptionLeg,
+  OptionPresetId,
+  OptionPresetResponse,
+  OptionPricingModel,
+  OptionStrategyAnalysis,
+  OptionStrategyRiskPreview,
+  OptionUnderlyingLeg,
+  OptionUnderlyingsResponse,
+} from "../types/options";
+
+export async function fetchOptionUnderlyings(): Promise<OptionUnderlyingsResponse> {
+  return requestJson<OptionUnderlyingsResponse>("/api/v1/options/underlyings");
+}
+
+export async function fetchOptionChain(
+  underlying: string,
+  expiry?: string | null,
+): Promise<OptionChainResponse> {
+  const params = new URLSearchParams({ underlying });
+  if (expiry) params.set("expiry", expiry);
+  return requestJson<OptionChainResponse>(`/api/v1/options/chain?${params.toString()}`);
+}
+
+export async function fetchOptionPreset(
+  underlying: string,
+  preset: OptionPresetId,
+  expiry?: string | null,
+): Promise<OptionPresetResponse> {
+  const params = new URLSearchParams({ underlying, preset });
+  if (expiry) params.set("expiry", expiry);
+  return requestJson<OptionPresetResponse>(`/api/v1/options/presets?${params.toString()}`);
+}
+
+export async function analyzeOptionStrategyApi(payload: {
+  underlying_price: string;
+  legs: OptionLeg[];
+  underlying_leg?: OptionUnderlyingLeg | null;
+  iv_shift_pct?: string;
+  model?: OptionPricingModel;
+  points_count?: number;
+}): Promise<OptionStrategyAnalysis> {
+  return requestJson<OptionStrategyAnalysis>("/api/v1/options/strategy/analyze", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function previewOptionStrategyRiskApi(payload: {
+  underlying_price: string;
+  legs: OptionLeg[];
+  underlying_leg?: OptionUnderlyingLeg | null;
+  iv_shift_pct?: string;
+  model?: OptionPricingModel;
+  points_count?: number;
+  allow_uncovered_short?: boolean;
+}): Promise<OptionStrategyRiskPreview> {
+  return requestJson<OptionStrategyRiskPreview>("/api/v1/options/strategy/preview-risk", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchOptionsIvRadar(limit = 12): Promise<OptionIvRadarResponse> {
+  return requestJson<OptionIvRadarResponse>(
+    `/api/v1/options/iv-radar?limit=${encodeURIComponent(String(limit))}`,
+  );
+}

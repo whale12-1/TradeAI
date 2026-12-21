@@ -1,13 +1,19 @@
 import { formatPrice } from "../../lib/format";
 import type { AutopilotBasisRadarResponse, AutopilotStatus } from "../../types/api";
+import type { OptionIvRadarResponse } from "../../types/options";
 import { Badge } from "../ui";
 
 export interface AutopilotBasisStripProps {
   basisRadar: AutopilotBasisRadarResponse | null;
+  ivRadar?: OptionIvRadarResponse | null;
   status: AutopilotStatus | null;
 }
 
-export function AutopilotBasisStrip({ basisRadar, status }: AutopilotBasisStripProps) {
+export function AutopilotBasisStrip({
+  basisRadar,
+  ivRadar = null,
+  status,
+}: AutopilotBasisStripProps) {
   return (
     <div
       data-testid="autopilot-basis-radar"
@@ -94,6 +100,40 @@ export function AutopilotBasisStrip({ basisRadar, status }: AutopilotBasisStripP
           Снимков: {basisRadar?.snapshots_count ?? 0}
         </span>
       </div>
+      {ivRadar && ivRadar.underlyings.length > 0 && (
+        <div
+          data-testid="autopilot-iv-radar"
+          className="w-full flex flex-wrap items-center gap-3 pt-1 border-t border-[var(--border-subtle)] text-[10.5px]"
+        >
+          <span className="text-[var(--text-muted)] uppercase tracking-wider font-medium whitespace-nowrap">
+            IV Radar
+          </span>
+          {ivRadar.underlyings.map((item) => {
+            const atm = item.latest?.atm_iv_pct ?? null;
+            const regimeVariant =
+              item.iv_regime === "PANIC_IV"
+                ? "negative"
+                : item.iv_regime === "ELEVATED"
+                  ? "warning"
+                  : item.iv_regime === "LOW_IV"
+                    ? "positive"
+                    : "neutral";
+            return (
+              <span
+                key={item.underlying}
+                data-testid={`iv-radar-${item.underlying}`}
+                className="inline-flex items-center gap-1 font-num whitespace-nowrap"
+              >
+                <span className="text-[var(--text-secondary)]">{item.underlying}:</span>
+                <span className="text-[var(--text-primary)]">
+                  {atm != null ? `${formatPrice(atm)}%` : "—"}
+                </span>
+                <Badge variant={regimeVariant}>{item.iv_regime}</Badge>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

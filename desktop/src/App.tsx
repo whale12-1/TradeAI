@@ -75,6 +75,7 @@ import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { AutopilotView } from "./components/AutopilotView";
+import { OptionsView } from "./components/options/OptionsView";
 import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
@@ -206,6 +207,17 @@ const DEFAULT_WORKSPACES: UserWorkspace[] = [
     created_at: "",
     updated_at: "",
   },
+  {
+    id: "ws_options",
+    name: "Опционы",
+    description: "Доска опционов FORTS (ROPD), IV Smile, Black-76 и конструктор",
+    view_type: "options",
+    layout: {},
+    is_default: true,
+    sort_order: 5,
+    created_at: "",
+    updated_at: "",
+  },
 ];
 
 const WORKSPACE_VIEW_MODULE_MAP: Record<string, string | null> = {
@@ -215,6 +227,7 @@ const WORKSPACE_VIEW_MODULE_MAP: Record<string, string | null> = {
   bonds: "bonds_yield",
   analytics: "ml_xray",
   autopilot: null,
+  options: null,
 };
 
 function isWorkspaceModuleEnabled(
@@ -1743,13 +1756,17 @@ export function App() {
     [workspaces, activeWorkspaceId],
   );
 
-  // Ensure the built-in Autopilot workspace tab is always available even for older DBs.
+  // Ensure built-in Autopilot & Options workspace tabs are always available even for older DBs.
   useEffect(() => {
     setWorkspaces((prev) => {
-      if (prev.some((ws) => ws.view_type === "autopilot" || ws.id === "ws_autopilot")) {
-        return prev;
+      let next = prev;
+      if (!next.some((ws) => ws.view_type === "autopilot" || ws.id === "ws_autopilot")) {
+        next = [...next, DEFAULT_WORKSPACES.find((w) => w.id === "ws_autopilot")!];
       }
-      return [...prev, DEFAULT_WORKSPACES.find((w) => w.id === "ws_autopilot")!];
+      if (!next.some((ws) => ws.view_type === "options" || ws.id === "ws_options")) {
+        next = [...next, DEFAULT_WORKSPACES.find((w) => w.id === "ws_options")!];
+      }
+      return next;
     });
   }, []);
 
@@ -2470,6 +2487,8 @@ export function App() {
               onStatusChange={setAutopilotStatus}
               onEvent={(kind, msg) => pushEvent(kind, msg)}
             />
+          ) : centerViewType === "options" ? (
+            <OptionsView />
           ) : (
             <>
               {multiChartEnabled ? (
