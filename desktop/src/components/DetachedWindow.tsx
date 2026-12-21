@@ -109,20 +109,30 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
       return;
     }
     let cancelled = false;
+    let activeController: AbortController | null = null;
     const load = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
       setCandlesLoading(true);
       try {
-        const rows = await fetchCandles(ticker, timeframe, 500);
-        if (!cancelled) {
+        const rows = await fetchCandles(ticker, timeframe, 500, controller.signal);
+        if (!cancelled && !controller.signal.aborted) {
           setCandles(rows);
           setCandlesError(null);
         }
       } catch (err) {
-        if (!cancelled) {
+        const isAborted =
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (typeof err === "object" &&
+            err !== null &&
+            (err as { name?: string }).name === "AbortError");
+        if (!cancelled && !controller.signal.aborted && !isAborted) {
           setCandlesError(err instanceof Error ? err.message : "Не удалось загрузить свечи");
         }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setCandlesLoading(false);
         }
       }
@@ -131,6 +141,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
     const timer = window.setInterval(() => void load(), 15000);
     return () => {
       cancelled = true;
+      activeController?.abort();
       window.clearInterval(timer);
     };
   }, [params.kind, ticker, timeframe]);

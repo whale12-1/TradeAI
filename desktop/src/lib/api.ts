@@ -365,10 +365,12 @@ export async function fetchCandles(
   ticker: string,
   timeframe: Timeframe,
   limit = 500,
+  signal?: AbortSignal,
 ): Promise<Candle[]> {
   const params = new URLSearchParams({ timeframe, limit: String(limit) });
   const payload = await requestJson<Candle[] | { candles?: Candle[] }>(
     `/api/v1/market/${encodeURIComponent(ticker)}/candles?${params.toString()}`,
+    signal ? { signal } : undefined,
   );
   if (Array.isArray(payload)) {
     return payload;
@@ -376,9 +378,14 @@ export async function fetchCandles(
   return payload.candles ?? [];
 }
 
-export async function fetchOrderbook(ticker: string, depth = 10): Promise<Orderbook> {
+export async function fetchOrderbook(
+  ticker: string,
+  depth = 10,
+  signal?: AbortSignal,
+): Promise<Orderbook> {
   return requestJson<Orderbook>(
     `/api/v1/market/${encodeURIComponent(ticker)}/orderbook?depth=${encodeURIComponent(String(depth))}`,
+    signal ? { signal } : undefined,
   );
 }
 
@@ -677,9 +684,14 @@ export async function reversePosition(ticker: string): Promise<OrderDiffView> {
   });
 }
 
-export async function fetchMarketTape(ticker: string, limit = 30): Promise<TapePrint[]> {
+export async function fetchMarketTape(
+  ticker: string,
+  limit = 30,
+  signal?: AbortSignal,
+): Promise<TapePrint[]> {
   return requestJson<TapePrint[]>(
     `/api/v1/market/${encodeURIComponent(ticker)}/tape?limit=${encodeURIComponent(String(limit))}`,
+    signal ? { signal } : undefined,
   );
 }
 
@@ -1094,16 +1106,19 @@ export async function deleteWorkspace(
   );
 }
 
-export async function fetchQuikScreener(params?: {
-  asset_class?: string;
-  preset?: string;
-  sort_by?: string;
-  sort_dir?: "asc" | "desc";
-  search?: string;
-  min_turnover_rub?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<ScreenerResponse> {
+export async function fetchQuikScreener(
+  params?: {
+    asset_class?: string;
+    preset?: string;
+    sort_by?: string;
+    sort_dir?: "asc" | "desc";
+    search?: string;
+    min_turnover_rub?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<ScreenerResponse> {
   const qs = new URLSearchParams();
   if (params?.asset_class) qs.set("asset_class", params.asset_class);
   if (params?.preset) qs.set("preset", params.preset);
@@ -1114,7 +1129,10 @@ export async function fetchQuikScreener(params?: {
   if (params?.limit !== undefined) qs.set("limit", String(params.limit));
   if (params?.offset !== undefined) qs.set("offset", String(params.offset));
   const query = qs.toString();
-  return requestJson<ScreenerResponse>(`/api/v1/quik/screener${query ? `?${query}` : ""}`);
+  return requestJson<ScreenerResponse>(
+    `/api/v1/quik/screener${query ? `?${query}` : ""}`,
+    signal ? { signal } : undefined,
+  );
 }
 
 // ============================================================================
@@ -1137,14 +1155,17 @@ export async function searchMarketInstruments(
   return requestJson<MarketSearchResponse>(`/api/v1/market/search?${qs.toString()}`);
 }
 
-export async function fetchBonds(params?: {
-  bond_type?: string;
-  min_ytm?: string;
-  max_years?: string;
-  search?: string;
-  sort_by?: string;
-  sort_dir?: "asc" | "desc";
-}): Promise<BondsListResponse> {
+export async function fetchBonds(
+  params?: {
+    bond_type?: string;
+    min_ytm?: string;
+    max_years?: string;
+    search?: string;
+    sort_by?: string;
+    sort_dir?: "asc" | "desc";
+  },
+  signal?: AbortSignal,
+): Promise<BondsListResponse> {
   const qs = new URLSearchParams();
   if (params?.bond_type) qs.set("bond_type", params.bond_type);
   if (params?.min_ytm) qs.set("min_ytm", params.min_ytm);
@@ -1153,21 +1174,28 @@ export async function fetchBonds(params?: {
   if (params?.sort_by) qs.set("sort_by", params.sort_by);
   if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
   const query = qs.toString();
-  return requestJson<BondsListResponse>(`/api/v1/bonds${query ? `?${query}` : ""}`);
+  return requestJson<BondsListResponse>(
+    `/api/v1/bonds${query ? `?${query}` : ""}`,
+    signal ? { signal } : undefined,
+  );
 }
 
 export async function refreshBonds(): Promise<BondsListResponse> {
   return requestJson<BondsListResponse>("/api/v1/bonds/refresh", { method: "POST" });
 }
 
-export async function calculateBondPurchase(payload: {
-  secid: string;
-  lots: number;
-  commission_pct?: string | null;
-}): Promise<BondPurchaseCalc> {
+export async function calculateBondPurchase(
+  payload: {
+    secid: string;
+    lots: number;
+    commission_pct?: string | null;
+  },
+  signal?: AbortSignal,
+): Promise<BondPurchaseCalc> {
   return requestJson<BondPurchaseCalc>("/api/v1/bonds/calculate", {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -1611,8 +1639,11 @@ import type {
   UpdateAutopilotPortfolioRiskPayload,
 } from "../types/api";
 
-export async function fetchAutopilotStatus(): Promise<AutopilotStatus> {
-  return requestJson<AutopilotStatus>("/api/v1/autopilot/status");
+export async function fetchAutopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
+  return requestJson<AutopilotStatus>(
+    "/api/v1/autopilot/status",
+    signal ? { signal } : undefined,
+  );
 }
 
 export async function pauseAutopilot(reason?: string): Promise<AutopilotStatus> {
@@ -1729,9 +1760,13 @@ export async function deploySandboxGlobalMacroPreset(): Promise<DeploySandboxFor
   );
 }
 
-export async function fetchBasisRadar(limit = 12): Promise<AutopilotBasisRadarResponse> {
+export async function fetchBasisRadar(
+  limit = 12,
+  signal?: AbortSignal,
+): Promise<AutopilotBasisRadarResponse> {
   return requestJson<AutopilotBasisRadarResponse>(
     `/api/v1/autopilot/basis-radar?limit=${encodeURIComponent(String(limit))}`,
+    signal ? { signal } : undefined,
   );
 }
 
@@ -1757,53 +1792,73 @@ export async function fetchOptionUnderlyings(): Promise<OptionUnderlyingsRespons
 export async function fetchOptionChain(
   underlying: string,
   expiry?: string | null,
+  signal?: AbortSignal,
 ): Promise<OptionChainResponse> {
   const params = new URLSearchParams({ underlying });
   if (expiry) params.set("expiry", expiry);
-  return requestJson<OptionChainResponse>(`/api/v1/options/chain?${params.toString()}`);
+  return requestJson<OptionChainResponse>(
+    `/api/v1/options/chain?${params.toString()}`,
+    signal ? { signal } : undefined,
+  );
 }
 
 export async function fetchOptionPreset(
   underlying: string,
   preset: OptionPresetId,
   expiry?: string | null,
+  signal?: AbortSignal,
 ): Promise<OptionPresetResponse> {
   const params = new URLSearchParams({ underlying, preset });
   if (expiry) params.set("expiry", expiry);
-  return requestJson<OptionPresetResponse>(`/api/v1/options/presets?${params.toString()}`);
+  return requestJson<OptionPresetResponse>(
+    `/api/v1/options/presets?${params.toString()}`,
+    signal ? { signal } : undefined,
+  );
 }
 
-export async function analyzeOptionStrategyApi(payload: {
-  underlying_price: string;
-  legs: OptionLeg[];
-  underlying_leg?: OptionUnderlyingLeg | null;
-  iv_shift_pct?: string;
-  model?: OptionPricingModel;
-  points_count?: number;
-}): Promise<OptionStrategyAnalysis> {
+export async function analyzeOptionStrategyApi(
+  payload: {
+    underlying_price: string;
+    legs: OptionLeg[];
+    underlying_leg?: OptionUnderlyingLeg | null;
+    iv_shift_pct?: string;
+    model?: OptionPricingModel;
+    points_count?: number;
+  },
+  signal?: AbortSignal,
+): Promise<OptionStrategyAnalysis> {
   return requestJson<OptionStrategyAnalysis>("/api/v1/options/strategy/analyze", {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
 }
 
-export async function previewOptionStrategyRiskApi(payload: {
-  underlying_price: string;
-  legs: OptionLeg[];
-  underlying_leg?: OptionUnderlyingLeg | null;
-  iv_shift_pct?: string;
-  model?: OptionPricingModel;
-  points_count?: number;
-  allow_uncovered_short?: boolean;
-}): Promise<OptionStrategyRiskPreview> {
+export async function previewOptionStrategyRiskApi(
+  payload: {
+    underlying_price: string;
+    legs: OptionLeg[];
+    underlying_leg?: OptionUnderlyingLeg | null;
+    iv_shift_pct?: string;
+    model?: OptionPricingModel;
+    points_count?: number;
+    allow_uncovered_short?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<OptionStrategyRiskPreview> {
   return requestJson<OptionStrategyRiskPreview>("/api/v1/options/strategy/preview-risk", {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
 }
 
-export async function fetchOptionsIvRadar(limit = 12): Promise<OptionIvRadarResponse> {
+export async function fetchOptionsIvRadar(
+  limit = 12,
+  signal?: AbortSignal,
+): Promise<OptionIvRadarResponse> {
   return requestJson<OptionIvRadarResponse>(
     `/api/v1/options/iv-radar?limit=${encodeURIComponent(String(limit))}`,
+    signal ? { signal } : undefined,
   );
 }

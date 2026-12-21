@@ -209,6 +209,12 @@ export function StatusBar({
         ? `Model Hub · ${modelHubStatus.active_model_name}`
         : `Открыть Model Hub (1 активный слот${mlStatus?.torch_version ? ` · PyTorch ${mlStatus.torch_version}` : ""})`;
 
+  const ramTooltip = effectiveHardware
+    ? effectiveHardware.process_rss_mb !== null && effectiveHardware.process_rss_mb !== undefined
+      ? `Процесс: ${Math.round(effectiveHardware.process_rss_mb)} МБ · Система: ${formatGb(effectiveHardware.ram_used_gb)} / ${formatGb(effectiveHardware.ram_total_gb)}`
+      : `Система: ${formatGb(effectiveHardware.ram_used_gb)} / ${formatGb(effectiveHardware.ram_total_gb)}`
+    : modelTitle;
+
   const handleSettingsClick = onOpenSettings ?? onOpenConnectModal;
 
   return (
@@ -438,8 +444,8 @@ export function StatusBar({
             type="button"
             onClick={onOpenModelHub}
             data-testid="model-hub-card"
-            title={modelTitle}
-            className="h-5 px-1.5 rounded border border-transparent hover:bg-white/[0.06] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 max-w-[230px]"
+            title={effectiveHardware ? `${modelTitle} · ${ramTooltip}` : modelTitle}
+            className="h-5 px-1.5 rounded border border-transparent hover:bg-white/[0.06] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 max-w-[260px]"
           >
             <Cpu className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
             <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${slotBadge.dotClass}`} />
@@ -451,8 +457,16 @@ export function StatusBar({
               {modelHubStatus?.active_model_name ?? slotBadge.label}
             </span>
             {effectiveHardware && (
-              <span className="text-[var(--text-muted)] font-num shrink-0">
-                · RAM {formatGb(effectiveHardware.ram_used_gb)}
+              <span
+                data-testid="statusbar-ram-indicator"
+                title={ramTooltip}
+                className="text-[var(--text-muted)] font-num shrink-0"
+              >
+                ·{" "}
+                {effectiveHardware.process_rss_mb !== null &&
+                effectiveHardware.process_rss_mb !== undefined
+                  ? `${Math.round(effectiveHardware.process_rss_mb)} МБ`
+                  : `RAM ${formatGb(effectiveHardware.ram_used_gb)}`}
               </span>
             )}
           </button>

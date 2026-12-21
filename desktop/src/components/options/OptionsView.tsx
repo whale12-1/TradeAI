@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
   analyzeOptionStrategyApi,
@@ -46,21 +46,53 @@ export function OptionsView() {
   const [riskPreview, setRiskPreview] = useState<OptionStrategyRiskPreview | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
 
+  const chainAbortRef = useRef<AbortController | null>(null);
+  const chainSeqRef = useRef(0);
+  const presetAbortRef = useRef<AbortController | null>(null);
+  const riskAbortRef = useRef<AbortController | null>(null);
+
+  const isAbortError = (err: unknown): boolean =>
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (typeof err === "object" && err !== null && (err as { name?: string }).name === "AbortError");
+
   const loadChain = useCallback(async (uCode: string, exp?: string | null) => {
+    chainAbortRef.current?.abort();
+    const controller = new AbortController();
+    chainAbortRef.current = controller;
+    const seq = ++chainSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchOptionChain(uCode, exp ?? undefined);
+      const data = await fetchOptionChain(uCode, exp ?? undefined, controller.signal);
+      if (seq !== chainSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setChain(data);
       setSelectedExpiry(data.expiry_date);
     } catch (err) {
+      if (seq !== chainSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Не удалось загрузить доску опционов.");
     } finally {
-      setLoading(false);
+      if (seq === chainSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    return () => {
+      chainAbortRef.current?.abort();
+      presetAbortRef.current?.abort();
+      riskAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    presetAbortRef.current?.abort();
+    riskAbortRef.current?.abort();
     void loadChain(underlying, null);
     setLegs([]);
     setUnderlyingLeg(null);
@@ -70,6 +102,8 @@ export function OptionsView() {
 
   const handleSelectExpiry = useCallback(
     (exp: string) => {
+      presetAbortRef.current?.abort();
+      riskAbortRef.current?.abort();
       setSelectedExpiry(exp);
       setLegs([]);
       setUnderlyingLeg(null);
@@ -87,22 +121,27 @@ export function OptionsView() {
       setAnalysis(null);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
-    analyzeOptionStrategyApi({
-      underlying_price: uPx,
-      legs,
-      underlying_leg: underlyingLeg,
-      iv_shift_pct: String(ivShiftPct),
-      model: chain?.model ?? "BLACK_76",
-    })
+    analyzeOptionStrategyApi(
+      {
+        underlying_price: uPx,
+        legs,
+        underlying_leg: underlyingLeg,
+        iv_shift_pct: String(ivShiftPct),
+        model: chain?.model ?? "BLACK_76",
+      },
+      controller.signal,
+    )
       .then((res) => {
-        if (!cancelled) setAnalysis(res);
+        if (!cancelled && !controller.signal.aborted) setAnalysis(res);
       })
-      .catch(() => {
-        if (!cancelled) setAnalysis(null);
+      .catch((err) => {
+        if (!cancelled && !controller.signal.aborted && !isAbortError(err)) setAnalysis(null);
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [chain?.underlying_price, chain?.model, legs, underlyingLeg, ivShiftPct]);
 
@@ -130,16 +169,26 @@ export function OptionsView() {
 
   const handleApplyPreset = useCallback(
     async (preset: OptionPresetId) => {
+      presetAbortRef.current?.abort();
+      const controller = new AbortController();
+      presetAbortRef.current = controller;
       setBusy(true);
       setRiskPreview(null);
       try {
-        const res = await fetchOptionPreset(underlying, preset, selectedExpiry);
+        const res = await fetchOptionPreset(
+          underlying,
+          preset,
+          selectedExpiry,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         setLegs(res.legs);
         setUnderlyingLeg(res.underlying_leg);
       } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : "Не удалось загрузить пресет стратегии.");
       } finally {
-        setBusy(false);
+        if (!controller.signal.aborted) setBusy(false);
       }
     },
     [underlying, selectedExpiry],
@@ -148,20 +197,28 @@ export function OptionsView() {
   const handlePreviewRisk = useCallback(async () => {
     const uPx = chain?.underlying_price;
     if (!uPx || legs.length === 0) return;
+    riskAbortRef.current?.abort();
+    const controller = new AbortController();
+    riskAbortRef.current = controller;
     setBusy(true);
     try {
-      const verdict = await previewOptionStrategyRiskApi({
-        underlying_price: uPx,
-        legs,
-        underlying_leg: underlyingLeg,
-        iv_shift_pct: String(ivShiftPct),
-        model: chain?.model ?? "BLACK_76",
-      });
+      const verdict = await previewOptionStrategyRiskApi(
+        {
+          underlying_price: uPx,
+          legs,
+          underlying_leg: underlyingLeg,
+          iv_shift_pct: String(ivShiftPct),
+          model: chain?.model ?? "BLACK_76",
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setRiskPreview(verdict);
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       setError(err instanceof Error ? err.message : "Ошибка проверки риска.");
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }, [chain?.underlying_price, chain?.model, legs, underlyingLeg, ivShiftPct]);
 

@@ -195,6 +195,7 @@ export interface HardwareTelemetry {
   ram_used_gb: number;
   ram_free_gb: number;
   ram_percent: number;
+  process_rss_mb?: number | null;
   gpus: GpuInfo[];
   torch_version: string | null;
   cuda_available: boolean;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   Bot,
@@ -111,26 +111,48 @@ export function AutopilotView({
 
   const isLiveBlocked = brokerMode === "tinvest_live";
 
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshSeqRef = useRef(0);
+
   const refresh = useCallback(async () => {
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    const seq = ++refreshSeqRef.current;
+
+    const isAborted = (err: unknown): boolean =>
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (typeof err === "object" &&
+        err !== null &&
+        (err as { name?: string }).name === "AbortError");
+
     try {
-      const next = await fetchAutopilotStatus();
+      const next = await fetchAutopilotStatus(controller.signal);
+      if (seq !== refreshSeqRef.current || controller.signal.aborted) return;
       setStatus(next);
       onStatusChange?.(next);
       setError(null);
     } catch (err) {
+      if (seq !== refreshSeqRef.current || controller.signal.aborted || isAborted(err)) return;
       setError(err instanceof Error ? err.message : "Не удалось загрузить статус автопилота");
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
     try {
-      const radar = await fetchBasisRadar(12);
-      setBasisRadar(radar);
+      const radar = await fetchBasisRadar(12, controller.signal);
+      if (seq === refreshSeqRef.current && !controller.signal.aborted) {
+        setBasisRadar(radar);
+      }
     } catch {
       // Non-critical telemetry strip: keep UI responsive if basis radar is unavailable.
     }
     try {
-      const iv = await fetchOptionsIvRadar(12);
-      setIvRadar(iv);
+      const iv = await fetchOptionsIvRadar(12, controller.signal);
+      if (seq === refreshSeqRef.current && !controller.signal.aborted) {
+        setIvRadar(iv);
+      }
     } catch {
       // Non-critical telemetry strip: keep UI responsive if IV radar is unavailable.
     }
@@ -139,9 +161,24 @@ export function AutopilotView({
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refresh();
     }, 10000);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void refresh();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      refreshAbortRef.current?.abort();
+    };
   }, [refresh]);
 
   const handleTogglePause = async () => {

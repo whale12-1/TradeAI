@@ -712,18 +712,20 @@ export function App() {
     };
   }, [pushEvent]);
 
-  // Refresh intraday scanner on filter change and every 60s
+  // Refresh intraday scanner on filter change and every 60s (paused while tab is hidden)
   useEffect(() => {
     void refreshScanner(scannerFilter);
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshScanner(scannerFilter);
     }, 60_000);
     return () => window.clearInterval(timer);
   }, [scannerFilter, refreshScanner]);
 
-  // Refresh session guard status every 30s
+  // Refresh session guard status every 30s (paused while tab is hidden)
   useEffect(() => {
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshSessionStatus();
     }, 30_000);
     return () => window.clearInterval(timer);
@@ -779,16 +781,17 @@ export function App() {
 
   // Load candles, fallback orderbook & live tape when ticker/timeframe changes
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
     setCandlesLoading(true);
     setCandlesError(null);
 
     Promise.allSettled([
-      fetchCandles(activeTicker, timeframe, 500),
-      fetchOrderbook(activeTicker, 10),
-      fetchMarketTape(activeTicker, 30),
+      fetchCandles(activeTicker, timeframe, 500, controller.signal),
+      fetchOrderbook(activeTicker, 10, controller.signal),
+      fetchMarketTape(activeTicker, 30, controller.signal),
     ]).then(([cRes, obRes, tapeRes]) => {
-      if (cancelled) {
+      if (cancelled || controller.signal.aborted) {
         return;
       }
       if (cRes.status === "fulfilled") {
@@ -816,13 +819,23 @@ export function App() {
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [activeTicker, timeframe]);
 
-  // WebSocket /ws/market with clean auto-reconnect
+  // WebSocket /ws/market with clean auto-reconnect (bounded exponential backoff)
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectAttempt = 0;
+
+    const clearPing = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
 
     const connect = async () => {
       if (disposed) {
@@ -835,12 +848,12 @@ export function App() {
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
-      let pingTimer: ReturnType<typeof setInterval> | null = null;
       ws.onopen = () => {
         if (disposed) {
           ws.close();
           return;
         }
+        reconnectAttempt = 0;
         setWsConnected(true);
         setBackendError(null);
         ws.send(JSON.stringify({ action: "subscribe", ticker: activeTickerRef.current }));
@@ -850,6 +863,7 @@ export function App() {
           }
         };
         sendPing();
+        clearPing();
         pingTimer = setInterval(sendPing, 10_000);
         pushEvent("ok", `WebSocket подключён (${activeTickerRef.current})`);
       };
@@ -986,18 +1000,17 @@ export function App() {
       };
 
       ws.onclose = () => {
-        if (pingTimer) {
-          clearInterval(pingTimer);
-          pingTimer = null;
-        }
+        clearPing();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         setWsConnected(false);
         if (!disposed) {
+          const delayMs = Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt, 5));
+          reconnectAttempt += 1;
           reconnectTimer = setTimeout(() => {
             void connect();
-          }, 2500);
+          }, delayMs);
         }
       };
 
@@ -1010,8 +1023,10 @@ export function App() {
 
     return () => {
       disposed = true;
+      clearPing();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
+        reconnectTimer = null;
       }
       wsRef.current?.close();
       wsRef.current = null;
@@ -1770,13 +1785,18 @@ export function App() {
     });
   }, []);
 
-  // Poll Autopilot summary softly for the StatusBar indicator.
+  // Poll Autopilot summary softly for the StatusBar indicator (paused while hidden).
   useEffect(() => {
     let cancelled = false;
+    let activeController: AbortController | null = null;
     const poll = () => {
-      fetchAutopilotStatus()
+      if (typeof document !== "undefined" && document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      fetchAutopilotStatus(controller.signal)
         .then((next) => {
-          if (!cancelled) setAutopilotStatus(next);
+          if (!cancelled && !controller.signal.aborted) setAutopilotStatus(next);
         })
         .catch(() => undefined);
     };
@@ -1784,6 +1804,7 @@ export function App() {
     const timer = window.setInterval(poll, 15000);
     return () => {
       cancelled = true;
+      activeController?.abort();
       window.clearInterval(timer);
     };
   }, []);

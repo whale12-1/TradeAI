@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -95,18 +95,36 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  const bondsAbortRef = useRef<AbortController | null>(null);
+  const bondsSeqRef = useRef(0);
+  const calcAbortRef = useRef<AbortController | null>(null);
+  const calcSeqRef = useRef(0);
+
+  const isAborted = (err: unknown): boolean =>
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (typeof err === "object" && err !== null && (err as { name?: string }).name === "AbortError");
+
   const loadBonds = useCallback(async () => {
+    bondsAbortRef.current?.abort();
+    const controller = new AbortController();
+    bondsAbortRef.current = controller;
+    const seq = ++bondsSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchBonds({
-        bond_type: bondType === "all" ? undefined : bondType,
-        min_ytm: normalizeDecimalParam(minYtmInput),
-        max_years: normalizeDecimalParam(maxYearsInput),
-        search: debouncedSearch || undefined,
-        sort_by: sortBy,
-        sort_dir: sortDir,
-      });
+      const res = await fetchBonds(
+        {
+          bond_type: bondType === "all" ? undefined : bondType,
+          min_ytm: normalizeDecimalParam(minYtmInput),
+          max_years: normalizeDecimalParam(maxYearsInput),
+          search: debouncedSearch || undefined,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+        },
+        controller.signal,
+      );
+      if (seq !== bondsSeqRef.current || controller.signal.aborted) return;
       const list = res?.bonds ?? [];
       setBonds(list);
       setSelectedSecid((prev) => {
@@ -116,15 +134,25 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         return list[0]?.secid ?? null;
       });
     } catch (err) {
+      if (seq !== bondsSeqRef.current || controller.signal.aborted || isAborted(err)) return;
       setError(err instanceof Error ? err.message : "Не удалось загрузить список облигаций");
     } finally {
-      setLoading(false);
+      if (seq === bondsSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [bondType, minYtmInput, maxYearsInput, debouncedSearch, sortBy, sortDir]);
 
   useEffect(() => {
     void loadBonds();
   }, [loadBonds]);
+
+  useEffect(() => {
+    return () => {
+      bondsAbortRef.current?.abort();
+      calcAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleRefreshFromMoex = async () => {
     setRefreshing(true);
@@ -159,21 +187,33 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
         setCalcResult(null);
         return;
       }
+      calcAbortRef.current?.abort();
+      const controller = new AbortController();
+      calcAbortRef.current = controller;
+      const seq = ++calcSeqRef.current;
+
       setCalcLoading(true);
       setCalcError(null);
       try {
         const comm = normalizeDecimalParam(rawComm);
-        const res = await calculateBondPurchase({
-          secid,
-          lots: parsedLots,
-          commission_pct: comm ?? null,
-        });
+        const res = await calculateBondPurchase(
+          {
+            secid,
+            lots: parsedLots,
+            commission_pct: comm ?? null,
+          },
+          controller.signal,
+        );
+        if (seq !== calcSeqRef.current || controller.signal.aborted) return;
         setCalcResult(res);
       } catch (err) {
+        if (seq !== calcSeqRef.current || controller.signal.aborted || isAborted(err)) return;
         setCalcError(err instanceof Error ? err.message : "Ошибка расчёта покупки");
         setCalcResult(null);
       } finally {
-        setCalcLoading(false);
+        if (seq === calcSeqRef.current && !controller.signal.aborted) {
+          setCalcLoading(false);
+        }
       }
     },
     [],

@@ -208,20 +208,32 @@ export function MarketScreenerView({
     };
   }, [columnsOpen]);
 
+  const rowsAbortRef = useRef<AbortController | null>(null);
+  const rowsSeqRef = useRef(0);
+
   const loadRows = useCallback(async () => {
+    rowsAbortRef.current?.abort();
+    const controller = new AbortController();
+    rowsAbortRef.current = controller;
+    const seq = ++rowsSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchQuikScreener({
-        asset_class: assetClass,
-        preset,
-        sort_by: sortBy,
-        sort_dir: sortDir,
-        search: debouncedSearch || undefined,
-        min_turnover_rub: minTurnover || undefined,
-        limit: PAGE_SIZE,
-        offset,
-      });
+      const res = await fetchQuikScreener(
+        {
+          asset_class: assetClass,
+          preset,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          search: debouncedSearch || undefined,
+          min_turnover_rub: minTurnover || undefined,
+          limit: PAGE_SIZE,
+          offset,
+        },
+        controller.signal,
+      );
+      if (seq !== rowsSeqRef.current || controller.signal.aborted) return;
       const nextRows = res?.rows ?? [];
       setRows(nextRows);
       setTotalCount(
@@ -231,15 +243,29 @@ export function MarketScreenerView({
         setUniverseCounts(res.universe_counts);
       }
     } catch (err) {
+      const isAborted =
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (typeof err === "object" &&
+          err !== null &&
+          (err as { name?: string }).name === "AbortError");
+      if (seq !== rowsSeqRef.current || controller.signal.aborted || isAborted) return;
       setError(err instanceof Error ? err.message : "Не удалось загрузить таблицу торгов");
     } finally {
-      setLoading(false);
+      if (seq === rowsSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover, offset]);
 
   useEffect(() => {
     void loadRows();
   }, [loadRows]);
+
+  useEffect(() => {
+    return () => {
+      rowsAbortRef.current?.abort();
+    };
+  }, []);
 
   const pluginColumnKeys = useMemo(() => {
     const keys = new Set<string>();
