@@ -48,9 +48,9 @@ function regimeBadgeClass(regime: RegimeId | undefined): string {
     case "choppy_range":
       return "border-amber-500/40 bg-amber-500/12 text-amber-300";
     case "high_vol_stress":
-      return "border-red-500/45 bg-red-500/15 text-sky-200";
+      return "border-red-500/45 bg-red-500/15 text-blue-400";
     default:
-      return "border-[#2a384b] bg-[#090c10] text-[#8b9bb0]";
+      return "border-[#27272A] bg-[#09090B] text-[#A1A1AA]";
   }
 }
 
@@ -65,7 +65,7 @@ function regimeDotClass(regime: RegimeId | undefined): string {
     case "high_vol_stress":
       return "bg-red-400";
     default:
-      return "bg-[#5d6d82]";
+      return "bg-[#71717A]";
   }
 }
 
@@ -118,7 +118,7 @@ function formatOutcomeClass(value: number | null): string {
   if (sign === -1) {
     return "text-rose-400";
   }
-  return "text-[#8b9bb0]";
+  return "text-[#A1A1AA]";
 }
 
 function correlationCellStyle(val: number): string {
@@ -148,7 +148,7 @@ function AnalogueMiniSvg({ series, matchIndex }: AnalogueMiniSvgProps) {
         priorPath: "",
         forwardPath: "",
         splitX: width / 2,
-        forwardColor: "#94a3b8",
+        forwardColor: "#A1A1AA",
         baselineY: height / 2,
       };
     }
@@ -200,7 +200,7 @@ function AnalogueMiniSvg({ series, matchIndex }: AnalogueMiniSvgProps) {
         y1={baselineY}
         x2={width - padX}
         y2={baselineY}
-        stroke="#1e2937"
+        stroke="#27272A"
         strokeWidth="0.75"
       />
       <line
@@ -208,7 +208,7 @@ function AnalogueMiniSvg({ series, matchIndex }: AnalogueMiniSvgProps) {
         y1={2}
         x2={splitX}
         y2={height - 2}
-        stroke="#64748b"
+        stroke="#71717A"
         strokeWidth="1"
         strokeDasharray="2 2"
       />
@@ -216,7 +216,7 @@ function AnalogueMiniSvg({ series, matchIndex }: AnalogueMiniSvgProps) {
         <path
           d={priorPath}
           fill="none"
-          stroke="#94a3b8"
+          stroke="#A1A1AA"
           strokeWidth="1.4"
           strokeLinejoin="round"
           strokeLinecap="round"
@@ -254,13 +254,13 @@ function DistributionBar({ stats }: DistributionBarProps) {
 
   return (
     <div className="space-y-1">
-      <div className="relative h-2.5 rounded bg-[#090c10] border border-[#1e2937] overflow-hidden">
+      <div className="relative h-2.5 rounded bg-[#09090B] border border-[#27272A] overflow-hidden">
         <div
-          className="absolute inset-y-0 w-px bg-[#475569]/80"
+          className="absolute inset-y-0 w-px bg-[#3F3F46]/80"
           style={{ left: `${zeroPos.toFixed(1)}%` }}
         />
         <div
-          className="absolute top-[2px] bottom-[2px] rounded-sm bg-teal-500/35 border border-teal-400/50"
+          className="absolute top-[2px] bottom-[2px] rounded-sm bg-white/[0.08] border border-white/[0.12]"
           style={{
             left: `${Math.min(p10Pos, p90Pos).toFixed(1)}%`,
             width: `${Math.max(2, Math.abs(p90Pos - p10Pos)).toFixed(1)}%`,
@@ -273,7 +273,7 @@ function DistributionBar({ stats }: DistributionBarProps) {
       </div>
       <div className="flex items-center justify-between text-[10px] font-num">
         <span className="text-rose-300">P10: {formatPercent(stats.p10_pct, true, 1)}</span>
-        <span className="text-[#e6edf3] font-medium">
+        <span className="text-[#FAFAFA] font-medium">
           Медиана: {formatPercent(stats.p50_pct, true, 1)}
         </span>
         <span className="text-emerald-300">P90: {formatPercent(stats.p90_pct, true, 1)}</span>
@@ -427,11 +427,11 @@ export function MlDiagnosticsTab({
 
   return (
     <div
-      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#10151d]"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#111113]"
       data-testid="ml-diagnostics-tab"
     >
       {/* Top row: regime badges + mode pill + stop-loss noise checker */}
-      <div className="shrink-0 border-b border-[#1e2937] px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+      <div className="shrink-0 border-b border-[#27272A] px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
           <span
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${regimeBadgeClass(
@@ -456,7 +456,7 @@ export function MlDiagnosticsTab({
           </span>
 
           <span
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-teal-500/35 bg-teal-500/10 text-[10px] font-mono text-teal-300 whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-white/[0.12] bg-white/[0.08] text-[10px] font-mono text-[#FAFAFA] whitespace-nowrap"
             data-testid="ml-mode-pill"
             title={`device: ${mlStatus?.device ?? hardware?.ml_device_policy ?? "cpu"}`}
           >
@@ -466,7 +466,7 @@ export function MlDiagnosticsTab({
 
           {hasSelection && (
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-sky-500/35 bg-sky-500/10 text-[10px] text-sky-300 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-blue-500/25 bg-[#3B82F6]/[0.12] text-[10px] text-blue-400 whitespace-nowrap"
               data-testid="ml-selection-badge"
             >
               <Layers className="h-3 w-3" />
@@ -480,7 +480,7 @@ export function MlDiagnosticsTab({
           onSubmit={(e) => void handleCheckStop(e)}
           className="flex items-center gap-1.5 shrink-0 flex-wrap"
         >
-          <label className="flex items-center gap-1 text-[10px] text-[#8b9bb0] whitespace-nowrap">
+          <label className="flex items-center gap-1 text-[10px] text-[#A1A1AA] whitespace-nowrap">
             <span>Проверить стоп-лосс (₽)</span>
             <input
               type="text"
@@ -492,21 +492,21 @@ export function MlDiagnosticsTab({
               }}
               placeholder="250,0"
               data-testid="ml-stop-input"
-              className="w-[70px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+              className="w-[70px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
             />
           </label>
           <button
             type="submit"
             disabled={checkingStop}
             data-testid="ml-check-stop-btn"
-            className="h-[22px] px-2 rounded border border-teal-500/40 bg-teal-500/15 text-teal-200 text-[11px] font-medium hover:bg-teal-500/25 disabled:opacity-45 cursor-pointer transition-colors whitespace-nowrap"
+            className="h-[22px] px-2 rounded border border-white/[0.12] bg-white/[0.08] text-[#FAFAFA] text-[11px] font-medium hover:bg-white/[0.08] disabled:opacity-45 cursor-pointer transition-colors whitespace-nowrap"
           >
             {checkingStop ? "…" : "Проверить"}
           </button>
 
           {stopNoise && (
             <div className="flex items-center gap-1.5 pl-1" data-testid="ml-stop-noise-result">
-              <div className="w-[64px] h-2 rounded bg-[#090c10] border border-[#1e2937] overflow-hidden">
+              <div className="w-[64px] h-2 rounded bg-[#09090B] border border-[#27272A] overflow-hidden">
                 <div
                   className={`h-full ${noiseBarColor(noiseProb)}`}
                   style={{ width: `${Math.min(100, Math.max(0, noiseProb)).toFixed(0)}%` }}
@@ -515,7 +515,7 @@ export function MlDiagnosticsTab({
               <span className={`text-[10px] font-num font-medium ${noiseTextColor(noiseProb)}`}>
                 {formatPercent(stopNoise.noise_hit_prob_pct, false, 0)}
               </span>
-              <span className="text-[10px] text-[#5d6d82] font-num hidden xl:inline">
+              <span className="text-[10px] text-[#71717A] font-num hidden xl:inline">
                 safe {formatPrice(stopNoise.safe_stop_price, 2)}
               </span>
             </div>
@@ -537,7 +537,7 @@ export function MlDiagnosticsTab({
 
       {/* Main body */}
       {loading && !diagnostics ? (
-        <div className="flex-1 flex items-center justify-center text-[11px] text-[#5d6d82]">
+        <div className="flex-1 flex items-center justify-center text-[11px] text-[#71717A]">
           Расчёт ML-диагностики для {ticker}…
         </div>
       ) : error && !diagnostics ? (
@@ -548,21 +548,21 @@ export function MlDiagnosticsTab({
         <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 grid grid-cols-1 lg:grid-cols-[1fr_240px] gap-2.5">
           {/* Left: Analogues */}
           <div className="min-w-0 space-y-2">
-            <div className="rounded border border-[#1e2937] bg-[#0c1017]/70 p-2 space-y-2">
+            <div className="rounded border border-[#27272A] bg-[#09090B]/70 p-2 space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[11px] font-semibold text-[#e6edf3]">
+                  <span className="text-[11px] font-semibold text-[#FAFAFA]">
                     На что похожа текущая ситуация
                   </span>
                   {selectedHorizonStats && (
-                    <span className="text-[10px] font-num text-[#8b9bb0] whitespace-nowrap">
+                    <span className="text-[10px] font-num text-[#A1A1AA] whitespace-nowrap">
                       +{formatPercent(selectedHorizonStats.positive_pct, false, 0)} положит. · MAE{" "}
                       {formatPercent(selectedHorizonStats.median_mae_pct, false, 1)}
                     </span>
                   )}
                 </div>
 
-                <div className="inline-flex items-center rounded border border-[#1e2937] bg-[#090c10] p-0.5 gap-0.5">
+                <div className="inline-flex items-center rounded border border-[#27272A] bg-[#09090B] p-0.5 gap-0.5">
                   {HORIZONS.map((h) => (
                     <button
                       key={h}
@@ -571,8 +571,8 @@ export function MlDiagnosticsTab({
                       data-testid={`ml-horizon-${h}`}
                       className={`h-[18px] px-2 rounded text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                         horizon === h
-                          ? "bg-teal-500/20 text-teal-200 border border-teal-500/40"
-                          : "text-[#8b9bb0] hover:text-[#e6edf3] border border-transparent"
+                          ? "bg-white/[0.08] text-[#FAFAFA] border border-white/[0.12]"
+                          : "text-[#A1A1AA] hover:text-[#FAFAFA] border border-transparent"
                       }`}
                     >
                       {h} дн.
@@ -584,13 +584,13 @@ export function MlDiagnosticsTab({
               {selectedHorizonStats ? (
                 <DistributionBar stats={selectedHorizonStats} />
               ) : (
-                <div className="text-[11px] text-[#5d6d82]">
+                <div className="text-[11px] text-[#71717A]">
                   Недостаточно данных для распределения горизонтов.
                 </div>
               )}
 
               {analogues?.summary_ru && (
-                <p className="text-[10px] text-[#8b9bb0] leading-snug">{analogues.summary_ru}</p>
+                <p className="text-[10px] text-[#A1A1AA] leading-snug">{analogues.summary_ru}</p>
               )}
             </div>
 
@@ -604,16 +604,16 @@ export function MlDiagnosticsTab({
                 return (
                   <div
                     key={`${match.ticker}-${match.date}`}
-                    className="rounded border border-[#1e2937] bg-[#0c1017]/80 p-1.5 min-w-0 flex flex-col gap-1"
+                    className="rounded border border-[#27272A] bg-[#09090B]/80 p-1.5 min-w-0 flex flex-col gap-1"
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
-                      <span className="font-semibold text-[#e6edf3] truncate">{match.ticker}</span>
-                      <span className="font-num text-teal-300 shrink-0">
+                      <span className="font-semibold text-[#FAFAFA] truncate">{match.ticker}</span>
+                      <span className="font-num text-[#FAFAFA] shrink-0">
                         {formatPercent(match.similarity_pct, false, 0)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[10px] font-num">
-                      <span className="text-[#5d6d82] truncate">
+                      <span className="text-[#71717A] truncate">
                         {formatDateShort(match.date)}
                       </span>
                       <span className={`font-medium shrink-0 ${formatOutcomeClass(outcome)}`}>
@@ -628,7 +628,7 @@ export function MlDiagnosticsTab({
                 );
               })}
               {topMatches.length === 0 && (
-                <div className="col-span-full text-[11px] text-[#5d6d82] py-2">
+                <div className="col-span-full text-[11px] text-[#71717A] py-2">
                   Исторические аналоги не найдены.
                 </div>
               )}
@@ -636,21 +636,21 @@ export function MlDiagnosticsTab({
           </div>
 
           {/* Right: Portfolio correlations */}
-          <div className="rounded border border-[#1e2937] bg-[#0c1017]/70 p-2 flex flex-col gap-1.5 min-w-0">
+          <div className="rounded border border-[#27272A] bg-[#09090B]/70 p-2 flex flex-col gap-1.5 min-w-0">
             <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold text-[#e6edf3] truncate">
+              <span className="text-[11px] font-semibold text-[#FAFAFA] truncate">
                 Корреляции портфеля
               </span>
               {portfolioDiag && portfolioDiag.tickers.length > 0 && (
-                <span className="text-[10px] font-num text-[#8b9bb0] shrink-0">
+                <span className="text-[10px] font-num text-[#A1A1AA] shrink-0">
                   avg {formatPrice(portfolioDiag.avg_correlation, 2)}
                 </span>
               )}
             </div>
 
             {!portfolioDiag || portfolioDiag.tickers.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center text-[11px] text-[#5d6d82] py-3 gap-1">
-                <ShieldAlert className="h-4 w-4 text-[#475569]" />
+              <div className="flex-1 flex flex-col items-center justify-center text-center text-[11px] text-[#71717A] py-3 gap-1">
+                <ShieldAlert className="h-4 w-4 text-[#3F3F46]" />
                 <span>Нет открытых позиций для матрицы корреляций</span>
               </div>
             ) : (
@@ -680,14 +680,14 @@ export function MlDiagnosticsTab({
                     {portfolioDiag.tickers.map((tk) => (
                       <div
                         key={`h-${tk}`}
-                        className="text-center text-[#8b9bb0] truncate px-0.5"
+                        className="text-center text-[#A1A1AA] truncate px-0.5"
                       >
                         {tk.slice(0, 4)}
                       </div>
                     ))}
                     {portfolioDiag.tickers.map((rowTk, rIdx) => (
                       <div key={`row-${rowTk}`} className="contents">
-                        <div className="text-[#8b9bb0] truncate pr-1 flex items-center">
+                        <div className="text-[#A1A1AA] truncate pr-1 flex items-center">
                           {rowTk.slice(0, 5)}
                         </div>
                         {portfolioDiag.tickers.map((colTk, cIdx) => {
@@ -695,7 +695,7 @@ export function MlDiagnosticsTab({
                           return (
                             <div
                               key={`${rowTk}-${colTk}`}
-                              className="h-[22px] rounded-sm flex items-center justify-center text-[#e6edf3]"
+                              className="h-[22px] rounded-sm flex items-center justify-center text-[#FAFAFA]"
                               style={{ backgroundColor: correlationCellStyle(cellVal) }}
                               title={`${rowTk} / ${colTk}: ${formatPrice(cellVal, 2)}`}
                             >
@@ -713,10 +713,10 @@ export function MlDiagnosticsTab({
                     {portfolioDiag.sector_concentration.map((sec) => (
                       <span
                         key={sec.sector}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#1e2937] bg-[#090c10] text-[9px] text-[#8b9bb0]"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#27272A] bg-[#09090B] text-[9px] text-[#A1A1AA]"
                       >
                         <span className="truncate max-w-[90px]">{sec.sector}</span>
-                        <span className="font-num text-[#e6edf3]">
+                        <span className="font-num text-[#FAFAFA]">
                           {formatPercent(sec.weight_pct, false, 0)}
                         </span>
                       </span>

@@ -485,7 +485,7 @@ describe("TopBar & StatusBar Session HUD & Anti-Tilt Cooldown", () => {
     );
     badge = screen.getByTestId("session-guard-badge");
     expect(badge).toHaveTextContent("Закрыто");
-    expect(badge.className).toContain("text-[#8b9bb0]");
+    expect(badge.className).toContain("text-[#A1A1AA]");
   });
 
   it("opens anti-tilt cooldown modal, displays overnight cash hint, and enforces reason >= 3 chars", async () => {

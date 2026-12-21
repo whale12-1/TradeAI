@@ -156,14 +156,14 @@ export function ConnectBrokerModal({
         }
       }}
     >
-      <div className="w-full max-w-[460px] rounded-lg border border-[#1e2937] bg-[#10151d] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-[460px] rounded-lg border border-[#27272A] bg-[#111113] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[#1e2937] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[#27272A] flex items-center justify-between">
           <div>
-            <h2 id="connect-broker-title" className="text-[14px] font-semibold text-[#e6edf3]">
+            <h2 id="connect-broker-title" className="text-[14px] font-semibold text-[#FAFAFA]">
               Подключить Т-Инвестиции
             </h2>
-            <p className="text-[11px] text-[#8b9bb0] mt-0.5">
+            <p className="text-[11px] text-[#A1A1AA] mt-0.5">
               Режим брокера и безопасное хранение токена
             </p>
           </div>
@@ -172,7 +172,7 @@ export function ConnectBrokerModal({
             onClick={onClose}
             aria-label="Закрыть окно"
             data-testid="modal-close-btn"
-            className="h-7 w-7 rounded hover:bg-[#141b24] flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+            className="h-7 w-7 rounded hover:bg-[#18181B] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -182,7 +182,7 @@ export function ConnectBrokerModal({
         <form onSubmit={handleSubmit} className="p-4 space-y-3.5">
           {/* Mode radio cards */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-[#8b9bb0]">Режим торговли</div>
+            <div className="text-[11px] font-medium text-[#A1A1AA]">Режим торговли</div>
             {MODE_OPTIONS.map((opt) => {
               const active = selectedMode === opt.value;
               return (
@@ -200,18 +200,18 @@ export function ConnectBrokerModal({
                         ? "border-rose-500/60 bg-rose-500/15"
                         : "border-emerald-500/50 bg-emerald-500/10"
                       : opt.danger
-                        ? "border-rose-500/25 bg-[#090c10] hover:border-rose-500/50"
-                        : "border-[#1e2937] bg-[#090c10] hover:border-[#2f4054]"
+                        ? "border-rose-500/25 bg-[#09090B] hover:border-rose-500/50"
+                        : "border-[#27272A] bg-[#09090B] hover:border-[#27272A]"
                   }`}
                 >
                   <div
                     className={`text-[12px] font-semibold ${
-                      opt.danger ? "text-rose-200" : "text-[#e6edf3]"
+                      opt.danger ? "text-rose-200" : "text-[#FAFAFA]"
                     }`}
                   >
                     {opt.title}
                   </div>
-                  <div className="text-[11px] text-[#8b9bb0] mt-0.5">{opt.desc}</div>
+                  <div className="text-[11px] text-[#A1A1AA] mt-0.5">{opt.desc}</div>
                 </button>
               );
             })}
@@ -248,7 +248,7 @@ export function ConnectBrokerModal({
                     onChange={(e) => setLiveConfirmPhrase(e.target.value)}
                     placeholder="LIVE"
                     data-testid="live-confirm-phrase-input"
-                    className="w-full h-8 px-2.5 rounded bg-[#090c10] border border-rose-500/45 focus:border-rose-400 focus:outline-none text-[12px] font-mono text-rose-100"
+                    className="w-full h-8 px-2.5 rounded bg-[#09090B] border border-rose-500/45 focus:border-rose-400 focus:outline-none text-[12px] font-mono text-rose-100"
                   />
                 </label>
               )}
@@ -258,7 +258,7 @@ export function ConnectBrokerModal({
           {/* Token Input (only for T-Invest non-LIVE modes) */}
           {selectedMode !== "paper" && selectedMode !== "tinvest_live" && (
             <div className="space-y-1.5">
-              <label htmlFor="tinvest-token-input" className="block text-[11px] font-medium text-[#8b9bb0]">
+              <label htmlFor="tinvest-token-input" className="block text-[11px] font-medium text-[#A1A1AA]">
                 API-токен Т-Инвестиций
               </label>
               <div className="relative flex items-center">
@@ -271,20 +271,20 @@ export function ConnectBrokerModal({
                   onChange={(e) => setToken(e.target.value)}
                   placeholder="t.xxxxxxxxxxxxxxxx…"
                   data-testid="tinvest-token-input"
-                  className="w-full h-9 pl-3 pr-9 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-[12px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82]"
+                  className="w-full h-9 pl-3 pr-9 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-[12px] font-mono text-[#FAFAFA] placeholder:text-[#71717A]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowToken((v) => !v)}
                   aria-label={showToken ? "Скрыть токен" : "Показать токен"}
-                  className="absolute right-2 h-6 w-6 flex items-center justify-center text-[#5d6d82] hover:text-[#e6edf3] cursor-pointer"
+                  className="absolute right-2 h-6 w-6 flex items-center justify-center text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
                 >
                   {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               </div>
 
-              <div className="rounded border border-teal-500/25 bg-teal-500/8 p-2 flex items-start gap-2 text-[11px] text-teal-200/90">
-                <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5 text-teal-400" />
+              <div className="rounded border border-white/[0.12] bg-white/[0.08] p-2 flex items-start gap-2 text-[11px] text-[#FAFAFA]">
+                <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#FAFAFA]" />
                 <span>
                   Токен сохраняется строго в{" "}
                   <strong>Windows Credential Manager / DPAPI</strong> (keyring) и никогда не записывается в{" "}
@@ -296,9 +296,9 @@ export function ConnectBrokerModal({
 
           {/* Existing connection indicator */}
           {brokerStatus?.tinvest?.connected && brokerStatus.tinvest.token_masked && (
-            <div className="text-[11px] text-[#8b9bb0] flex items-center justify-between px-2.5 py-1.5 rounded bg-[#090c10] border border-[#1e2937]">
+            <div className="text-[11px] text-[#A1A1AA] flex items-center justify-between px-2.5 py-1.5 rounded bg-[#09090B] border border-[#27272A]">
               <span>Сохранённый токен:</span>
-              <span className="font-mono text-[#e6edf3]">{brokerStatus.tinvest.token_masked}</span>
+              <span className="font-mono text-[#FAFAFA]">{brokerStatus.tinvest.token_masked}</span>
             </div>
           )}
 
@@ -335,7 +335,7 @@ export function ConnectBrokerModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-8 px-3 rounded border border-[#1e2937] bg-[#141b24] hover:bg-[#1a2430] text-[12px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+              className="h-8 px-3 rounded border border-[#27272A] bg-[#18181B] hover:bg-[#222226] text-[12px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
             >
               Закрыть
             </button>

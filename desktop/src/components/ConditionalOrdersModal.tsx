@@ -261,9 +261,9 @@ export function ConditionalOrdersModal({
         }
       }}
     >
-      <div className="w-full max-w-[560px] max-h-[90vh] flex flex-col rounded-xl border border-slate-400/20 bg-[#0e1319] shadow-2xl overflow-hidden text-[#f1f5f9]">
+      <div className="w-full max-w-[560px] max-h-[90vh] flex flex-col rounded-xl border border-white/[0.08] bg-[#111113] shadow-2xl overflow-hidden text-[#FAFAFA]">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-400/12 flex items-center justify-between gap-2 bg-[#131a22]">
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#18181B]">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
             <h2 id="conditional-orders-title" className="text-[13.5px] font-semibold truncate">
@@ -291,7 +291,7 @@ export function ConditionalOrdersModal({
             type="button"
             onClick={onClose}
             aria-label="Закрыть окно"
-            className="h-7 w-7 rounded-md border border-slate-400/15 bg-[#090c10] hover:border-slate-400/35 flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer transition-colors"
+            className="h-7 w-7 rounded-md border border-white/[0.08] bg-[#09090B] hover:border-white/[0.08] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer transition-colors"
           >
             <X className="h-4 w-4" />
           </button>
@@ -311,7 +311,7 @@ export function ConditionalOrdersModal({
                 className={`h-8 px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
                   executionVenue === "BROKER_SERVER"
                     ? "border-emerald-500/55 bg-emerald-500/15 text-emerald-200"
-                    : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                    : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA]"
                 }`}
               >
                 Серверная (брокер)
@@ -326,7 +326,7 @@ export function ConditionalOrdersModal({
                 className={`h-8 px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
                   executionVenue === "LOCAL_TERMINAL"
                     ? "border-amber-500/55 bg-amber-500/15 text-amber-200"
-                    : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                    : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA]"
                 }`}
               >
                 Локальная (терминал)
@@ -370,12 +370,12 @@ export function ConditionalOrdersModal({
                 data-testid={`cond-type-${opt.id}`}
                 className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
                   orderType === opt.id
-                    ? "border-teal-500/55 bg-teal-500/12 text-[#f1f5f9]"
-                    : "border-slate-400/12 bg-[#090c10] text-[#8b9bb0] hover:border-slate-400/30 hover:text-[#e2e8f0]"
+                    ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]"
+                    : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA] hover:border-white/[0.08] hover:text-[#FAFAFA]"
                 }`}
               >
                 <div className="text-[11.5px] font-semibold font-mono">{opt.label}</div>
-                <div className="text-[10px] text-[#8b9bb0] mt-0.5 leading-tight">{opt.desc}</div>
+                <div className="text-[10px] text-[#A1A1AA] mt-0.5 leading-tight">{opt.desc}</div>
               </button>
             ))}
           </div>
@@ -383,7 +383,7 @@ export function ConditionalOrdersModal({
           <form id="conditional-order-form" onSubmit={(e) => void handleDraftSubmit(e)} className="space-y-3">
             {/* Common row */}
             <div className="grid grid-cols-3 gap-2.5">
-              <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+              <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                 <span>Тикер</span>
                 <input
                   type="text"
@@ -393,11 +393,11 @@ export function ConditionalOrdersModal({
                     if (draftOrder) clearDraft();
                   }}
                   data-testid="cond-ticker-input"
-                  className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-[12px] font-semibold text-[#f1f5f9]"
+                  className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-[12px] font-semibold text-[#FAFAFA]"
                 />
               </label>
 
-              <div className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+              <div className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                 <span>Сторона</span>
                 <div className="grid grid-cols-2 gap-1 h-[30px]">
                   <button
@@ -410,7 +410,7 @@ export function ConditionalOrdersModal({
                     className={`rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
                       side === "buy"
                         ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                        : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                        : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA]"
                     }`}
                   >
                     Покупка
@@ -425,7 +425,7 @@ export function ConditionalOrdersModal({
                     className={`rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
                       side === "sell"
                         ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
-                        : "border-slate-400/15 bg-[#090c10] text-[#8b9bb0]"
+                        : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA]"
                     }`}
                   >
                     Продажа
@@ -433,7 +433,7 @@ export function ConditionalOrdersModal({
                 </div>
               </div>
 
-              <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+              <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                 <span>Лоты</span>
                 <input
                   type="text"
@@ -444,7 +444,7 @@ export function ConditionalOrdersModal({
                     if (draftOrder) clearDraft();
                   }}
                   data-testid="cond-lots-input"
-                  className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                  className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                 />
               </label>
             </div>
@@ -452,7 +452,7 @@ export function ConditionalOrdersModal({
             {/* Type-specific fields */}
             {orderType === "STOP_LIMIT" && (
               <div className="grid grid-cols-2 gap-2.5">
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Цена активации (trigger) ₽</span>
                   <input
                     type="text"
@@ -464,11 +464,11 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="280,00"
                     data-testid="cond-trigger-price-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
 
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Защитный спред, %</span>
                   <input
                     type="text"
@@ -480,7 +480,7 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="0,30"
                     data-testid="cond-spread-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
               </div>
@@ -488,7 +488,7 @@ export function ConditionalOrdersModal({
 
             {orderType === "OCO" && (
               <div className="grid grid-cols-3 gap-2.5">
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Take-Profit ₽</span>
                   <input
                     type="text"
@@ -500,11 +500,11 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="310,00"
                     data-testid="cond-tp-price-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-emerald-500/30 focus:border-emerald-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-emerald-200"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-emerald-500/30 focus:border-emerald-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-emerald-200"
                   />
                 </label>
 
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Stop-Loss ₽</span>
                   <input
                     type="text"
@@ -516,11 +516,11 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="270,00"
                     data-testid="cond-sl-price-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-rose-500/30 focus:border-rose-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-rose-200"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-rose-500/30 focus:border-rose-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-rose-200"
                   />
                 </label>
 
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Защитный спред, %</span>
                   <input
                     type="text"
@@ -532,7 +532,7 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="0,30"
                     data-testid="cond-spread-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
               </div>
@@ -540,7 +540,7 @@ export function ConditionalOrdersModal({
 
             {orderType === "TRAILING_STOP" && (
               <div className="grid grid-cols-3 gap-2.5">
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Отступ трейлинга, %</span>
                   <input
                     type="text"
@@ -552,11 +552,11 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="1,50"
                     data-testid="cond-trail-offset-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
 
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Опорная цена ₽</span>
                   <input
                     type="text"
@@ -568,11 +568,11 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="285,00"
                     data-testid="cond-ref-price-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
 
-                <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+                <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                   <span>Защитный спред, %</span>
                   <input
                     type="text"
@@ -584,13 +584,13 @@ export function ConditionalOrdersModal({
                     }}
                     placeholder="0,30"
                     data-testid="cond-spread-input"
-                    className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-right font-num tabular-nums text-[12px] text-[#f1f5f9]"
+                    className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-right font-num tabular-nums text-[12px] text-[#FAFAFA]"
                   />
                 </label>
               </div>
             )}
 
-            <label className="flex flex-col gap-1 text-[10.5px] text-[#8b9bb0]">
+            <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
               <span>Тезис сделки (опционально)</span>
               <input
                 type="text"
@@ -598,7 +598,7 @@ export function ConditionalOrdersModal({
                 onChange={(e) => setThesis(e.target.value)}
                 placeholder="Например: защита прибыли при пробое уровня"
                 data-testid="cond-thesis-input"
-                className="h-[30px] px-2.5 rounded-md bg-[#090c10] border border-slate-400/15 focus:border-teal-500/60 focus:outline-none text-[11.5px] text-[#f1f5f9] placeholder:text-[#5d6d82]"
+                className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-[11.5px] text-[#FAFAFA] placeholder:text-[#71717A]"
               />
             </label>
           </form>
@@ -616,19 +616,19 @@ export function ConditionalOrdersModal({
           {draftOrder && (
             <div
               data-testid="cond-draft-preview"
-              className="rounded-lg border border-sky-500/35 bg-[#131a22] p-3 space-y-2.5"
+              className="rounded-lg border border-blue-500/25 bg-[#18181B] p-3 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="px-1.5 py-px rounded border border-sky-500/45 bg-sky-500/15 text-[10px] font-mono font-semibold text-sky-300">
+                  <span className="px-1.5 py-px rounded border border-blue-500/25 bg-[#3B82F6]/[0.12] text-[10px] font-mono font-semibold text-blue-400">
                     {draftOrder.status}
                   </span>
-                  <span className="text-[11.5px] font-semibold text-[#f1f5f9]">
+                  <span className="text-[11.5px] font-semibold text-[#FAFAFA]">
                     Предпросмотр защиты RiskEngine
                   </span>
                 </div>
                 {draftOrder.oco_group_id && (
-                  <span className="px-1.5 py-px rounded border border-teal-500/35 bg-teal-500/10 text-[9.5px] font-mono text-teal-300">
+                  <span className="px-1.5 py-px rounded border border-white/[0.12] bg-white/[0.08] text-[9.5px] font-mono text-[#FAFAFA]">
                     OCO ×{draftLegs.length}
                   </span>
                 )}
@@ -638,27 +638,27 @@ export function ConditionalOrdersModal({
                 {draftLegs.map((leg) => (
                   <div
                     key={leg.id}
-                    className="rounded-md border border-slate-400/12 bg-[#090c10] p-2.5 space-y-1.5 text-[11px]"
+                    className="rounded-md border border-white/[0.08] bg-[#09090B] p-2.5 space-y-1.5 text-[11px]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-[#cbd5e1]">
+                      <span className="font-mono text-[10.5px] text-[#E4E4E7]">
                         {leg.order_type}
                         {leg.oco_leg_role ? ` · ${leg.oco_leg_role}` : ""}
                       </span>
-                      <span className="font-num tabular-nums text-[#8b9bb0]">
+                      <span className="font-num tabular-nums text-[#A1A1AA]">
                         {leg.lots} лот. ({leg.quantity} шт.)
                       </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8b9bb0]">Триггер:</span>
-                        <span className="font-num tabular-nums text-[#f1f5f9]">
+                        <span className="text-[#A1A1AA]">Триггер:</span>
+                        <span className="font-num tabular-nums text-[#FAFAFA]">
                           {formatPrice(leg.trigger_price)} ₽
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8b9bb0]">Лимит защиты:</span>
+                        <span className="text-[#A1A1AA]">Лимит защиты:</span>
                         <span
                           data-testid="cond-preview-limit-price"
                           className="font-num tabular-nums font-semibold text-amber-300"
@@ -667,19 +667,19 @@ export function ConditionalOrdersModal({
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8b9bb0]">Объём:</span>
-                        <span className="font-num tabular-nums text-[#cbd5e1]">
+                        <span className="text-[#A1A1AA]">Объём:</span>
+                        <span className="font-num tabular-nums text-[#E4E4E7]">
                           {formatRub(leg.estimated_notional_rub, 2)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8b9bb0]">Комиссия:</span>
-                        <span className="font-num tabular-nums text-[#cbd5e1]">
+                        <span className="text-[#A1A1AA]">Комиссия:</span>
+                        <span className="font-num tabular-nums text-[#E4E4E7]">
                           {formatRub(leg.estimated_commission_rub, 2)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between col-span-2 pt-1 border-t border-slate-400/10">
-                        <span className="text-[#8b9bb0]">
+                      <div className="flex items-center justify-between col-span-2 pt-1 border-t border-white/[0.08]">
+                        <span className="text-[#A1A1AA]">
                           Макс. проскальзывание ({formatPercent(leg.protective_spread_pct, false, 2)}):
                         </span>
                         <span className="font-num tabular-nums text-rose-300">
@@ -689,10 +689,10 @@ export function ConditionalOrdersModal({
                     </div>
 
                     {leg.risk_notes?.length > 0 && (
-                      <ul className="pt-1 border-t border-slate-400/10 space-y-0.5 text-[10.5px] text-[#9db0c6]">
+                      <ul className="pt-1 border-t border-white/[0.08] space-y-0.5 text-[10.5px] text-[#A1A1AA]">
                         {leg.risk_notes.map((note, idx) => (
                           <li key={idx} className="flex items-start gap-1.5">
-                            <span className="text-teal-400 mt-0.5">•</span>
+                            <span className="text-[#FAFAFA] mt-0.5">•</span>
                             <span>{note}</span>
                           </li>
                         ))}
@@ -706,13 +706,13 @@ export function ConditionalOrdersModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-4 py-3 border-t border-slate-400/12 bg-[#131a22] flex items-center justify-between gap-2">
+        <div className="px-4 py-3 border-t border-white/[0.08] bg-[#18181B] flex items-center justify-between gap-2">
           {!draftOrder ? (
             <>
               <button
                 type="button"
                 onClick={onClose}
-                className="h-[32px] px-3 rounded-md border border-slate-400/15 bg-[#090c10] hover:text-[#f1f5f9] text-[11.5px] text-[#8b9bb0] cursor-pointer transition-colors"
+                className="h-[32px] px-3 rounded-md border border-white/[0.08] bg-[#09090B] hover:text-[#FAFAFA] text-[11.5px] text-[#A1A1AA] cursor-pointer transition-colors"
               >
                 Отмена
               </button>
@@ -721,7 +721,7 @@ export function ConditionalOrdersModal({
                 form="conditional-order-form"
                 disabled={busy}
                 data-testid="cond-draft-btn"
-                className="h-[32px] px-4 rounded-md border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 text-[11.5px] font-semibold text-sky-200 cursor-pointer disabled:opacity-50 transition-colors"
+                className="h-[32px] px-4 rounded-md border border-blue-500/25 bg-[#3B82F6]/[0.12] hover:bg-white/[0.08] text-[11.5px] font-semibold text-blue-400 cursor-pointer disabled:opacity-50 transition-colors"
               >
                 {busy ? "Расчёт…" : "Рассчитать DRAFT"}
               </button>
@@ -733,7 +733,7 @@ export function ConditionalOrdersModal({
                 disabled={busy}
                 onClick={() => void handleDiscardDraft()}
                 data-testid="cond-discard-draft-btn"
-                className="h-[32px] px-3 rounded-md border border-slate-400/15 bg-[#090c10] hover:border-rose-500/40 hover:text-rose-200 text-[11.5px] text-[#8b9bb0] cursor-pointer disabled:opacity-50 transition-colors"
+                className="h-[32px] px-3 rounded-md border border-white/[0.08] bg-[#09090B] hover:border-rose-500/40 hover:text-rose-200 text-[11.5px] text-[#A1A1AA] cursor-pointer disabled:opacity-50 transition-colors"
               >
                 Отменить черновик
               </button>

@@ -291,7 +291,7 @@ export function BarReplayBar({
 
         {!session ? (
           <>
-            <span className="text-[#8b9bb0] font-medium">{ticker}</span>
+            <span className="text-[#A1A1AA] font-medium">{ticker}</span>
             <select
               aria-label="Таймфрейм реплея"
               data-testid="replay-tf-select"
@@ -321,7 +321,7 @@ export function BarReplayBar({
               onChange={(e) => setEndDate(e.target.value)}
               className="h-6 px-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[10.5px]"
             />
-            <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+            <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
               <span>Капитал</span>
               <input
                 type="text"
@@ -336,7 +336,7 @@ export function BarReplayBar({
               disabled={busy}
               data-testid="replay-start-btn"
               onClick={() => void handleStart()}
-              className="h-6 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#090c10] font-semibold text-[10.5px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-6 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#09090B] font-semibold text-[10.5px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
               <Play className="h-3 w-3" />
               <span>Старт</span>
@@ -344,23 +344,23 @@ export function BarReplayBar({
           </>
         ) : (
           <>
-            <span className="font-num text-[#e2e8f0]" data-testid="replay-bar-counter">
+            <span className="font-num text-[#FAFAFA]" data-testid="replay-bar-counter">
               {session.cursor_idx + 1}/{session.total_bars}
             </span>
-            <span className="text-[#8b9bb0] font-num" data-testid="replay-virtual-time">
+            <span className="text-[#A1A1AA] font-num" data-testid="replay-virtual-time">
               {formatMskTimestamp(session.virtual_now_utc)}
             </span>
             {session.regime && (
-              <span className="h-5 px-2 rounded-full border border-teal-500/35 bg-teal-500/12 text-teal-200 text-[9.5px] inline-flex items-center">
+              <span className="h-5 px-2 rounded-full border border-white/[0.12] bg-white/[0.08] text-[#FAFAFA] text-[9.5px] inline-flex items-center">
                 {session.regime.label_ru}
               </span>
             )}
-            <span className="h-5 px-2 rounded-lg bg-white/[0.05] text-[#cbd5e1] font-num text-[10.5px] inline-flex items-center gap-1">
+            <span className="h-5 px-2 rounded-lg bg-white/[0.05] text-[#E4E4E7] font-num text-[10.5px] inline-flex items-center gap-1">
               <span>Equity:</span>
               <strong data-testid="replay-equity">{formatRub(session.portfolio.total_equity_rub)}</strong>
             </span>
             {activePos && (
-              <span className="h-5 px-2 rounded-lg bg-white/[0.05] text-[#cbd5e1] font-num text-[10px] inline-flex items-center">
+              <span className="h-5 px-2 rounded-lg bg-white/[0.05] text-[#E4E4E7] font-num text-[10px] inline-flex items-center">
                 Поз: {activePos.lots} лот. @ {formatPrice(activePos.avg_price)}
               </span>
             )}
@@ -381,7 +381,7 @@ export function BarReplayBar({
                 disabled={busy || session.finished || Boolean(report)}
                 data-testid="replay-step-btn"
                 onClick={() => void handleStep(1)}
-                className="h-6 px-2 rounded-lg border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.1] text-[#f1f5f9] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                className="h-6 px-2 rounded-lg border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.1] text-[#FAFAFA] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 <StepForward className="h-3 w-3" />
                 <span>Step (+1)</span>
@@ -396,7 +396,7 @@ export function BarReplayBar({
                     className={`h-5 px-1.5 rounded text-[10px] font-mono cursor-pointer ${
                       speed === spd
                         ? "bg-amber-500/30 text-amber-100"
-                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                        : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                     }`}
                   >
                     {spd}x
@@ -432,7 +432,7 @@ export function BarReplayBar({
           aria-label="Закрыть Bar Replay"
           data-testid="replay-close-btn"
           onClick={() => void handleResetAndClose()}
-          className={`${session ? "" : "ml-auto "}h-6 w-6 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer`}
+          className={`${session ? "" : "ml-auto "}h-6 w-6 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer`}
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -450,8 +450,8 @@ export function BarReplayBar({
                 onClick={() => setOrderType(ot)}
                 className={`h-5 px-2 rounded text-[10px] font-mono cursor-pointer ${
                   orderType === ot
-                    ? "bg-white/[0.12] text-[#f1f5f9]"
-                    : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                    ? "bg-white/[0.12] text-[#FAFAFA]"
+                    : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                 }`}
               >
                 {ot}
@@ -459,7 +459,7 @@ export function BarReplayBar({
             ))}
           </div>
 
-          <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+          <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
             <span>Лоты</span>
             <input
               type="text"
@@ -471,7 +471,7 @@ export function BarReplayBar({
           </label>
 
           {orderType === "LIMIT" && (
-            <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+            <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
               <span>Цена</span>
               <input
                 type="text"
@@ -484,7 +484,7 @@ export function BarReplayBar({
             </label>
           )}
 
-          <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+          <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
             <span>SL</span>
             <input
               type="text"
@@ -496,7 +496,7 @@ export function BarReplayBar({
             />
           </label>
 
-          <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+          <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
             <span>TP</span>
             <input
               type="text"
@@ -528,7 +528,7 @@ export function BarReplayBar({
           </button>
 
           {session.last_events.length > 0 && (
-            <span className="ml-auto text-[10px] text-[#8b9bb0] truncate max-w-[340px]">
+            <span className="ml-auto text-[10px] text-[#A1A1AA] truncate max-w-[340px]">
               {session.last_events[session.last_events.length - 1]}
             </span>
           )}
@@ -574,7 +574,7 @@ export function BarReplayBar({
                 onSessionChange(null);
                 onReportChange(null);
               }}
-              className="h-6 px-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer text-[10.5px]"
+              className="h-6 px-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[#E4E4E7] inline-flex items-center gap-1 cursor-pointer text-[10.5px]"
             >
               <RotateCcw className="h-3 w-3" />
               <span>Новая сессия</span>
@@ -583,50 +583,50 @@ export function BarReplayBar({
 
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[10.5px]">
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Gross</div>
-              <div className="font-num font-semibold text-[#f1f5f9]">
+              <div className="text-[#71717A]">Gross</div>
+              <div className="font-num font-semibold text-[#FAFAFA]">
                 {formatSignedRub(report.gross_pnl_rub)}
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Fees</div>
+              <div className="text-[#71717A]">Fees</div>
               <div className="font-num font-semibold text-amber-300">
                 {formatRub(report.fees_rub)}
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Net</div>
+              <div className="text-[#71717A]">Net</div>
               <div className="font-num font-semibold text-emerald-300" data-testid="replay-report-net">
                 {formatSignedRub(report.net_pnl_rub)}
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Max DD</div>
+              <div className="text-[#71717A]">Max DD</div>
               <div className="font-num font-semibold text-rose-300" data-testid="replay-report-dd">
                 {formatRub(report.max_dd_rub)} ({formatPercent(report.max_dd_pct)})
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Win Rate</div>
-              <div className="font-num font-semibold text-[#f1f5f9]">
+              <div className="text-[#71717A]">Win Rate</div>
+              <div className="font-num font-semibold text-[#FAFAFA]">
                 {formatPercent(report.win_rate_pct)} ({report.wins_count}/{report.trades_count})
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Avg MAE / MFE</div>
-              <div className="font-num font-semibold text-[#f1f5f9]">
+              <div className="text-[#71717A]">Avg MAE / MFE</div>
+              <div className="font-num font-semibold text-[#FAFAFA]">
                 {formatPrice(report.avg_mae_r)}R / {formatPrice(report.avg_mfe_r)}R
               </div>
             </div>
             <div className="rounded-lg bg-white/[0.04] p-2">
-              <div className="text-[#64748b]">Avg R</div>
-              <div className="font-num font-semibold text-[#f1f5f9]">
+              <div className="text-[#71717A]">Avg R</div>
+              <div className="font-num font-semibold text-[#FAFAFA]">
                 {formatPrice(report.avg_realized_r)}R
               </div>
             </div>
           </div>
 
-          <pre className="whitespace-pre-wrap rounded-lg bg-black/30 border border-white/[0.06] p-2 text-[10.5px] text-[#cbd5e1] max-h-32 overflow-y-auto font-sans">
+          <pre className="whitespace-pre-wrap rounded-lg bg-black/30 border border-white/[0.06] p-2 text-[10.5px] text-[#E4E4E7] max-h-32 overflow-y-auto font-sans">
             {report.coach_markdown}
           </pre>
         </div>

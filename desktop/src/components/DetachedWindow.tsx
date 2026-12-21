@@ -15,8 +15,8 @@ import type {
 import { CandleChart } from "./CandleChart";
 
 const LINK_DOT: Record<LinkGroup, string> = {
-  none: "bg-[#475569]",
-  blue: "bg-sky-400",
+  none: "bg-[#3F3F46]",
+  blue: "bg-[#3B82F6]/[0.12]",
   green: "bg-emerald-400",
   amber: "bg-amber-400",
 };

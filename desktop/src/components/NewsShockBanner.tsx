@@ -21,7 +21,7 @@ export function NewsShockBanner({ events, onDismiss }: NewsShockBannerProps) {
         <div
           key={ev.id}
           data-testid={`news-shock-toast-${ev.id}`}
-          className="rounded-lg border border-rose-500/50 bg-[#2a1218]/95 px-2.5 py-2 shadow-xl text-[11px] text-rose-100"
+          className="rounded-lg border border-rose-500/50 bg-[#18181B]/95 px-2.5 py-2 shadow-xl text-[11px] text-rose-100"
         >
           <div className="flex items-start gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-px text-rose-400" />

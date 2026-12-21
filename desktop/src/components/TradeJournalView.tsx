@@ -80,7 +80,7 @@ function tagChipClass(tag: string, active: boolean): string {
       ? "border-rose-500/45 bg-rose-500/15 text-rose-200"
       : "border-emerald-500/45 bg-emerald-500/15 text-emerald-200";
   }
-  return "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3] hover:border-[#2a384b]";
+  return "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#27272A]";
 }
 
 function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
@@ -97,7 +97,7 @@ function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(
-        <strong key={`${keyPrefix}-b-${partIdx}`} className="font-semibold text-[#e6edf3]">
+        <strong key={`${keyPrefix}-b-${partIdx}`} className="font-semibold text-[#FAFAFA]">
           {token.slice(2, -2)}
         </strong>,
       );
@@ -105,7 +105,7 @@ function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
       nodes.push(
         <code
           key={`${keyPrefix}-c-${partIdx}`}
-          className="px-1 rounded bg-[#090c10] border border-[#1e2937] font-mono text-[10px] text-teal-300"
+          className="px-1 rounded bg-[#09090B] border border-[#27272A] font-mono text-[10px] text-[#FAFAFA]"
         >
           {token.slice(1, -1)}
         </code>,
@@ -125,7 +125,7 @@ function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
 function SafeMarkdownBlock({ markdown }: { markdown: string }) {
   const lines = markdown.split("\n");
   return (
-    <div className="space-y-1 text-[11px] leading-relaxed text-[#d7e0ea] break-words">
+    <div className="space-y-1 text-[11px] leading-relaxed text-[#E4E4E7] break-words">
       {lines.map((rawLine, idx) => {
         const trimmed = rawLine.trim();
         if (!trimmed) {
@@ -134,7 +134,7 @@ function SafeMarkdownBlock({ markdown }: { markdown: string }) {
         const headingMatch = trimmed.match(/^#{1,3}\s+(.*)$/);
         if (headingMatch) {
           return (
-            <div key={`hd-${idx}`} className="text-[11px] font-semibold text-[#e6edf3] pt-0.5">
+            <div key={`hd-${idx}`} className="text-[11px] font-semibold text-[#FAFAFA] pt-0.5">
               {renderInlineMarkdown(headingMatch[1] ?? "", `hd-${idx}`)}
             </div>
           );
@@ -143,7 +143,7 @@ function SafeMarkdownBlock({ markdown }: { markdown: string }) {
         if (bulletMatch) {
           return (
             <div key={`bl-${idx}`} className="flex items-start gap-1.5 pl-1">
-              <span className="mt-1.5 h-1 w-1 rounded-full bg-teal-400 shrink-0" />
+              <span className="mt-1.5 h-1 w-1 rounded-full bg-white/[0.08] shrink-0" />
               <span className="min-w-0">
                 {renderInlineMarkdown(bulletMatch[2] ?? "", `bl-${idx}`)}
               </span>
@@ -355,12 +355,12 @@ export function TradeJournalView({
   return (
     <div className="flex-1 min-h-0 overflow-auto" data-testid="trade-journal-view">
       {rows.length === 0 ? (
-        <div className="px-3 py-3 text-[11px] text-[#5d6d82]">
+        <div className="px-3 py-3 text-[11px] text-[#71717A]">
           {loading ? "Загрузка журнала сделок…" : "Сделок пока нет"}
         </div>
       ) : (
         <table className="w-full text-[11px] border-collapse">
-          <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+          <thead className="sticky top-0 bg-[#111113] z-10 border-b border-[#27272A]/70 text-[10px] uppercase tracking-wider text-[#71717A]">
             <tr>
               <th className="py-1 px-2 text-left font-medium">Время</th>
               <th className="py-1 px-2 text-left font-medium">Тикер</th>
@@ -373,7 +373,7 @@ export function TradeJournalView({
               <th className="py-1 px-2 text-right font-medium">Оценка</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#1e2937]/40 font-num">
+          <tbody className="divide-y divide-[#27272A]/40 font-num">
             {rows.map((row) => {
               const isExpanded = expandedTradeId === row.trade_id;
               const draft = getDraft(row);
@@ -388,20 +388,20 @@ export function TradeJournalView({
                     data-testid={`journal-trade-row-${row.trade_id}`}
                     aria-expanded={isExpanded}
                     className={`cursor-pointer transition-colors ${
-                      isExpanded ? "bg-[#141b24]" : "hover:bg-[#141b24]/70"
+                      isExpanded ? "bg-[#18181B]" : "hover:bg-[#18181B]/70"
                     }`}
                   >
-                    <td className="py-1 px-2 text-[#5d6d82] whitespace-nowrap">
+                    <td className="py-1 px-2 text-[#71717A] whitespace-nowrap">
                       <span className="inline-flex items-center gap-1">
                         {isExpanded ? (
-                          <ChevronDown className="h-3 w-3 text-teal-400 shrink-0" />
+                          <ChevronDown className="h-3 w-3 text-[#FAFAFA] shrink-0" />
                         ) : (
-                          <ChevronRight className="h-3 w-3 text-[#5d6d82] shrink-0" />
+                          <ChevronRight className="h-3 w-3 text-[#71717A] shrink-0" />
                         )}
                         {formatTimeShort(row.executed_at)}
                       </span>
                     </td>
-                    <td className="py-1 px-2 font-sans font-medium text-[#e6edf3]">
+                    <td className="py-1 px-2 font-sans font-medium text-[#FAFAFA]">
                       {row.ticker}
                     </td>
                     <td
@@ -411,14 +411,14 @@ export function TradeJournalView({
                     >
                       {row.side === "buy" ? "Покупка" : "Продажа"}
                     </td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{row.lots}</td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3] whitespace-nowrap">
+                    <td className="py-1 px-2 text-right text-[#FAFAFA]">{row.lots}</td>
+                    <td className="py-1 px-2 text-right text-[#FAFAFA] whitespace-nowrap">
                       {formatPrice(row.price)}
                     </td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3] whitespace-nowrap">
+                    <td className="py-1 px-2 text-right text-[#FAFAFA] whitespace-nowrap">
                       {formatRub(row.notional_rub)}
                     </td>
-                    <td className="py-1 px-1.5 text-right text-[#8b9bb0] whitespace-nowrap">
+                    <td className="py-1 px-1.5 text-right text-[#A1A1AA] whitespace-nowrap">
                       {formatRub(row.commission_rub)}
                     </td>
                     <td className="py-1 px-2 font-sans">
@@ -433,13 +433,13 @@ export function TradeJournalView({
                             </span>
                           ))}
                           {row.tags.length > 2 && (
-                            <span className="text-[9px] text-[#8b9bb0]">
+                            <span className="text-[9px] text-[#A1A1AA]">
                               +{row.tags.length - 2}
                             </span>
                           )}
                         </div>
                       ) : (
-                        <span className="text-[#5d6d82]">—</span>
+                        <span className="text-[#71717A]">—</span>
                       )}
                     </td>
                     <td className="py-1 px-2 text-right whitespace-nowrap">
@@ -450,34 +450,34 @@ export function TradeJournalView({
                           {row.discipline_score}
                         </span>
                       ) : (
-                        <span className="text-[#5d6d82]">—</span>
+                        <span className="text-[#71717A]">—</span>
                       )}
                     </td>
                   </tr>
 
                   {isExpanded && (
                     <tr
-                      className="bg-[#0d1219]"
+                      className="bg-[#09090B]"
                       data-testid={`journal-review-card-${row.trade_id}`}
                     >
                       <td colSpan={9} className="px-3 py-2.5 font-sans">
-                        <div className="rounded-md border border-[#1e2937] bg-[#10151d] p-2.5 space-y-2">
+                        <div className="rounded-md border border-[#27272A] bg-[#111113] p-2.5 space-y-2">
                           {/* Header + risk metadata */}
                           <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-2 text-[11px] font-medium text-[#e6edf3]">
+                            <div className="flex items-center gap-2 text-[11px] font-medium text-[#FAFAFA]">
                               <span>AI-журнал · {row.ticker}</span>
                               {row.stop_loss && (
-                                <span className="px-1.5 py-px rounded border border-[#1e2937] bg-[#090c10] text-[9.5px] font-num text-rose-300">
+                                <span className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[9.5px] font-num text-rose-300">
                                   SL {formatPrice(row.stop_loss)}
                                 </span>
                               )}
                               {row.take_profit && (
-                                <span className="px-1.5 py-px rounded border border-[#1e2937] bg-[#090c10] text-[9.5px] font-num text-emerald-300">
+                                <span className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[9.5px] font-num text-emerald-300">
                                   TP {formatPrice(row.take_profit)}
                                 </span>
                               )}
                               {row.risk_pct && (
-                                <span className="px-1.5 py-px rounded border border-[#1e2937] bg-[#090c10] text-[9.5px] font-num text-[#8b9bb0]">
+                                <span className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[9.5px] font-num text-[#A1A1AA]">
                                   Риск {formatPercent(row.risk_pct)}
                                 </span>
                               )}
@@ -523,7 +523,7 @@ export function TradeJournalView({
                               onChange={(e) => handleNoteChange(row, e.target.value)}
                               placeholder="Заметка по сделке: план входа, стоп, эмоции…"
                               data-testid={`journal-note-${row.trade_id}`}
-                              className="w-full resize-none rounded border border-[#1e2937] bg-[#090c10] px-2 py-1.5 text-[11px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none leading-snug"
+                              className="w-full resize-none rounded border border-[#27272A] bg-[#09090B] px-2 py-1.5 text-[11px] text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none leading-snug"
                             />
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <div className="flex items-center gap-1.5">
@@ -547,7 +547,7 @@ export function TradeJournalView({
                                   onClick={() => void handleAiReview(row)}
                                   disabled={isReviewing}
                                   data-testid={`journal-ai-review-${row.trade_id}`}
-                                  className="h-[24px] px-2.5 rounded border border-teal-500/45 bg-teal-500/15 hover:bg-teal-500/25 text-[10.5px] font-medium text-teal-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  className="h-[24px] px-2.5 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[10.5px] font-medium text-[#FAFAFA] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                                 >
                                   {isReviewing ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -576,10 +576,10 @@ export function TradeJournalView({
                           {row.ai_review_markdown && (
                             <div
                               data-testid={`journal-ai-review-text-${row.trade_id}`}
-                              className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2 space-y-1.5"
+                              className="rounded border border-[#27272A] bg-[#09090B] px-2.5 py-2 space-y-1.5"
                             >
                               <SafeMarkdownBlock markdown={row.ai_review_markdown} />
-                              <div className="pt-1 border-t border-[#1e2937]/60 text-[9.5px] text-[#5d6d82]">
+                              <div className="pt-1 border-t border-[#27272A]/60 text-[9.5px] text-[#71717A]">
                                 Аналитический разбор дисциплины процесса (не является
                                 индивидуальной инвестиционной рекомендацией, не ИИР).
                               </div>

@@ -102,7 +102,7 @@ function sampleCategoryLabel(sample: ChatMLSample): string {
 const MODE_LABELS: Record<ModelHubMode, { label: string; cls: string }> = {
   fallback: {
     label: "Не загружена / Fallback",
-    cls: "border-[#2f4054] bg-[#141b24] text-[#8b9bb0]",
+    cls: "border-[#27272A] bg-[#18181B] text-[#A1A1AA]",
   },
   local_gguf: {
     label: "Локальная GGUF (Vulkan)",
@@ -110,7 +110,7 @@ const MODE_LABELS: Record<ModelHubMode, { label: string; cls: string }> = {
   },
   ollama: {
     label: "Ollama",
-    cls: "border-sky-500/40 bg-sky-500/12 text-sky-300",
+    cls: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400",
   },
   cloud_byok: {
     label: "Cloud BYOK",
@@ -125,11 +125,11 @@ function compatBadgeClass(code: ModelCompatibilityCode): string {
     case "heavy":
       return "border-amber-500/40 bg-amber-500/12 text-amber-300";
     case "vision":
-      return "border-sky-500/40 bg-sky-500/12 text-sky-300";
+      return "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400";
     case "insufficient":
       return "border-rose-500/45 bg-rose-500/12 text-rose-300";
     default:
-      return "border-[#2f4054] bg-[#141b24] text-[#8b9bb0]";
+      return "border-[#27272A] bg-[#18181B] text-[#A1A1AA]";
   }
 }
 
@@ -507,20 +507,20 @@ export function ModelHubModal({
         }
       }}
     >
-      <div className="w-full max-w-[780px] max-h-[86vh] rounded-lg border border-[#1e2937] bg-[#10151d] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-[780px] max-h-[86vh] rounded-lg border border-[#27272A] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[#1e2937] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 py-3 border-b border-[#27272A] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-teal-400 shrink-0" />
-              <h2 id="model-hub-title" className="text-[14px] font-semibold text-[#e6edf3]">
+              <Cpu className="h-4 w-4 text-[#FAFAFA] shrink-0" />
+              <h2 id="model-hub-title" className="text-[14px] font-semibold text-[#FAFAFA]">
                 Model Hub
               </h2>
-              <span className="px-1.5 py-0.5 rounded border border-teal-500/35 bg-teal-500/10 text-[10px] font-mono text-teal-300">
+              <span className="px-1.5 py-0.5 rounded border border-white/[0.12] bg-white/[0.08] text-[10px] font-mono text-[#FAFAFA]">
                 1 активный слот · Auto-Swap
               </span>
             </div>
-            <p className="text-[11px] text-[#8b9bb0] mt-0.5 font-num truncate">
+            <p className="text-[11px] text-[#A1A1AA] mt-0.5 font-num truncate">
               {effectiveHw
                 ? `${effectiveHw.cpu_model} · RAM ${formatGb(effectiveHw.ram_used_gb)} / ${formatGb(effectiveHw.ram_total_gb)} (${formatPercent(effectiveHw.ram_percent)}) · ${primaryGpu?.name ?? "CPU"}`
                 : loading
@@ -533,7 +533,7 @@ export function ModelHubModal({
               type="button"
               onClick={() => void refreshAll()}
               disabled={loading}
-              className="h-7 w-7 rounded hover:bg-[#141b24] flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer disabled:opacity-50"
+              className="h-7 w-7 rounded hover:bg-[#18181B] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer disabled:opacity-50"
               title="Обновить статус"
               aria-label="Обновить статус"
             >
@@ -544,7 +544,7 @@ export function ModelHubModal({
               onClick={onClose}
               aria-label="Закрыть Model Hub"
               data-testid="model-hub-close-btn"
-              className="h-7 w-7 rounded hover:bg-[#141b24] flex items-center justify-center text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+              className="h-7 w-7 rounded hover:bg-[#18181B] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -553,7 +553,7 @@ export function ModelHubModal({
 
         {/* Slot Status Strip */}
         <div
-          className="px-4 py-2.5 bg-[#090c10] border-b border-[#1e2937] flex items-center justify-between gap-3 shrink-0 flex-wrap"
+          className="px-4 py-2.5 bg-[#09090B] border-b border-[#27272A] flex items-center justify-between gap-3 shrink-0 flex-wrap"
           data-testid="model-slot-status"
         >
           <div className="flex items-center gap-2 min-w-0 text-[11px]">
@@ -561,12 +561,12 @@ export function ModelHubModal({
               {modeInfo.label}
             </span>
             {status?.active_model_name && (
-              <span className="text-[#e6edf3] font-medium truncate">
+              <span className="text-[#FAFAFA] font-medium truncate">
                 {status.active_model_name}
               </span>
             )}
             {status?.server_running && status.server_port && (
-              <span className="font-mono text-[10px] text-[#5d6d82]">
+              <span className="font-mono text-[10px] text-[#71717A]">
                 127.0.0.1:{status.server_port}
               </span>
             )}
@@ -586,7 +586,7 @@ export function ModelHubModal({
         </div>
 
         {/* Tabs */}
-        <div className="px-4 h-[36px] border-b border-[#1e2937] flex items-center gap-1 text-[12px] shrink-0 overflow-x-auto">
+        <div className="px-4 h-[36px] border-b border-[#27272A] flex items-center gap-1 text-[12px] shrink-0 overflow-x-auto">
           {(
             [
               ["catalog", "Каталог (32 ГБ DDR5)", "model-tab-catalog"],
@@ -602,8 +602,8 @@ export function ModelHubModal({
               data-testid={testId}
               className={`h-full px-3 border-b-2 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 tab === id
-                  ? "border-teal-400 text-[#e6edf3]"
-                  : "border-transparent text-[#8b9bb0] hover:text-[#e6edf3]"
+                  ? "border-white/[0.12] text-[#FAFAFA]"
+                  : "border-transparent text-[#A1A1AA] hover:text-[#FAFAFA]"
               }`}
             >
               {label}
@@ -632,7 +632,7 @@ export function ModelHubModal({
           {tab === "catalog" && (
             <div className="space-y-2.5">
               {catalog.length === 0 ? (
-                <div className="text-[12px] text-[#5d6d82] py-6 text-center">
+                <div className="text-[12px] text-[#71717A] py-6 text-center">
                   {loading ? "Загрузка каталога…" : "Каталог моделей недоступен."}
                 </div>
               ) : (
@@ -645,12 +645,12 @@ export function ModelHubModal({
                   return (
                     <div
                       key={item.id}
-                      className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 space-y-2"
+                      className="rounded-md border border-[#27272A] bg-[#09090B] p-3 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-3 flex-wrap">
                         <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[12px] font-semibold text-[#e6edf3]">
+                            <span className="text-[12px] font-semibold text-[#FAFAFA]">
                               {item.name}
                             </span>
                             <span
@@ -659,10 +659,10 @@ export function ModelHubModal({
                               {item.compatibility_label}
                             </span>
                           </div>
-                          <div className="text-[10.5px] text-[#8b9bb0] font-num">
+                          <div className="text-[10.5px] text-[#A1A1AA] font-num">
                             Вес: {item.size_gb} ГБ · Оценка RAM: ~{item.estimated_ram_gb} ГБ · GPU-слои: {item.recommended_gpu_layers}
                           </div>
-                          <div className="text-[10.5px] text-[#5d6d82]">{item.note}</div>
+                          <div className="text-[10.5px] text-[#71717A]">{item.note}</div>
                         </div>
                         <div className="shrink-0">
                           {item.installed && item.installed_model_id ? (
@@ -688,7 +688,7 @@ export function ModelHubModal({
                               type="button"
                               onClick={() => void handleStartDownload(item)}
                               disabled={busyId === item.id}
-                              className="h-7 px-2.5 rounded border border-teal-500/45 bg-teal-500/15 hover:bg-teal-500/25 text-[11px] font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              className="h-7 px-2.5 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[11px] font-medium text-[#FAFAFA] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
                               {busyId === item.id ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -702,13 +702,13 @@ export function ModelHubModal({
                       </div>
                       {activeJob && (
                         <div className="space-y-1">
-                          <div className="h-1.5 rounded-full bg-[#141b24] overflow-hidden">
+                          <div className="h-1.5 rounded-full bg-[#18181B] overflow-hidden">
                             <div
-                              className="h-full bg-teal-500 transition-all"
+                              className="h-full bg-white/[0.08] transition-all"
                               style={{ width: `${activeJob.progress_pct}%` }}
                             />
                           </div>
-                          <div className="text-[10px] font-num text-[#8b9bb0] flex justify-between">
+                          <div className="text-[10px] font-num text-[#A1A1AA] flex justify-between">
                             <span>Статус: {activeJob.status}</span>
                             <span>
                               {activeJob.progress_pct}% · {activeJob.speed_mbps} МБ/с
@@ -727,8 +727,8 @@ export function ModelHubModal({
             <div className="space-y-4">
               {/* Registered list */}
               <div className="space-y-2">
-                <div className="text-[11px] font-semibold text-[#e6edf3] flex items-center gap-1.5">
-                  <HardDrive className="h-3.5 w-3.5 text-teal-400" />
+                <div className="text-[11px] font-semibold text-[#FAFAFA] flex items-center gap-1.5">
+                  <HardDrive className="h-3.5 w-3.5 text-[#FAFAFA]" />
                   Зарегистрированные модели
                 </div>
                 {status?.registered_models.length ? (
@@ -736,11 +736,11 @@ export function ModelHubModal({
                     {status.registered_models.map((m) => (
                       <div
                         key={m.id}
-                        className="rounded border border-[#1e2937] bg-[#090c10] px-3 py-2 flex items-center justify-between gap-3"
+                        className="rounded border border-[#27272A] bg-[#09090B] px-3 py-2 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-[12px] font-medium text-[#e6edf3] truncate">
+                            <span className="text-[12px] font-medium text-[#FAFAFA] truncate">
                               {m.name}
                             </span>
                             {m.lora_path && (
@@ -749,12 +749,12 @@ export function ModelHubModal({
                               </span>
                             )}
                             {m.supports_vision && (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[9.5px] text-sky-300">
+                              <span className="px-1.5 py-0.5 rounded bg-[#3B82F6]/[0.12] border border-blue-500/25 text-[9.5px] text-blue-400">
                                 Vision
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] font-mono text-[#5d6d82] truncate">
+                          <div className="text-[10px] font-mono text-[#71717A] truncate">
                             {m.file_path ?? "—"}
                           </div>
                         </div>
@@ -765,7 +765,7 @@ export function ModelHubModal({
                           className={`h-7 px-2.5 rounded border text-[11px] font-medium shrink-0 ${
                             m.is_active
                               ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300 cursor-default"
-                              : "border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/20 text-teal-200 cursor-pointer"
+                              : "border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[#FAFAFA] cursor-pointer"
                           }`}
                         >
                           {m.is_active ? "Активна" : "Загрузить"}
@@ -774,7 +774,7 @@ export function ModelHubModal({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[11px] text-[#5d6d82] py-2">
+                  <div className="text-[11px] text-[#71717A] py-2">
                     Локальные `.gguf` модели ещё не добавлены.
                   </div>
                 )}
@@ -783,10 +783,10 @@ export function ModelHubModal({
               {/* Register local .gguf + LoRA */}
               <form
                 onSubmit={(e) => void handleRegisterLocal(e)}
-                className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 space-y-2.5"
+                className="rounded-md border border-[#27272A] bg-[#09090B] p-3 space-y-2.5"
                 data-testid="register-local-form"
               >
-                <div className="text-[11px] font-semibold text-[#e6edf3]">
+                <div className="text-[11px] font-semibold text-[#FAFAFA]">
                   Добавить локальный .gguf + LoRA
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -795,7 +795,7 @@ export function ModelHubModal({
                     value={localName}
                     onChange={(e) => setLocalName(e.target.value)}
                     placeholder="Название (например, Qwen3-8B-Q4)"
-                    className="h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                    className="h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                   />
                   <div className="flex gap-1.5">
                     <input
@@ -803,12 +803,12 @@ export function ModelHubModal({
                       value={localPath}
                       onChange={(e) => setLocalPath(e.target.value)}
                       placeholder="C:\models\qwen3-8b-q4_k_m.gguf"
-                      className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => void handleBrowse("model")}
-                      className="h-8 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 cursor-pointer shrink-0"
+                      className="h-8 px-2 rounded border border-[#27272A] bg-[#18181B] hover:border-white/[0.18] text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] flex items-center gap-1 cursor-pointer shrink-0"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       Обзор
@@ -821,54 +821,54 @@ export function ModelHubModal({
                     value={localLoraPath}
                     onChange={(e) => setLocalLoraPath(e.target.value)}
                     placeholder="Опциональный LoRA-адаптер (.gguf)"
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={() => void handleBrowse("lora")}
-                    className="h-8 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 cursor-pointer shrink-0"
+                    className="h-8 px-2 rounded border border-[#27272A] bg-[#18181B] hover:border-white/[0.18] text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     LoRA
                   </button>
                 </div>
                 <div className="flex items-center gap-3 flex-wrap text-[11px]">
-                  <label className="flex items-center gap-1.5 text-[#8b9bb0]">
+                  <label className="flex items-center gap-1.5 text-[#A1A1AA]">
                     ctx
                     <input
                       type="number"
                       value={localCtx}
                       onChange={(e) => setLocalCtx(e.target.value)}
-                      className="w-20 h-7 px-2 rounded bg-[#10151d] border border-[#1e2937] text-[#e6edf3] font-num"
+                      className="w-20 h-7 px-2 rounded bg-[#111113] border border-[#27272A] text-[#FAFAFA] font-num"
                     />
                   </label>
-                  <label className="flex items-center gap-1.5 text-[#8b9bb0]">
+                  <label className="flex items-center gap-1.5 text-[#A1A1AA]">
                     GPU-слои
                     <input
                       type="number"
                       value={localGpuLayers}
                       onChange={(e) => setLocalGpuLayers(e.target.value)}
-                      className="w-16 h-7 px-2 rounded bg-[#10151d] border border-[#1e2937] text-[#e6edf3] font-num"
+                      className="w-16 h-7 px-2 rounded bg-[#111113] border border-[#27272A] text-[#FAFAFA] font-num"
                     />
                   </label>
-                  <label className="flex items-center gap-1.5 text-[#8b9bb0] cursor-pointer">
+                  <label className="flex items-center gap-1.5 text-[#A1A1AA] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={localVision}
                       onChange={(e) => setLocalVision(e.target.checked)}
-                      className="accent-teal-500"
+                      className="accent-[#3B82F6]"
                     />
                     Vision
                   </label>
                   <button
                     type="submit"
                     disabled={busyId === "register"}
-                    className="ml-auto h-7 px-3 rounded bg-teal-600 hover:bg-teal-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                    className="ml-auto h-7 px-3 rounded bg-white/[0.08] hover:bg-white/[0.08] text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
                   >
                     Зарегистрировать
                   </button>
                 </div>
-                <div className="text-[10px] text-[#5d6d82]">
+                <div className="text-[10px] text-[#71717A]">
                   llama-server:{" "}
                   {status?.llama_server_found
                     ? status.llama_server_path
@@ -881,12 +881,12 @@ export function ModelHubModal({
           {tab === "cloud" && (
             <div className="space-y-3">
               {/* Battery Saver */}
-              <div className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 flex items-center justify-between gap-3">
+              <div className="rounded-md border border-[#27272A] bg-[#09090B] p-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <BatteryCharging className="h-4 w-4 text-amber-400 shrink-0" />
                   <div className="text-[11px]">
-                    <div className="font-semibold text-[#e6edf3]">Экономия батареи</div>
-                    <div className="text-[#8b9bb0]">
+                    <div className="font-semibold text-[#FAFAFA]">Экономия батареи</div>
+                    <div className="text-[#A1A1AA]">
                       Отключает локальный llama-server, освобождая DDR5 и заряд аккумулятора.
                     </div>
                   </div>
@@ -898,7 +898,7 @@ export function ModelHubModal({
                   className={`h-7 px-2.5 rounded border text-[11px] font-medium shrink-0 cursor-pointer ${
                     status?.battery_saver_enabled
                       ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
-                      : "border-[#1e2937] bg-[#141b24] text-[#8b9bb0]"
+                      : "border-[#27272A] bg-[#18181B] text-[#A1A1AA]"
                   }`}
                 >
                   {status?.battery_saver_enabled ? "Включена" : "Выключена"}
@@ -906,14 +906,14 @@ export function ModelHubModal({
               </div>
 
               {/* Ollama Auto-Detect */}
-              <div className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 space-y-2">
+              <div className="rounded-md border border-[#27272A] bg-[#09090B] p-3 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-[#e6edf3]">Локальная Ollama</span>
+                  <span className="font-semibold text-[#FAFAFA]">Локальная Ollama</span>
                   <span
                     className={`px-1.5 py-0.5 rounded border text-[10px] ${
                       status?.ollama_running
                         ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
-                        : "border-[#2f4054] bg-[#141b24] text-[#5d6d82]"
+                        : "border-[#27272A] bg-[#18181B] text-[#71717A]"
                     }`}
                   >
                     {status?.ollama_running ? "запущена" : "не обнаружена"}
@@ -929,8 +929,8 @@ export function ModelHubModal({
                         disabled={busyId === `ollama-${name}`}
                         className={`h-7 px-2.5 rounded border text-[11px] font-mono cursor-pointer ${
                           status.active_mode === "ollama" && status.ollama_model === name
-                            ? "border-sky-500/50 bg-sky-500/20 text-sky-200"
-                            : "border-[#1e2937] bg-[#141b24] text-[#d7e0ea] hover:border-sky-500/40"
+                            ? "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400"
+                            : "border-[#27272A] bg-[#18181B] text-[#E4E4E7] hover:border-white/[0.18]"
                         }`}
                       >
                         {name}
@@ -938,7 +938,7 @@ export function ModelHubModal({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[10.5px] text-[#5d6d82]">
+                  <div className="text-[10.5px] text-[#71717A]">
                     Адрес: <span className="font-mono">{ollamaUrl}</span>
                   </div>
                 )}
@@ -947,14 +947,14 @@ export function ModelHubModal({
               {/* Cloud BYOK Form */}
               <form
                 onSubmit={(e) => void handleSaveCloud(e, true)}
-                className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 space-y-2.5"
+                className="rounded-md border border-[#27272A] bg-[#09090B] p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#e6edf3]">
-                    <Cloud className="h-3.5 w-3.5 text-teal-400" />
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#FAFAFA]">
+                    <Cloud className="h-3.5 w-3.5 text-[#FAFAFA]" />
                     OpenAI-compatible BYOK
                   </div>
-                  <span className="text-[10px] font-mono text-[#8b9bb0]">
+                  <span className="text-[10px] font-mono text-[#A1A1AA]">
                     Ключ: {status?.cloud_key_masked ?? "не задан"}
                   </span>
                 </div>
@@ -964,14 +964,14 @@ export function ModelHubModal({
                     value={cloudBaseUrl}
                     onChange={(e) => setCloudBaseUrl(e.target.value)}
                     placeholder="https://api.openai.com/v1"
-                    className="h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                    className="h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                   />
                   <input
                     type="text"
                     value={cloudModel}
                     onChange={(e) => setCloudModel(e.target.value)}
                     placeholder="gpt-4o-mini / qwen-max"
-                    className="h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                    className="h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                   />
                 </div>
                 <input
@@ -981,9 +981,9 @@ export function ModelHubModal({
                   onChange={(e) => setCloudApiKey(e.target.value)}
                   placeholder="sk-… (сохраняется только в DPAPI Vault)"
                   data-testid="cloud-api-key-input"
-                  className="w-full h-8 px-2.5 rounded bg-[#10151d] border border-[#1e2937] text-[11px] font-mono text-[#e6edf3] placeholder:text-[#5d6d82] focus:border-teal-500/60 focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded bg-[#111113] border border-[#27272A] text-[11px] font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.22] focus:outline-none"
                 />
-                <div className="flex items-center justify-between gap-2 text-[10px] text-teal-200/80">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[#FAFAFA]">
                   <span className="flex items-center gap-1">
                     <KeyRound className="h-3 w-3 shrink-0" />
                     Ключ шифруется в Windows Credential Manager / DPAPI.
@@ -1001,7 +1001,7 @@ export function ModelHubModal({
                     <button
                       type="submit"
                       disabled={busyId === "cloud"}
-                      className="h-7 px-3 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      className="h-7 px-3 rounded bg-white/[0.08] hover:bg-white/[0.08] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                     >
                       Сохранить и включить
                     </button>
@@ -1014,10 +1014,10 @@ export function ModelHubModal({
           {tab === "lora" && (
             <div className="space-y-3" data-testid="lora-dataset-studio">
               {/* Header strip: PII Scrubber badge + Export button */}
-              <div className="rounded-md border border-[#1e2937] bg-[#090c10] p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div className="rounded-md border border-[#27272A] bg-[#09090B] p-3 flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                  <Database className="h-4 w-4 text-teal-400 shrink-0" />
-                  <span className="text-[12px] font-semibold text-[#e6edf3]">
+                  <Database className="h-4 w-4 text-[#FAFAFA] shrink-0" />
+                  <span className="text-[12px] font-semibold text-[#FAFAFA]">
                     LoRA Studio (ChatML JSONL)
                   </span>
                   <span
@@ -1033,7 +1033,7 @@ export function ModelHubModal({
                     type="button"
                     onClick={() => void refreshDataset()}
                     disabled={datasetLoading}
-                    className="h-7 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/40 text-[11px] text-[#8b9bb0] hover:text-[#e6edf3] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    className="h-7 px-2 rounded border border-[#27272A] bg-[#18181B] hover:border-white/[0.18] text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     title="Обновить датасет"
                   >
                     <RefreshCw className={`h-3 w-3 ${datasetLoading ? "animate-spin" : ""}`} />
@@ -1043,7 +1043,7 @@ export function ModelHubModal({
                     onClick={() => void handleExportDataset()}
                     disabled={busyId === "export-dataset"}
                     data-testid="btn-export-dataset"
-                    className="h-7 px-3 rounded border border-teal-500/50 bg-teal-600 hover:bg-teal-500 text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="h-7 px-3 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {busyId === "export-dataset" ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1057,27 +1057,27 @@ export function ModelHubModal({
 
               {/* Compact stat cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="lora-stats-grid">
-                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
-                  <div className="text-[10px] text-[#8b9bb0]">Всего</div>
-                  <div className="text-[16px] font-semibold font-num text-[#e6edf3]">
+                <div className="rounded border border-[#27272A] bg-[#09090B] px-2.5 py-2">
+                  <div className="text-[10px] text-[#A1A1AA]">Всего</div>
+                  <div className="text-[16px] font-semibold font-num text-[#FAFAFA]">
                     {datasetStats?.total ?? 0}
                   </div>
                 </div>
-                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
-                  <div className="text-[10px] text-[#8b9bb0]">tool_calling / OrderDiff</div>
-                  <div className="text-[16px] font-semibold font-num text-teal-300">
+                <div className="rounded border border-[#27272A] bg-[#09090B] px-2.5 py-2">
+                  <div className="text-[10px] text-[#A1A1AA]">tool_calling / OrderDiff</div>
+                  <div className="text-[16px] font-semibold font-num text-[#FAFAFA]">
                     {datasetStats?.by_category?.order_diff_tool_chain ?? 0}
                   </div>
                 </div>
-                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
-                  <div className="text-[10px] text-[#8b9bb0]">Размеченные диалоги</div>
+                <div className="rounded border border-[#27272A] bg-[#09090B] px-2.5 py-2">
+                  <div className="text-[10px] text-[#A1A1AA]">Размеченные диалоги</div>
                   <div className="text-[16px] font-semibold font-num text-emerald-300">
                     {datasetStats?.by_category?.copilot_feedback ?? 0}
                   </div>
                 </div>
-                <div className="rounded border border-[#1e2937] bg-[#090c10] px-2.5 py-2">
-                  <div className="text-[10px] text-[#8b9bb0]">AI-журнал</div>
-                  <div className="text-[16px] font-semibold font-num text-sky-300">
+                <div className="rounded border border-[#27272A] bg-[#09090B] px-2.5 py-2">
+                  <div className="text-[10px] text-[#A1A1AA]">AI-журнал</div>
+                  <div className="text-[16px] font-semibold font-num text-blue-400">
                     {datasetStats?.by_category?.journal_review ?? 0}
                   </div>
                 </div>
@@ -1104,11 +1104,11 @@ export function ModelHubModal({
 
               {/* Preview list */}
               <div className="space-y-2">
-                <div className="text-[11px] font-semibold text-[#e6edf3]">
+                <div className="text-[11px] font-semibold text-[#FAFAFA]">
                   Предпросмотр очищенных ChatML-примеров (до 10)
                 </div>
                 {datasetLoading && !datasetPreview ? (
-                  <div className="text-[11px] text-[#5d6d82] py-4 text-center">
+                  <div className="text-[11px] text-[#71717A] py-4 text-center">
                     Загрузка примеров…
                   </div>
                 ) : datasetPreview && datasetPreview.samples.length > 0 ? (
@@ -1116,15 +1116,15 @@ export function ModelHubModal({
                     {datasetPreview.samples.map((sample, idx) => (
                       <div
                         key={`sample-${idx}`}
-                        className="rounded-md border border-[#1e2937] bg-[#090c10] p-2.5 space-y-1.5"
+                        className="rounded-md border border-[#27272A] bg-[#09090B] p-2.5 space-y-1.5"
                       >
                         <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-                          <span className="font-mono text-[#5d6d82]">#{idx + 1}</span>
-                          <span className="px-1.5 py-px rounded border border-[#1e2937] bg-[#141b24] text-[#d7e0ea]">
+                          <span className="font-mono text-[#71717A]">#{idx + 1}</span>
+                          <span className="px-1.5 py-px rounded border border-[#27272A] bg-[#18181B] text-[#E4E4E7]">
                             {sampleCategoryLabel(sample)}
                           </span>
                           {sample.tools.length > 0 && (
-                            <span className="px-1.5 py-px rounded border border-teal-500/40 bg-teal-500/12 font-mono text-teal-300">
+                            <span className="px-1.5 py-px rounded border border-white/[0.12] bg-white/[0.08] font-mono text-[#FAFAFA]">
                               tools: {sample.tools.length}
                             </span>
                           )}
@@ -1136,10 +1136,10 @@ export function ModelHubModal({
                               role === "assistant"
                                 ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
                                 : role === "user"
-                                  ? "border-sky-500/35 bg-sky-500/10 text-sky-300"
+                                  ? "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400"
                                   : role === "tool"
                                     ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
-                                    : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]";
+                                    : "border-[#27272A] bg-[#18181B] text-[#A1A1AA]";
                             return (
                               <div
                                 key={`m-${idx}-${mIdx}`}
@@ -1150,7 +1150,7 @@ export function ModelHubModal({
                                 >
                                   {role}
                                 </span>
-                                <span className="text-[#c9d4e0] leading-snug break-words min-w-0">
+                                <span className="text-[#E4E4E7] leading-snug break-words min-w-0">
                                   {formatMessagePreviewContent(msg)}
                                 </span>
                               </div>
@@ -1161,7 +1161,7 @@ export function ModelHubModal({
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded border border-[#1e2937] bg-[#090c10] px-3 py-4 text-[11px] text-[#5d6d82] text-center">
+                  <div className="rounded border border-[#27272A] bg-[#09090B] px-3 py-4 text-[11px] text-[#71717A] text-center">
                     Примеров пока нет. Поставьте 👍/👎 ответам Copilot, выполните AI-разбор сделки
                     или подтвердите заявку OrderDiff.
                   </div>
@@ -1169,22 +1169,22 @@ export function ModelHubModal({
               </div>
 
               {/* Training tip box */}
-              <div className="rounded-md border border-teal-500/30 bg-teal-500/8 p-3 text-[10.5px] text-[#c9d4e0] space-y-1">
-                <div className="font-semibold text-teal-200">
+              <div className="rounded-md border border-white/[0.12] bg-white/[0.08] p-3 text-[10.5px] text-[#E4E4E7] space-y-1">
+                <div className="font-semibold text-[#FAFAFA]">
                   Обучение QLoRA (Unsloth / PEFT)
                 </div>
                 <p className="leading-relaxed">
                   Используйте готовый шаблон{" "}
-                  <code className="px-1 rounded bg-[#090c10] border border-[#1e2937] font-mono text-[10px] text-teal-300">
+                  <code className="px-1 rounded bg-[#09090B] border border-[#27272A] font-mono text-[10px] text-[#FAFAFA]">
                     backend/scripts/train_lora_template.py
                   </code>{" "}
                   для дообучения Qwen 3 8B / 14B на экспортированном JSONL, затем конвертируйте
-                  адаптер в формат <code className="font-mono text-teal-300">.gguf</code> и
+                  адаптер в формат <code className="font-mono text-[#FAFAFA]">.gguf</code> и
                   подключите его во вкладке{" "}
                   <button
                     type="button"
                     onClick={() => setTab("local")}
-                    className="text-teal-300 underline hover:text-teal-200 cursor-pointer"
+                    className="text-[#FAFAFA] underline hover:text-[#FAFAFA] cursor-pointer"
                   >
                     Локальные модели
                   </button>

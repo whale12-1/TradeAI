@@ -63,7 +63,7 @@ const CATEGORY_LABELS: Record<ModuleCategory, { label: string; className: string
   },
   data: {
     label: "Данные",
-    className: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+    className: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400",
   },
   analytics: {
     label: "Аналитика / ML",
@@ -71,7 +71,7 @@ const CATEGORY_LABELS: Record<ModuleCategory, { label: string; className: string
   },
   quik: {
     label: "QUIK",
-    className: "border-teal-500/30 bg-teal-500/10 text-teal-300",
+    className: "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]",
   },
   automation: {
     label: "SDK / Авто",
@@ -86,22 +86,22 @@ const BROKER_STATUS_META: Record<string, { label: string; className: string }> =
   },
   configurable: {
     label: "Готов к подключению",
-    className: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+    className: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400",
   },
   roadmap: {
     label: "В дорожной карте",
-    className: "border-slate-500/30 bg-slate-500/10 text-[#8b9bb0]",
+    className: "border-white/[0.08] bg-white/[0.06] text-[#A1A1AA]",
   },
 };
 
 const STORAGE_BAR_COLORS = [
-  "bg-teal-400",
-  "bg-sky-400",
+  "bg-white/[0.08]",
+  "bg-[#3B82F6]/[0.12]",
   "bg-violet-400",
   "bg-emerald-400",
   "bg-amber-400",
   "bg-rose-400",
-  "bg-cyan-400",
+  "bg-white/[0.08]",
 ];
 
 function buildStarterPluginSource(pluginId: string): string {
@@ -130,7 +130,7 @@ def run(ctx: PluginContext, ticker: str = "SBER") -> None:
         ctx.log(f"{ticker}: свечи не найдены")
         return
     last_close = Decimal(str(candles[-1]["close"]))
-    ctx.add_overlay(f"{META.id} · {last_close}", last_close, color="#14b8a6", style="dashed", ticker=ticker)
+    ctx.add_overlay(f"{META.id} · {last_close}", last_close, color="#3B82F6", style="dashed", ticker=ticker)
     ctx.set_screener_badge(ticker, "SDK", f"{last_close}", tone="info")
     ctx.log(f"{ticker}: обработано {len(candles)} свечей, последняя цена {last_close}")
 `;
@@ -178,7 +178,7 @@ function getProfileDiskLabel(profile: ProfilePreset): { label: string; className
   }
   return {
     label: "Диск: умеренный",
-    className: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+    className: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400",
   };
 }
 
@@ -523,18 +523,18 @@ export function ExtensionsHubModal({
         }
       }}
     >
-      <div className="max-w-5xl w-[94vw] h-[82vh] flex flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl text-[#f1f5f9] shadow-2xl shadow-black/75 ring-1 ring-inset ring-white/[0.04]">
+      <div className="max-w-5xl w-[94vw] h-[82vh] flex flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111113]/95 backdrop-blur-xl text-[#FAFAFA] shadow-2xl shadow-black/75 ring-1 ring-inset ring-white/[0.04]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.06] bg-white/[0.02] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-8 w-8 rounded-xl bg-teal-500/15 border border-teal-500/25 flex items-center justify-center text-teal-300 shrink-0">
+            <div className="h-8 w-8 rounded-xl bg-white/[0.08] border border-white/[0.12] flex items-center justify-center text-[#FAFAFA] shrink-0">
               <Boxes className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-[14.5px] font-semibold text-[#f1f5f9] leading-tight truncate">
+              <h2 className="text-[14.5px] font-semibold text-[#FAFAFA] leading-tight truncate">
                 Модули, Профили и Python SDK
               </h2>
-              <p className="text-[11px] text-[#8b9bb0] truncate">
+              <p className="text-[11px] text-[#A1A1AA] truncate">
                 Сборка терминала под ваш стиль · отключение модулей экономит диск, RAM и контекст ИИ
               </p>
             </div>
@@ -544,14 +544,14 @@ export function ExtensionsHubModal({
             {effectiveStatus && (
               <div
                 data-testid="ext-hub-copilot-budget"
-                className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-xl border border-teal-500/25 bg-teal-500/10 text-[11px] font-mono tabular-nums text-teal-300"
+                className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-xl border border-white/[0.12] bg-white/[0.08] text-[11px] font-mono tabular-nums text-[#FAFAFA]"
               >
                 <Sparkles className="h-3 w-3 shrink-0" />
                 <span>
                   Инструментов ИИ: {effectiveStatus.active_copilot_tools_count}/
                   {effectiveStatus.total_copilot_tools_count}
                 </span>
-                <span className="text-slate-500">·</span>
+                <span className="text-[#A1A1AA]">·</span>
                 <span>
                   Модулей: {enabledCount}/{totalCount}
                 </span>
@@ -562,7 +562,7 @@ export function ExtensionsHubModal({
               onClick={onClose}
               data-testid="extensions-hub-close-btn"
               aria-label="Закрыть центр расширений"
-              className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] text-[#8b9bb0] hover:text-[#f1f5f9] flex items-center justify-center transition-all duration-200 ease-out cursor-pointer"
+              className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] text-[#A1A1AA] hover:text-[#FAFAFA] flex items-center justify-center transition-all duration-200 ease-out cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -590,8 +590,8 @@ export function ExtensionsHubModal({
                   onClick={() => setActiveTab(tab.id)}
                   className={`h-7 px-3 rounded-lg text-[12px] font-medium flex items-center gap-1.5 transition-all duration-200 ease-out whitespace-nowrap cursor-pointer ${
                     active
-                      ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                      : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                      ? "bg-white/[0.09] text-[#FAFAFA] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -645,25 +645,25 @@ export function ExtensionsHubModal({
             <div className="space-y-4">
               {effectiveStatus && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.025]">
-                  <div className="text-[12px] text-[#8b9bb0]">
+                  <div className="text-[12px] text-[#A1A1AA]">
                     Текущий профиль:{" "}
-                    <span className="font-semibold text-[#f1f5f9]">
+                    <span className="font-semibold text-[#FAFAFA]">
                       {effectiveStatus.profiles.find(
                         (p) => p.id === effectiveStatus.active_profile,
                       )?.name_ru ?? "Пользовательский"}
                     </span>
                   </div>
-                  <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[#8b9bb0]">
+                  <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[#A1A1AA]">
                     <span>
                       Инструментов ИИ:{" "}
-                      <strong className="text-teal-300">
+                      <strong className="text-[#FAFAFA]">
                         {effectiveStatus.active_copilot_tools_count}/
                         {effectiveStatus.total_copilot_tools_count}
                       </strong>
                     </span>
                     <span>
                       Диск модулей:{" "}
-                      <strong className="text-[#f1f5f9]">
+                      <strong className="text-[#FAFAFA]">
                         {effectiveStatus.total_storage_formatted || "0 Б"}
                       </strong>
                     </span>
@@ -691,22 +691,22 @@ export function ExtensionsHubModal({
                       data-testid={`profile-card-${profile.id}`}
                       className={`flex flex-col justify-between gap-3 p-4 rounded-2xl border transition-all duration-200 ease-out ${
                         isActive
-                          ? "border-teal-400/40 bg-teal-500/[0.08]"
+                          ? "border-white/[0.12] bg-white/[0.08]/[0.08]"
                           : "border-white/[0.05] bg-white/[0.025] hover:bg-white/[0.04]"
                       }`}
                     >
                       <div className="space-y-2">
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-[13px] font-semibold text-[#f1f5f9]">
+                          <h3 className="text-[13px] font-semibold text-[#FAFAFA]">
                             {profile.name_ru}
                           </h3>
                           {isActive && (
-                            <span className="px-2 py-0.5 rounded-full border border-teal-400/40 bg-teal-500/15 text-[10px] font-medium text-teal-300 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full border border-white/[0.12] bg-white/[0.08] text-[10px] font-medium text-[#FAFAFA] shrink-0">
                               Активен
                             </span>
                           )}
                         </div>
-                        <p className="text-[11.5px] text-[#8b9bb0] leading-relaxed">
+                        <p className="text-[11.5px] text-[#A1A1AA] leading-relaxed">
                           {profile.description_ru}
                         </p>
 
@@ -714,7 +714,7 @@ export function ExtensionsHubModal({
                           {profile.enabled_modules.map((modId) => (
                             <span
                               key={modId}
-                              className="px-1.5 py-0.5 rounded border border-slate-400/15 bg-[#090c10] text-[10px] text-[#cbd5e1]"
+                              className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-[#09090B] text-[10px] text-[#E4E4E7]"
                             >
                               {modulesById.get(modId)?.name_ru.split(" (")[0] ?? modId}
                             </span>
@@ -722,9 +722,9 @@ export function ExtensionsHubModal({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-400/10">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="px-1.5 py-0.5 rounded border border-slate-400/15 bg-[#090c10] text-[10px] font-mono tabular-nums text-teal-300">
+                          <span className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-[#09090B] text-[10px] font-mono tabular-nums text-[#FAFAFA]">
                             ИИ: {profileToolsCount}/
                             {effectiveStatus?.total_copilot_tools_count ?? 19}
                           </span>
@@ -741,8 +741,8 @@ export function ExtensionsHubModal({
                           onClick={() => void handleApplyProfile(profile.id)}
                           className={`h-7 px-3 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
                             isActive
-                              ? "border border-teal-400/40 bg-teal-500/15 text-teal-200 hover:bg-teal-500/25"
-                              : "bg-teal-500 text-[#041215] hover:bg-teal-400"
+                              ? "border border-white/[0.12] bg-white/[0.08] text-[#FAFAFA] hover:bg-white/[0.08]"
+                              : "bg-white/[0.08] text-[#09090B] hover:bg-white/[0.08]"
                           }`}
                         >
                           {isBusy ? (
@@ -775,7 +775,7 @@ export function ExtensionsHubModal({
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[12.5px] font-semibold text-[#f1f5f9]">
+                          <span className="text-[12.5px] font-semibold text-[#FAFAFA]">
                             {mod.name_ru}
                           </span>
                           <span
@@ -783,14 +783,14 @@ export function ExtensionsHubModal({
                           >
                             {cat.label}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded border border-slate-400/12 bg-[#090c10] text-[10px] font-mono tabular-nums text-[#8b9bb0]">
+                          <span className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-[#09090B] text-[10px] font-mono tabular-nums text-[#A1A1AA]">
                             @-инструментов: {mod.copilot_tools_count}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded border border-slate-400/12 bg-[#090c10] text-[10px] font-mono tabular-nums text-[#8b9bb0]">
+                          <span className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-[#09090B] text-[10px] font-mono tabular-nums text-[#A1A1AA]">
                             Диск: {mod.storage_formatted ?? "0 Б"}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#8b9bb0] leading-snug">
+                        <p className="text-[11px] text-[#A1A1AA] leading-snug">
                           {mod.description_ru}
                         </p>
                       </div>
@@ -804,16 +804,16 @@ export function ExtensionsHubModal({
                         onClick={() => void handleToggleModule(mod)}
                         className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
                           mod.enabled
-                            ? "bg-teal-500/30 border-teal-400/60"
-                            : "bg-[#090c10] border-slate-400/20"
+                            ? "bg-white/[0.08] border-white/[0.12]"
+                            : "bg-[#09090B] border-white/[0.08]"
                         }`}
                         title={mod.enabled ? "Отключить модуль" : "Включить модуль"}
                       >
                         <span
                           className={`block h-4 w-4 rounded-full transition-transform ${
                             mod.enabled
-                              ? "translate-x-5 bg-teal-300"
-                              : "translate-x-0.5 bg-[#5d6d82]"
+                              ? "translate-x-5 bg-white/[0.08]"
+                              : "translate-x-0.5 bg-[#71717A]"
                           }`}
                         />
                       </button>
@@ -823,12 +823,12 @@ export function ExtensionsHubModal({
               </div>
 
               {/* Broker Adapters */}
-              <div className="space-y-2.5 pt-2 border-t border-slate-400/12">
+              <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <h3 className="text-[12.5px] font-semibold text-[#f1f5f9]">
+                  <h3 className="text-[12.5px] font-semibold text-[#FAFAFA]">
                     Адаптеры брокеров (единый контракт BrokerAdapter)
                   </h3>
-                  <span className="text-[10.5px] text-[#8b9bb0]">
+                  <span className="text-[10.5px] text-[#A1A1AA]">
                     Токены хранятся строго в Windows Credential Manager (DPAPI)
                   </span>
                 </div>
@@ -836,7 +836,7 @@ export function ExtensionsHubModal({
                   {(effectiveStatus?.broker_adapters ?? []).map((adapter: BrokerAdapterInfo) => {
                     const meta = BROKER_STATUS_META[adapter.status] ?? {
                       label: "В дорожной карте",
-                      className: "border-slate-500/30 bg-slate-500/10 text-[#8b9bb0]",
+                      className: "border-white/[0.08] bg-white/[0.06] text-[#A1A1AA]",
                     };
                     return (
                       <div
@@ -844,7 +844,7 @@ export function ExtensionsHubModal({
                         className="p-3.5 rounded-2xl bg-white/[0.025] space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[12px] font-semibold text-[#f1f5f9] truncate">
+                          <span className="text-[12px] font-semibold text-[#FAFAFA] truncate">
                             {adapter.name_ru}
                           </span>
                           <span
@@ -853,7 +853,7 @@ export function ExtensionsHubModal({
                             {meta.label}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#8b9bb0] leading-snug">
+                        <p className="text-[11px] text-[#A1A1AA] leading-snug">
                           {adapter.description_ru}
                         </p>
                       </div>
@@ -879,7 +879,7 @@ export function ExtensionsHubModal({
                   type="button"
                   onClick={() => void loadStorage()}
                   disabled={storageLoading}
-                  className="h-6 px-2 rounded border border-slate-400/20 bg-[#131a22] text-[11px] text-[#f1f5f9] hover:bg-[#1a232e] flex items-center gap-1 cursor-pointer"
+                  className="h-6 px-2 rounded border border-white/[0.08] bg-[#18181B] text-[11px] text-[#FAFAFA] hover:bg-[#18181B] flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className={`h-3 w-3 ${storageLoading ? "animate-spin" : ""}`} />
                   Обновить
@@ -887,8 +887,8 @@ export function ExtensionsHubModal({
               </div>
 
               {storageLoading && !storage ? (
-                <div className="py-10 flex items-center justify-center gap-2 text-[12px] text-[#8b9bb0]">
-                  <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
+                <div className="py-10 flex items-center justify-center gap-2 text-[12px] text-[#A1A1AA]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#FAFAFA]" />
                   Подсчёт размера кэша модулей...
                 </div>
               ) : storage ? (
@@ -896,18 +896,18 @@ export function ExtensionsHubModal({
                   {/* Visual Distribution Bar */}
                   <div className="p-4 rounded-2xl bg-white/[0.025] space-y-2.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap text-[12px]">
-                      <span className="text-[#8b9bb0]">
+                      <span className="text-[#A1A1AA]">
                         Всего занято модулями (вне git:{" "}
-                        <code className="text-[#cbd5e1]">{storage.data_dir}</code>)
+                        <code className="text-[#E4E4E7]">{storage.data_dir}</code>)
                       </span>
                       <span
                         data-testid="storage-total-formatted"
-                        className="font-mono font-semibold tabular-nums text-[#f1f5f9]"
+                        className="font-mono font-semibold tabular-nums text-[#FAFAFA]"
                       >
                         {storage.total_formatted} · {storage.total_files_count} файл.
                       </span>
                     </div>
-                    <div className="h-2.5 w-full rounded-full bg-[#090c10] overflow-hidden flex border border-slate-400/10">
+                    <div className="h-2.5 w-full rounded-full bg-[#09090B] overflow-hidden flex border border-white/[0.08]">
                       {storage.total_bytes > 0 ? (
                         storage.modules
                           .filter((m) => m.bytes > 0)
@@ -923,7 +923,7 @@ export function ExtensionsHubModal({
                             );
                           })
                       ) : (
-                        <div className="w-full h-full bg-slate-700/30" />
+                        <div className="w-full h-full bg-white/[0.06]" />
                       )}
                     </div>
                   </div>
@@ -932,7 +932,7 @@ export function ExtensionsHubModal({
                   <div className="overflow-x-auto rounded-2xl bg-white/[0.025]">
                     <table className="w-full text-left border-collapse text-[11.5px]">
                       <thead>
-                        <tr className="border-b border-white/[0.06] text-[10.5px] text-[#8b9bb0] uppercase tracking-wider">
+                        <tr className="border-b border-white/[0.06] text-[10.5px] text-[#A1A1AA] uppercase tracking-wider">
                           <th className="py-2 px-3 font-medium">Модуль</th>
                           <th className="py-2 px-3 font-medium">Папки / файлы</th>
                           <th className="py-2 px-3 font-medium text-right">Занято</th>
@@ -940,7 +940,7 @@ export function ExtensionsHubModal({
                           <th className="py-2 px-3 font-medium text-right">Действие</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-400/10">
+                      <tbody className="divide-y divide-white/[0.06]">
                         {storage.modules.map((item) => {
                           const purging = busyKey === `purge:${item.module_id}`;
                           const savingRet = busyKey === `ret:${item.module_id}`;
@@ -949,24 +949,24 @@ export function ExtensionsHubModal({
                             <tr
                               key={item.module_id}
                               data-testid={`storage-row-${item.module_id}`}
-                              className="hover:bg-slate-400/[0.04]"
+                              className="hover:bg-[#18181B]/[0.04]"
                             >
-                              <td className="py-2.5 px-3 font-medium text-[#f1f5f9]">
+                              <td className="py-2.5 px-3 font-medium text-[#FAFAFA]">
                                 <div className="flex items-center gap-1.5">
                                   <span
                                     className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                                      item.enabled ? "bg-teal-400" : "bg-slate-600"
+                                      item.enabled ? "bg-white/[0.08]" : "bg-[#18181B]"
                                     }`}
                                   />
                                   <span>{item.name_ru}</span>
                                 </div>
                               </td>
-                              <td className="py-2.5 px-3 font-mono text-[10.5px] text-[#8b9bb0]">
+                              <td className="py-2.5 px-3 font-mono text-[10.5px] text-[#A1A1AA]">
                                 {hasPaths ? item.paths.join(", ") : "— (только память/SQLite)"}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#f1f5f9] whitespace-nowrap">
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#FAFAFA] whitespace-nowrap">
                                 {item.formatted}
-                                <span className="ml-1.5 text-[10px] text-[#8b9bb0]">
+                                <span className="ml-1.5 text-[10px] text-[#A1A1AA]">
                                   ({item.files_count})
                                 </span>
                               </td>
@@ -984,14 +984,14 @@ export function ExtensionsHubModal({
                                       }))
                                     }
                                     aria-label={`Лимит дней для ${item.name_ru}`}
-                                    className="w-16 h-6 px-1.5 rounded border border-slate-400/15 bg-[#090c10] text-right font-mono tabular-nums text-[11px] text-[#f1f5f9]"
+                                    className="w-16 h-6 px-1.5 rounded border border-white/[0.08] bg-[#09090B] text-right font-mono tabular-nums text-[11px] text-[#FAFAFA]"
                                   />
                                   <button
                                     type="button"
                                     disabled={savingRet}
                                     onClick={() => void handleSaveRetention(item.module_id)}
                                     title="Сохранить лимит дней"
-                                    className="h-6 px-1.5 rounded border border-slate-400/15 bg-[#090c10] hover:border-teal-400/50 text-[10px] text-[#8b9bb0] hover:text-teal-300 cursor-pointer"
+                                    className="h-6 px-1.5 rounded border border-white/[0.08] bg-[#09090B] hover:border-white/[0.18] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
                                   >
                                     OK
                                   </button>
@@ -1030,14 +1030,14 @@ export function ExtensionsHubModal({
               {/* Left Sidebar: Scripts list */}
               <div className="lg:col-span-4 flex flex-col rounded-2xl bg-white/[0.025] overflow-hidden">
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/[0.06]">
-                  <span className="text-[11.5px] font-semibold text-[#f1f5f9]">
+                  <span className="text-[11.5px] font-semibold text-[#FAFAFA]">
                     Скрипты plugins/ ({plugins.length})
                   </span>
                   <button
                     type="button"
                     data-testid="sdk-create-plugin-btn"
                     onClick={() => setShowCreateForm((v) => !v)}
-                    className="h-6 px-2 rounded border border-teal-500/35 bg-teal-500/15 hover:bg-teal-500/25 text-[10.5px] text-teal-200 flex items-center gap-1 cursor-pointer"
+                    className="h-6 px-2 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[10.5px] text-[#FAFAFA] flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Новый скрипт</span>
@@ -1047,7 +1047,7 @@ export function ExtensionsHubModal({
                 {showCreateForm && (
                   <form
                     onSubmit={(e) => void handleCreatePlugin(e)}
-                    className="p-2.5 border-b border-slate-400/12 bg-[#090c10] flex items-center gap-1.5"
+                    className="p-2.5 border-b border-white/[0.08] bg-[#09090B] flex items-center gap-1.5"
                   >
                     <input
                       type="text"
@@ -1055,21 +1055,21 @@ export function ExtensionsHubModal({
                       onChange={(e) => setNewPluginId(e.target.value)}
                       placeholder="my_signal_v1"
                       data-testid="sdk-new-plugin-input"
-                      className="flex-1 min-w-0 h-7 px-2 rounded border border-slate-400/20 bg-[#131a22] text-[11px] font-mono text-[#f1f5f9] focus:outline-none focus:border-teal-400/60"
+                      className="flex-1 min-w-0 h-7 px-2 rounded border border-white/[0.08] bg-[#18181B] text-[11px] font-mono text-[#FAFAFA] focus:outline-none focus:border-white/[0.22]"
                     />
                     <button
                       type="submit"
                       disabled={busyKey === "pcreate"}
-                      className="h-7 px-2.5 rounded bg-teal-500 hover:bg-teal-400 text-[#041215] text-[11px] font-medium cursor-pointer"
+                      className="h-7 px-2.5 rounded bg-white/[0.08] hover:bg-white/[0.08] text-[#09090B] text-[11px] font-medium cursor-pointer"
                     >
                       Создать
                     </button>
                   </form>
                 )}
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-400/10">
+                <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
                   {pluginsLoading && plugins.length === 0 ? (
-                    <div className="p-6 text-center text-[11.5px] text-[#8b9bb0]">
+                    <div className="p-6 text-center text-[11.5px] text-[#A1A1AA]">
                       Загрузка плагинов...
                     </div>
                   ) : (
@@ -1083,12 +1083,12 @@ export function ExtensionsHubModal({
                           data-testid={`plugin-item-${plugin.id}`}
                           className={`p-2.5 cursor-pointer transition-colors space-y-1.5 ${
                             selected
-                              ? "bg-teal-500/10 border-l-2 border-teal-400"
-                              : "hover:bg-slate-400/[0.04] border-l-2 border-transparent"
+                              ? "bg-white/[0.08] border-l-2 border-white/[0.12]"
+                              : "hover:bg-[#18181B]/[0.04] border-l-2 border-transparent"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11.5px] font-mono font-semibold text-[#f1f5f9] truncate">
+                            <span className="text-[11.5px] font-mono font-semibold text-[#FAFAFA] truncate">
                               {plugin.filename}
                             </span>
                             <div className="flex items-center gap-1 shrink-0">
@@ -1118,15 +1118,15 @@ export function ExtensionsHubModal({
                                 }}
                                 className={`h-6 px-1.5 rounded border text-[9.5px] cursor-pointer ${
                                   plugin.enabled
-                                    ? "border-teal-500/35 bg-teal-500/15 text-teal-300"
-                                    : "border-slate-500/25 bg-[#090c10] text-[#8b9bb0]"
+                                    ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]"
+                                    : "border-white/[0.08] bg-[#09090B] text-[#A1A1AA]"
                                 }`}
                               >
                                 {plugin.enabled ? "Вкл" : "Выкл"}
                               </button>
                             </div>
                           </div>
-                          <p className="text-[10.5px] text-[#8b9bb0] line-clamp-2">
+                          <p className="text-[10.5px] text-[#A1A1AA] line-clamp-2">
                             {plugin.description || plugin.name}
                           </p>
                           {plugin.last_result && (
@@ -1140,7 +1140,7 @@ export function ExtensionsHubModal({
                               >
                                 {plugin.last_result.status}
                               </span>
-                              <span className="text-[#8b9bb0]">
+                              <span className="text-[#A1A1AA]">
                                 {plugin.last_result.elapsed_ms} мс
                               </span>
                             </div>
@@ -1154,10 +1154,10 @@ export function ExtensionsHubModal({
 
               {/* Right Pane: Code Editor + AST + Console */}
               <div className="lg:col-span-8 flex flex-col gap-2.5 min-h-0">
-                <div className="flex-1 flex flex-col rounded-2xl border border-white/[0.06] bg-[#090c10]/80 overflow-hidden min-h-[220px]">
+                <div className="flex-1 flex flex-col rounded-2xl border border-white/[0.06] bg-[#09090B]/80 overflow-hidden min-h-[220px]">
                   <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-white/[0.06] bg-white/[0.02]">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11.5px] font-mono text-[#f1f5f9] truncate">
+                      <span className="text-[11.5px] font-mono text-[#FAFAFA] truncate">
                         {selectedPluginId ? `${selectedPluginId}.py` : "Выберите скрипт"}
                       </span>
                       <span
@@ -1178,7 +1178,7 @@ export function ExtensionsHubModal({
                           disabled={busyKey === `psave:${selectedPluginId}` || sourceLoading}
                           data-testid="save-plugin-source-btn"
                           onClick={() => void handleSaveSource()}
-                          className="h-6 px-2.5 rounded border border-teal-500/40 bg-teal-500/15 hover:bg-teal-500/25 text-[10.5px] text-teal-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="h-6 px-2.5 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[10.5px] text-[#FAFAFA] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         >
                           <Save className="h-3 w-3" />
                           <span>Сохранить (AST-проверка)</span>
@@ -1192,21 +1192,21 @@ export function ExtensionsHubModal({
                     spellCheck={false}
                     data-testid="sdk-code-editor"
                     disabled={!selectedPluginId || sourceLoading}
-                    className="flex-1 w-full p-3 bg-[#090c10] text-[11.5px] font-mono leading-relaxed text-[#e2e8f0] resize-none focus:outline-none"
+                    className="flex-1 w-full p-3 bg-[#09090B] text-[11.5px] font-mono leading-relaxed text-[#FAFAFA] resize-none focus:outline-none"
                   />
                 </div>
 
                 {/* Output Console */}
                 <div
                   data-testid="sdk-output-console"
-                  className="h-[155px] shrink-0 flex flex-col rounded-2xl border border-white/[0.06] bg-[#090c10]/80 overflow-hidden"
+                  className="h-[155px] shrink-0 flex flex-col rounded-2xl border border-white/[0.06] bg-[#09090B]/80 overflow-hidden"
                 >
-                  <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-white/[0.06] bg-white/[0.02] text-[10.5px] text-[#8b9bb0]">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-white/[0.06] bg-white/[0.02] text-[10.5px] text-[#A1A1AA]">
                     <span className="truncate">
                       Консоль SDK (песочница · таймаут 3 с · только чтение + DRAFT)
                     </span>
                     {lastRunResult && (
-                      <span className="font-mono tabular-nums text-[#cbd5e1] shrink-0">
+                      <span className="font-mono tabular-nums text-[#E4E4E7] shrink-0">
                         Статус:{" "}
                         <strong
                           className={
@@ -1234,12 +1234,12 @@ export function ExtensionsHubModal({
                     )}
                     {lastRunResult?.logs?.length ? (
                       lastRunResult.logs.map((line, idx) => (
-                        <div key={idx} className="text-[#cbd5e1]">
+                        <div key={idx} className="text-[#E4E4E7]">
                           {line}
                         </div>
                       ))
                     ) : !sdkConsoleError && sourceErrors.length === 0 ? (
-                      <div className="text-[#5d6d82]">
+                      <div className="text-[#71717A]">
                         Нажмите «Запустить» на скрипте слева для выполнения по тикеру {activeTicker}.
                       </div>
                     ) : null}

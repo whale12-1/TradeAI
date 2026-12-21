@@ -17,6 +17,15 @@ import {
 import { downloadScreenerCsv, fetchQuikScreener } from "../lib/api";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
 import type { ScreenerPluginSignal, ScreenerRow, UniverseCounts } from "../types/api";
+import {
+  Badge,
+  Button,
+  IconButton,
+  Input,
+  SegmentedControl,
+  Select,
+  type BadgeVariant,
+} from "./ui";
 
 export interface MarketScreenerViewProps {
   activeTicker: string;
@@ -60,19 +69,19 @@ const BASE_COLUMNS: BaseColumnDef[] = [
   { key: "ytm_pct", label: "YTM %", align: "right", sortable: true, defaultVisible: true },
 ];
 
-const PRESET_OPTIONS: Array<{ id: PresetId; label: string }> = [
-  { id: "all", label: "Все" },
-  { id: "rvol_high", label: "RVOL > 1.5" },
-  { id: "news_shock", label: "Новости" },
-  { id: "futures", label: "FORTS" },
-  { id: "bonds", label: "Облигации" },
+const PRESET_OPTIONS: Array<{ value: PresetId; label: string; testId: string }> = [
+  { value: "all", label: "Все", testId: "screener-preset-all" },
+  { value: "rvol_high", label: "RVOL > 1.5", testId: "screener-preset-rvol_high" },
+  { value: "news_shock", label: "Новости", testId: "screener-preset-news_shock" },
+  { value: "futures", label: "FORTS", testId: "screener-preset-futures" },
+  { value: "bonds", label: "Облигации", testId: "screener-preset-bonds" },
 ];
 
-const ASSET_OPTIONS: Array<{ id: AssetClassFilter; label: string }> = [
-  { id: "all", label: "Все" },
-  { id: "stock", label: "Акции" },
-  { id: "futures", label: "FORTS" },
-  { id: "bond", label: "Облигации" },
+const ASSET_OPTIONS: Array<{ value: AssetClassFilter; label: string; testId: string }> = [
+  { value: "all", label: "Все", testId: "screener-asset-all" },
+  { value: "stock", label: "Акции", testId: "screener-asset-stock" },
+  { value: "futures", label: "FORTS", testId: "screener-asset-futures" },
+  { value: "bond", label: "Облиг.", testId: "screener-asset-bond" },
 ];
 
 function formatDecimalNoPercent(
@@ -84,73 +93,41 @@ function formatDecimalNoPercent(
   return formatted === "—" ? "—" : formatted.replace(/%$/, "");
 }
 
-function assetClassMeta(assetClass: string): { label: string; cls: string } {
+function assetClassMeta(assetClass: string): { label: string; variant: BadgeVariant } {
   if (assetClass === "futures") {
-    return {
-      label: "FORTS",
-      cls: "border-amber-500/35 bg-amber-500/10 text-amber-300",
-    };
+    return { label: "FORTS", variant: "warning" };
   }
   if (assetClass === "bond") {
-    return {
-      label: "Облиг.",
-      cls: "border-sky-500/35 bg-sky-500/10 text-sky-300",
-    };
+    return { label: "Облиг.", variant: "accent" };
   }
-  return {
-    label: "Акция",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  };
+  return { label: "Акция", variant: "neutral" };
 }
 
-function regimeMeta(regime: string | null): { label: string; cls: string } | null {
+function regimeMeta(regime: string | null): { label: string; variant: BadgeVariant } | null {
   if (!regime) {
     return null;
   }
   if (regime === "calm_trend_up") {
-    return {
-      label: "Тренд ↑",
-      cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-300",
-    };
+    return { label: "Тренд ↑", variant: "positive" };
   }
   if (regime === "calm_trend_down") {
-    return {
-      label: "Тренд ↓",
-      cls: "border-rose-500/35 bg-rose-500/10 text-rose-300",
-    };
+    return { label: "Тренд ↓", variant: "negative" };
   }
   if (regime === "choppy_range") {
-    return {
-      label: "Флэт",
-      cls: "border-slate-400/25 bg-slate-500/10 text-[#9db0c6]",
-    };
+    return { label: "Флэт", variant: "neutral" };
   }
   if (regime === "high_vol_stress") {
-    return {
-      label: "Стресс",
-      cls: "border-amber-500/40 bg-amber-500/12 text-amber-300",
-    };
+    return { label: "Стресс", variant: "warning" };
   }
-  return {
-    label: regime,
-    cls: "border-slate-400/20 bg-slate-500/10 text-[#8b9bb0]",
-  };
+  return { label: regime, variant: "neutral" };
 }
 
-function pluginToneClass(tone: ScreenerPluginSignal["tone"]): string {
-  if (tone === "positive") {
-    return "border-emerald-500/35 bg-emerald-500/12 text-emerald-300";
-  }
-  if (tone === "negative") {
-    return "border-rose-500/35 bg-rose-500/12 text-rose-300";
-  }
-  if (tone === "warning") {
-    return "border-amber-500/35 bg-amber-500/12 text-amber-300";
-  }
-  if (tone === "info") {
-    return "border-sky-500/35 bg-sky-500/12 text-sky-300";
-  }
-  return "border-slate-400/20 bg-slate-500/10 text-[#9db0c6]";
+function pluginBadgeVariant(tone: ScreenerPluginSignal["tone"]): BadgeVariant {
+  if (tone === "positive") return "positive";
+  if (tone === "negative") return "negative";
+  if (tone === "warning") return "warning";
+  if (tone === "info") return "accent";
+  return "neutral";
 }
 
 function pluginColumnLabel(colKey: string): string {
@@ -304,18 +281,20 @@ export function MarketScreenerView({
       setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
     } else {
       setSortBy(colKey);
-      setSortDir(colKey === "ticker" || colKey === "name" || colKey === "asset_class" ? "asc" : "desc");
+      setSortDir(
+        colKey === "ticker" || colKey === "name" || colKey === "asset_class" ? "asc" : "desc",
+      );
     }
   };
 
   const renderSortIcon = (colKey: string) => {
     if (sortBy !== colKey) {
-      return <ArrowUpDown className="h-2.5 w-2.5 opacity-40 shrink-0" />;
+      return <ArrowUpDown className="h-3 w-3 opacity-35 shrink-0" strokeWidth={1.5} />;
     }
     return sortDir === "desc" ? (
-      <ArrowDown className="h-2.5 w-2.5 text-teal-400 shrink-0" />
+      <ArrowDown className="h-3 w-3 text-[#FAFAFA] shrink-0" strokeWidth={1.75} />
     ) : (
-      <ArrowUp className="h-2.5 w-2.5 text-teal-400 shrink-0" />
+      <ArrowUp className="h-3 w-3 text-[#FAFAFA] shrink-0" strokeWidth={1.75} />
     );
   };
 
@@ -323,37 +302,30 @@ export function MarketScreenerView({
     if (colKey === "ticker") {
       return (
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-semibold text-[#f1f5f9] tracking-tight">{row.ticker}</span>
+          <span className="font-semibold text-[#FAFAFA] tracking-tight">{row.ticker}</span>
           {row.active_news_shock && (
-            <span
-              title="Активный новостной шок"
-              className="inline-flex items-center gap-0.5 px-1 py-px rounded border border-amber-500/40 bg-amber-500/12 text-[9px] font-medium text-amber-300 shrink-0"
-            >
-              <Zap className="h-2.5 w-2.5" />
+            <Badge variant="warning" title="Активный новостной шок">
+              <Zap className="h-2.5 w-2.5" strokeWidth={1.5} />
               Шок
-            </span>
+            </Badge>
           )}
         </div>
       );
     }
     if (colKey === "name") {
       return (
-        <span className="block max-w-[180px] truncate text-[#8b9bb0]" title={row.name}>
+        <span className="block max-w-[190px] truncate text-[#A1A1AA]" title={row.name}>
           {row.name}
         </span>
       );
     }
     if (colKey === "asset_class") {
       const meta = assetClassMeta(row.asset_class);
-      return (
-        <span className={`inline-block px-1.5 py-px rounded border text-[9.5px] font-medium ${meta.cls}`}>
-          {meta.label}
-        </span>
-      );
+      return <Badge variant={meta.variant}>{meta.label}</Badge>;
     }
     if (colKey === "last_price") {
       return (
-        <span className="font-num tabular-nums text-[#f1f5f9] font-medium">
+        <span className="font-num tabular-nums text-[#FAFAFA] font-medium">
           {formatPrice(row.last_price)}
         </span>
       );
@@ -361,7 +333,7 @@ export function MarketScreenerView({
     if (colKey === "change_pct") {
       const sign = decimalSign(row.change_pct);
       const cls =
-        sign === 1 ? "text-emerald-400" : sign === -1 ? "text-rose-400" : "text-[#8b9bb0]";
+        sign === 1 ? "text-[#22C55E]" : sign === -1 ? "text-[#EF4444]" : "text-[#A1A1AA]";
       return (
         <span className={`font-num tabular-nums font-medium ${cls}`}>
           {formatPercent(row.change_pct, true, 2)}
@@ -370,14 +342,14 @@ export function MarketScreenerView({
     }
     if (colKey === "turnover_rub") {
       return (
-        <span className="font-num tabular-nums text-[#cbd5e1]">
+        <span className="font-num tabular-nums text-[#A1A1AA]">
           {formatRub(row.turnover_rub, 0)}
         </span>
       );
     }
     if (colKey === "spread_bps") {
       return (
-        <span className="font-num tabular-nums text-[#8b9bb0]">
+        <span className="font-num tabular-nums text-[#71717A]">
           {formatDecimalNoPercent(row.spread_bps, 1)}
         </span>
       );
@@ -385,11 +357,7 @@ export function MarketScreenerView({
     if (colKey === "rvol") {
       const sign = decimalSign(row.rvol);
       return (
-        <span
-          className={`font-num tabular-nums ${
-            sign === 0 ? "text-[#8b9bb0]" : "text-[#cbd5e1]"
-          }`}
-        >
+        <span className={`font-num tabular-nums ${sign === 0 ? "text-[#71717A]" : "text-[#FAFAFA]"}`}>
           {formatDecimalNoPercent(row.rvol, 2)}
         </span>
       );
@@ -397,7 +365,7 @@ export function MarketScreenerView({
     if (colKey === "vwap_dist_pct") {
       const sign = decimalSign(row.vwap_dist_pct);
       const cls =
-        sign === 1 ? "text-emerald-400/90" : sign === -1 ? "text-rose-400/90" : "text-[#8b9bb0]";
+        sign === 1 ? "text-[#22C55E]/90" : sign === -1 ? "text-[#EF4444]/90" : "text-[#71717A]";
       return (
         <span className={`font-num tabular-nums ${cls}`}>
           {formatPercent(row.vwap_dist_pct, true, 2)}
@@ -407,22 +375,18 @@ export function MarketScreenerView({
     if (colKey === "regime") {
       const meta = regimeMeta(row.regime);
       if (!meta) {
-        return <span className="text-[#5d6d82]">—</span>;
+        return <span className="text-[#71717A]">—</span>;
       }
-      return (
-        <span className={`inline-block px-1.5 py-px rounded border text-[9.5px] font-medium whitespace-nowrap ${meta.cls}`}>
-          {meta.label}
-        </span>
-      );
+      return <Badge variant={meta.variant}>{meta.label}</Badge>;
     }
     if (colKey === "ytm_pct") {
       return (
-        <span className="font-num tabular-nums text-sky-300">
+        <span className="font-num tabular-nums text-[#A1A1AA]">
           {formatPercent(row.ytm_pct, false, 2)}
         </span>
       );
     }
-    return <span className="text-[#5d6d82]">—</span>;
+    return <span className="text-[#71717A]">—</span>;
   };
 
   const shownFrom = rows.length === 0 ? 0 : offset + 1;
@@ -434,74 +398,49 @@ export function MarketScreenerView({
   return (
     <section
       data-testid="market-screener-view"
-      className="flex-1 min-w-0 min-h-0 flex flex-col rounded-2xl bg-[#0d1117]/95 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] text-[#f1f5f9] overflow-hidden"
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#111113] text-[#FAFAFA] overflow-hidden"
     >
-      {/* Header Toolbar */}
-      <div className="shrink-0 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      {/* Flat Obsidian Toolbar */}
+      <div className="shrink-0 border-b border-white/[0.07] bg-[#111113] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="relative flex items-center">
-            <Search className="h-3.5 w-3.5 text-[#64748b] absolute left-2.5 pointer-events-none" />
-            <input
+            <Search
+              className="h-3.5 w-3.5 text-[#71717A] absolute left-2.5 pointer-events-none"
+              strokeWidth={1.5}
+            />
+            <Input
               type="text"
+              uiSize="sm"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Тикер или название…"
               data-testid="screener-search-input"
-              className="w-[180px] xl:w-[220px] h-8 pl-8 pr-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] focus:border-teal-500/50 focus:bg-white/[0.06] focus:outline-none text-[12px] text-[#f1f5f9] placeholder:text-[#64748b] transition-all duration-200 ease-out"
+              className="w-[180px] xl:w-[210px] pl-8"
             />
           </div>
 
-          <div
-            className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1"
-            role="group"
-            aria-label="Пресеты скринера"
-          >
-            {PRESET_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setPreset(opt.id);
-                  setOffset(0);
-                }}
-                data-testid={`screener-preset-${opt.id}`}
-                className={`h-6 px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out ${
-                  preset === opt.id
-                    ? "bg-white/[0.09] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                    : "text-[#8b9bb0] hover:text-[#f1f5f9]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={preset}
+            options={PRESET_OPTIONS}
+            onChange={(next) => {
+              setPreset(next);
+              setOffset(0);
+            }}
+            ariaLabel="Пресеты скринера"
+          />
 
-          <div
-            className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-1"
-            role="group"
-            aria-label="Класс актива"
-          >
-            {ASSET_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setAssetClass(opt.id);
-                  setOffset(0);
-                }}
-                data-testid={`screener-asset-${opt.id}`}
-                className={`h-6 px-2 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out ${
-                  assetClass === opt.id
-                    ? "bg-sky-500/20 text-sky-200"
-                    : "text-[#8b9bb0] hover:text-[#f1f5f9]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={assetClass}
+            options={ASSET_OPTIONS}
+            onChange={(next) => {
+              setAssetClass(next);
+              setOffset(0);
+            }}
+            ariaLabel="Класс актива"
+          />
 
-          <select
+          <Select
+            uiSize="sm"
             value={minTurnover}
             onChange={(e) => {
               setMinTurnover(e.target.value);
@@ -509,72 +448,67 @@ export function MarketScreenerView({
             }}
             data-testid="screener-min-turnover"
             aria-label="Минимальный оборот"
-            className="h-8 px-2.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] focus:border-teal-500/50 focus:outline-none cursor-pointer transition-all duration-200 ease-out"
           >
             {MIN_TURNOVER_OPTIONS.map((opt) => (
-              <option key={opt.value || "any"} value={opt.value} className="bg-[#0e131b] text-[#f1f5f9]">
+              <option key={opt.value || "any"} value={opt.value} className="bg-[#18181B] text-[#FAFAFA]">
                 {opt.label}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 ml-auto">
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           {universeCounts && (
             <span
               data-testid="screener-universe-counts"
-              className="hidden lg:inline-flex items-center px-2.5 py-1 rounded-xl bg-white/[0.035] border border-white/[0.06] text-[10.5px] font-num tabular-nums text-[#94a3b8] whitespace-nowrap"
+              className="hidden xl:inline-flex items-center px-2 py-1 rounded bg-white/[0.04] text-[10.5px] font-num tabular-nums text-[#71717A] whitespace-nowrap"
             >
               Акции: {universeCounts.stocks} · FORTS: {universeCounts.futures} · Облиг.:{" "}
               {universeCounts.bonds}
             </span>
           )}
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => void handleExportCsv()}
             disabled={exportingCsv}
             data-testid="screener-export-csv-btn"
             title="Экспорт текущей отфильтрованной таблицы в CSV (UTF-8 BOM для Excel)"
-            className="h-8 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out whitespace-nowrap"
           >
-            <Download className="h-3 w-3" />
+            <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>CSV</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => void loadRows()}
             disabled={loading}
             data-testid="screener-refresh-btn"
-            className="h-8 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[11px] font-medium text-[#cbd5e1] hover:text-[#f1f5f9] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all duration-200 ease-out whitespace-nowrap"
           >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin text-teal-400" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} strokeWidth={1.5} />
             <span>Обновить</span>
-          </button>
+          </Button>
 
           <div className="relative" ref={popoverRef}>
-            <button
-              type="button"
+            <Button
+              variant={columnsOpen ? "secondary" : "ghost"}
+              size="sm"
               onClick={() => setColumnsOpen((prev) => !prev)}
               data-testid="screener-columns-btn"
               aria-expanded={columnsOpen}
-              className={`h-8 px-3 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-all duration-200 ease-out whitespace-nowrap ${
-                columnsOpen
-                  ? "border-teal-500/40 bg-teal-500/15 text-teal-200"
-                  : "border-white/[0.06] bg-white/[0.04] text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-white/[0.08]"
-              }`}
             >
-              <Columns3 className="h-3.5 w-3.5" />
+              <Columns3 className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>Колонки</span>
-            </button>
+            </Button>
 
             {columnsOpen && (
               <div
                 data-testid="screener-columns-popover"
-                className="absolute right-0 mt-1.5 w-[224px] max-h-[340px] overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl shadow-2xl p-2 z-40"
+                className="absolute right-0 mt-1.5 w-[220px] max-h-[340px] overflow-y-auto rounded-lg border border-white/[0.12] bg-[#18181B] shadow-2xl shadow-black/70 p-2 z-40"
               >
-                <div className="px-2 pb-1.5 mb-1.5 border-b border-white/[0.06] text-[10px] font-semibold uppercase tracking-wider text-[#8b9bb0]">
+                <div className="px-2 pb-1.5 mb-1 border-b border-white/[0.07] text-[10px] font-semibold uppercase tracking-wider text-[#71717A]">
                   Колонки таблицы QUIK
                 </div>
                 <div className="space-y-0.5">
@@ -583,14 +517,14 @@ export function MarketScreenerView({
                     return (
                       <label
                         key={col.key}
-                        className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.05] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none transition-colors"
+                        className="flex items-center gap-2 px-2 py-1 rounded hover:bg-white/[0.05] text-[11.5px] text-[#FAFAFA] cursor-pointer select-none"
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleColumn(col.key)}
                           data-testid={`screener-col-toggle-${col.key}`}
-                          className="accent-teal-500 h-3.5 w-3.5 rounded"
+                          className="accent-[#3B82F6] h-3.5 w-3.5 rounded"
                         />
                         <span>{col.label}</span>
                       </label>
@@ -600,7 +534,7 @@ export function MarketScreenerView({
 
                 {pluginColumnKeys.length > 0 && (
                   <>
-                    <div className="px-2 pt-2 pb-1 mt-2 border-t border-white/[0.06] text-[10px] font-semibold uppercase tracking-wider text-teal-300/90">
+                    <div className="px-2 pt-2 pb-1 mt-1.5 border-t border-white/[0.07] text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
                       Сигналы Python SDK
                     </div>
                     <div className="space-y-0.5">
@@ -610,14 +544,14 @@ export function MarketScreenerView({
                         return (
                           <label
                             key={id}
-                            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.05] text-[11.5px] text-[#e2e8f0] cursor-pointer select-none transition-colors"
+                            className="flex items-center gap-2 px-2 py-1 rounded hover:bg-white/[0.05] text-[11.5px] text-[#FAFAFA] cursor-pointer select-none"
                           >
                             <input
                               type="checkbox"
                               checked={checked}
                               onChange={() => toggleColumn(id)}
                               data-testid={`screener-col-toggle-${key}`}
-                              className="accent-teal-500 h-3.5 w-3.5 rounded"
+                              className="accent-[#3B82F6] h-3.5 w-3.5 rounded"
                             />
                             <span className="truncate">{pluginColumnLabel(key)}</span>
                           </label>
@@ -633,9 +567,9 @@ export function MarketScreenerView({
       </div>
 
       {/* Table Body */}
-      <div className="flex-1 min-h-0 overflow-auto px-1.5">
+      <div className="flex-1 min-h-0 overflow-auto">
         {error && (
-          <div className="m-2.5 px-3.5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[12px] text-rose-200 flex items-center justify-between gap-2">
+          <div className="m-3 px-3 py-2 rounded-md border border-red-500/25 bg-red-500/10 text-[12px] text-red-300 flex items-center justify-between gap-2">
             <span>{error}</span>
             <button
               type="button"
@@ -648,27 +582,27 @@ export function MarketScreenerView({
         )}
 
         {!error && loading && rows.length === 0 ? (
-          <div className="p-10 text-center text-[12px] text-[#8b9bb0]">
+          <div className="p-10 text-center text-[12px] text-[#71717A]">
             Загрузка котировок таблицы торгов…
           </div>
         ) : !error && rows.length === 0 ? (
           <div
             data-testid="screener-empty-state"
-            className="p-10 text-center text-[12px] text-[#8b9bb0]"
+            className="p-10 text-center text-[12px] text-[#71717A]"
           >
             По выбранным фильтрам инструменты не найдены.
           </div>
         ) : (
-          <table className="w-full border-separate border-spacing-y-0.5 text-[11.5px]" data-testid="screener-table">
-            <thead className="sticky top-0 z-10 bg-[#0d1117]/95 backdrop-blur-md text-[10px] uppercase tracking-wider text-[#64748b]">
-              <tr>
+          <table className="w-full border-collapse text-[11.5px]" data-testid="screener-table">
+            <thead className="sticky top-0 z-10 bg-[#111113] text-[10px] uppercase tracking-wider text-[#71717A]">
+              <tr className="border-b border-white/[0.07]">
                 {visibleBaseColumns.map((col) => (
                   <th
                     key={col.key}
                     data-testid={`screener-th-${col.key}`}
                     onClick={() => (col.sortable ? handleSort(col.key) : undefined)}
-                    className={`py-2.5 px-2 font-medium whitespace-nowrap select-none border-b border-white/[0.05] ${
-                      col.sortable ? "cursor-pointer hover:text-[#f1f5f9] transition-colors" : ""
+                    className={`h-8 px-2.5 font-medium whitespace-nowrap select-none ${
+                      col.sortable ? "cursor-pointer hover:text-[#FAFAFA] transition-colors" : ""
                     } ${
                       col.align === "right"
                         ? "text-right"
@@ -696,40 +630,34 @@ export function MarketScreenerView({
                   <th
                     key={`plugin-${colKey}`}
                     data-testid={`screener-th-${colKey}`}
-                    className="py-2.5 px-2 font-medium text-center whitespace-nowrap text-teal-300/90 border-b border-white/[0.05]"
+                    className="h-8 px-2.5 font-medium text-center whitespace-nowrap text-[#A1A1AA]"
                   >
                     {pluginColumnLabel(colKey)}
                   </th>
                 ))}
 
-                <th className="py-2.5 px-2 font-medium text-right whitespace-nowrap border-b border-white/[0.05]">
-                  Действия
-                </th>
+                <th className="h-8 px-2.5 font-medium text-right whitespace-nowrap">Действия</th>
               </tr>
             </thead>
 
             <tbody>
-              {rows.map((row, rowIdx) => {
+              {rows.map((row) => {
                 const isActive = row.ticker === activeTicker;
                 return (
                   <tr
                     key={`${row.board}-${row.ticker}`}
                     data-testid={`screener-row-${row.ticker}`}
                     onClick={() => onSelectTicker(row.ticker)}
-                    className={`cursor-pointer transition-all duration-150 ease-out ${
+                    className={`group h-9 border-b border-white/[0.05] cursor-pointer transition-colors ${
                       isActive
-                        ? "bg-teal-500/10"
-                        : rowIdx % 2 === 1
-                          ? "bg-white/[0.015] hover:bg-white/[0.045]"
-                          : "hover:bg-white/[0.045]"
+                        ? "bg-[#18181B] shadow-[inset_2px_0_0_#3B82F6]"
+                        : "hover:bg-white/[0.03]"
                     }`}
                   >
-                    {visibleBaseColumns.map((col, colIdx) => (
+                    {visibleBaseColumns.map((col) => (
                       <td
                         key={col.key}
-                        className={`py-2 px-2 whitespace-nowrap ${
-                          colIdx === 0 ? "rounded-l-xl" : ""
-                        } ${
+                        className={`px-2.5 whitespace-nowrap ${
                           col.align === "right"
                             ? "text-right"
                             : col.align === "center"
@@ -744,49 +672,48 @@ export function MarketScreenerView({
                     {visiblePluginColumns.map((colKey) => {
                       const signal = row.plugin_signals?.[colKey];
                       return (
-                        <td key={`plugin-${colKey}`} className="py-2 px-2 text-center whitespace-nowrap">
+                        <td key={`plugin-${colKey}`} className="px-2.5 text-center whitespace-nowrap">
                           {signal ? (
-                            <span
+                            <Badge
+                              variant={pluginBadgeVariant(signal.tone)}
                               title={`Плагин: ${signal.plugin_id}`}
                               data-testid={`screener-plugin-badge-${row.ticker}-${colKey}`}
-                              className={`inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${pluginToneClass(signal.tone)}`}
                             >
                               {signal.value}
-                            </span>
+                            </Badge>
                           ) : (
-                            <span className="text-[#5d6d82]">—</span>
+                            <span className="text-[#71717A]">—</span>
                           )}
                         </td>
                       );
                     })}
 
                     <td
-                      className="py-1.5 px-2 text-right whitespace-nowrap rounded-r-xl"
+                      className="px-2 text-right whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
+                      <div className="inline-flex items-center gap-0.5 opacity-30 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                        <IconButton
+                          size="xs"
                           onClick={() => onSelectTicker(row.ticker)}
                           data-testid={`screener-action-chart-${row.ticker}`}
                           title={`Открыть график ${row.ticker}`}
-                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-teal-500/15 hover:text-teal-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
+                          aria-label={`Открыть график ${row.ticker}`}
                         >
-                          <LineChart className="h-3 w-3" />
-                          <span className="hidden xl:inline">График</span>
-                        </button>
-                        <button
-                          type="button"
+                          <LineChart className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </IconButton>
+                        <IconButton
+                          size="xs"
+                          tone="warning"
                           onClick={() => onOpenConditionalOrder(row.ticker)}
                           data-testid={`screener-action-cond-${row.ticker}`}
                           title={`Создать условную заявку по ${row.ticker}`}
-                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-amber-500/15 hover:text-amber-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
+                          aria-label={`Создать условную заявку по ${row.ticker}`}
                         >
-                          <ShieldAlert className="h-3 w-3" />
-                          <span className="hidden xl:inline">Условная</span>
-                        </button>
-                        <button
-                          type="button"
+                          <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </IconButton>
+                        <IconButton
+                          size="xs"
                           onClick={() =>
                             onAskCopilot(
                               `Разбери инструмент ${row.ticker} (${row.name}): цена ${formatPrice(row.last_price)}, изменение ${formatPercent(row.change_pct, true, 2)}, RVOL ${formatDecimalNoPercent(row.rvol, 2)}, режим ${row.regime ?? "—"}. Какие ключевые уровни и риски?`,
@@ -794,11 +721,10 @@ export function MarketScreenerView({
                           }
                           data-testid={`screener-action-copilot-${row.ticker}`}
                           title={`Спросить Copilot про ${row.ticker}`}
-                          className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-sky-500/15 hover:text-sky-200 text-[10px] font-medium text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer transition-all duration-150"
+                          aria-label={`Спросить Copilot про ${row.ticker}`}
                         >
-                          <Sparkles className="h-3 w-3" />
-                          <span className="hidden xl:inline">В Copilot</span>
-                        </button>
+                          <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </IconButton>
                       </div>
                     </td>
                   </tr>
@@ -812,43 +738,40 @@ export function MarketScreenerView({
       {/* Footer status & pagination strip */}
       <div
         data-testid="screener-pagination"
-        className="h-9 shrink-0 border-t border-white/[0.06] bg-white/[0.02] px-3.5 flex items-center justify-between gap-3 text-[11px] text-[#8b9bb0]"
+        className="h-8 shrink-0 border-t border-white/[0.07] bg-[#111113] px-3 flex items-center justify-between gap-3 text-[11px] text-[#71717A]"
       >
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-num tabular-nums whitespace-nowrap">
-            Показано{" "}
-            <span className="text-[#f1f5f9] font-medium">
-              {shownFrom}–{shownTo}
-            </span>{" "}
-            из <span className="text-[#f1f5f9] font-medium">{effectiveTotal}</span>
+            Показано <span className="text-[#FAFAFA] font-medium">{shownFrom}–{shownTo}</span> из{" "}
+            <span className="text-[#FAFAFA] font-medium">{effectiveTotal}</span>
           </span>
-          <span className="hidden md:inline truncate text-[#64748b]">
-            Сортировка: <span className="text-[#cbd5e1]">{sortBy}</span> (
+          <span className="hidden md:inline truncate">
+            Сортировка: <span className="text-[#A1A1AA]">{sortBy}</span> (
             {sortDir === "desc" ? "убыв." : "возр."})
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            variant="ghost"
+            size="xs"
             disabled={!canPrev || loading}
             onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
             data-testid="screener-prev-page"
-            className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[10.5px] font-medium text-[#cbd5e1] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-0.5 transition-all duration-150"
           >
-            <ChevronLeft className="h-3 w-3" />
+            <ChevronLeft className="h-3 w-3" strokeWidth={1.5} />
             <span>Назад</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
             disabled={!canNext || loading}
             onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
             data-testid="screener-next-page"
-            className="h-6 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[10.5px] font-medium text-[#cbd5e1] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-0.5 transition-all duration-150"
           >
             <span>Далее</span>
-            <ChevronRight className="h-3 w-3" />
-          </button>
+            <ChevronRight className="h-3 w-3" strokeWidth={1.5} />
+          </Button>
         </div>
       </div>
     </section>

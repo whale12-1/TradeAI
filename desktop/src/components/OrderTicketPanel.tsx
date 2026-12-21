@@ -136,14 +136,14 @@ export function OrderTicketPanel({
   return (
     <div
       data-testid="manual-order-ticket"
-      className="border-b border-white/[0.08] bg-[#0b1017] px-3 py-2 flex flex-col gap-2"
+      className="border-b border-white/[0.08] bg-[#09090B] px-3 py-2 flex flex-col gap-2"
     >
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[11px] font-semibold text-[#e6edf3]">
-            Ручная заявка · <span className="text-teal-300 font-mono">{ticker}</span>
+          <span className="text-[11px] font-semibold text-[#FAFAFA]">
+            Ручная заявка · <span className="text-[#FAFAFA] font-mono">{ticker}</span>
           </span>
-          <span className="px-1.5 py-px rounded border border-sky-500/35 bg-sky-500/10 text-[9.5px] font-medium text-sky-300">
+          <span className="px-1.5 py-px rounded border border-blue-500/25 bg-[#3B82F6]/[0.12] text-[9.5px] font-medium text-blue-400">
             RiskEngine + Order Diff
           </span>
           {tradingHalted && (
@@ -158,7 +158,7 @@ export function OrderTicketPanel({
             type="button"
             onClick={onClose}
             aria-label="Скрыть тикет заявки"
-            className="h-5 w-5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] hover:text-[#f1f5f9] cursor-pointer"
+            className="h-5 w-5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] flex items-center justify-center text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
           >
             <X className="h-3 w-3" />
           </button>
@@ -167,7 +167,7 @@ export function OrderTicketPanel({
 
       <div className="flex items-end gap-2 flex-wrap">
         {/* Side */}
-        <div className="flex items-center rounded-md border border-white/[0.08] bg-[#070a0f] p-0.5">
+        <div className="flex items-center rounded-md border border-white/[0.08] bg-[#09090B] p-0.5">
           <button
             type="button"
             data-testid="ticket-side-buy"
@@ -175,7 +175,7 @@ export function OrderTicketPanel({
             className={`h-[24px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
               side === "buy"
                 ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/40"
-                : "text-[#8b9bb0] hover:text-[#e6edf3]"
+                : "text-[#A1A1AA] hover:text-[#FAFAFA]"
             }`}
           >
             BUY
@@ -187,7 +187,7 @@ export function OrderTicketPanel({
             className={`h-[24px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
               side === "sell"
                 ? "bg-rose-500/25 text-rose-300 border border-rose-500/40"
-                : "text-[#8b9bb0] hover:text-[#e6edf3]"
+                : "text-[#A1A1AA] hover:text-[#FAFAFA]"
             }`}
           >
             SELL
@@ -195,15 +195,15 @@ export function OrderTicketPanel({
         </div>
 
         {/* Order Type */}
-        <div className="flex items-center rounded-md border border-white/[0.08] bg-[#070a0f] p-0.5">
+        <div className="flex items-center rounded-md border border-white/[0.08] bg-[#09090B] p-0.5">
           <button
             type="button"
             data-testid="ticket-type-market"
             onClick={() => setOrderType("MARKET")}
             className={`h-[24px] px-2 rounded text-[10.5px] font-mono cursor-pointer transition-colors ${
               orderType === "MARKET"
-                ? "bg-white/[0.10] text-[#f1f5f9]"
-                : "text-[#8b9bb0] hover:text-[#e6edf3]"
+                ? "bg-white/[0.10] text-[#FAFAFA]"
+                : "text-[#A1A1AA] hover:text-[#FAFAFA]"
             }`}
           >
             MARKET
@@ -214,8 +214,8 @@ export function OrderTicketPanel({
             onClick={() => setOrderType("LIMIT")}
             className={`h-[24px] px-2 rounded text-[10.5px] font-mono cursor-pointer transition-colors ${
               orderType === "LIMIT"
-                ? "bg-white/[0.10] text-[#f1f5f9]"
-                : "text-[#8b9bb0] hover:text-[#e6edf3]"
+                ? "bg-white/[0.10] text-[#FAFAFA]"
+                : "text-[#A1A1AA] hover:text-[#FAFAFA]"
             }`}
           >
             LIMIT
@@ -223,7 +223,7 @@ export function OrderTicketPanel({
         </div>
 
         {/* Lots */}
-        <label className="flex flex-col gap-0.5 text-[10px] text-[#8b9bb0]">
+        <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
           <span>Лоты</span>
           <div className="flex items-center gap-1">
             <input
@@ -232,14 +232,14 @@ export function OrderTicketPanel({
               value={lotsInput}
               onChange={(e) => setLotsInput(e.target.value)}
               data-testid="ticket-lots-input"
-              className="h-[26px] w-[58px] px-2 rounded border border-white/[0.10] bg-[#070a0f] text-[11px] font-num text-[#f1f5f9] focus:outline-none focus:border-teal-400/60"
+              className="h-[26px] w-[58px] px-2 rounded border border-white/[0.10] bg-[#09090B] text-[11px] font-num text-[#FAFAFA] focus:outline-none focus:border-white/[0.22]"
             />
             {[1, 5, 10].map((preset) => (
               <button
                 key={preset}
                 type="button"
                 onClick={() => setLotsInput(String(preset))}
-                className="h-[26px] px-1.5 rounded border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.08] text-[10px] font-num text-[#9fb0c6] cursor-pointer"
+                className="h-[26px] px-1.5 rounded border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.08] text-[10px] font-num text-[#A1A1AA] cursor-pointer"
               >
                 {preset}
               </button>
@@ -249,7 +249,7 @@ export function OrderTicketPanel({
 
         {/* Limit price */}
         {orderType === "LIMIT" && (
-          <label className="flex flex-col gap-0.5 text-[10px] text-[#8b9bb0]">
+          <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
             <span>Цена лимита, ₽</span>
             <input
               type="text"
@@ -258,13 +258,13 @@ export function OrderTicketPanel({
               onChange={(e) => setLimitPriceInput(e.target.value)}
               data-testid="ticket-limit-price-input"
               placeholder="285,00"
-              className="h-[26px] w-[86px] px-2 rounded border border-white/[0.10] bg-[#070a0f] text-[11px] font-num text-[#f1f5f9] focus:outline-none focus:border-teal-400/60"
+              className="h-[26px] w-[86px] px-2 rounded border border-white/[0.10] bg-[#09090B] text-[11px] font-num text-[#FAFAFA] focus:outline-none focus:border-white/[0.22]"
             />
           </label>
         )}
 
         {/* Optional SL / TP */}
-        <label className="flex flex-col gap-0.5 text-[10px] text-[#8b9bb0]">
+        <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
           <span>SL (опц.)</span>
           <input
             type="text"
@@ -273,11 +273,11 @@ export function OrderTicketPanel({
             onChange={(e) => setStopLossInput(e.target.value)}
             data-testid="ticket-sl-input"
             placeholder="—"
-            className="h-[26px] w-[76px] px-2 rounded border border-white/[0.10] bg-[#070a0f] text-[11px] font-num text-[#f1f5f9] focus:outline-none focus:border-rose-400/50"
+            className="h-[26px] w-[76px] px-2 rounded border border-white/[0.10] bg-[#09090B] text-[11px] font-num text-[#FAFAFA] focus:outline-none focus:border-rose-400/50"
           />
         </label>
 
-        <label className="flex flex-col gap-0.5 text-[10px] text-[#8b9bb0]">
+        <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
           <span>TP (опц.)</span>
           <input
             type="text"
@@ -286,7 +286,7 @@ export function OrderTicketPanel({
             onChange={(e) => setTakeProfitInput(e.target.value)}
             data-testid="ticket-tp-input"
             placeholder="—"
-            className="h-[26px] w-[76px] px-2 rounded border border-white/[0.10] bg-[#070a0f] text-[11px] font-num text-[#f1f5f9] focus:outline-none focus:border-emerald-400/50"
+            className="h-[26px] w-[76px] px-2 rounded border border-white/[0.10] bg-[#09090B] text-[11px] font-num text-[#FAFAFA] focus:outline-none focus:border-emerald-400/50"
           />
         </label>
 
@@ -295,7 +295,7 @@ export function OrderTicketPanel({
           disabled={submitting}
           onClick={() => void handleBuildPreview()}
           data-testid="ticket-preview-btn"
-          className="h-[26px] px-3 rounded-md border border-teal-500/45 bg-teal-500/18 hover:bg-teal-500/28 text-[11px] font-semibold text-teal-200 disabled:opacity-45 cursor-pointer flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          className="h-[26px] px-3 rounded-md border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[11px] font-semibold text-[#FAFAFA] disabled:opacity-45 cursor-pointer flex items-center gap-1.5 transition-colors whitespace-nowrap"
         >
           {submitting ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />

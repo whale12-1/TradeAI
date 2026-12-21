@@ -155,7 +155,7 @@ function FilterNumberField({
 }) {
   return (
     <label className="flex flex-col gap-0.5 min-w-0">
-      <span className="text-[9px] uppercase tracking-wider text-[#64748b] truncate" title={label}>
+      <span className="text-[9px] uppercase tracking-wider text-[#71717A] truncate" title={label}>
         {label}
       </span>
       <input
@@ -163,7 +163,7 @@ function FilterNumberField({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         inputMode="decimal"
-        className="h-[24px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[11px] text-[#e6edf3] font-num outline-none focus:border-teal-500/50 min-w-0"
+        className="h-[24px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[11px] text-[#FAFAFA] font-num outline-none focus:border-white/[0.22] min-w-0"
       />
     </label>
   );
@@ -185,10 +185,10 @@ function BreakdownSection({
   }
   return (
     <div data-testid={testId} className="mb-1.5">
-      <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">{title}</div>
+      <div className="text-[9.5px] uppercase tracking-wider text-[#71717A] mb-0.5">{title}</div>
       <table className="w-full text-[10px] font-num border-collapse">
         <thead>
-          <tr className="text-[9px] text-[#5d6d82]">
+          <tr className="text-[9px] text-[#71717A]">
             <th className="text-left font-medium">Ключ</th>
             <th className="text-right font-medium">Проб</th>
             <th className="text-right font-medium">PROMOTED</th>
@@ -200,18 +200,18 @@ function BreakdownSection({
         <tbody>
           {rows.map((row) => (
             <tr key={row.key} className="border-t border-white/[0.04]">
-              <td className="text-left text-[#cbd5e1] truncate max-w-[140px]" title={row.key}>
+              <td className="text-left text-[#E4E4E7] truncate max-w-[140px]" title={row.key}>
                 {labels?.[row.key] ?? row.key}
               </td>
-              <td className="text-right text-[#8b9bb0]">{row.trials}</td>
-              <td className="text-right text-teal-300">{row.promoted_shadow}</td>
+              <td className="text-right text-[#A1A1AA]">{row.trials}</td>
+              <td className="text-right text-[#FAFAFA]">{row.promoted_shadow}</td>
               <td className="text-right text-amber-200">{row.candidate_watch}</td>
-              <td className="text-right text-[#e6edf3]">{formatSignedRub(row.oos_net_pnl_rub)}</td>
+              <td className="text-right text-[#FAFAFA]">{formatSignedRub(row.oos_net_pnl_rub)}</td>
               <td
                 className={`text-right ${
                   decimalSign(row.stress_2x_net_pnl_rub) === -1
                     ? "text-rose-300"
-                    : "text-[#e6edf3]"
+                    : "text-[#FAFAFA]"
                 }`}
               >
                 {formatSignedRub(row.stress_2x_net_pnl_rub)}
@@ -269,10 +269,10 @@ function formatSignedR(value: string | null | undefined): string {
 
 function modeBadgeClass(mode: BotMode): string {
   if (mode === "SHADOW") {
-    return "border-teal-500/40 bg-teal-500/12 text-teal-300";
+    return "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]";
   }
   if (mode === "PAPER") {
-    return "border-sky-500/40 bg-sky-500/12 text-sky-300";
+    return "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400";
   }
   if (mode === "PAUSED") {
     return "border-amber-500/40 bg-amber-500/12 text-amber-300";
@@ -283,7 +283,7 @@ function modeBadgeClass(mode: BotMode): string {
   if (mode === "KILLED") {
     return "border-rose-500/45 bg-rose-500/15 text-rose-300";
   }
-  return "border-[#2a384b] bg-[#141b24] text-[#8b9bb0]";
+  return "border-[#27272A] bg-[#18181B] text-[#A1A1AA]";
 }
 
 function decisionBadgeClass(decision: BotDecision | null | undefined): string {
@@ -326,28 +326,28 @@ function exitReasonClass(reason: BotTradeView["exit_reason"]): string {
   if (reason === "SL") {
     return "text-rose-400";
   }
-  return "text-[#8b9bb0]";
+  return "text-[#A1A1AA]";
 }
 
 function correlationCellClass(value: string | null): string {
   if (value === null) {
-    return "text-[#5d6d82]";
+    return "text-[#71717A]";
   }
   const cmpHigh = decimalCompare(value, "0.5");
   if (cmpHigh === null) {
-    return "text-[#5d6d82]";
+    return "text-[#71717A]";
   }
   if (cmpHigh >= 0) {
     return "text-rose-300";
   }
   const cmpLow = decimalCompare(value, "-0.3");
   if (cmpLow !== null && cmpLow <= 0) {
-    return "text-teal-300";
+    return "text-[#FAFAFA]";
   }
   if (decimalSign(value) === 1) {
     return "text-amber-200";
   }
-  return "text-[#8b9bb0]";
+  return "text-[#A1A1AA]";
 }
 
 function verdictBadgeClass(verdict: BotSearchCandidate["verdict"]): string {
@@ -370,7 +370,7 @@ function driftSeverityClass(severity: string): string {
   if (severity === "WARN") {
     return "text-amber-200";
   }
-  return "text-teal-200";
+  return "text-[#FAFAFA]";
 }
 
 function driftEventLabel(eventType: string): string {
@@ -945,7 +945,7 @@ export function BotsTournamentTab({
       {liveSignals.length > 0 && (
         <div
           data-testid="bots-live-signals-feed"
-          className="shrink-0 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto whitespace-nowrap"
+          className="shrink-0 rounded-md border border-white/[0.08] bg-[#18181B] px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto whitespace-nowrap"
         >
           <span className="text-[10px] font-semibold text-emerald-300 shrink-0">
             Живые сигналы ({liveSignals.length}):
@@ -956,20 +956,20 @@ export function BotsTournamentTab({
               <div
                 key={sig.id}
                 data-testid={`live-signal-card-${sig.id}`}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-white/[0.10] bg-[#0c1117] text-[10px] shrink-0"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-white/[0.10] bg-[#09090B] text-[10px] shrink-0"
               >
                 <span
                   className={`font-semibold ${isLong ? "text-emerald-300" : "text-orange-300"}`}
                 >
                   {sig.direction}
                 </span>
-                <span className="font-mono font-semibold text-[#f1f5f9]">{sig.ticker}</span>
-                <span className="text-[#8b9bb0]">{sig.strategy_id}</span>
-                <span className="font-num text-[#cbd5e1]">
+                <span className="font-mono font-semibold text-[#FAFAFA]">{sig.ticker}</span>
+                <span className="text-[#A1A1AA]">{sig.strategy_id}</span>
+                <span className="font-num text-[#E4E4E7]">
                   {formatPrice(sig.entry_price)}
                 </span>
                 {sig.regime_label_ru && (
-                  <span className="px-1 py-px rounded bg-sky-500/12 text-[8.5px] text-sky-200">
+                  <span className="px-1 py-px rounded bg-[#3B82F6]/[0.12] text-[8.5px] text-blue-400">
                     {sig.regime_label_ru}
                   </span>
                 )}
@@ -983,7 +983,7 @@ export function BotsTournamentTab({
                     type="button"
                     data-testid={`accept-bot-signal-${sig.id}`}
                     onClick={() => onAcceptBotSignal(sig)}
-                    className="h-[18px] px-1.5 rounded border border-teal-500/45 bg-teal-500/18 hover:bg-teal-500/28 text-[9.5px] font-medium text-teal-200 cursor-pointer"
+                    className="h-[18px] px-1.5 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[9.5px] font-medium text-[#FAFAFA] cursor-pointer"
                   >
                     Принять в OrderDiff
                   </button>
@@ -997,8 +997,8 @@ export function BotsTournamentTab({
       {/* Toolbar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2 min-w-0">
-          <Bot className="h-4 w-4 text-teal-400 shrink-0" />
-          <span className="text-[12px] font-semibold text-[#f1f5f9] truncate">
+          <Bot className="h-4 w-4 text-[#FAFAFA] shrink-0" />
+          <span className="text-[12px] font-semibold text-[#FAFAFA] truncate">
             {bots.length > 0 ? `Турнир ботов (${bots.length})` : "Турнир стратегий"}
           </span>
           <div
@@ -1012,8 +1012,8 @@ export function BotsTournamentTab({
               onClick={() => setTab("tournament")}
               className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                 tab === "tournament"
-                  ? "bg-white/[0.10] text-[#f1f5f9] border border-white/[0.14]"
-                  : "text-[#8b9bb0] border border-transparent hover:text-[#e6edf3]"
+                  ? "bg-white/[0.10] text-[#FAFAFA] border border-white/[0.14]"
+                  : "text-[#A1A1AA] border border-transparent hover:text-[#FAFAFA]"
               }`}
             >
               Турнир
@@ -1025,8 +1025,8 @@ export function BotsTournamentTab({
               onClick={() => setTab("search")}
               className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
                 tab === "search"
-                  ? "bg-teal-500/20 text-teal-200 border border-teal-500/40"
-                  : "text-[#8b9bb0] border border-transparent hover:text-[#e6edf3]"
+                  ? "bg-white/[0.08] text-[#FAFAFA] border border-white/[0.12]"
+                  : "text-[#A1A1AA] border border-transparent hover:text-[#FAFAFA]"
               }`}
             >
               <Search className="h-3 w-3" />
@@ -1042,8 +1042,8 @@ export function BotsTournamentTab({
                 onClick={() => void handleToggleGated(true)}
                 className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors ${
                   showGated
-                    ? "bg-teal-500/20 text-teal-200 border border-teal-500/40"
-                    : "text-[#8b9bb0] border border-transparent hover:text-[#e6edf3]"
+                    ? "bg-white/[0.08] text-[#FAFAFA] border border-white/[0.12]"
+                    : "text-[#A1A1AA] border border-transparent hover:text-[#FAFAFA]"
                 }`}
               >
                 С гейтами
@@ -1056,7 +1056,7 @@ export function BotsTournamentTab({
                 className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors ${
                   !showGated
                     ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                    : "text-[#8b9bb0] border border-transparent hover:text-[#e6edf3]"
+                    : "text-[#A1A1AA] border border-transparent hover:text-[#FAFAFA]"
                 }`}
               >
                 Сырые
@@ -1066,7 +1066,7 @@ export function BotsTournamentTab({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {tab === "tournament" && replayNote && (
-            <span className="text-[10px] text-[#8b9bb0] truncate max-w-[280px]" title={replayNote}>
+            <span className="text-[10px] text-[#A1A1AA] truncate max-w-[280px]" title={replayNote}>
               {replayNote}
             </span>
           )}
@@ -1076,7 +1076,7 @@ export function BotsTournamentTab({
               data-testid="bots-replay-btn"
               onClick={() => void handleReplay()}
               disabled={replayBusy}
-              className="h-[26px] px-2.5 rounded-lg bg-teal-500/15 border border-teal-500/40 text-teal-200 text-[11px] font-medium flex items-center gap-1.5 hover:bg-teal-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
+              className="h-[26px] px-2.5 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[11px] font-medium flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
               title="Офлайн-реплей 4 стратегий на реальных свечах (Triple-Barrier, Decimal)"
             >
               {replayBusy ? (
@@ -1117,8 +1117,8 @@ export function BotsTournamentTab({
                 className="w-full min-w-[1180px] text-[11px] border-collapse"
                 data-testid="bots-tournament-table"
               >
-                <thead className="sticky top-0 z-10 bg-[#0b1017]">
-                  <tr className="text-[10px] uppercase tracking-wider text-[#64748b]">
+                <thead className="sticky top-0 z-10 bg-[#09090B]">
+                  <tr className="text-[10px] uppercase tracking-wider text-[#71717A]">
                     <th className="text-left font-medium px-2.5 py-1.5">Бот · Статус</th>
                     <th className="text-right font-medium px-2 py-1.5">Сделок</th>
                     <th className="text-right font-medium px-2 py-1.5">Win Rate %</th>
@@ -1129,7 +1129,7 @@ export function BotsTournamentTab({
                     <th className="text-right font-medium px-2 py-1.5">Max DD %</th>
                     <th className="text-right font-medium px-2 py-1.5">Доля издержек %</th>
                     <th className="text-right font-medium px-2 py-1.5">Gated − Raw</th>
-                    <th className="sticky right-0 z-20 text-right font-medium px-2.5 py-1.5 bg-[#0b1017] border-l border-white/[0.06]">
+                    <th className="sticky right-0 z-20 text-right font-medium px-2.5 py-1.5 bg-[#09090B] border-l border-white/[0.06]">
                       Действия
                     </th>
                   </tr>
@@ -1137,16 +1137,16 @@ export function BotsTournamentTab({
                 <tbody>
                   {loading && bots.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-3 py-6 text-center text-[#8b9bb0]">
+                      <td colSpan={11} className="px-3 py-6 text-center text-[#A1A1AA]">
                         <span className="inline-flex items-center gap-2">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
                           Загрузка турнира ботов…
                         </span>
                       </td>
                     </tr>
                   ) : bots.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-3 py-6 text-center text-[#8b9bb0]">
+                      <td colSpan={11} className="px-3 py-6 text-center text-[#A1A1AA]">
                         Боты ещё не загружены. Нажмите «Прогнать анализ (выходной)».
                       </td>
                     </tr>
@@ -1162,12 +1162,12 @@ export function BotsTournamentTab({
                         key={bot.bot_id}
                         data-testid={`bot-row-${bot.bot_id}`}
                         className={`border-t border-white/[0.04] hover:bg-white/[0.03] transition-colors ${
-                          isSelected ? "bg-teal-500/[0.06]" : ""
+                          isSelected ? "bg-white/[0.08]/[0.06]" : ""
                         }`}
                       >
                         <td className="px-2.5 py-1.5 min-w-[200px]">
                           <div className="flex flex-col gap-0.5">
-                            <span className="text-[11.5px] font-medium text-[#f1f5f9] truncate">
+                            <span className="text-[11.5px] font-medium text-[#FAFAFA] truncate">
                               {bot.name_ru}
                             </span>
                             <div className="flex items-center gap-1 flex-wrap">
@@ -1200,7 +1200,7 @@ export function BotsTournamentTab({
                             </div>
                             {bot.config && (
                               <span
-                                className="text-[9px] text-teal-300/80 truncate max-w-[220px]"
+                                className="text-[9px] text-[#FAFAFA] truncate max-w-[220px]"
                                 data-testid={`bot-${bot.bot_id}-config`}
                                 title={`Кандидат ${bot.config.candidate_id ?? "—"} · ${bot.config.source}`}
                               >
@@ -1212,7 +1212,7 @@ export function BotsTournamentTab({
                             )}
                             {bot.note && (
                               <span
-                                className="text-[9.5px] text-[#5d6d82] truncate max-w-[220px]"
+                                className="text-[9.5px] text-[#71717A] truncate max-w-[220px]"
                                 title={bot.note}
                               >
                                 {bot.note}
@@ -1221,7 +1221,7 @@ export function BotsTournamentTab({
                             {bot.signal_funnel && (
                               <span
                                 data-testid={`bot-${bot.bot_id}-funnel`}
-                                className="text-[9px] text-[#64748b] font-num truncate max-w-[240px]"
+                                className="text-[9px] text-[#71717A] font-num truncate max-w-[240px]"
                                 title="Воронка сигналов: сырые сигналы → отрезано сессией/гейтами/риском → исполнено сделок"
                               >
                                 Сигналы {bot.signal_funnel.raw_signals_count} → блок{" "}
@@ -1236,19 +1236,19 @@ export function BotsTournamentTab({
                           </div>
                         </td>
                         <td
-                          className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                          className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                           data-testid={`bot-${bot.bot_id}-trades`}
                         >
                           {metrics ? metrics.trades_count : "—"}
                         </td>
                         <td
-                          className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                          className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                           data-testid={`bot-${bot.bot_id}-winrate`}
                         >
                           {metrics ? formatPercent(metrics.win_rate_pct, false, 1) : "—"}
                         </td>
                         <td
-                          className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                          className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                           data-testid={`bot-${bot.bot_id}-expectancy`}
                         >
                           {metrics ? formatR(metrics.expectancy_r) : "—"}
@@ -1257,7 +1257,7 @@ export function BotsTournamentTab({
                           className={`text-right font-num px-2 py-1.5 ${
                             metrics && decimalSign(metrics.gross_pnl_rub) === -1
                               ? "text-rose-300"
-                              : "text-[#e6edf3]"
+                              : "text-[#FAFAFA]"
                           }`}
                           data-testid={`bot-${bot.bot_id}-gross`}
                           title="P&L до комиссий и проскальзывания"
@@ -1265,7 +1265,7 @@ export function BotsTournamentTab({
                           {metrics ? formatSignedRub(metrics.gross_pnl_rub) : "—"}
                         </td>
                         <td
-                          className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                          className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                           data-testid={`bot-${bot.bot_id}-fees`}
                           title={
                             metrics
@@ -1276,7 +1276,7 @@ export function BotsTournamentTab({
                           {metrics ? (
                             <div className="flex flex-col items-end leading-tight">
                               <span>{formatRub(metrics.total_costs_rub, 2)}</span>
-                              <span className="text-[9px] text-[#5d6d82]">
+                              <span className="text-[9px] text-[#71717A]">
                                 {formatRub(metrics.commission_rub, 2)} /{" "}
                                 {formatRub(metrics.slippage_cost_rub, 2)}
                               </span>
@@ -1289,21 +1289,21 @@ export function BotsTournamentTab({
                           className={`text-right font-num px-2 py-1.5 ${
                             metrics && decimalSign(metrics.net_pnl_rub) === -1
                               ? "text-rose-300"
-                              : "text-[#e6edf3]"
+                              : "text-[#FAFAFA]"
                           }`}
                           data-testid={`bot-${bot.bot_id}-net`}
                         >
                           {metrics ? formatSignedRub(metrics.net_pnl_rub) : "—"}
                         </td>
                         <td
-                          className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                          className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                           data-testid={`bot-${bot.bot_id}-dd`}
                         >
                           {metrics ? formatPercent(metrics.max_dd_pct, false, 2) : "—"}
                         </td>
                         <td
                           className={`text-right font-num px-2 py-1.5 ${
-                            costDominated ? "text-orange-200" : "text-[#e6edf3]"
+                            costDominated ? "text-orange-200" : "text-[#FAFAFA]"
                           }`}
                           data-testid={`bot-${bot.bot_id}-costs`}
                         >
@@ -1325,7 +1325,7 @@ export function BotsTournamentTab({
                               >
                                 {formatSignedRub(delta.net_pnl_rub)}
                               </span>
-                              <span className="text-[9.5px] text-[#8b9bb0]">
+                              <span className="text-[9.5px] text-[#A1A1AA]">
                                 {formatSignedR(delta.expectancy_r)}
                               </span>
                             </div>
@@ -1333,14 +1333,14 @@ export function BotsTournamentTab({
                             "—"
                           )}
                         </td>
-                        <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#0c1117]/95 backdrop-blur border-l border-white/[0.06]">
+                        <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#09090B]/95 backdrop-blur border-l border-white/[0.06]">
                           <div className="flex items-center justify-end gap-1 whitespace-nowrap">
                             <button
                               type="button"
                               data-testid={`bots-action-shadow-${bot.bot_id}`}
                               onClick={() => void handleMode(bot.bot_id, "SHADOW")}
                               disabled={busy || Boolean(tournament?.global_kill_switch)}
-                              className="shrink-0 px-1.5 h-[22px] rounded-md border border-teal-500/40 bg-teal-500/12 text-teal-200 text-[10px] font-medium hover:bg-teal-500/22 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                              className="shrink-0 px-2 h-[22px] rounded-md border border-white/[0.08] bg-[#18181B] text-[#FAFAFA] text-[10px] font-medium hover:bg-[#222226] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                               title="Перевести бота в SHADOW (наблюдение без LIVE-автотрейда)"
                             >
                               В SHADOW
@@ -1350,7 +1350,7 @@ export function BotsTournamentTab({
                               data-testid={`bots-action-pause-${bot.bot_id}`}
                               onClick={() => void handleMode(bot.bot_id, "PAUSED")}
                               disabled={busy}
-                              className="shrink-0 px-1.5 h-[22px] rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-200 text-[10px] font-medium hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                              className="shrink-0 px-2 h-[22px] rounded-md border border-transparent bg-transparent text-[#A1A1AA] text-[10px] font-medium hover:bg-amber-500/12 hover:text-amber-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                             >
                               Пауза
                             </button>
@@ -1359,9 +1359,9 @@ export function BotsTournamentTab({
                               data-testid={`bots-action-kill-${bot.bot_id}`}
                               onClick={() => void handleMode(bot.bot_id, "KILLED")}
                               disabled={busy}
-                              className="shrink-0 px-1.5 h-[22px] rounded-md border border-rose-500/45 bg-rose-500/12 text-rose-200 text-[10px] font-medium hover:bg-rose-500/22 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors inline-flex items-center gap-1"
+                              className="shrink-0 px-2 h-[22px] rounded-md border border-transparent bg-transparent text-red-400 text-[10px] font-medium hover:bg-red-500/15 hover:text-red-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors inline-flex items-center gap-1"
                             >
-                              <Square className="h-2.5 w-2.5" />
+                              <Square className="h-2.5 w-2.5" strokeWidth={1.5} />
                               Kill
                             </button>
                             <button
@@ -1369,10 +1369,10 @@ export function BotsTournamentTab({
                               data-testid={`bots-action-trades-${bot.bot_id}`}
                               aria-pressed={isSelected}
                               onClick={() => void handleToggleTrades(bot.bot_id)}
-                              className={`shrink-0 px-1.5 h-[22px] rounded-md border text-[10px] font-medium cursor-pointer transition-colors ${
+                              className={`shrink-0 px-2 h-[22px] rounded-md border text-[10px] font-medium cursor-pointer transition-colors ${
                                 isSelected
-                                  ? "border-sky-500/50 bg-sky-500/18 text-sky-200"
-                                  : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0] hover:text-[#e6edf3]"
+                                  ? "border-white/[0.14] bg-[#222226] text-[#FAFAFA]"
+                                  : "border-transparent bg-transparent text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
                               }`}
                             >
                               Сделки
@@ -1387,21 +1387,21 @@ export function BotsTournamentTab({
             </div>
             {selectedBotId && (
               <div
-                className="shrink-0 max-h-[34%] overflow-auto border-t border-white/[0.06] bg-[#090c10]/60"
+                className="shrink-0 max-h-[34%] overflow-auto border-t border-white/[0.06] bg-[#09090B]/60"
                 data-testid="bots-trades-feed"
               >
-                <div className="sticky top-0 z-10 h-[26px] px-2.5 bg-[#0b1017] border-b border-white/[0.05] flex items-center justify-between gap-2">
-                  <span className="text-[10.5px] text-[#8b9bb0] truncate">
+                <div className="sticky top-0 z-10 h-[26px] px-2.5 bg-[#09090B] border-b border-white/[0.05] flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-[#A1A1AA] truncate">
                     Лента сделок: {selectedBot?.name_ru ?? selectedBotId} ·{" "}
                     {showGated ? "с гейтами" : "сырые"}
                   </span>
-                  <span className="text-[10px] text-[#5d6d82] font-num">
+                  <span className="text-[10px] text-[#71717A] font-num">
                     {trades.length} сделок
                   </span>
                 </div>
                 {tradesLoading ? (
-                  <div className="px-3 py-4 text-center text-[11px] text-[#8b9bb0] inline-flex items-center gap-2 w-full justify-center">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
+                  <div className="px-3 py-4 text-center text-[11px] text-[#A1A1AA] inline-flex items-center gap-2 w-full justify-center">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
                     Загрузка сделок…
                   </div>
                 ) : tradesError ? (
@@ -1409,13 +1409,13 @@ export function BotsTournamentTab({
                     {tradesError}
                   </div>
                 ) : trades.length === 0 ? (
-                  <div className="px-3 py-4 text-center text-[11px] text-[#5d6d82]">
+                  <div className="px-3 py-4 text-center text-[11px] text-[#71717A]">
                     У бота пока нет закрытых сделок в этом режиме.
                   </div>
                 ) : (
                   <table className="w-full text-[10.5px] border-collapse">
                     <thead>
-                      <tr className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+                      <tr className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                         <th className="text-left font-medium px-2.5 py-1">Вход</th>
                         <th className="text-left font-medium px-2 py-1">Напр.</th>
                         <th className="text-right font-medium px-2 py-1">Цена входа</th>
@@ -1433,7 +1433,7 @@ export function BotsTournamentTab({
                           data-testid="bot-trade-row"
                           className="border-t border-white/[0.04] font-num"
                         >
-                          <td className="px-2.5 py-1 text-[#8b9bb0]">
+                          <td className="px-2.5 py-1 text-[#A1A1AA]">
                             {formatDateTimeShort(trade.entry_ts)}
                           </td>
                           <td
@@ -1443,10 +1443,10 @@ export function BotsTournamentTab({
                           >
                             {trade.direction}
                           </td>
-                          <td className="text-right px-2 py-1 text-[#e6edf3]">
+                          <td className="text-right px-2 py-1 text-[#FAFAFA]">
                             {formatPrice(trade.entry_price, 2)}
                           </td>
-                          <td className="text-right px-2 py-1 text-[#e6edf3]">
+                          <td className="text-right px-2 py-1 text-[#FAFAFA]">
                             {formatPrice(trade.exit_price, 2)}
                           </td>
                           <td className={`text-right px-2 py-1 ${exitReasonClass(trade.exit_reason)}`}>
@@ -1470,7 +1470,7 @@ export function BotsTournamentTab({
                           >
                             {formatSignedRub(trade.pnl_rub)}
                           </td>
-                          <td className="text-right px-2.5 py-1 text-[#8b9bb0]">{trade.session}</td>
+                          <td className="text-right px-2.5 py-1 text-[#A1A1AA]">{trade.session}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1489,17 +1489,17 @@ export function BotsTournamentTab({
               data-testid="bots-correlation-panel"
             >
               <div className="flex items-center gap-1.5 mb-1.5">
-                <Grid3x3 className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-                <span className="text-[11px] font-semibold text-[#f1f5f9]">Корреляция сделок</span>
+                <Grid3x3 className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />
+                <span className="text-[11px] font-semibold text-[#FAFAFA]">Корреляция сделок</span>
               </div>
               {!analytics?.has_data || !correlation || correlation.bot_ids.length === 0 ? (
-                <div className="text-[10.5px] text-[#5d6d82] leading-relaxed">
+                <div className="text-[10.5px] text-[#71717A] leading-relaxed">
                   Пока нет данных. Прогоните анализ (выходной), чтобы увидеть корреляцию дневного
                   P&amp;L между ботами.
                 </div>
               ) : (
                 <>
-                  <div className="text-[9.5px] text-[#5d6d82] mb-1.5">
+                  <div className="text-[9.5px] text-[#71717A] mb-1.5">
                     Дневной P&amp;L · {correlation.dates.length} дн. · {analytics.ticker}{" "}
                     {analytics.timeframe}
                   </div>
@@ -1513,7 +1513,7 @@ export function BotsTournamentTab({
                     {initials.map((name, idx) => (
                       <span
                         key={`h-${correlation.bot_ids[idx] ?? idx}`}
-                        className="text-center text-[#64748b] truncate"
+                        className="text-center text-[#71717A] truncate"
                         title={correlation.bot_names[idx]}
                       >
                         {name}
@@ -1525,7 +1525,7 @@ export function BotsTournamentTab({
                         className="contents"
                       >
                         <span
-                          className="text-[#8b9bb0] truncate pr-1"
+                          className="text-[#A1A1AA] truncate pr-1"
                           title={correlation.bot_names[rowIdx]}
                         >
                           {initials[rowIdx] ?? correlation.bot_ids[rowIdx]}
@@ -1544,22 +1544,22 @@ export function BotsTournamentTab({
                       </div>
                     ))}
                   </div>
-                  <div className="mt-2 pt-2 border-t border-white/[0.05] grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-[#8b9bb0]">
+                  <div className="mt-2 pt-2 border-t border-white/[0.05] grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-[#A1A1AA]">
                     <div className="flex items-center justify-between">
                       <span>Gross P&amp;L</span>
-                      <span className="font-num text-[#e6edf3]">
+                      <span className="font-num text-[#FAFAFA]">
                         {formatSignedRub(analytics.total_gross_pnl_rub ?? "0")}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span>Итого Net P&amp;L</span>
-                      <span className="font-num text-[#e6edf3]">
+                      <span className="font-num text-[#FAFAFA]">
                         {formatSignedRub(analytics.total_net_pnl_rub)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span>Общие издержки</span>
-                      <span className="font-num text-[#e6edf3]">
+                      <span className="font-num text-[#FAFAFA]">
                         {formatRub(analytics.total_costs_rub, 2)}
                       </span>
                     </div>
@@ -1569,7 +1569,7 @@ export function BotsTournamentTab({
                         className={`font-num ${
                           analytics.cost_flag === "COST_DOMINATED"
                             ? "text-orange-200"
-                            : "text-[#e6edf3]"
+                            : "text-[#FAFAFA]"
                         }`}
                       >
                         {formatPercent(analytics.cost_share_pct, false, 1)}
@@ -1577,20 +1577,20 @@ export function BotsTournamentTab({
                     </div>
                     <div className="flex items-center justify-between">
                       <span>Max DD портфеля</span>
-                      <span className="font-num text-[#e6edf3]">
+                      <span className="font-num text-[#FAFAFA]">
                         {formatPercent(analytics.combined_max_dd_pct, false, 2)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span>Max DD портфеля, ₽</span>
-                      <span className="font-num text-[#e6edf3]">
+                      <span className="font-num text-[#FAFAFA]">
                         {formatRub(analytics.combined_max_dd_rub ?? "0.00", 2)}
                       </span>
                     </div>
                   </div>
                 </>
               )}
-              <div className="mt-2 flex items-center gap-1 text-[9px] text-[#5d6d82]">
+              <div className="mt-2 flex items-center gap-1 text-[9px] text-[#71717A]">
                 <Activity className="h-3 w-3 shrink-0" />
                 <span>Decimal-математика на бэкенде · RiskEngine + Kill Switch</span>
               </div>
@@ -1602,12 +1602,12 @@ export function BotsTournamentTab({
             >
               <div className="flex items-center gap-1.5 mb-1.5">
                 <ShieldAlert className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-                <span className="text-[11px] font-semibold text-[#f1f5f9]">
+                <span className="text-[11px] font-semibold text-[#FAFAFA]">
                   Drift Guard · авто-паузы и деградация
                 </span>
               </div>
               {driftEvents.length === 0 ? (
-                <div className="text-[10.5px] text-[#5d6d82] leading-relaxed">
+                <div className="text-[10.5px] text-[#71717A] leading-relaxed">
                   Событий пока нет. Drift Guard переводит бота в PAUSED на дневном стоп-лимите или
                   серии стопов, в FROZEN — на падении Expectancy и пробое Max DD, и блокирует
                   авто-промоут при COST_DOMINATED.
@@ -1630,20 +1630,20 @@ export function BotsTournamentTab({
                           >
                             {driftEventLabel(event.event_type)}
                           </span>
-                          <span className="text-[9.5px] text-[#8b9bb0]">
+                          <span className="text-[9.5px] text-[#A1A1AA]">
                             {strategyNames[event.bot_id] ?? event.bot_id}
                           </span>
                           {event.new_mode && (
-                            <span className="text-[9px] px-1 py-px rounded border border-white/[0.10] text-[#cbd5e1]">
+                            <span className="text-[9px] px-1 py-px rounded border border-white/[0.10] text-[#E4E4E7]">
                               {event.previous_mode ?? "—"} → {event.new_mode}
                             </span>
                           )}
-                          <span className="ml-auto text-[9px] text-[#5d6d82] font-num">
+                          <span className="ml-auto text-[9px] text-[#71717A] font-num">
                             {formatDateTimeShort(event.created_at)}
                           </span>
                         </div>
                         <div
-                          className="text-[9.5px] text-[#8b9bb0] leading-snug break-words"
+                          className="text-[9.5px] text-[#A1A1AA] leading-snug break-words"
                           title={event.reason_ru}
                         >
                           {event.reason_ru}
@@ -1661,19 +1661,19 @@ export function BotsTournamentTab({
           {/* Mass Walk-Forward search controls */}
           <div className="shrink-0 rounded-xl bg-white/[0.02] p-2 flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1 min-w-[200px] flex-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Тикеры (через запятую)
               </span>
               <input
                 data-testid="bots-search-tickers"
                 value={searchTickers}
                 onChange={(event) => setSearchTickers(event.target.value)}
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[11px] text-[#e6edf3] font-num outline-none focus:border-teal-500/50"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[11px] text-[#FAFAFA] font-num outline-none focus:border-white/[0.22]"
                 placeholder="SBER, LKOH, T, GAZP"
               />
             </label>
             <div className="flex flex-col gap-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Таймфреймы
               </span>
               <div className="flex items-center gap-1">
@@ -1688,8 +1688,8 @@ export function BotsTournamentTab({
                       onClick={() => handleToggleTimeframe(tf.id)}
                       className={`h-[26px] px-2 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors ${
                         active
-                          ? "border-teal-500/45 bg-teal-500/16 text-teal-200"
-                          : "border-[#22303f] bg-[#0c1117] text-[#8b9bb0] hover:text-[#e6edf3]"
+                          ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]"
+                          : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]"
                       }`}
                     >
                       {tf.label}
@@ -1699,14 +1699,14 @@ export function BotsTournamentTab({
               </div>
             </div>
             <label className="flex flex-col gap-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Тариф, %
               </span>
               <select
                 data-testid="bots-search-tariff"
                 value={searchTariff}
                 onChange={(event) => setSearchTariff(event.target.value)}
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[11px] text-[#e6edf3] outline-none focus:border-teal-500/50 cursor-pointer"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[11px] text-[#FAFAFA] outline-none focus:border-white/[0.22] cursor-pointer"
               >
                 <option value="0.05">0,05%</option>
                 <option value="0.1">0,10%</option>
@@ -1714,7 +1714,7 @@ export function BotsTournamentTab({
               </select>
             </label>
             <label className="flex flex-col gap-1 w-[120px]">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Макс. комбинаций
               </span>
               <input
@@ -1722,7 +1722,7 @@ export function BotsTournamentTab({
                 value={searchMaxTrials}
                 onChange={(event) => setSearchMaxTrials(event.target.value)}
                 inputMode="numeric"
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[11px] text-[#e6edf3] font-num outline-none focus:border-teal-500/50"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[11px] text-[#FAFAFA] font-num outline-none focus:border-white/[0.22]"
               />
             </label>
             <button
@@ -1730,7 +1730,7 @@ export function BotsTournamentTab({
               data-testid="bots-search-run-btn"
               onClick={() => void handleSearch()}
               disabled={searchBusy || portfolioBusy}
-              className="h-[26px] px-2.5 rounded-lg bg-teal-500/15 border border-teal-500/40 text-teal-200 text-[11px] font-medium flex items-center gap-1.5 hover:bg-teal-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
+              className="h-[26px] px-2.5 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[11px] font-medium flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap"
               title="Grid/Random прогон с Walk-Forward IS/OOS, embargo и анти-переобучением"
             >
               {searchBusy ? (
@@ -1741,14 +1741,14 @@ export function BotsTournamentTab({
               Запустить поиск (Walk-Forward)
             </button>
             <label className="flex flex-col gap-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Фандинг
               </span>
               <select
                 data-testid="bots-portfolio-funding"
                 value={fundingPreset}
                 onChange={(event) => setFundingPreset(event.target.value as BotFundingPreset)}
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[10.5px] text-[#FAFAFA] outline-none cursor-pointer"
               >
                 <option value="per_instrument_asymmetric">per_instrument_asymmetric</option>
                 <option value="asymmetric">asymmetric</option>
@@ -1757,14 +1757,14 @@ export function BotsTournamentTab({
               </select>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 ML Meta-Labeling
               </span>
               <select
                 data-testid="bots-portfolio-ml-mode"
                 value={mlMetaMode}
                 onChange={(event) => setMlMetaMode(event.target.value as BotMetaLabelMode)}
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[10.5px] text-[#FAFAFA] outline-none cursor-pointer"
               >
                 <option value="off">Выкл</option>
                 <option value="meta_gate">Gate</option>
@@ -1772,7 +1772,7 @@ export function BotsTournamentTab({
               </select>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Исполнение
               </span>
               <select
@@ -1781,7 +1781,7 @@ export function BotsTournamentTab({
                 onChange={(event) =>
                   setExecutionMode(event.target.value as "market_next_open" | "limit_pullback")
                 }
-                className="h-[26px] px-2 rounded-lg bg-[#0c1117] border border-[#22303f] text-[10.5px] text-[#e6edf3] outline-none cursor-pointer"
+                className="h-[26px] px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-[10.5px] text-[#FAFAFA] outline-none cursor-pointer"
               >
                 <option value="market_next_open">market_next_open</option>
                 <option value="limit_pullback">limit_pullback</option>
@@ -1810,7 +1810,7 @@ export function BotsTournamentTab({
             data-testid="bots-search-filters-bar"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[9.5px] uppercase tracking-wider text-[#64748b]">
+              <span className="text-[9.5px] uppercase tracking-wider text-[#71717A]">
                 Пресеты
               </span>
               {SEARCH_PRESETS.map((preset) => {
@@ -1825,8 +1825,8 @@ export function BotsTournamentTab({
                     onClick={() => applyPreset(preset.id)}
                     className={`h-[24px] px-2 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                       active
-                        ? "border-teal-500/45 bg-teal-500/16 text-teal-200"
-                        : "border-[#22303f] bg-[#0c1117] text-[#8b9bb0] hover:text-[#e6edf3]"
+                        ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]"
+                        : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]"
                     }`}
                   >
                     {preset.label}
@@ -1836,7 +1836,7 @@ export function BotsTournamentTab({
               {appliedPreset && (
                 <span
                   data-testid="bots-search-applied-preset"
-                  className="text-[9.5px] text-[#5d6d82] font-num"
+                  className="text-[9.5px] text-[#71717A] font-num"
                 >
                   применён: {appliedPreset}
                 </span>
@@ -1846,7 +1846,7 @@ export function BotsTournamentTab({
                 data-testid="bots-search-filters-toggle"
                 aria-expanded={filtersOpen}
                 onClick={() => setFiltersOpen((prev) => !prev)}
-                className="ml-auto h-[24px] px-2 rounded-lg border border-[#22303f] bg-[#0c1117] text-[10.5px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                className="ml-auto h-[24px] px-2 rounded-lg border border-[#27272A] bg-[#09090B] text-[10.5px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap"
               >
                 {filtersOpen ? (
                   <ChevronDown className="h-3 w-3" />
@@ -1915,7 +1915,7 @@ export function BotsTournamentTab({
                     setFilterMaxIsOosDelta(value);
                   }}
                 />
-                <label className="flex items-center gap-1.5 text-[10px] text-[#cbd5e1] cursor-pointer">
+                <label className="flex items-center gap-1.5 text-[10px] text-[#E4E4E7] cursor-pointer">
                   <input
                     type="checkbox"
                     data-testid="bots-search-exclude-cost-dominated"
@@ -1924,11 +1924,11 @@ export function BotsTournamentTab({
                       markFiltersDirty();
                       setFilterExcludeCost(event.target.checked);
                     }}
-                    className="accent-teal-500"
+                    className="accent-[#3B82F6]"
                   />
                   Скрыть COST_DOMINATED
                 </label>
-                <label className="flex items-center gap-1.5 text-[10px] text-[#cbd5e1] cursor-pointer">
+                <label className="flex items-center gap-1.5 text-[10px] text-[#E4E4E7] cursor-pointer">
                   <input
                     type="checkbox"
                     data-testid="bots-search-require-stress-2x"
@@ -1937,7 +1937,7 @@ export function BotsTournamentTab({
                       markFiltersDirty();
                       setFilterStress2x(event.target.checked);
                     }}
-                    className="accent-teal-500"
+                    className="accent-[#3B82F6]"
                   />
                   Стресс 2× издержек &gt; 0
                 </label>
@@ -1958,7 +1958,7 @@ export function BotsTournamentTab({
           {searchNote && !searchError && (
             <div
               data-testid="bots-search-note"
-              className="shrink-0 px-2.5 py-1 rounded-lg border border-teal-500/30 bg-teal-500/10 text-[10.5px] text-teal-200 truncate"
+              className="shrink-0 px-2.5 py-1 rounded-lg border border-white/[0.12] bg-white/[0.08] text-[10.5px] text-[#FAFAFA] truncate"
               title={searchNote}
             >
               {searchNote}
@@ -1974,13 +1974,13 @@ export function BotsTournamentTab({
                 <span className="font-semibold text-indigo-200">
                   Портфельный поиск (shared-equity) · {portfolioReport.tickers.join(", ")}
                 </span>
-                <span className="text-[#8b9bb0] font-num">
+                <span className="text-[#A1A1AA] font-num">
                   проверено {portfolioReport.trials_evaluated} · {portfolioReport.duration_ms} мс
                 </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-[10px] border-collapse font-num">
-                  <thead className="text-[9px] uppercase tracking-wider text-[#64748b] border-b border-white/[0.06]">
+                  <thead className="text-[9px] uppercase tracking-wider text-[#71717A] border-b border-white/[0.06]">
                     <tr>
                       <th className="py-1 pr-2 text-left">Стратегия / ТФ</th>
                       <th className="py-1 px-1.5 text-left">Вердикт</th>
@@ -2012,7 +2012,7 @@ export function BotsTournamentTab({
                           }
                           className="border-t border-white/[0.04] hover:bg-white/[0.03] cursor-pointer"
                         >
-                          <td className="py-1 pr-2 text-left font-sans text-[#e6edf3]">
+                          <td className="py-1 pr-2 text-left font-sans text-[#FAFAFA]">
                             {cand.params.strategy_id} · {cand.timeframe}
                           </td>
                           <td className="py-1 px-1.5 text-left">
@@ -2022,19 +2022,19 @@ export function BotsTournamentTab({
                               {cand.verdict}
                             </span>
                           </td>
-                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          <td className="py-1 px-1.5 text-right text-[#FAFAFA]">
                             {cand.daily_t_stat ?? "—"}
                           </td>
-                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          <td className="py-1 px-1.5 text-right text-[#FAFAFA]">
                             {cand.oos_t_stat ?? "—"}
                           </td>
-                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          <td className="py-1 px-1.5 text-right text-[#FAFAFA]">
                             {cand.daily_sharpe ?? "—"}
                           </td>
-                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          <td className="py-1 px-1.5 text-right text-[#FAFAFA]">
                             {cand.avg_pairwise_corr ?? "—"}
                           </td>
-                          <td className="py-1 px-1.5 text-right text-[#e6edf3]">
+                          <td className="py-1 px-1.5 text-right text-[#FAFAFA]">
                             {formatPercent(cand.concurrent_overlap_pct, false, 1)}
                           </td>
                           <td className="py-1 px-1.5 text-right text-amber-200">
@@ -2052,7 +2052,7 @@ export function BotsTournamentTab({
                                       ? "text-emerald-300"
                                       : deltaSign === -1
                                         ? "text-rose-300"
-                                        : "text-[#8b9bb0]"
+                                        : "text-[#A1A1AA]"
                                   }
                                 >
                                   {cand.delta_daily_t_stat ?? "—"}
@@ -2061,14 +2061,14 @@ export function BotsTournamentTab({
                                   className={`px-1 py-px rounded border text-[8px] font-sans ${
                                     cand.ml_improved_oos
                                       ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
-                                      : "border-white/15 bg-white/5 text-[#9aa8b8]"
+                                      : "border-white/15 bg-white/5 text-[#A1A1AA]"
                                   }`}
                                 >
                                   {cand.ml_improved_oos ? "ML Улучшил" : "Без эффекта"}
                                 </span>
                               </span>
                             ) : (
-                              <span className="text-[#64748b]">—</span>
+                              <span className="text-[#71717A]">—</span>
                             )}
                           </td>
                           <td
@@ -2089,22 +2089,22 @@ export function BotsTournamentTab({
               {selectedPortfolioCand && (
                 <div
                   data-testid="portfolio-candidate-drawer"
-                  className="mt-1 rounded-lg border border-indigo-400/25 bg-[#0c1117]/90 px-2.5 py-2 text-[10px] text-[#c9d4e0] flex flex-col gap-1.5"
+                  className="mt-1 rounded-lg border border-indigo-400/25 bg-[#09090B]/90 px-2.5 py-2 text-[10px] text-[#E4E4E7] flex flex-col gap-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#e6edf3]">
+                    <span className="font-semibold text-[#FAFAFA]">
                       {selectedPortfolioCand.params.strategy_id} · {selectedPortfolioCand.timeframe}{" "}
                       ({selectedPortfolioCand.tickers.join(", ")})
                     </span>
                     <button
                       type="button"
                       onClick={() => setSelectedPortfolioCand(null)}
-                      className="text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer"
+                      className="text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
                     >
                       Закрыть
                     </button>
                   </div>
-                  <div className="text-[9.5px] text-[#9aa8b8]">
+                  <div className="text-[9.5px] text-[#A1A1AA]">
                     {selectedPortfolioCand.verdict_reason_ru}
                   </div>
                   {selectedPortfolioCand.meta_labeling_mode &&
@@ -2144,19 +2144,19 @@ export function BotsTournamentTab({
           {searchSummary && (
             <div
               data-testid="bots-search-summary"
-              className="shrink-0 rounded-xl bg-white/[0.02] px-2.5 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#8b9bb0]"
+              className="shrink-0 rounded-xl bg-white/[0.02] px-2.5 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#A1A1AA]"
             >
-              <span className="text-[#e6edf3] font-medium font-num">{searchSummary.run_id}</span>
+              <span className="text-[#FAFAFA] font-medium font-num">{searchSummary.run_id}</span>
               <span>
                 Проверено{" "}
-                <span className="font-num text-[#e6edf3]">{searchSummary.trials_evaluated}</span> из{" "}
+                <span className="font-num text-[#FAFAFA]">{searchSummary.trials_evaluated}</span> из{" "}
                 <span className="font-num">{searchSummary.trials_total}</span> комбинаций
               </span>
               <span>
                 Walk-Forward: {searchSummary.folds_requested} фолд. · embargo{" "}
                 {searchSummary.embargo_bars} бар.
               </span>
-              <span className="text-teal-300">
+              <span className="text-[#FAFAFA]">
                 PROMOTED_SHADOW: {searchSummary.promoted_shadow}
               </span>
               <span className="text-amber-200">
@@ -2177,7 +2177,7 @@ export function BotsTournamentTab({
                   COST_DOMINATED: {searchSummary.cost_dominated_pairs.join(", ")}
                 </span>
               )}
-              <span className="text-[#5d6d82] font-num">{searchSummary.duration_ms} мс</span>
+              <span className="text-[#71717A] font-num">{searchSummary.duration_ms} мс</span>
             </div>
           )}
 
@@ -2193,12 +2193,12 @@ export function BotsTournamentTab({
                   data-testid="bots-search-funnel"
                 >
                   <div className="flex items-center gap-1.5 mb-1">
-                    <Activity className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-                    <span className="text-[11px] font-semibold text-[#f1f5f9]">
+                    <Activity className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />
+                    <span className="text-[11px] font-semibold text-[#FAFAFA]">
                       Воронка сигналов (OOS · {funnelSummary.candidates} канд.)
                     </span>
                   </div>
-                  <div className="text-[10px] text-[#8b9bb0] font-num mb-1.5 leading-snug">
+                  <div className="text-[10px] text-[#A1A1AA] font-num mb-1.5 leading-snug">
                     Сигналы {funnelSummary.raw_signals_count} · сессия{" "}
                     {funnelSummary.blocked_by_session} · spread/ATR{" "}
                     {funnelSummary.blocked_by_spread_atr} · news {funnelSummary.blocked_by_news_shock}{" "}
@@ -2214,14 +2214,14 @@ export function BotsTournamentTab({
                         className="rounded-lg bg-white/[0.03] px-2 py-1"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] text-[#cbd5e1] truncate">
+                          <span className="text-[10px] text-[#E4E4E7] truncate">
                             {strategyNames[strategyId] ?? strategyId}
                           </span>
-                          <span className="text-[9.5px] text-[#8b9bb0] font-num shrink-0">
+                          <span className="text-[9.5px] text-[#A1A1AA] font-num shrink-0">
                             {funnel.raw_signals_count} → {funnel.executed_trades_count}
                           </span>
                         </div>
-                        <div className="text-[9px] text-[#5d6d82] font-num leading-snug">
+                        <div className="text-[9px] text-[#71717A] font-num leading-snug">
                           session {funnel.blocked_by_session} · spread/ATR{" "}
                           {funnel.blocked_by_spread_atr} · news {funnel.blocked_by_news_shock} · ML{" "}
                           {funnel.blocked_by_ml_gate} · risk {funnel.blocked_by_risk_or_cooldown}
@@ -2246,7 +2246,7 @@ export function BotsTournamentTab({
                       {funnelSummary.top_filter_reasons.map((reason) => (
                         <span
                           key={reason.code}
-                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#8b9bb0] font-num"
+                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#A1A1AA] font-num"
                           title={reason.label}
                         >
                           {reason.code} ×{reason.count}
@@ -2262,8 +2262,8 @@ export function BotsTournamentTab({
                   data-testid="bots-search-breakdowns"
                 >
                   <div className="flex items-center gap-1.5 mb-1">
-                    <Grid3x3 className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-                    <span className="text-[11px] font-semibold text-[#f1f5f9]">
+                    <Grid3x3 className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />
+                    <span className="text-[11px] font-semibold text-[#FAFAFA]">
                       Разрез поиска по стратегии / ТФ / тикеру
                     </span>
                   </div>
@@ -2288,13 +2288,13 @@ export function BotsTournamentTab({
                       className="mt-1 flex flex-wrap gap-1"
                       data-testid="bots-search-rejection-reasons"
                     >
-                      <span className="text-[9px] uppercase tracking-wider text-[#64748b] self-center">
+                      <span className="text-[9px] uppercase tracking-wider text-[#71717A] self-center">
                         Топ причин отбраковки
                       </span>
                       {breakdowns.top_rejection_reasons.map((reason) => (
                         <span
                           key={reason.code}
-                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#8b9bb0] font-num"
+                          className="px-1.5 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[9px] text-[#A1A1AA] font-num"
                           title={reason.label}
                         >
                           {reason.code} ×{reason.count}
@@ -2314,8 +2314,8 @@ export function BotsTournamentTab({
                 className="w-full min-w-[1080px] text-[11px] border-collapse"
                 data-testid="bots-search-table"
               >
-                <thead className="sticky top-0 z-10 bg-[#0b1017]">
-                  <tr className="text-[10px] uppercase tracking-wider text-[#64748b]">
+                <thead className="sticky top-0 z-10 bg-[#09090B]">
+                  <tr className="text-[10px] uppercase tracking-wider text-[#71717A]">
                     <th className="text-left font-medium px-2.5 py-1.5">Кандидат · параметры</th>
                     <th className="text-right font-medium px-2 py-1.5">IS R</th>
                     <th className="text-right font-medium px-2 py-1.5">OOS R</th>
@@ -2324,7 +2324,7 @@ export function BotsTournamentTab({
                     <th className="text-right font-medium px-2 py-1.5">Издержки %</th>
                     <th className="text-right font-medium px-2 py-1.5">Max DD OOS %</th>
                     <th className="text-left font-medium px-2 py-1.5">Вердикт</th>
-                    <th className="sticky right-0 z-20 text-right font-medium px-2.5 py-1.5 bg-[#0b1017] border-l border-white/[0.06]">
+                    <th className="sticky right-0 z-20 text-right font-medium px-2.5 py-1.5 bg-[#09090B] border-l border-white/[0.06]">
                       SHADOW
                     </th>
                   </tr>
@@ -2332,7 +2332,7 @@ export function BotsTournamentTab({
                 <tbody>
                   {!searchResult || searchCandidates.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-3 py-6 text-center text-[#8b9bb0]">
+                      <td colSpan={9} className="px-3 py-6 text-center text-[#A1A1AA]">
                         {searchBusy
                           ? "Идёт массовый Walk-Forward прогон…"
                           : "Запустите «Запустить поиск (Walk-Forward)» — движок переберёт TP/SL/Time-Exit, пороги RVOL/Z-score, фильтры сессии МСК и тарифы на IS/OOS фолдах с embargo."}
@@ -2343,7 +2343,7 @@ export function BotsTournamentTab({
                       <td
                         colSpan={9}
                         data-testid="bots-search-all-hidden"
-                        className="px-3 py-6 text-center text-[#8b9bb0]"
+                        className="px-3 py-6 text-center text-[#A1A1AA]"
                       >
                         Все кандидаты скрыты активными фильтрами (COST_DOMINATED / стресс 2×).
                         Снимите фильтр, чтобы увидеть «почти дошедших».
@@ -2364,17 +2364,17 @@ export function BotsTournamentTab({
                           data-testid={`bot-candidate-row-${candidate.candidate_id}`}
                           onClick={() => setSelectedCandidateId(candidate.candidate_id)}
                           className={`border-t border-white/[0.04] hover:bg-white/[0.03] transition-colors align-top cursor-pointer ${
-                            isSelected ? "bg-teal-500/[0.06]" : ""
+                            isSelected ? "bg-white/[0.08]/[0.06]" : ""
                           }`}
                         >
                           <td className="px-2.5 py-1.5 min-w-[240px]">
                             <div className="flex flex-col gap-0.5">
-                              <span className="text-[11.5px] font-medium text-[#f1f5f9] truncate">
+                              <span className="text-[11.5px] font-medium text-[#FAFAFA] truncate">
                                 {strategyNames[params.strategy_id] ?? params.strategy_id} ·{" "}
                                 {candidate.ticker} {candidate.timeframe}
                               </span>
                               <span
-                                className="text-[9.5px] text-[#8b9bb0] truncate max-w-[300px] font-num"
+                                className="text-[9.5px] text-[#A1A1AA] truncate max-w-[300px] font-num"
                                 title={`TP ${params.tp_atr_mult} ATR · SL ${params.sl_atr_mult} ATR · Time-Exit ${params.time_exit_bars} бар. · сессия ${params.session_filter} · комиссия ${params.commission_pct}%`}
                               >
                                 TP {formatPrice(params.tp_atr_mult, 1)} / SL{" "}
@@ -2399,7 +2399,7 @@ export function BotsTournamentTab({
                             data-testid={`bot-candidate-is-${candidate.candidate_id}`}
                           >
                             {formatSignedR(candidate.is_expectancy_r)}
-                            <div className="text-[9px] text-[#5d6d82]">
+                            <div className="text-[9px] text-[#71717A]">
                               N={candidate.is_trades}
                             </div>
                           </td>
@@ -2412,18 +2412,18 @@ export function BotsTournamentTab({
                             data-testid={`bot-candidate-oos-${candidate.candidate_id}`}
                           >
                             {formatSignedR(candidate.oos_expectancy_r)}
-                            <div className="text-[9px] text-[#5d6d82]">
+                            <div className="text-[9px] text-[#71717A]">
                               N={candidate.oos_trades}
                             </div>
                           </td>
                           <td
-                            className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                            className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                             data-testid={`bot-candidate-stability-${candidate.candidate_id}`}
                             title="Доля Walk-Forward фолдов с положительным OOS Expectancy"
                           >
                             {formatPercent(candidate.stability_pct, false, 0)}
                             {candidate.daily_win_pct && (
-                              <div className="text-[9px] text-[#5d6d82]">
+                              <div className="text-[9px] text-[#71717A]">
                                 дней + {formatPercent(candidate.daily_win_pct, false, 0)}
                               </div>
                             )}
@@ -2432,7 +2432,7 @@ export function BotsTournamentTab({
                             className={`text-right font-num px-2 py-1.5 ${
                               decimalSign(candidate.oos_gross_pnl_rub) === -1
                                 ? "text-rose-300"
-                                : "text-[#e6edf3]"
+                                : "text-[#FAFAFA]"
                             }`}
                             data-testid={`bot-candidate-gross-${candidate.candidate_id}`}
                           >
@@ -2440,7 +2440,7 @@ export function BotsTournamentTab({
                           </td>
                           <td
                             className={`text-right font-num px-2 py-1.5 ${
-                              candidate.cost_dominated ? "text-orange-200" : "text-[#e6edf3]"
+                              candidate.cost_dominated ? "text-orange-200" : "text-[#FAFAFA]"
                             }`}
                             data-testid={`bot-candidate-fees-${candidate.candidate_id}`}
                           >
@@ -2450,7 +2450,7 @@ export function BotsTournamentTab({
                             )}
                           </td>
                           <td
-                            className="text-right font-num px-2 py-1.5 text-[#e6edf3]"
+                            className="text-right font-num px-2 py-1.5 text-[#FAFAFA]"
                             data-testid={`bot-candidate-dd-${candidate.candidate_id}`}
                           >
                             {formatPercent(candidate.oos_max_dd_pct, false, 2)}
@@ -2467,7 +2467,7 @@ export function BotsTournamentTab({
                               {candidate.verdict}
                             </span>
                             <div
-                              className="mt-0.5 text-[9.5px] text-[#8b9bb0] leading-snug whitespace-normal break-words"
+                              className="mt-0.5 text-[9.5px] text-[#A1A1AA] leading-snug whitespace-normal break-words"
                               title={candidate.verdict_reason_ru}
                             >
                               {candidate.verdict_reason_ru}
@@ -2477,21 +2477,21 @@ export function BotsTournamentTab({
                                 {filterReasons.slice(0, 2).map((reason) => (
                                   <span
                                     key={reason}
-                                    className="px-1 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[8.5px] text-[#8b9bb0] font-num whitespace-nowrap"
+                                    className="px-1 py-px rounded border border-white/[0.08] bg-white/[0.03] text-[8.5px] text-[#A1A1AA] font-num whitespace-nowrap"
                                     title={reason}
                                   >
                                     {reason.split(":")[0]}
                                   </span>
                                 ))}
                                 {filterReasons.length > 2 && (
-                                  <span className="text-[8.5px] text-[#5d6d82] font-num">
+                                  <span className="text-[8.5px] text-[#71717A] font-num">
                                     +{filterReasons.length - 2}
                                   </span>
                                 )}
                               </div>
                             )}
                           </td>
-                          <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#0c1117]/95 backdrop-blur border-l border-white/[0.06] min-w-[150px] whitespace-nowrap">
+                          <td className="sticky right-0 z-[1] px-2.5 py-1.5 bg-[#09090B]/95 backdrop-blur border-l border-white/[0.06] min-w-[150px] whitespace-nowrap">
                             <button
                               type="button"
                               data-testid={`bot-candidate-adopt-${candidate.candidate_id}`}
@@ -2500,7 +2500,7 @@ export function BotsTournamentTab({
                                 void handleAdopt(candidate.candidate_id);
                               }}
                               disabled={rejected || adopted || busy || killSwitchActive}
-                              className="shrink-0 whitespace-nowrap px-1.5 h-[22px] rounded-md border border-teal-500/40 bg-teal-500/12 text-teal-200 text-[10px] font-medium hover:bg-teal-500/22 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors inline-flex items-center gap-1"
+                              className="shrink-0 whitespace-nowrap px-1.5 h-[22px] rounded-md border border-white/[0.12] bg-white/[0.08] text-[#FAFAFA] text-[10px] font-medium hover:bg-white/[0.08] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors inline-flex items-center gap-1"
                               title={
                                 rejected
                                   ? "Кандидат отклонён (REJECTED_*) — авто-промоут и применение заблокированы"
@@ -2530,13 +2530,13 @@ export function BotsTournamentTab({
             >
               <div className="flex items-start justify-between gap-2 mb-1.5">
                 <div className="min-w-0">
-                  <div className="text-[11.5px] font-semibold text-[#f1f5f9] truncate">
+                  <div className="text-[11.5px] font-semibold text-[#FAFAFA] truncate">
                     {strategyNames[selectedCandidate.params.strategy_id] ??
                       selectedCandidate.params.strategy_id}{" "}
                     · {selectedCandidate.ticker} {selectedCandidate.timeframe} ·{" "}
                     <span className="font-num">{selectedCandidate.candidate_id}</span>
                   </div>
-                  <div className="text-[10px] text-[#8b9bb0] leading-snug">
+                  <div className="text-[10px] text-[#A1A1AA] leading-snug">
                     {selectedCandidate.verdict} · {selectedCandidate.verdict_reason_ru}
                   </div>
                 </div>
@@ -2544,51 +2544,51 @@ export function BotsTournamentTab({
                   type="button"
                   data-testid="bot-candidate-drawer-close"
                   onClick={() => setSelectedCandidateId(null)}
-                  className="shrink-0 h-[22px] px-2 rounded-md border border-[#2a384b] bg-[#141b24] text-[10px] text-[#8b9bb0] hover:text-[#e6edf3] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                  className="shrink-0 h-[22px] px-2 rounded-md border border-[#27272A] bg-[#18181B] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <X className="h-3 w-3" />
                   Закрыть
                 </button>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-1 text-[10px] text-[#8b9bb0] mb-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-1 text-[10px] text-[#A1A1AA] mb-2">
                 <div data-testid="bot-candidate-drawer-distinct-days">
-                  <span className="text-[#64748b]">Дней OOS / IS: </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Дней OOS / IS: </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {selectedCandidate.oos_distinct_trading_days ?? "—"} /{" "}
                     {selectedCandidate.is_distinct_trading_days ?? "—"}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-folds">
-                  <span className="text-[#64748b]">Фолды (сделки/+/доля): </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Фолды (сделки/+/доля): </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {selectedCandidate.folds_with_trades ?? "—"} /{" "}
                     {selectedCandidate.folds_positive_net ?? "—"} /{" "}
                     {formatPercent(selectedCandidate.max_single_fold_pnl_share_pct, false, 1)}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-median-r">
-                  <span className="text-[#64748b]">Median R (p25 / p75): </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Median R (p25 / p75): </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {formatR(selectedCandidate.median_r)} ({formatR(selectedCandidate.p25_r)} /{" "}
                     {formatR(selectedCandidate.p75_r)})
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-streak">
-                  <span className="text-[#64748b]">Серия стопов / профитов: </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Серия стопов / профитов: </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {selectedCandidate.max_consecutive_losses ?? "—"} /{" "}
                     {selectedCandidate.max_consecutive_wins ?? "—"}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-excursions">
-                  <span className="text-[#64748b]">MAE / MFE: </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">MAE / MFE: </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {formatR(selectedCandidate.avg_mae_r)} / {formatR(selectedCandidate.avg_mfe_r)}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-stress">
-                  <span className="text-[#64748b]">Net vs Stress 2×: </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Net vs Stress 2×: </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {formatSignedRub(selectedCandidate.oos_net_pnl_rub)} /{" "}
                     <span
                       className={
@@ -2602,25 +2602,25 @@ export function BotsTournamentTab({
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-stress-exp">
-                  <span className="text-[#64748b]">Expectancy → 2× (R): </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Expectancy → 2× (R): </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {formatSignedR(selectedCandidate.oos_expectancy_r)} →{" "}
                     {formatSignedR(selectedCandidate.stress_2x_expectancy_r)}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-funnel">
-                  <span className="text-[#64748b]">Воронка OOS: </span>
-                  <span className="font-num text-[#e6edf3]">
+                  <span className="text-[#71717A]">Воронка OOS: </span>
+                  <span className="font-num text-[#FAFAFA]">
                     {selectedCandidate.oos_funnel
                       ? `${selectedCandidate.oos_funnel.raw_signals_count} → ${selectedCandidate.oos_funnel.executed_trades_count}`
                       : "—"}
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-ex-top1">
-                  <span className="text-[#64748b]">Net ex-Top1 (доля): </span>
+                  <span className="text-[#71717A]">Net ex-Top1 (доля): </span>
                   <span
                     className={`font-num ${
-                      selectedCandidate.outlier_dependent ? "text-rose-300" : "text-[#e6edf3]"
+                      selectedCandidate.outlier_dependent ? "text-rose-300" : "text-[#FAFAFA]"
                     }`}
                   >
                     {selectedCandidate.net_pnl_ex_top1_rub !== undefined
@@ -2630,10 +2630,10 @@ export function BotsTournamentTab({
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-tstat">
-                  <span className="text-[#64748b]">t-stat / DSR: </span>
+                  <span className="text-[#71717A]">t-stat / DSR: </span>
                   <span
                     className={`font-num ${
-                      selectedCandidate.stat_insignificant ? "text-amber-300" : "text-[#e6edf3]"
+                      selectedCandidate.stat_insignificant ? "text-amber-300" : "text-[#FAFAFA]"
                     }`}
                   >
                     {selectedCandidate.oos_t_stat
@@ -2646,10 +2646,10 @@ export function BotsTournamentTab({
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-worst-fold">
-                  <span className="text-[#64748b]">Худший фолд OOS: </span>
+                  <span className="text-[#71717A]">Худший фолд OOS: </span>
                   <span
                     className={`font-num ${
-                      selectedCandidate.fold_unstable ? "text-rose-300" : "text-[#e6edf3]"
+                      selectedCandidate.fold_unstable ? "text-rose-300" : "text-[#FAFAFA]"
                     }`}
                   >
                     {selectedCandidate.worst_fold_net_rub != null
@@ -2658,10 +2658,10 @@ export function BotsTournamentTab({
                   </span>
                 </div>
                 <div data-testid="bot-candidate-drawer-neighborhood">
-                  <span className="text-[#64748b]">Окрестность (+): </span>
+                  <span className="text-[#71717A]">Окрестность (+): </span>
                   <span
                     className={`font-num ${
-                      selectedCandidate.isolated_peak ? "text-rose-300" : "text-[#e6edf3]"
+                      selectedCandidate.isolated_peak ? "text-rose-300" : "text-[#FAFAFA]"
                     }`}
                   >
                     {selectedCandidate.neighborhood_total
@@ -2701,13 +2701,13 @@ export function BotsTournamentTab({
                 </div>
               )}
               <div className="mb-2" data-testid="bot-candidate-filter-reasons">
-                <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">
+                <div className="text-[9.5px] uppercase tracking-wider text-[#71717A] mb-0.5">
                   Причины (filter_reasons)
                 </div>
                 {(selectedCandidate.filter_reasons ?? []).length === 0 ? (
-                  <div className="text-[10px] text-[#5d6d82]">—</div>
+                  <div className="text-[10px] text-[#71717A]">—</div>
                 ) : (
-                  <ul className="list-disc pl-4 text-[10px] text-[#cbd5e1] leading-snug">
+                  <ul className="list-disc pl-4 text-[10px] text-[#E4E4E7] leading-snug">
                     {(selectedCandidate.filter_reasons ?? []).map((reason) => (
                       <li key={reason} className="break-words">
                         {reason}
@@ -2718,13 +2718,13 @@ export function BotsTournamentTab({
               </div>
               {selectedCandidateFolds.length > 0 && (
                 <div data-testid="bot-candidate-folds">
-                  <div className="text-[9.5px] uppercase tracking-wider text-[#64748b] mb-0.5">
+                  <div className="text-[9.5px] uppercase tracking-wider text-[#71717A] mb-0.5">
                     Walk-Forward фолды (train → embargo → test)
                   </div>
                   <div className="overflow-auto">
                     <table className="w-full min-w-[760px] text-[10px] font-num border-collapse">
                       <thead>
-                        <tr className="text-[9px] text-[#5d6d82]">
+                        <tr className="text-[9px] text-[#71717A]">
                           <th className="text-left font-medium px-1.5 py-0.5">Фолд</th>
                           <th className="text-left font-medium px-1.5 py-0.5">
                             Train / Embargo / Test
@@ -2747,26 +2747,26 @@ export function BotsTournamentTab({
                             data-testid={`bot-candidate-fold-${fold.fold_index}`}
                             className="border-t border-white/[0.04]"
                           >
-                            <td className="px-1.5 py-0.5 text-[#cbd5e1]">#{fold.fold_index + 1}</td>
-                            <td className="px-1.5 py-0.5 text-[9.5px] text-[#8b9bb0]">
+                            <td className="px-1.5 py-0.5 text-[#E4E4E7]">#{fold.fold_index + 1}</td>
+                            <td className="px-1.5 py-0.5 text-[9.5px] text-[#A1A1AA]">
                               {boundary
                                 ? `${boundary.train_start}–${boundary.train_end} · emb ${boundary.embargo_bars} · ${boundary.test_start}–${boundary.test_end}`
                                 : "—"}
                               {boundary?.train_start_ts && boundary?.test_start_ts && (
-                                <span className="text-[#5d6d82]">
+                                <span className="text-[#71717A]">
                                   {" "}
                                   ({formatDateTimeShort(boundary.train_start_ts)} →{" "}
                                   {formatDateTimeShort(boundary.test_start_ts)})
                                 </span>
                               )}
                             </td>
-                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                            <td className="text-right px-1.5 py-0.5 text-[#FAFAFA]">
                               {formatSignedR(fold.is_expectancy_r)}
-                              <span className="text-[#5d6d82]"> N={fold.is_trades}</span>
+                              <span className="text-[#71717A]"> N={fold.is_trades}</span>
                             </td>
-                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                            <td className="text-right px-1.5 py-0.5 text-[#FAFAFA]">
                               {formatSignedR(fold.oos_expectancy_r)}
-                              <span className="text-[#5d6d82]"> N={fold.oos_trades}</span>
+                              <span className="text-[#71717A]"> N={fold.oos_trades}</span>
                             </td>
                             <td
                               className={`text-right px-1.5 py-0.5 ${
@@ -2779,22 +2779,22 @@ export function BotsTournamentTab({
                             </td>
                             <td
                               className={`text-right px-1.5 py-0.5 ${
-                                fold.oos_cost_dominated ? "text-orange-200" : "text-[#e6edf3]"
+                                fold.oos_cost_dominated ? "text-orange-200" : "text-[#FAFAFA]"
                               }`}
                             >
                               {formatPercent(fold.oos_fees_to_gross_pct, false, 1)}
                             </td>
-                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                            <td className="text-right px-1.5 py-0.5 text-[#FAFAFA]">
                               {formatPercent(fold.oos_max_dd_pct, false, 2)}
                             </td>
-                            <td className="text-right px-1.5 py-0.5 text-[#e6edf3]">
+                            <td className="text-right px-1.5 py-0.5 text-[#FAFAFA]">
                               {fold.oos_distinct_days ?? fold.oos_days ?? "—"}
                             </td>
                             <td
                               className={`text-right px-1.5 py-0.5 ${
                                 decimalSign(fold.oos_stress_2x_net_pnl_rub) === -1
                                   ? "text-rose-300"
-                                  : "text-[#e6edf3]"
+                                  : "text-[#FAFAFA]"
                               }`}
                             >
                               {fold.oos_stress_2x_net_pnl_rub

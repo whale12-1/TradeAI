@@ -141,13 +141,13 @@ function wideInstrumentBadge(item: WideInstrument): { label: string; className: 
   if (item.asset_class === "bond") {
     return {
       label: item.board === "TQOB" ? "ОФЗ" : "Облиг.",
-      className: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+      className: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400",
     };
   }
   if (item.asset_class === "index") {
     return {
       label: "ИНД",
-      className: "border-teal-500/35 bg-teal-500/12 text-teal-300",
+      className: "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]",
     };
   }
   return {
@@ -295,7 +295,7 @@ export function CommandPalette({
         badgeClass: futures
           ? "border-amber-500/35 bg-amber-500/12 text-amber-300"
           : q.is_index
-            ? "border-teal-500/35 bg-teal-500/12 text-teal-300"
+            ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA]"
             : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
         meta: formatPrice(q.last_price),
         changePct: q.change_pct,
@@ -576,22 +576,22 @@ export function CommandPalette({
   };
 
   const renderIcon = (item: PaletteItem) => {
-    if (item.group === "remote") return <Globe className="h-3.5 w-3.5 text-teal-300 shrink-0" />;
-    if (item.group === "tickers") return <TrendingUp className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
-    if (item.group === "timeframes") return <Clock className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
+    if (item.group === "remote") return <Globe className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />;
+    if (item.group === "tickers") return <TrendingUp className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />;
+    if (item.group === "timeframes") return <Clock className="h-3.5 w-3.5 text-blue-400 shrink-0" />;
     if (item.group === "profiles") {
-      return <SlidersHorizontal className="h-3.5 w-3.5 text-teal-300 shrink-0" />;
+      return <SlidersHorizontal className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />;
     }
     if (item.group === "workspaces") {
       return <LayoutDashboard className="h-3.5 w-3.5 text-indigo-300 shrink-0" />;
     }
     if (item.id === "action-vwap" || item.id === "action-orb") {
-      return <Layers className="h-3.5 w-3.5 text-cyan-400 shrink-0" />;
+      return <Layers className="h-3.5 w-3.5 text-[#E4E4E7] shrink-0" />;
     }
-    if (item.id === "action-refresh-moex") return <RefreshCw className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
+    if (item.id === "action-refresh-moex") return <RefreshCw className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />;
     if (item.id === "action-model-hub") return <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
     if (item.id === "action-extensions-modules") {
-      return <Blocks className="h-3.5 w-3.5 text-teal-400 shrink-0" />;
+      return <Blocks className="h-3.5 w-3.5 text-[#FAFAFA] shrink-0" />;
     }
     if (item.id === "action-extensions-storage") {
       return <HardDrive className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
@@ -622,7 +622,7 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Палитра команд"
-        className="w-full max-w-[620px] rounded-2xl border border-white/[0.1] bg-[#0e131b]/95 backdrop-blur-xl shadow-2xl shadow-black/75 overflow-hidden flex flex-col max-h-[72vh] ring-1 ring-inset ring-white/[0.04]"
+        className="w-full max-w-[620px] rounded-2xl border border-white/[0.1] bg-[#111113]/95 backdrop-blur-xl shadow-2xl shadow-black/75 overflow-hidden flex flex-col max-h-[72vh] ring-1 ring-inset ring-white/[0.04]"
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -652,9 +652,9 @@ export function CommandPalette({
         {/* Spotlight Search Input */}
         <div className="h-13 px-4 border-b border-white/[0.06] flex items-center gap-3 shrink-0 bg-white/[0.02]">
           {remoteLoading ? (
-            <Loader2 className="h-4 w-4 text-teal-400 animate-spin shrink-0" />
+            <Loader2 className="h-4 w-4 text-[#FAFAFA] animate-spin shrink-0" />
           ) : (
-            <Search className="h-4 w-4 text-[#7c8da3] shrink-0" />
+            <Search className="h-4 w-4 text-[#71717A] shrink-0" />
           )}
           <input
             ref={inputRef}
@@ -663,9 +663,9 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Поиск по всему MOEX, FORTS, облигациям или команде…"
             data-testid="command-palette-input"
-            className="flex-1 bg-transparent text-[14px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none"
+            className="flex-1 bg-transparent text-[14px] text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
           />
-          <kbd className="px-2 py-0.5 rounded-lg border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#8b9bb0]">
+          <kbd className="px-2 py-0.5 rounded-lg border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#A1A1AA]">
             Esc
           </kbd>
         </div>
@@ -673,7 +673,7 @@ export function CommandPalette({
         {/* Results */}
         <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5" role="listbox">
           {filteredItems.length === 0 ? (
-            <div className="px-4 py-10 text-center text-[12.5px] text-[#64748b]">
+            <div className="px-4 py-10 text-center text-[12.5px] text-[#71717A]">
               {remoteLoading
                 ? "Поиск по всему рынку MOEX…"
                 : `Ничего не найдено по запросу «${query}»`}
@@ -691,18 +691,18 @@ export function CommandPalette({
                   ? "text-emerald-400"
                   : chgSign === -1
                     ? "text-rose-400"
-                    : "text-[#8b9bb0]";
+                    : "text-[#A1A1AA]";
               return (
                 <div key={item.id}>
                   {(showGroupHeader || showRemoteDivider) && (
                     <div
-                      className={`px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b] flex items-center gap-2 ${
+                      className={`px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#71717A] flex items-center gap-2 ${
                         showRemoteDivider ? "mt-1.5 border-t border-white/[0.06]" : ""
                       }`}
                     >
                       <span>{GROUP_LABELS[item.group]}</span>
                       {showRemoteDivider && (
-                        <span className="font-num text-teal-400/80 normal-case tracking-normal">
+                        <span className="font-num text-[#FAFAFA] normal-case tracking-normal">
                           {remotePaletteItems.length}
                         </span>
                       )}
@@ -720,8 +720,8 @@ export function CommandPalette({
                     onClick={() => executeItem(item)}
                     className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-left transition-all duration-150 ease-out cursor-pointer ${
                       isSelected
-                        ? "bg-white/[0.08] text-[#f1f5f9] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                        : "text-[#cbd5e1] hover:bg-white/[0.04]"
+                        ? "bg-white/[0.08] text-[#FAFAFA] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                        : "text-[#E4E4E7] hover:bg-white/[0.04]"
                     }`}
                   >
                     {renderIcon(item)}
@@ -730,19 +730,19 @@ export function CommandPalette({
                       {item.badge && (
                         <span
                           className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-medium shrink-0 ${
-                            item.badgeClass ?? "border-white/[0.1] text-[#8b9bb0]"
+                            item.badgeClass ?? "border-white/[0.1] text-[#A1A1AA]"
                           }`}
                         >
                           {item.badge}
                         </span>
                       )}
                       {item.sublabel && (
-                        <span className="text-[11.5px] text-[#64748b] truncate">{item.sublabel}</span>
+                        <span className="text-[11.5px] text-[#71717A] truncate">{item.sublabel}</span>
                       )}
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
                       {item.turnoverText && (
-                        <span className="text-[10.5px] font-num tabular-nums text-[#64748b] hidden sm:inline">
+                        <span className="text-[10.5px] font-num tabular-nums text-[#71717A] hidden sm:inline">
                           {item.turnoverText}
                         </span>
                       )}
@@ -752,7 +752,7 @@ export function CommandPalette({
                         </span>
                       )}
                       {item.meta && (
-                        <span className="text-[12px] font-num tabular-nums text-[#cbd5e1]">
+                        <span className="text-[12px] font-num tabular-nums text-[#E4E4E7]">
                           {item.meta}
                         </span>
                       )}
@@ -762,7 +762,7 @@ export function CommandPalette({
                         </span>
                       )}
                       {item.hint && (
-                        <kbd className="px-1.5 py-0.5 rounded-md border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#8b9bb0]">
+                        <kbd className="px-1.5 py-0.5 rounded-md border border-white/[0.08] bg-white/[0.04] text-[10px] font-mono text-[#A1A1AA]">
                           {item.hint}
                         </kbd>
                       )}
@@ -775,14 +775,14 @@ export function CommandPalette({
         </div>
 
         {/* Footer */}
-        <div className="h-8 px-4 border-t border-white/[0.06] bg-white/[0.02] flex items-center gap-3 text-[10.5px] text-[#64748b] shrink-0">
+        <div className="h-8 px-4 border-t border-white/[0.06] bg-white/[0.02] flex items-center gap-3 text-[10.5px] text-[#71717A] shrink-0">
           <span>↑↓ выбор</span>
           <span>Enter открыть</span>
           <span>Esc закрыть</span>
           {effectiveCounts && (
             <span
               data-testid="command-palette-universe-counts"
-              className="hidden sm:inline font-num tabular-nums text-[#8b9bb0]/90 ml-1"
+              className="hidden sm:inline font-num tabular-nums text-[#A1A1AA]/90 ml-1"
             >
               MOEX: {effectiveCounts.stocks} · FORTS: {effectiveCounts.futures} · Облиг.:{" "}
               {effectiveCounts.bonds}

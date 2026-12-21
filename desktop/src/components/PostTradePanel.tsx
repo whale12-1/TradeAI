@@ -10,7 +10,7 @@ interface PostTradePanelProps {
 
 function rClass(value: string | null): string {
   const sign = decimalSign(value);
-  return sign === 1 ? "text-emerald-400" : sign === -1 ? "text-rose-400" : "text-[#8b9bb0]";
+  return sign === 1 ? "text-emerald-400" : sign === -1 ? "text-rose-400" : "text-[#A1A1AA]";
 }
 
 function StopBadge({ m }: { m: PostTradeMetric }) {
@@ -19,7 +19,7 @@ function StopBadge({ m }: { m: PostTradeMetric }) {
       ? { label: "Stop OK", cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-300" }
       : m.stop_status === "VIOLATED"
         ? { label: "Violated", cls: "border-rose-500/45 bg-rose-500/15 text-rose-200" }
-        : { label: "Без стопа", cls: "border-white/10 bg-white/[0.04] text-[#8b9bb0]" };
+        : { label: "Без стопа", cls: "border-white/10 bg-white/[0.04] text-[#A1A1AA]" };
   return (
     <span
       data-testid="post-trade-stop-badge"
@@ -70,7 +70,7 @@ export function PostTradePanel({ limit = 50 }: PostTradePanelProps) {
       className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2 space-y-1.5"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="text-[11px] font-semibold text-[#e6edf3]">
+        <div className="text-[11px] font-semibold text-[#FAFAFA]">
           Post-Trade: MAE · MFE · R · Stop
         </div>
         <button
@@ -78,7 +78,7 @@ export function PostTradePanel({ limit = 50 }: PostTradePanelProps) {
           onClick={() => void handleCoach()}
           disabled={busy}
           data-testid="post-trade-coach-btn"
-          className="h-6 px-2 rounded border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 text-[10px] font-medium text-teal-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          className="h-6 px-2 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[10px] font-medium text-[#FAFAFA] flex items-center gap-1 cursor-pointer disabled:opacity-50"
         >
           {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Brain className="h-3 w-3" />}
           AI-разбор ошибок
@@ -92,7 +92,7 @@ export function PostTradePanel({ limit = 50 }: PostTradePanelProps) {
       {rows.length > 0 && (
         <div className="overflow-x-auto max-h-[180px] overflow-y-auto">
           <table className="w-full text-[10px] font-num tabular-nums">
-            <thead className="text-[#8b9bb0] text-left">
+            <thead className="text-[#A1A1AA] text-left">
               <tr>
                 <th className="pr-2 font-medium">Тикер</th>
                 <th className="pr-2 font-medium text-right">Net ₽</th>
@@ -105,8 +105,8 @@ export function PostTradePanel({ limit = 50 }: PostTradePanelProps) {
             <tbody>
               {rows.map((m, idx) => (
                 <tr key={`${m.ticker}-${m.exit_ts}-${idx}`} data-testid="post-trade-row">
-                  <td className="pr-2 text-[#e6edf3]">
-                    {m.ticker} <span className="text-[#64748b]">{m.side === "LONG" ? "L" : "S"}</span>
+                  <td className="pr-2 text-[#FAFAFA]">
+                    {m.ticker} <span className="text-[#71717A]">{m.side === "LONG" ? "L" : "S"}</span>
                   </td>
                   <td className={`pr-2 text-right ${rClass(m.net_pnl_rub)}`}>
                     {formatSignedRub(m.net_pnl_rub)}
@@ -131,10 +131,10 @@ export function PostTradePanel({ limit = 50 }: PostTradePanelProps) {
       )}
       {coach && (
         <div data-testid="post-trade-coach-result" className="space-y-1">
-          <div className="text-[9.5px] text-[#8b9bb0]">
+          <div className="text-[9.5px] text-[#A1A1AA]">
             Источник разбора: <span data-testid="post-trade-coach-provider">{coach.provider}</span>
           </div>
-          <pre className="whitespace-pre-wrap text-[10.5px] leading-relaxed text-[#cbd5e1] font-sans">
+          <pre className="whitespace-pre-wrap text-[10.5px] leading-relaxed text-[#E4E4E7] font-sans">
             {coach.coach_markdown}
           </pre>
         </div>

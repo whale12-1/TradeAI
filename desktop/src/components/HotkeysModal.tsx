@@ -59,24 +59,24 @@ export function HotkeysModal({
       className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
       data-testid="hotkeys-modal"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#0e131b] border border-white/[0.1] shadow-2xl overflow-hidden text-[12px] text-[#e6edf3]">
+      <div className="w-full max-w-md rounded-2xl bg-[#111113] border border-white/[0.1] shadow-2xl overflow-hidden text-[12px] text-[#FAFAFA]">
         <div className="h-11 px-4 border-b border-white/[0.06] flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-[#f1f5f9]">
-            <Keyboard className="h-4 w-4 text-teal-400" />
+          <div className="flex items-center gap-2 font-semibold text-[#FAFAFA]">
+            <Keyboard className="h-4 w-4 text-[#FAFAFA]" />
             <span>Горячие клавиши</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть настройки горячих клавиш"
-            className="h-6 w-6 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] cursor-pointer"
+            className="h-6 w-6 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#A1A1AA] cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <div className="p-3 space-y-1.5 max-h-[60vh] overflow-y-auto">
-          <div className="text-[10.5px] text-[#64748b] pb-1">
+          <div className="text-[10.5px] text-[#71717A] pb-1">
             Горячие клавиши автоматически игнорируются внутри полей ввода. Аварийные команды
             (Flatten / Cancel All) требуют подтверждения.
           </div>
@@ -87,7 +87,7 @@ export function HotkeysModal({
                 key={action}
                 className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.04]"
               >
-                <span className="text-[#cbd5e1]">{HOTKEY_LABELS_RU[action]}</span>
+                <span className="text-[#E4E4E7]">{HOTKEY_LABELS_RU[action]}</span>
                 <button
                   type="button"
                   data-testid={`hotkey-bind-${action}`}
@@ -99,8 +99,8 @@ export function HotkeysModal({
                   }}
                   className={`h-6 px-2.5 rounded border font-mono text-[10.5px] cursor-pointer ${
                     isCap
-                      ? "border-teal-400 bg-teal-500/20 text-teal-200 animate-pulse"
-                      : "border-white/[0.12] bg-[#090c10] text-[#f1f5f9] hover:border-teal-500/40"
+                      ? "border-white/[0.12] bg-white/[0.08] text-[#FAFAFA] animate-pulse"
+                      : "border-white/[0.12] bg-[#09090B] text-[#FAFAFA] hover:border-white/[0.18]"
                   }`}
                 >
                   {isCap ? "Нажмите клавишу…" : formatHotkeyLabel(draft[action])}
@@ -115,7 +115,7 @@ export function HotkeysModal({
             type="button"
             data-testid="hotkeys-reset-btn"
             onClick={() => setDraft({ ...DEFAULT_HOTKEY_BINDINGS })}
-            className="h-7 px-2.5 rounded-lg border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-[#8b9bb0] hover:text-[#f1f5f9] text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2.5 rounded-lg border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-[#A1A1AA] hover:text-[#FAFAFA] text-[11px] inline-flex items-center gap-1 cursor-pointer"
           >
             <RotateCcw className="h-3 w-3" />
             <span>Сбросить</span>
@@ -124,7 +124,7 @@ export function HotkeysModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-7 px-3 rounded-lg border border-white/[0.08] text-[#8b9bb0] hover:text-[#f1f5f9] text-[11px] cursor-pointer"
+              className="h-7 px-3 rounded-lg border border-white/[0.08] text-[#A1A1AA] hover:text-[#FAFAFA] text-[11px] cursor-pointer"
             >
               Отмена
             </button>
@@ -135,7 +135,7 @@ export function HotkeysModal({
                 onSave(draft);
                 onClose();
               }}
-              className="h-7 px-3 rounded-lg bg-teal-500/25 hover:bg-teal-500/35 border border-teal-400/50 text-teal-100 text-[11px] font-medium cursor-pointer"
+              className="h-7 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/[0.12] text-[#FAFAFA] text-[11px] font-medium cursor-pointer"
             >
               Сохранить
             </button>

@@ -113,9 +113,9 @@ function shockBadgeClass(level: NewsShockLevel | string): string {
     return "border-amber-500/55 bg-amber-500/18 text-amber-300";
   }
   if (level === "MEDIUM") {
-    return "border-sky-500/40 bg-sky-500/12 text-sky-300";
+    return "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400";
   }
-  return "border-[#2a384b] bg-[#090c10] text-[#8b9bb0]";
+  return "border-[#27272A] bg-[#09090B] text-[#A1A1AA]";
 }
 
 function sentimentMeta(sentiment: string): { dotCls: string; textCls: string; label: string } {
@@ -125,7 +125,7 @@ function sentimentMeta(sentiment: string): { dotCls: string; textCls: string; la
   if (sentiment === "NEGATIVE") {
     return { dotCls: "bg-rose-400", textCls: "text-rose-300", label: "Нег." };
   }
-  return { dotCls: "bg-[#64748b]", textCls: "text-[#8b9bb0]", label: "Нейт." };
+  return { dotCls: "bg-[#71717A]", textCls: "text-[#A1A1AA]", label: "Нейт." };
 }
 
 function sourceTypeBadge(sourceType: string): { label: string; cls: string } {
@@ -133,7 +133,7 @@ function sourceTypeBadge(sourceType: string): { label: string; cls: string } {
     return { label: "MOEX", cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-300" };
   }
   if (sourceType === "telegram_web") {
-    return { label: "TG", cls: "border-sky-500/40 bg-sky-500/12 text-sky-300" };
+    return { label: "TG", cls: "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400" };
   }
   return { label: "RSS", cls: "border-amber-500/40 bg-amber-500/12 text-amber-300" };
 }
@@ -146,7 +146,7 @@ function reactionColorClass(value: string | null | undefined): string {
   if (sign === -1) {
     return "text-rose-300";
   }
-  return "text-[#8b9bb0]";
+  return "text-[#A1A1AA]";
 }
 
 function buildCopilotPrompt(item: NewsItemView, activeTicker: string): string {
@@ -418,11 +418,11 @@ export function NewsRadarTab({
 
   return (
     <div
-      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#10151d]"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#111113]"
       data-testid="news-radar-tab"
     >
       {/* Top control bar */}
-      <div className="shrink-0 min-h-[30px] px-2.5 py-1 border-b border-[#1e2937]/70 flex flex-wrap items-center justify-between gap-1.5 bg-[#0e131b]">
+      <div className="shrink-0 min-h-[30px] px-2.5 py-1 border-b border-[#27272A]/70 flex flex-wrap items-center justify-between gap-1.5 bg-[#111113]">
         <div className="flex flex-wrap items-center gap-1 min-w-0">
           {(
             [
@@ -442,7 +442,7 @@ export function NewsRadarTab({
                   ? id === "high"
                     ? "border-amber-500/55 bg-amber-500/18 text-amber-200"
                     : "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
-                  : "border-[#1e2937] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3] hover:border-[#2a384b]"
+                  : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#27272A]"
               }`}
             >
               {label}
@@ -468,7 +468,7 @@ export function NewsRadarTab({
             onClick={() => void handleRefresh()}
             disabled={refreshing}
             data-testid="news-refresh-btn"
-            className="h-[22px] px-2 rounded border border-[#2a384b] bg-[#141b24] hover:border-teal-500/45 hover:text-teal-200 text-[10.5px] font-medium text-[#e6edf3] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 transition-colors whitespace-nowrap"
+            className="h-[22px] px-2 rounded border border-[#27272A] bg-[#18181B] hover:border-white/[0.18] hover:text-[#FAFAFA] text-[10.5px] font-medium text-[#FAFAFA] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 transition-colors whitespace-nowrap"
           >
             <RefreshCw className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
             <span>Обновить</span>
@@ -495,8 +495,8 @@ export function NewsRadarTab({
             aria-expanded={showSources}
             className={`h-[22px] px-2 rounded border text-[10.5px] font-medium cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap ${
               showSources
-                ? "border-sky-500/50 bg-sky-500/18 text-sky-200"
-                : "border-[#2a384b] bg-[#090c10] text-[#8b9bb0] hover:text-[#e6edf3]"
+                ? "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400"
+                : "border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]"
             }`}
           >
             <Rss className="h-3 w-3 shrink-0" />
@@ -512,11 +512,11 @@ export function NewsRadarTab({
       {showSources && (
         <div
           data-testid="news-sources-panel"
-          className="shrink-0 border-b border-[#1e2937] bg-[#0c1017] px-2.5 py-2 space-y-2 max-h-[155px] overflow-y-auto"
+          className="shrink-0 border-b border-[#27272A] bg-[#09090B] px-2.5 py-2 space-y-2 max-h-[155px] overflow-y-auto"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             {loadingSources && sources.length === 0 ? (
-              <span className="text-[10.5px] text-[#5d6d82]">Загрузка источников…</span>
+              <span className="text-[10.5px] text-[#71717A]">Загрузка источников…</span>
             ) : (
               sources.map((src) => {
                 const typeBadge = sourceTypeBadge(src.source_type);
@@ -527,8 +527,8 @@ export function NewsRadarTab({
                     data-testid={`news-source-item-${src.id}`}
                     className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-[10px] max-w-full ${
                       src.enabled
-                        ? "border-[#2a384b] bg-[#141b24] text-[#e6edf3]"
-                        : "border-[#1e2937] bg-[#090c10] text-[#5d6d82]"
+                        ? "border-[#27272A] bg-[#18181B] text-[#FAFAFA]"
+                        : "border-[#27272A] bg-[#09090B] text-[#71717A]"
                     }`}
                   >
                     <span className={`px-1 py-px rounded border text-[9px] font-mono ${typeBadge.cls}`}>
@@ -537,7 +537,7 @@ export function NewsRadarTab({
                     <span className="truncate max-w-[140px] font-medium" title={src.url}>
                       {src.name}
                     </span>
-                    <span className="font-num text-[#8b9bb0] whitespace-nowrap">
+                    <span className="font-num text-[#A1A1AA] whitespace-nowrap">
                       {formatIntRu(src.items_count)}
                     </span>
                     {src.last_error && (
@@ -560,7 +560,7 @@ export function NewsRadarTab({
                       className={`px-1.5 py-px rounded border text-[9px] font-medium cursor-pointer disabled:opacity-45 transition-colors ${
                         src.enabled
                           ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                          : "border-[#2a384b] bg-[#090c10] text-[#8b9bb0]"
+                          : "border-[#27272A] bg-[#09090B] text-[#A1A1AA]"
                       }`}
                     >
                       {src.enabled ? "Вкл" : "Выкл"}
@@ -573,7 +573,7 @@ export function NewsRadarTab({
                         aria-label={`Удалить источник ${src.name}`}
                         title="Удалить источник"
                         data-testid={`news-source-delete-${src.id}`}
-                        className="p-0.5 rounded text-[#8b9bb0] hover:text-rose-300 hover:bg-rose-500/12 cursor-pointer disabled:opacity-45 transition-colors"
+                        className="p-0.5 rounded text-[#A1A1AA] hover:text-rose-300 hover:bg-rose-500/12 cursor-pointer disabled:opacity-45 transition-colors"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -597,7 +597,7 @@ export function NewsRadarTab({
               }}
               placeholder="Название источника"
               data-testid="news-source-name-input"
-              className="h-[22px] w-[140px] max-w-full px-2 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-[10.5px] text-[#e6edf3] placeholder:text-[#5d6d82]"
+              className="h-[22px] w-[140px] max-w-full px-2 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-[10.5px] text-[#FAFAFA] placeholder:text-[#71717A]"
             />
             <select
               value={newSourceType}
@@ -607,7 +607,7 @@ export function NewsRadarTab({
               }}
               aria-label="Тип источника"
               data-testid="news-source-type-select"
-              className="h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-[10.5px] text-[#e6edf3]"
+              className="h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-[10.5px] text-[#FAFAFA]"
             >
               <option value="rss">RSS</option>
               <option value="telegram_web">Telegram (t.me/s/)</option>
@@ -625,7 +625,7 @@ export function NewsRadarTab({
                   : "https://example.com/rss.xml"
               }
               data-testid="news-source-url-input"
-              className="h-[22px] flex-1 min-w-[180px] px-2 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-[10.5px] text-[#e6edf3] placeholder:text-[#5d6d82]"
+              className="h-[22px] flex-1 min-w-[180px] px-2 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-[10.5px] text-[#FAFAFA] placeholder:text-[#71717A]"
             />
             <button
               type="submit"
@@ -651,7 +651,7 @@ export function NewsRadarTab({
       )}
 
       {/* News Feed */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden divide-y divide-[#1e2937]/45">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden divide-y divide-[#27272A]/45">
         {newsError && (
           <div
             data-testid="news-feed-error"
@@ -662,7 +662,7 @@ export function NewsRadarTab({
         )}
 
         {loadingNews && items.length === 0 ? (
-          <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]">
+          <div className="px-3 py-6 text-center text-[11px] text-[#71717A]">
             Загрузка новостей…
           </div>
         ) : items.length === 0 ? (
@@ -670,7 +670,7 @@ export function NewsRadarTab({
             data-testid="news-empty-state"
             className="px-3 py-6 flex flex-col items-center justify-center gap-2 text-center"
           >
-            <span className="text-[11px] text-[#8b9bb0]">
+            <span className="text-[11px] text-[#A1A1AA]">
               Новостей по выбранному фильтру пока нет
             </span>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -686,7 +686,7 @@ export function NewsRadarTab({
                 type="button"
                 onClick={() => void handleRefresh()}
                 disabled={refreshing}
-                className="h-[24px] px-2.5 rounded border border-[#2a384b] bg-[#141b24] hover:border-teal-500/45 text-[11px] font-medium text-[#e6edf3] cursor-pointer disabled:opacity-50"
+                className="h-[24px] px-2.5 rounded border border-[#27272A] bg-[#18181B] hover:border-white/[0.18] text-[11px] font-medium text-[#FAFAFA] cursor-pointer disabled:opacity-50"
               >
                 Обновить
               </button>
@@ -701,9 +701,9 @@ export function NewsRadarTab({
               <div
                 key={item.id}
                 data-testid="news-item-row"
-                className="px-2.5 py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] hover:bg-[#141b24]/75 transition-colors min-w-0"
+                className="px-2.5 py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] hover:bg-[#18181B]/75 transition-colors min-w-0"
               >
-                <span className="text-[10px] font-num text-[#5d6d82] shrink-0 whitespace-nowrap">
+                <span className="text-[10px] font-num text-[#71717A] shrink-0 whitespace-nowrap">
                   {formatMskTime(item.ts_published_utc)} МСК
                 </span>
 
@@ -731,14 +731,14 @@ export function NewsRadarTab({
                         type="button"
                         onClick={() => onSelectTicker?.(t)}
                         data-testid={`news-ticker-chip-${t}`}
-                        className="px-1.5 py-px rounded border border-teal-500/35 bg-teal-500/12 hover:bg-teal-500/22 text-[9.5px] font-mono font-semibold text-teal-200 cursor-pointer transition-colors"
+                        className="px-1.5 py-px rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[9.5px] font-mono font-semibold text-[#FAFAFA] cursor-pointer transition-colors"
                       >
                         {t}
                       </button>
                     ) : (
                       <span
                         key={t}
-                        className="px-1.5 py-px rounded border border-[#2a384b] bg-[#090c10] text-[9.5px] font-mono text-[#8b9bb0]"
+                        className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[9.5px] font-mono text-[#A1A1AA]"
                       >
                         MACRO
                       </span>
@@ -746,7 +746,7 @@ export function NewsRadarTab({
                   )}
                 </div>
 
-                <div className="flex-1 min-w-[160px] flex items-center gap-1 text-[#e6edf3]">
+                <div className="flex-1 min-w-[160px] flex items-center gap-1 text-[#FAFAFA]">
                   <span className="truncate" title={item.title}>
                     {item.title}
                   </span>
@@ -757,7 +757,7 @@ export function NewsRadarTab({
                       rel="noopener noreferrer"
                       aria-label="Открыть первоисточник"
                       title={item.primary_source}
-                      className="text-[#5d6d82] hover:text-sky-300 shrink-0"
+                      className="text-[#71717A] hover:text-[#FAFAFA] shrink-0"
                     >
                       <ExternalLink className="h-3 w-3" />
                     </a>
@@ -782,14 +782,14 @@ export function NewsRadarTab({
                         ? `T+60м: ${formatPercent(item.ret_60m_pct, true, 1)}`
                         : "Реакция цены после публикации"
                     }
-                    className="px-1.5 py-px rounded border border-[#1e2937] bg-[#090c10] text-[9.5px] font-num shrink-0 whitespace-nowrap flex items-center gap-1"
+                    className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[9.5px] font-num shrink-0 whitespace-nowrap flex items-center gap-1"
                   >
-                    <span className="text-[#5d6d82]">5м:</span>
+                    <span className="text-[#71717A]">5м:</span>
                     <span className={reactionColorClass(item.ret_5m_pct)}>
                       {formatPercent(item.ret_5m_pct, true, 1)}
                     </span>
-                    <span className="text-[#5d6d82]">·</span>
-                    <span className="text-[#5d6d82]">15м:</span>
+                    <span className="text-[#71717A]">·</span>
+                    <span className="text-[#71717A]">15м:</span>
                     <span className={reactionColorClass(item.ret_15m_pct)}>
                       {formatPercent(item.ret_15m_pct, true, 1)}
                     </span>
@@ -801,7 +801,7 @@ export function NewsRadarTab({
                   onClick={() => onAskCopilot?.(buildCopilotPrompt(item, activeTicker))}
                   disabled={!onAskCopilot}
                   data-testid="news-ask-copilot-btn"
-                  className="h-[20px] px-1.5 rounded border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[9.5px] font-medium text-sky-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors"
+                  className="h-[20px] px-1.5 rounded border border-blue-500/25 bg-[#3B82F6]/[0.12] hover:bg-white/[0.08] text-[9.5px] font-medium text-blue-400 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors"
                 >
                   <MessageSquarePlus className="h-3 w-3 shrink-0" />
                   <span>В Copilot</span>
@@ -815,7 +815,7 @@ export function NewsRadarTab({
       {/* Compact Black-Box Recorder Status Strip */}
       <div
         data-testid="blackbox-status-strip"
-        className="shrink-0 border-t border-[#1e2937] bg-[#0c1017] px-2.5 py-1 flex flex-col gap-1 text-[10px]"
+        className="shrink-0 border-t border-[#27272A] bg-[#09090B] px-2.5 py-1 flex flex-col gap-1 text-[10px]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -828,24 +828,24 @@ export function NewsRadarTab({
               className={`h-[20px] px-2 rounded border text-[10px] font-medium cursor-pointer disabled:opacity-45 flex items-center gap-1 transition-colors whitespace-nowrap ${
                 recorder?.enabled
                   ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
-                  : "border-[#2a384b] bg-[#141b24] text-[#8b9bb0] hover:text-[#e6edf3]"
+                  : "border-[#27272A] bg-[#18181B] text-[#A1A1AA] hover:text-[#FAFAFA]"
               }`}
             >
               <Database className="h-3 w-3 shrink-0" />
               <span>{recorder?.enabled ? "Запись: вкл" : "Запись: пауза"}</span>
             </button>
 
-            <span className="font-num text-[#8b9bb0] whitespace-nowrap">
+            <span className="font-num text-[#A1A1AA] whitespace-nowrap">
               Срезов рынка:{" "}
-              <span className="text-[#e6edf3]">
+              <span className="text-[#FAFAFA]">
                 {formatIntRu(recorder?.market_snapshots_count)}
               </span>
               {" · "}Новостей:{" "}
-              <span className="text-[#e6edf3]">{formatIntRu(recorder?.news_events_count)}</span>
+              <span className="text-[#FAFAFA]">{formatIntRu(recorder?.news_events_count)}</span>
               {" · "}Размечено T+15m:{" "}
-              <span className="text-[#e6edf3]">{formatIntRu(recorder?.labeled_count)}</span>
+              <span className="text-[#FAFAFA]">{formatIntRu(recorder?.labeled_count)}</span>
               {" · "}Размер:{" "}
-              <span className="text-[#e6edf3]">
+              <span className="text-[#FAFAFA]">
                 {formatDiskRu(recorder?.disk_kb, recorder?.disk_mb)}
               </span>
             </span>
@@ -857,7 +857,7 @@ export function NewsRadarTab({
                 className={`px-1.5 py-px rounded border text-[9.5px] font-medium whitespace-nowrap ${
                   recorder.ml_ready
                     ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
-                    : "border-[#2a384b] bg-[#090c10] text-[#8b9bb0]"
+                    : "border-[#27272A] bg-[#09090B] text-[#A1A1AA]"
                 }`}
               >
                 {recorder.ml_ready ? "ML готов" : "Сбор данных"}
@@ -870,7 +870,7 @@ export function NewsRadarTab({
             onClick={() => void handleLabelNow()}
             disabled={labelingBusy}
             data-testid="blackbox-label-now-btn"
-            className="h-[20px] px-2 rounded border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/22 text-[10px] font-medium text-teal-200 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 whitespace-nowrap transition-colors"
+            className="h-[20px] px-2 rounded border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[10px] font-medium text-[#FAFAFA] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 whitespace-nowrap transition-colors"
           >
             <Tag className="h-3 w-3 shrink-0" />
             <span>{labelingBusy ? "Разметка…" : "Разметить реакции"}</span>
@@ -885,9 +885,9 @@ export function NewsRadarTab({
             {labeledCategories.map((cat) => (
               <span
                 key={cat.category}
-                className="px-1.5 py-px rounded border border-[#1e2937] bg-[#090c10] text-[#8b9bb0] whitespace-nowrap"
+                className="px-1.5 py-px rounded border border-[#27272A] bg-[#09090B] text-[#A1A1AA] whitespace-nowrap"
               >
-                <span className="font-mono text-[#e6edf3]">{cat.category}</span>:{" "}
+                <span className="font-mono text-[#FAFAFA]">{cat.category}</span>:{" "}
                 5м{" "}
                 <span className={reactionColorClass(cat.avg_ret_5m_pct)}>
                   {formatPercent(cat.avg_ret_5m_pct, true, 1)}
