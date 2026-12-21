@@ -308,6 +308,7 @@ describe("Stage 9 — Full MOEX Spotlight, Sidebar Wide Search & Screener Pagina
     await screen.findByTestId("screener-row-P1");
     expect(apiMocks.fetchQuikScreener).toHaveBeenLastCalledWith(
       expect.objectContaining({ limit: 50, offset: 50 }),
+      expect.any(AbortSignal),
     );
     expect(screen.getByTestId("screener-pagination")).toHaveTextContent("Показано 51–62 из 62");
 
@@ -316,6 +317,7 @@ describe("Stage 9 — Full MOEX Spotlight, Sidebar Wide Search & Screener Pagina
     await screen.findByTestId("screener-row-S1");
     expect(apiMocks.fetchQuikScreener).toHaveBeenLastCalledWith(
       expect.objectContaining({ limit: 50, offset: 0 }),
+      expect.any(AbortSignal),
     );
 
     // Filter by min turnover (should reset offset to 0)
@@ -329,6 +331,7 @@ describe("Stage 9 — Full MOEX Spotlight, Sidebar Wide Search & Screener Pagina
           limit: 50,
           offset: 0,
         }),
+        expect.any(AbortSignal),
       );
     });
   });

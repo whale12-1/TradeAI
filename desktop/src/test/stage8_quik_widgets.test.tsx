@@ -236,6 +236,7 @@ describe("Stage 8 — MarketScreenerView", () => {
           sort_by: "change_pct",
           sort_dir: "desc",
         }),
+        expect.any(AbortSignal),
       );
     });
 
@@ -281,11 +282,14 @@ describe("Stage 8 — BondsScreenerView", () => {
     fireEvent.click(vdoRow);
 
     await waitFor(() => {
-      expect(apiMocks.calculateBondPurchase).toHaveBeenCalledWith({
-        secid: "RU000A108VDO",
-        lots: 10,
-        commission_pct: "0.05",
-      });
+      expect(apiMocks.calculateBondPurchase).toHaveBeenCalledWith(
+        {
+          secid: "RU000A108VDO",
+          lots: 10,
+          commission_pct: "0.05",
+        },
+        expect.any(AbortSignal),
+      );
     });
 
     const result = await screen.findByTestId("bond-calc-result");

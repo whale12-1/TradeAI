@@ -218,13 +218,13 @@ describe("Stage 18B Options Desk UI", () => {
     // Switch underlying tab
     fireEvent.click(screen.getByTestId("underlying-tab-BR"));
     await waitFor(() => {
-      expect(fetchOptionChain).toHaveBeenCalledWith("BR", undefined);
+      expect(fetchOptionChain).toHaveBeenCalledWith("BR", undefined, expect.any(AbortSignal));
     });
 
     // Switch expiry tab
     fireEvent.click(screen.getByTestId("expiry-tab-2027-02-18"));
     await waitFor(() => {
-      expect(fetchOptionChain).toHaveBeenCalledWith("BR", "2027-02-18");
+      expect(fetchOptionChain).toHaveBeenCalledWith("BR", "2027-02-18", expect.any(AbortSignal));
     });
 
     // Click +B on ATM call -> adds leg into Strategy Builder & renders Payoff SVG
