@@ -1410,6 +1410,11 @@ class BotRunnerService:
                 active_layers.append("EOD")
             if cfg.dd_throttle_pct is not None and cfg.dd_throttle_pct > ZERO:
                 active_layers.append("DD")
+        active_contracts: dict[str, str] = {}
+        for sym in tickers:
+            spec = get_instrument_spec(sym)
+            if spec.is_continuous_future and spec.active_front_contract:
+                active_contracts[sym] = spec.active_front_contract
         return {
             "bot_id": row.id,
             "strategy_id": row.strategy_id,
@@ -1417,6 +1422,7 @@ class BotRunnerService:
             "mode": row.mode,
             "timeframe": cfg.timeframe if cfg is not None else (row.last_timeframe or "1d"),
             "tickers": tickers,
+            "active_contracts": active_contracts,
             "execution_mode": cfg.execution_mode if cfg is not None else "market_open",
             "risk_pct": _fmt_dec(cfg.risk_pct) if cfg is not None else "1.00",
             "tp_atr_mult": _fmt_dec(cfg.tp_atr_mult) if cfg is not None else "3.0",
@@ -2291,6 +2297,95 @@ class BotRunnerService:
                 created_count += 1
         return {
             "preset": "sandbox-pairs",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
+    def deploy_sandbox_commodities_preset(self) -> dict[str, Any]:
+        """Idempotently deploy Stage 17E FORTS dated commodity futures bots in strict SHADOW.
+
+        Hard-blocked in ``tinvest_live``. Per the honest Stage 17E benchmark (0 bps daily
+        funding + honest roll costs + Stress 2x):
+        * ``comm_donchian_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +41.7k RUB,
+          daily_t = 1.15, trade_t = 1.35, r = +0.07 vs Core7 Trio);
+        * ``comm_tsmom_cont_1d`` flipped positive in Stress 2x (+22.1k RUB, DD = 1.47%,
+          daily_t = 0.99, r = +0.07);
+        * ``comm_vol_squeeze_1d`` was Stress 2x negative (-3.4k RUB).
+        None cleared ``PROMOTED_SHADOW`` (daily_t >= 1.65 & trade_t >= 1.65), so all deploy
+        strictly in ``SHADOW``.
+        """
+        if self._is_live_broker_mode():
+            raise BotBlockedError(
+                "Пресет Товары FORTS (sandbox-commodities) заблокирован в режиме tinvest_live."
+            )
+        commodity_tickers = ["BR_CONT", "NG_CONT", "SV_CONT", "GD_CONT"]
+        smart_exit = ExitPolicy(
+            breakeven_r=Decimal("1.2"),
+            partial_tp_r=Decimal("1.5"),
+            partial_tp_fraction=Decimal("0.50"),
+            chandelier_atr_mult=Decimal("2.5"),
+            stagnation_bars=12,
+            stagnation_min_r=Decimal("0.30"),
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="comm_donchian_1d",
+                name_ru="Товары Donchian+Cluster (SHADOW, WATCH)",
+                strategy_id="donchian_breakout",
+                timeframe=Timeframe.D1,
+                tickers=commodity_tickers,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.00"),
+                exit_policy=smart_exit,
+                mode="SHADOW",
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="comm_tsmom_cont_1d",
+                name_ru="Товары TSMOM Continuous buf=35% (SHADOW)",
+                strategy_id="forts_tsmom_continuous",
+                timeframe=Timeframe.D1,
+                tickers=commodity_tickers,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.00"),
+                mode="SHADOW",
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="comm_vol_squeeze_1d",
+                name_ru="Товары Vol-Squeeze+SmartExit (SHADOW)",
+                strategy_id="volatility_squeeze",
+                timeframe=Timeframe.D1,
+                tickers=commodity_tickers,
+                execution_mode="market_open",
+                risk_pct=Decimal("1.00"),
+                tp_atr_mult=Decimal("5.0"),
+                sl_atr_mult=Decimal("2.0"),
+                time_exit_bars=25,
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("2.00"),
+                exit_policy=smart_exit,
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
+        return {
+            "preset": "sandbox-commodities",
             "created_count": created_count,
             "total_bots": len(deployed),
             "bots": deployed,

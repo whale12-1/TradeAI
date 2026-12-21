@@ -53,8 +53,8 @@ def _make_daily_candles(
 
 
 def test_all_strategies_registered_and_buildable(tmp_path: Path) -> None:
-    assert len(BOT_STRATEGY_IDS) == 20
-    assert len(STRATEGIES) == 20
+    assert len(BOT_STRATEGY_IDS) == 21
+    assert len(STRATEGIES) == 21
     assert {
         "donchian_breakout",
         "volatility_squeeze",
@@ -69,7 +69,7 @@ def test_all_strategies_registered_and_buildable(tmp_path: Path) -> None:
         "pairs_zscore_reversion",
         "forts_tsmom_continuous",
     }.issubset(STRATEGIES_BY_ID)
-    assert len(list_bot_strategies()) == 20
+    assert len(list_bot_strategies()) == 21
 
     for sid in BOT_STRATEGY_IDS:
         params = CandidateParams(
@@ -89,7 +89,7 @@ def test_all_strategies_registered_and_buildable(tmp_path: Path) -> None:
         market_store=MarketStore(tmp_path / "market"),
     )
     tournament = service.get_tournament()
-    assert tournament["total_bots"] == 20
+    assert tournament["total_bots"] == 21
     assert tournament["available_timeframes"] == ["5m", "15m", "1h", "4h", "1d"]
 
 
