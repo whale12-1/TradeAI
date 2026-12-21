@@ -25,7 +25,12 @@ from src.bots.evaluator import (
     evaluate_strategy_pair,
 )
 from src.bots.layers import ExitPolicy, is_at_or_after_eod_msk
-from src.bots.portfolio_vol import compute_cash_overlay_plan, compute_live_vol_scale
+from src.bots.portfolio_vol import (
+    AllocationMode,
+    StrategyRiskParityAllocator,
+    compute_cash_overlay_plan,
+    compute_live_vol_scale,
+)
 from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
@@ -309,6 +314,7 @@ class AutopilotPortfolioRiskUpdateRequest(DecimalModel):
     cash_overlay_enabled: bool | None = None
     cash_overlay_ticker: str | None = None
     cash_overlay_target_pct: Decimal | None = None
+    allocation_mode: AllocationMode | None = None
 
     @field_validator(
         "target_annual_vol_pct",
@@ -1548,6 +1554,17 @@ class BotRunnerService:
 
         active_bots_count = sum(1 for b in bots_payload if b["mode"] in _ACTIVE_MODES)
         sandbox_auto_bots_count = sum(1 for b in bots_payload if b["mode"] == "PAPER")
+        portfolio_risk = self.get_portfolio_risk_status(bots_payload=bots_payload)
+        alloc_weights = portfolio_risk.get("allocation_weights", {})
+        alloc_mults = portfolio_risk.get("allocation_multipliers", {})
+        for b in bots_payload:
+            bid = str(b["bot_id"])
+            w_str = alloc_weights.get(bid)
+            b["allocation_weight"] = w_str
+            b["allocation_weight_pct"] = (
+                format(q2(Decimal(w_str) * Decimal("100")), "f") if w_str is not None else None
+            )
+            b["risk_parity_multiplier"] = alloc_mults.get(bid, "1.0000")
         now = utc_now()
         uptime_sec = (
             int(max(0.0, (now - self._started_at).total_seconds()))
@@ -1568,7 +1585,7 @@ class BotRunnerService:
             "sandbox_auto_bots_count": sandbox_auto_bots_count,
             "pending_exit_retries": self._exit_retry_queue.list_pending(),
             "last_reconcile_status": self._last_reconcile_status,
-            "portfolio_risk": self.get_portfolio_risk_status(bots_payload=bots_payload),
+            "portfolio_risk": portfolio_risk,
             "bots": bots_payload,
             "recent_events": [self._signal_record_to_payload(s) for s in recent_signals[:20]],
         }
@@ -1585,6 +1602,7 @@ class BotRunnerService:
                 cash_overlay_enabled=False,
                 cash_overlay_ticker="LQDT",
                 cash_overlay_target_pct=Decimal("80.00"),
+                allocation_mode="equal",
                 updated_at=utc_now(),
             )
             session.add(row)
@@ -1611,16 +1629,62 @@ class BotRunnerService:
             max_leverage=max_scale,
         )
 
+    def compute_allocation_weights(
+        self,
+        bot_ids: Sequence[str],
+        bot_daily_returns: dict[str, Sequence[Decimal]] | None = None,
+        *,
+        allocation_mode: AllocationMode | None = None,
+    ) -> tuple[AllocationMode, dict[str, Decimal], dict[str, Decimal]]:
+        """Compute causal ``(mode, weights, multipliers)`` for active Autopilot bots."""
+        if allocation_mode is None:
+            with self._session_factory() as session:
+                row = self._get_or_create_risk_config_row(session)
+                raw_mode = str(row.allocation_mode or "equal").strip().lower()
+                mode: AllocationMode = "risk_parity" if raw_mode == "risk_parity" else "equal"
+        else:
+            mode = allocation_mode
+
+        unique_ids = list(dict.fromkeys(bot_ids))
+        k = len(unique_ids)
+        if k == 0:
+            return mode, {}, {}
+
+        if mode == "risk_parity":
+            returns_map: dict[str, Sequence[Decimal]] = {
+                bid: (
+                    list(bot_daily_returns[bid])
+                    if bot_daily_returns and bid in bot_daily_returns
+                    else []
+                )
+                for bid in unique_ids
+            }
+            weights = StrategyRiskParityAllocator().compute_weights(returns_map)
+            multipliers: dict[str, Decimal] = {}
+            k_dec = Decimal(k)
+            for bid in unique_ids:
+                raw_mult = q4(weights[bid] * k_dec)
+                multipliers[bid] = q4(max(Decimal("0.25"), min(Decimal("2.00"), raw_mult)))
+            return mode, weights, multipliers
+
+        # Equal weight mode
+        weights = StrategyRiskParityAllocator._finalize_simplex(
+            {bid: Decimal("1") / Decimal(k) for bid in unique_ids}
+        )
+        multipliers = {bid: Decimal("1.0000") for bid in unique_ids}
+        return mode, weights, multipliers
+
     def get_portfolio_risk_status(
         self,
         *,
         bots_payload: list[dict[str, Any]] | None = None,
         daily_returns: Sequence[Decimal] | None = None,
+        bot_daily_returns: dict[str, Sequence[Decimal]] | None = None,
         equity_rub: Decimal = Decimal("1000000.00"),
         used_margin_rub: Decimal = ZERO,
         current_lqdt_rub: Decimal = ZERO,
     ) -> dict[str, Any]:
-        """Return persisted Vol-Target / Cash-Overlay settings plus live runtime telemetry."""
+        """Return persisted Vol-Target / Cash-Overlay / Risk-Parity settings + telemetry."""
         with self._session_factory() as session:
             row = self._get_or_create_risk_config_row(session)
             session.commit()
@@ -1631,6 +1695,15 @@ class BotRunnerService:
             ov_enabled = bool(row.cash_overlay_enabled)
             ov_ticker = str(row.cash_overlay_ticker or "LQDT").upper()
             ov_target_pct = q2(row.cash_overlay_target_pct)
+            raw_alloc = str(row.allocation_mode or "equal").strip().lower()
+            alloc_mode: AllocationMode = "risk_parity" if raw_alloc == "risk_parity" else "equal"
+            db_active_ids: list[str] = []
+            if bots_payload is None and not bot_daily_returns:
+                db_active_ids = sorted(
+                    str(s.id)
+                    for s in session.execute(select(BotStateRecord)).scalars().all()
+                    if s.mode in _ACTIVE_MODES
+                )
 
         vol_scale = (
             compute_live_vol_scale(
@@ -1642,13 +1715,31 @@ class BotRunnerService:
             else Decimal("1.0000")
         )
 
+        bot_ids_for_alloc: list[str] = []
+        if bots_payload:
+            active_ids = [str(b["bot_id"]) for b in bots_payload if b.get("mode") in _ACTIVE_MODES]
+            bot_ids_for_alloc = (
+                active_ids if active_ids else [str(b["bot_id"]) for b in bots_payload]
+            )
+        elif bot_daily_returns:
+            bot_ids_for_alloc = list(bot_daily_returns.keys())
+        else:
+            bot_ids_for_alloc = db_active_ids
+        _m, alloc_weights, alloc_mults = self.compute_allocation_weights(
+            bot_ids_for_alloc,
+            bot_daily_returns=bot_daily_returns,
+            allocation_mode=alloc_mode,
+        )
+
         # Current heat across active bots with open positions (bounded by max_portfolio_heat_pct).
         current_heat = ZERO
         if bots_payload:
             for b in bots_payload:
                 if b.get("mode") in _ACTIVE_MODES and b.get("open_position") is not None:
                     try:
-                        current_heat += Decimal(str(b.get("risk_pct") or "0"))
+                        bid = str(b["bot_id"])
+                        rp_m = alloc_mults.get(bid, Decimal("1.0000"))
+                        current_heat += Decimal(str(b.get("risk_pct") or "0")) * rp_m
                     except Exception:  # noqa: BLE001
                         continue
         current_heat = q2(current_heat * vol_scale)
@@ -1670,6 +1761,9 @@ class BotRunnerService:
             "cash_overlay_ticker": ov_ticker,
             "cash_overlay_target_pct": format(ov_target_pct, "f"),
             "cash_overlay_blocked_live": self._is_live_broker_mode(),
+            "allocation_mode": alloc_mode,
+            "allocation_weights": {k: format(v, "f") for k, v in alloc_weights.items()},
+            "allocation_multipliers": {k: format(v, "f") for k, v in alloc_mults.items()},
             **overlay_plan,
         }
 
@@ -1677,7 +1771,7 @@ class BotRunnerService:
         self,
         request: AutopilotPortfolioRiskUpdateRequest,
     ) -> dict[str, Any]:
-        """Persist Stage 17C portfolio Vol-Targeting & Cash-Overlay settings."""
+        """Persist Stage 17C/17F portfolio Vol-Targeting, Cash-Overlay & Risk-Parity settings."""
         with self._session_factory() as session:
             row = self._get_or_create_risk_config_row(session)
             if request.target_annual_vol_pct is not None:
@@ -1704,6 +1798,8 @@ class BotRunnerService:
                     row.cash_overlay_ticker = clean_t
             if request.cash_overlay_target_pct is not None:
                 row.cash_overlay_target_pct = request.cash_overlay_target_pct
+            if request.allocation_mode is not None:
+                row.allocation_mode = request.allocation_mode
             row.updated_at = utc_now()
             session.add(
                 BotDriftEventRecord(
@@ -1714,6 +1810,7 @@ class BotRunnerService:
                     reason_ru=(
                         f"Vol-Target: {'ВКЛ' if row.vol_target_enabled else 'ВЫКЛ'} "
                         f"({row.target_annual_vol_pct}%), "
+                        f"Аллокация: {row.allocation_mode}, "
                         f"Cash-Overlay: {'ВКЛ' if row.cash_overlay_enabled else 'ВЫКЛ'} "
                         f"({row.cash_overlay_ticker} {row.cash_overlay_target_pct}%)"
                     ),
@@ -2303,15 +2400,16 @@ class BotRunnerService:
         }
 
     def deploy_sandbox_commodities_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17E FORTS dated commodity futures bots in strict SHADOW.
+        """Idempotently deploy Stage 17E/17F FORTS dated commodity futures bots in strict SHADOW.
 
-        Hard-blocked in ``tinvest_live``. Per the honest Stage 17E benchmark (0 bps daily
-        funding + honest roll costs + Stress 2x):
-        * ``comm_donchian_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +41.7k RUB,
-          daily_t = 1.15, trade_t = 1.35, r = +0.07 vs Core7 Trio);
-        * ``comm_tsmom_cont_1d`` flipped positive in Stress 2x (+22.1k RUB, DD = 1.47%,
-          daily_t = 0.99, r = +0.07);
-        * ``comm_vol_squeeze_1d`` was Stress 2x negative (-3.4k RUB).
+        Hard-blocked in ``tinvest_live``. Per the honest Stage 17F benchmark on the 8-contract
+        liquid basket (``BR/NG/SV/GD/PT/PD/CE/CC``, 0 bps daily funding + honest roll costs):
+        * ``comm_vol_squeeze_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +81.5k RUB,
+          daily_t = 1.64, trade_t = 1.83, DD = 4.17%, r = +0.07 vs Core7 Trio);
+        * ``comm_donchian_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +43.6k RUB,
+          daily_t = 1.16, trade_t = 1.45, r = +0.11);
+        * ``comm_tsmom_cont_1d`` stayed positive in Stress 2x (+5.7k RUB, DD = 0.94%,
+          daily_t = 0.86, r = +0.07).
         None cleared ``PROMOTED_SHADOW`` (daily_t >= 1.65 & trade_t >= 1.65), so all deploy
         strictly in ``SHADOW``.
         """
@@ -2319,7 +2417,16 @@ class BotRunnerService:
             raise BotBlockedError(
                 "Пресет Товары FORTS (sandbox-commodities) заблокирован в режиме tinvest_live."
             )
-        commodity_tickers = ["BR_CONT", "NG_CONT", "SV_CONT", "GD_CONT"]
+        commodity_tickers = [
+            "BR_CONT",
+            "NG_CONT",
+            "SV_CONT",
+            "GD_CONT",
+            "PT_CONT",
+            "PD_CONT",
+            "CE_CONT",
+            "CC_CONT",
+        ]
         smart_exit = ExitPolicy(
             breakeven_r=Decimal("1.2"),
             partial_tp_r=Decimal("1.5"),
@@ -4052,8 +4159,16 @@ class BotRunnerService:
             slippage_bps: Decimal | None = None
             sig_id = f"sig_{uuid.uuid4().hex[:12]}"
             risk_status = self.get_portfolio_risk_status()
-            eff_vol_scale = Decimal(str(risk_status["current_vol_scale"]))
             eff_max_vol_scale = Decimal(str(risk_status["max_vol_scale"]))
+            rp_mult_map = risk_status.get("allocation_multipliers", {})
+            rp_weight_map = risk_status.get("allocation_weights", {})
+            bot_rp_mult = Decimal(str(rp_mult_map.get(bot_id, "1.0000")))
+            eff_vol_scale = q4(
+                min(
+                    eff_max_vol_scale,
+                    Decimal(str(risk_status["current_vol_scale"])) * bot_rp_mult,
+                )
+            )
             eff_max_heat = Decimal(str(risk_status["max_portfolio_heat_pct"]))
             current_heat = Decimal(str(risk_status["current_heat_pct"]))
             heat_blocked = current_heat >= eff_max_heat
@@ -4077,6 +4192,9 @@ class BotRunnerService:
                 "ml_size_mult": _fmt_dec(ml_size_mult) if ml_size_mult is not None else "1",
                 "vol_scale": _fmt_dec(eff_vol_scale),
                 "max_vol_scale": _fmt_dec(eff_max_vol_scale),
+                "allocation_mode": risk_status.get("allocation_mode", "equal"),
+                "allocation_weight": rp_weight_map.get(bot_id),
+                "risk_parity_multiplier": _fmt_dec(bot_rp_mult),
                 "reason": signal.reason,
                 "ml_score": _fmt_dec(ml_score),
                 "regime_id": regime_id,

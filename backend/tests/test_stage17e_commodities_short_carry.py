@@ -356,6 +356,10 @@ def test_sandbox_commodities_preset_shadow_only_and_live_blocked(tmp_path: Path)
             "NG_CONT": "NGF7",
             "SV_CONT": "SVH7",
             "GD_CONT": "GDH7",
+            "PT_CONT": "PTH7",
+            "PD_CONT": "PDH7",
+            "CE_CONT": "CEH7",
+            "CC_CONT": "CCG7",
         }
     # Idempotent re-deploy creates 0 duplicates.
     res2 = runner_sbx.deploy_sandbox_commodities_preset()
