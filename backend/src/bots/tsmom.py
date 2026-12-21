@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal, localcontext
+from typing import TYPE_CHECKING
 
 from pydantic import Field
 
@@ -33,6 +34,9 @@ from src.domain.instruments import (
     resolve_funding_preset_bps,
 )
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, q2, q4
+
+if TYPE_CHECKING:
+    from src.market_data.continuous_futures import ContinuousBar, ContinuousSeriesBundle
 
 _ONE = Decimal("1")
 _TWO = Decimal("2")
@@ -244,12 +248,17 @@ def run_forts_tsmom_replay(
     *,
     config: TsmomConfig | None = None,
     label: str = "forts_tsmom_continuous",
+    continuous_bundles: Mapping[str, ContinuousSeriesBundle] | None = None,
 ) -> Stage17CEngineResult:
     """Run strictly causal continuous multi-horizon FORTS TSMOM replay.
 
     * Signals computed on closed bar ``d`` execute strictly at ``d + 1`` open.
     * Inverse-volatility sizing + cluster cap prevent FX dominance.
     * Rebalance buffer deadband slashes turnover and preserves ``Stress 2x`` edge.
+    * When ``continuous_bundles`` is supplied, indicators use causal forward-ratio
+      adjusted closes while execution, lot sizing, and MTM use REAL unadjusted
+      contract prices and charge honest round-trip roll costs on ``roll_date``
+      (zero artificial contango/backwardation P&L).
     * Exact accounting identity: ``final_equity == initial + gross - fees - slip - funding``.
     * Syncs final-bar force-close delta so ``sum(daily_pnl.values()) == net_pnl``.
     """
@@ -280,6 +289,7 @@ def run_forts_tsmom_replay(
         )
 
     bar_maps: dict[str, dict[str, Candle]] = {}
+    cont_maps: dict[str, dict[str, ContinuousBar]] = {}
     sig_maps: dict[str, dict[str, Decimal | None]] = {}
     vol_maps: dict[str, dict[str, Decimal | None]] = {}
     specs = {t: get_instrument_spec(t) for t in tickers}
@@ -287,6 +297,8 @@ def run_forts_tsmom_replay(
 
     all_days_set: set[str] = set()
     for t in tickers:
+        if continuous_bundles is not None and t in continuous_bundles:
+            cont_maps[t] = continuous_bundles[t].bar_map_by_date()
         ordered = sorted(candles_by_ticker[t], key=lambda c: c.ts)
         closes = [c.close for c in ordered]
         long_bps, short_bps = resolve_funding_preset_bps(cfg.funding_preset, specs[t])
@@ -348,6 +360,8 @@ def run_forts_tsmom_replay(
     total_fees = ZERO
     total_slip = ZERO
     total_funding_debit = ZERO
+    total_roll_costs = ZERO
+    total_roll_count = 0
     trades_count = 0
     wins_count = 0
     days_with_pos = 0
@@ -356,10 +370,24 @@ def run_forts_tsmom_replay(
     daily_rets: list[Decimal] = []
     prev_eq = init_eq
 
-    def _apply_trade(ticker: str, delta_lots: int, ref_px: Decimal) -> None:
+    def _raw_open(ticker: str, day: str, fallback: Decimal) -> Decimal:
+        cb = cont_maps.get(ticker, {}).get(day)
+        if cb is not None and cb.raw_open > ZERO:
+            return cb.raw_open
+        return fallback
+
+    def _raw_close(ticker: str, day: str, fallback: Decimal) -> Decimal:
+        cb = cont_maps.get(ticker, {}).get(day)
+        if cb is not None and cb.raw_close > ZERO:
+            return cb.raw_close
+        return fallback
+
+    def _apply_trade(
+        ticker: str, delta_lots: int, ref_px: Decimal, *, is_roll: bool = False
+    ) -> tuple[Decimal, Decimal]:
         nonlocal cash, total_fees, total_slip, trades_count, wins_count
         if delta_lots == 0 or ref_px <= ZERO:
-            return
+            return ZERO, ZERO
         spec = specs[ticker]
         side_sign = _ONE if delta_lots > 0 else -_ONE
         abs_delta = abs(delta_lots)
@@ -379,9 +407,10 @@ def run_forts_tsmom_replay(
             entry_p = avg_entry_px.get(ticker, ref_px)
             trade_pnl = q2(cur_sign * (fill_px - entry_p) * Decimal(closed_qty) * mult)
             cash = q2(cash + trade_pnl)
-            trades_count += 1
-            if trade_pnl - fee > ZERO:
-                wins_count += 1
+            if not is_roll:
+                trades_count += 1
+                if trade_pnl - fee > ZERO:
+                    wins_count += 1
             remaining_open = abs_delta - closed_qty
             if remaining_open > 0:
                 avg_entry_px[ticker] = fill_px
@@ -404,10 +433,30 @@ def run_forts_tsmom_replay(
         total_slip = q2(total_slip + slip_rub)
         positions[ticker] = new_lots
         last_mark_px[ticker] = ref_px
+        return fee, slip_rub
 
     with localcontext() as ctx:
         ctx.prec = _MATH_PREC
         for d_idx, day in enumerate(days):
+            # 0. Honest contract roll for open continuous-futures positions (zero fake roll P&L).
+            for t in tickers:
+                cur_l = positions[t]
+                if cur_l == 0:
+                    continue
+                cb = cont_maps.get(t, {}).get(day)
+                if (
+                    cb is not None
+                    and cb.is_roll_date
+                    and cb.exit_old_open is not None
+                    and cb.entry_new_open is not None
+                    and cb.exit_old_open > ZERO
+                    and cb.entry_new_open > ZERO
+                ):
+                    f_exit, s_exit = _apply_trade(t, -cur_l, cb.exit_old_open, is_roll=True)
+                    f_ent, s_ent = _apply_trade(t, cur_l, cb.entry_new_open, is_roll=True)
+                    total_roll_costs = q2(total_roll_costs + f_exit + s_exit + f_ent + s_ent)
+                    total_roll_count += 1
+
             # 1. Execute pending delta-lot targets at day open (strictly from prior bar close).
             if pending_target_lots is not None:
                 for t in tickers:
@@ -417,7 +466,7 @@ def run_forts_tsmom_replay(
                     cur_l = positions[t]
                     tgt_l = pending_target_lots.get(t, 0)
                     if should_rebalance_lots(cur_l, tgt_l, cfg.rebalance_buffer_pct):
-                        _apply_trade(t, tgt_l - cur_l, bar.open)
+                        _apply_trade(t, tgt_l - cur_l, _raw_open(t, day, bar.open))
                 pending_target_lots = None
 
             # 2. Accrue daily asymmetric FORTS funding on open positions.
@@ -433,7 +482,7 @@ def run_forts_tsmom_replay(
                     continue
                 has_open = True
                 bar = bar_maps[t].get(day)
-                px = bar.close if bar is not None else last_mark_px.get(t, ZERO)
+                px = _raw_close(t, day, bar.close) if bar is not None else last_mark_px.get(t, ZERO)
                 if px > ZERO:
                     last_mark_px[t] = px
                     notional = px * Decimal(abs(lots)) * specs[t].unit_multiplier
@@ -511,7 +560,7 @@ def run_forts_tsmom_replay(
                     if bar is None or bar.close <= ZERO or raw_n == ZERO:
                         next_targets[t] = 0
                         continue
-                    unit_notional = bar.close * specs[t].unit_multiplier
+                    unit_notional = _raw_close(t, day, bar.close) * specs[t].unit_multiplier
                     if unit_notional <= ZERO:
                         next_targets[t] = 0
                         continue
@@ -529,7 +578,11 @@ def run_forts_tsmom_replay(
             if lots == 0:
                 continue
             bar = bar_maps[t].get(last_day)
-            px = bar.close if bar is not None else last_mark_px.get(t, avg_entry_px.get(t, ZERO))
+            px = (
+                _raw_close(t, last_day, bar.close)
+                if bar is not None
+                else last_mark_px.get(t, avg_entry_px.get(t, ZERO))
+            )
             if px > ZERO:
                 _apply_trade(t, -lots, px)
         close_delta = q2(cash - prev_final_eq)
@@ -582,5 +635,7 @@ def run_forts_tsmom_replay(
         daily_t_stat=daily_t,
         daily_pnl=daily_pnl_map,
         in_market_pct=in_mkt_pct,
+        roll_costs_rub=total_roll_costs,
+        roll_count=total_roll_count,
         accounting_ok=acct_ok,
     )

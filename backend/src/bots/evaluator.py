@@ -19,11 +19,11 @@ Stage 11 accounting contract (``Decimal``, exact identities):
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, localcontext
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, field_validator
 
@@ -62,6 +62,9 @@ from src.domain.models import (
     q4,
 )
 from src.domain.risk_engine import parse_strict_decimal
+
+if TYPE_CHECKING:
+    from src.market_data.continuous_futures import ContinuousBar, ContinuousSeriesBundle
 
 ExitReason = Literal[
     "TP", "SL", "TIME_EXIT", "PARTIAL_TP", "STAGNATION", "EOD_FLAT", "STRATEGY_EXIT"
@@ -526,6 +529,10 @@ class _OpenPosition:
     signal_score: Decimal = ZERO
     is_intraday_fee_mode: bool = False
     stagnation_bars_override: int | None = None
+    # Stage 17E roll-aware continuous futures state
+    realized_roll_pnl: Decimal = ZERO
+    roll_count: int = 0
+    roll_costs_rub: Decimal = ZERO
 
     @property
     def funding_cost_rub(self) -> Decimal:
@@ -1583,6 +1590,8 @@ class PortfolioTickerReplayStats(DecimalModel):
     funding_debit_rub: Decimal = ZERO
     funding_credit_rub: Decimal = ZERO
     net_pnl_rub: Decimal = ZERO
+    roll_costs_rub: Decimal = ZERO
+    roll_count: int = 0
 
 
 class PortfolioReplayResult(DecimalModel):
@@ -1611,6 +1620,8 @@ class PortfolioReplayResult(DecimalModel):
     active_days: int = 0
     overlap_days: int = 0
     concurrent_overlap_pct: Decimal = ZERO
+    roll_costs_rub: Decimal = ZERO
+    roll_count: int = 0
     daily_returns: list[Decimal] = Field(default_factory=list)
     daily_pnl: dict[str, Decimal] = Field(default_factory=dict)
     daily_sharpe: Decimal | None = None
@@ -1629,6 +1640,7 @@ def run_portfolio_replay(
     gate_config: GateConfig | None = None,
     lot_size_provider: Callable[[str], int] | None = None,
     meta_policy_provider: Callable[[BarContext, Signal, Decimal], Decimal | None] | None = None,
+    continuous_bundles: Mapping[str, ContinuousSeriesBundle] | None = None,
 ) -> PortfolioReplayResult:
     """Run a synchronized shared-equity replay across multiple tickers simultaneously.
 
@@ -1649,9 +1661,12 @@ def run_portfolio_replay(
     spread_series: dict[str, list[Decimal]] = {}
     slip_series: dict[str, list[Decimal]] = {}
     bar_counts: dict[str, int] = {}
+    cont_maps: dict[str, dict[str, ContinuousBar]] = {}
     # Each event: (ts, ticker, idx) grouped by exact timestamp.
     events_by_ts: dict[datetime, list[tuple[str, int]]] = {}
     for ticker in active_tickers:
+        if continuous_bundles is not None and ticker in continuous_bundles:
+            cont_maps[ticker] = continuous_bundles[ticker].bar_map_by_date()
         ctxs = contexts_by_ticker[ticker]
         lot_override = lot_size_provider(ticker) if lot_size_provider is not None else None
         rcfg = config.to_replay_config(ticker, lot_size=lot_override)
@@ -1680,8 +1695,31 @@ def run_portfolio_replay(
     dd_throttle_triggers = 0
     unfilled_limit_orders = 0
     ml_filtered_signals_count = 0
+    total_roll_costs_rub = ZERO
+    total_roll_count = 0
+    roll_costs_by_ticker: dict[str, Decimal] = {t: ZERO for t in active_tickers}
+    roll_count_by_ticker: dict[str, int] = {t: 0 for t in active_tickers}
     daily_equity: dict[str, Decimal] = {}
     max_open_by_day: dict[str, int] = {}
+
+    def _cont_bar(ticker: str, ctx: BarContext) -> ContinuousBar | None:
+        bm = cont_maps.get(ticker)
+        if not bm:
+            return None
+        return bm.get(ctx.ts.date().isoformat())
+
+    def _raw_bar_ohlc(ticker: str, ctx: BarContext) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+        cb = _cont_bar(ticker, ctx)
+        if cb is not None and cb.raw_open > ZERO and cb.raw_close > ZERO:
+            return cb.raw_open, cb.raw_high, cb.raw_low, cb.raw_close
+        b = ctx.bar
+        return b.open, b.high, b.low, b.close
+
+    def _raw_scale(ticker: str, ctx: BarContext) -> Decimal:
+        cb = _cont_bar(ticker, ctx)
+        if cb is not None and cb.cum_ratio > ZERO:
+            return cb.cum_ratio
+        return _ONE
 
     allocator = CrossSectionalAllocator(
         max_concurrent_positions=config.max_concurrent_positions,
@@ -1747,8 +1785,8 @@ def run_portfolio_replay(
         net_funding = q2(funding_debit - funding_credit)
         dir_sign = _ONE if pos.direction == "LONG" else -_ONE
         if is_futures:
-            variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
-            cash = q2(cash + variation_margin - exit_comm - net_funding)
+            final_leg_pnl = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+            cash = q2(cash + final_leg_pnl - exit_comm - net_funding)
         elif pos.direction == "LONG":
             cash = q2(cash + exit_notional - exit_comm - net_funding)
         else:
@@ -1759,7 +1797,9 @@ def run_portfolio_replay(
         total_costs = q2(total_comm + total_slip + net_funding)
         entry_notional = q2(pos.entry_price * pos.unit_mult)
         if is_futures:
-            price_pnl = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
+            price_pnl = q2(
+                pos.realized_roll_pnl + dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult
+            )
         else:
             price_pnl = q2(dir_sign * (exit_notional - entry_notional))
         pnl_net = q2(price_pnl - total_comm - net_funding)
@@ -1846,13 +1886,14 @@ def run_portfolio_replay(
         part_funding_debit = q2(pos.funding_debit_rub * frac)
         part_funding_credit = q2(pos.funding_credit_rub * frac)
         part_risk_rub = q2(pos.risk_rub * frac)
+        part_roll_pnl = q2(pos.realized_roll_pnl * frac)
         part_net_funding = q2(part_funding_debit - part_funding_credit)
 
         dir_sign = _ONE if pos.direction == "LONG" else -_ONE
         if is_futures:
             variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * close_unit_mult)
             cash = q2(cash + variation_margin - exit_comm - part_net_funding)
-            price_pnl = variation_margin
+            price_pnl = q2(part_roll_pnl + variation_margin)
         elif pos.direction == "LONG":
             cash = q2(cash + exit_notional - exit_comm - part_net_funding)
             entry_notional_part = q2(pos.entry_price * close_unit_mult)
@@ -1907,6 +1948,7 @@ def run_portfolio_replay(
         pos.funding_debit_rub = q2(pos.funding_debit_rub - part_funding_debit)
         pos.funding_credit_rub = q2(pos.funding_credit_rub - part_funding_credit)
         pos.risk_rub = q2(pos.risk_rub - part_risk_rub)
+        pos.realized_roll_pnl = q2(pos.realized_roll_pnl - part_roll_pnl)
         pos.partial_tp_taken = True
 
     def _manage_position_on_bar(
@@ -1919,33 +1961,34 @@ def run_portfolio_replay(
         pos = positions.get(ticker)
         if pos is None:
             return
-        bar = ctx.bar
         spec = specs[ticker]
-        pos.last_close = bar.close
-        if bar.low < pos.min_price:
-            pos.min_price = bar.low
-        if bar.high > pos.max_price:
-            pos.max_price = bar.high
+        b_open, b_high, b_low, b_close = _raw_bar_ohlc(ticker, ctx)
+        raw_atr_now = (ctx.atr / _raw_scale(ticker, ctx)) if ctx.atr is not None else None
+        pos.last_close = b_close
+        if b_low < pos.min_price:
+            pos.min_price = b_low
+        if b_high > pos.max_price:
+            pos.max_price = b_high
         exit_reason: ExitReason | None = None
         exit_ref: Decimal | None = None
         if pos.direction == "LONG":
-            sl_hit = bar.low <= pos.sl_price
-            tp_hit = allow_same_bar_tp and bar.high >= pos.tp_price
+            sl_hit = b_low <= pos.sl_price
+            tp_hit = allow_same_bar_tp and b_high >= pos.tp_price
             if sl_hit:
                 exit_reason = "SL"
-                exit_ref = bar.open if bar.open <= pos.sl_price else pos.sl_price
+                exit_ref = b_open if b_open <= pos.sl_price else pos.sl_price
             elif tp_hit:
                 exit_reason = "TP"
-                exit_ref = bar.open if bar.open >= pos.tp_price else pos.tp_price
+                exit_ref = b_open if b_open >= pos.tp_price else pos.tp_price
         else:
-            sl_hit = bar.high >= pos.sl_price
-            tp_hit = allow_same_bar_tp and bar.low <= pos.tp_price
+            sl_hit = b_high >= pos.sl_price
+            tp_hit = allow_same_bar_tp and b_low <= pos.tp_price
             if sl_hit:
                 exit_reason = "SL"
-                exit_ref = bar.open if bar.open >= pos.sl_price else pos.sl_price
+                exit_ref = b_open if b_open >= pos.sl_price else pos.sl_price
             elif tp_hit:
                 exit_reason = "TP"
-                exit_ref = bar.open if bar.open <= pos.tp_price else pos.tp_price
+                exit_ref = b_open if b_open <= pos.tp_price else pos.tp_price
 
         # Layer 3 — Smart Exit Manager (partial TP, breakeven, Chandelier, stagnation, EOD flat)
         if exit_reason is None and pos.risk_per_unit > ZERO:
@@ -1957,7 +2000,7 @@ def run_portfolio_replay(
             ):
                 if pos.direction == "LONG":
                     ptp_level = q4(pos.entry_price + policy.partial_tp_r * pos.risk_per_unit)
-                    if bar.high >= ptp_level:
+                    if b_high >= ptp_level:
                         lots_close = max(
                             1,
                             min(
@@ -1975,11 +2018,11 @@ def run_portfolio_replay(
                             lots_close,
                             idx,
                             ctx,
-                            bar.open if bar.open >= ptp_level else ptp_level,
+                            b_open if b_open >= ptp_level else ptp_level,
                         )
                 else:
                     ptp_level = q4(pos.entry_price - policy.partial_tp_r * pos.risk_per_unit)
-                    if bar.low <= ptp_level:
+                    if b_low <= ptp_level:
                         lots_close = max(
                             1,
                             min(
@@ -1997,7 +2040,7 @@ def run_portfolio_replay(
                             lots_close,
                             idx,
                             ctx,
-                            bar.open if bar.open <= ptp_level else ptp_level,
+                            b_open if b_open <= ptp_level else ptp_level,
                         )
 
             # Breakeven stop ratchet (only moves toward profit, applied for subsequent bars)
@@ -2017,14 +2060,18 @@ def run_portfolio_replay(
                             pos.sl_price = be_stop
 
             # Chandelier ATR trailing stop (only ratchets toward profit)
-            if policy.chandelier_atr_mult is not None and ctx.atr is not None and ctx.atr > ZERO:
+            if (
+                policy.chandelier_atr_mult is not None
+                and raw_atr_now is not None
+                and raw_atr_now > ZERO
+            ):
                 if pos.direction == "LONG":
-                    cand_sl = q4(pos.max_price - policy.chandelier_atr_mult * ctx.atr)
-                    if cand_sl > pos.sl_price and cand_sl < bar.close:
+                    cand_sl = q4(pos.max_price - policy.chandelier_atr_mult * raw_atr_now)
+                    if cand_sl > pos.sl_price and cand_sl < b_close:
                         pos.sl_price = cand_sl
                 else:
-                    cand_sl = q4(pos.min_price + policy.chandelier_atr_mult * ctx.atr)
-                    if cand_sl < pos.sl_price and cand_sl > bar.close:
+                    cand_sl = q4(pos.min_price + policy.chandelier_atr_mult * raw_atr_now)
+                    if cand_sl < pos.sl_price and cand_sl > b_close:
                         pos.sl_price = cand_sl
 
             # Stagnation exit (cut flat/losing trades early to save funding)
@@ -2035,17 +2082,17 @@ def run_portfolio_replay(
             )
             if eff_stagnation_bars is not None and idx - pos.entry_idx >= eff_stagnation_bars:
                 dir_sign = _ONE if pos.direction == "LONG" else -_ONE
-                unrealized_r = (dir_sign * (bar.close - pos.entry_price)) / pos.risk_per_unit
+                unrealized_r = (dir_sign * (b_close - pos.entry_price)) / pos.risk_per_unit
                 if unrealized_r < policy.stagnation_min_r:
                     exit_reason = "STAGNATION"
-                    exit_ref = bar.close
+                    exit_ref = b_close
 
         # Stage 17C optional strategy-specific causal exit (e.g. IBS rebound on TQBR).
         if exit_reason is None and idx > pos.entry_idx:
             strat_exit = strategy.check_exit(ctx, pos.direction)
             if strat_exit is not None:
                 exit_reason = "STRATEGY_EXIT"
-                exit_ref = bar.close
+                exit_ref = b_close
 
         if exit_reason is None:
             cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
@@ -2064,10 +2111,10 @@ def run_portfolio_replay(
             )
             if eod_triggered:
                 exit_reason = "EOD_FLAT"
-                exit_ref = bar.close
+                exit_ref = b_close
             elif idx - pos.entry_idx >= config.time_exit_bars or is_last_bar or session_ended:
                 exit_reason = "TIME_EXIT"
-                exit_ref = bar.close
+                exit_ref = b_close
         if exit_reason is not None and exit_ref is not None:
             _close_position(ticker, pos, idx, ctx, exit_reason, exit_ref)
 
@@ -2078,15 +2125,66 @@ def run_portfolio_replay(
             cur_msk_date = ts.astimezone(MSK_TZ).date()
             cur_msk_day = cur_msk_date.isoformat()
 
-            # 0. Directional overnight funding / short-borrow rollover.
+            # 0. Honest contract roll + directional overnight funding / short-borrow rollover.
             for ticker, idx in batch:
                 pos = positions.get(ticker)
                 if pos is None:
                     continue
                 ctx = contexts_by_ticker[ticker][idx]
-                pos.last_close = ctx.bar.close
+                cb = _cont_bar(ticker, ctx)
+                spec = specs[ticker]
+                if (
+                    pos.is_futures
+                    and cb is not None
+                    and cb.is_roll_date
+                    and cb.exit_old_open is not None
+                    and cb.entry_new_open is not None
+                    and cb.exit_old_open > ZERO
+                    and cb.entry_new_open > ZERO
+                ):
+                    dir_sign = _ONE if pos.direction == "LONG" else -_ONE
+                    r_slip = slip_series[ticker][idx]
+                    old_exit_ref = cb.exit_old_open
+                    new_entry_ref = cb.entry_new_open
+                    if pos.direction == "LONG":
+                        old_exit_fill = q4(max(ZERO, old_exit_ref * (_ONE - r_slip)))
+                        new_entry_fill = q4(max(ZERO, new_entry_ref * (_ONE + r_slip)))
+                    else:
+                        old_exit_fill = q4(max(ZERO, old_exit_ref * (_ONE + r_slip)))
+                        new_entry_fill = q4(max(ZERO, new_entry_ref * (_ONE - r_slip)))
+                    old_leg_pnl = q2(dir_sign * (old_exit_fill - pos.entry_price) * pos.unit_mult)
+                    old_exit_comm = spec.leg_commission_rub(
+                        q2(old_exit_fill * pos.unit_mult), pos.lots
+                    )
+                    old_exit_slip = q2(abs(old_exit_fill - old_exit_ref) * pos.unit_mult)
+                    new_entry_comm = spec.leg_commission_rub(
+                        q2(new_entry_fill * pos.unit_mult), pos.lots
+                    )
+                    new_entry_slip = q2(abs(new_entry_fill - new_entry_ref) * pos.unit_mult)
+                    roll_cost_leg = q2(
+                        old_exit_comm + old_exit_slip + new_entry_comm + new_entry_slip
+                    )
+                    cash = q2(cash + old_leg_pnl - old_exit_comm - new_entry_comm)
+                    pos.realized_roll_pnl = q2(pos.realized_roll_pnl + old_leg_pnl)
+                    pos.entry_comm = q2(pos.entry_comm + old_exit_comm + new_entry_comm)
+                    pos.entry_slip_cost = q2(pos.entry_slip_cost + old_exit_slip + new_entry_slip)
+                    gap_shift = q4(new_entry_fill - old_exit_fill)
+                    pos.entry_price = new_entry_fill
+                    pos.tp_price = q4(pos.tp_price + gap_shift)
+                    pos.sl_price = q4(pos.sl_price + gap_shift)
+                    pos.min_price = min(cb.raw_low, new_entry_fill)
+                    pos.max_price = max(cb.raw_high, new_entry_fill)
+                    pos.roll_count += 1
+                    pos.roll_costs_rub = q2(pos.roll_costs_rub + roll_cost_leg)
+                    total_roll_count += 1
+                    total_roll_costs_rub = q2(total_roll_costs_rub + roll_cost_leg)
+                    roll_count_by_ticker[ticker] = roll_count_by_ticker.get(ticker, 0) + 1
+                    roll_costs_by_ticker[ticker] = q2(
+                        roll_costs_by_ticker.get(ticker, ZERO) + roll_cost_leg
+                    )
+                r_open, _r_high, _r_low, r_close = _raw_bar_ohlc(ticker, ctx)
+                pos.last_close = r_close
                 if allow_overnight and pos.last_msk_date and pos.last_msk_date != cur_msk_day:
-                    spec = specs[ticker]
                     prev_date = datetime.fromisoformat(pos.last_msk_date).date()
                     days_elapsed = max(1, (cur_msk_date - prev_date).days)
                     if spec.is_bond and pos.direction == "LONG":
@@ -2098,7 +2196,7 @@ def run_portfolio_replay(
                         if not pos.is_futures and pos.direction == "SHORT":
                             daily_carry_bps = daily_carry_bps + spec.short_borrow_bps_per_day
                         if daily_carry_bps != ZERO:
-                            ref_notional = q2(ctx.bar.open * pos.unit_mult)
+                            ref_notional = q2(r_open * pos.unit_mult)
                             day_funding = q2(
                                 ref_notional
                                 * (daily_carry_bps / _TEN_THOUSAND)
@@ -2136,7 +2234,8 @@ def run_portfolio_replay(
                 if pending is None or ticker in positions:
                     continue
                 ctx = contexts_by_ticker[ticker][idx]
-                bar = ctx.bar
+                b_open, b_high, b_low, b_close = _raw_bar_ohlc(ticker, ctx)
+                entry_scale = _raw_scale(ticker, ctx)
                 spec = specs[ticker]
                 is_futures = spec.asset_class in ("forts_futures", "neo_perp")
                 is_intraday_fee_mode = (
@@ -2148,28 +2247,32 @@ def run_portfolio_replay(
                 price_step = spec.price_step
                 signal_ctx = pending.signal_ctx
                 pending_signal = pending.signal
-                atr = signal_ctx.atr
+                raw_atr = (signal_ctx.atr / entry_scale) if signal_ctx.atr is not None else None
                 same_session_day = signal_ctx.ts.astimezone(MSK_TZ).date() == cur_msk_date
                 day_ok = allow_overnight or same_session_day
                 keep_pending = False
                 intrabar_limit_fill = False
                 opened = False
 
-                if atr is not None and atr > ZERO and bar.open > ZERO and day_ok:
+                if raw_atr is not None and raw_atr > ZERO and b_open > ZERO and day_ok:
                     entry_price: Decimal | None = None
-                    entry_ref: Decimal = bar.open
+                    entry_ref: Decimal = b_open
                     if config.execution_mode == "limit_pullback":
-                        limit_px = pending.limit_px
+                        limit_px = (
+                            (pending.limit_px / entry_scale)
+                            if pending.limit_px is not None
+                            else None
+                        )
                         if limit_px is not None and limit_px > ZERO:
                             if pending_signal.direction == "LONG":
-                                if bar.low <= (limit_px - price_step):
-                                    entry_ref = min(bar.open, limit_px)
+                                if b_low <= (limit_px - price_step):
+                                    entry_ref = min(b_open, limit_px)
                                     entry_price = q4(entry_ref)
-                                    intrabar_limit_fill = bar.open > limit_px
-                            elif bar.high >= (limit_px + price_step):
-                                entry_ref = max(bar.open, limit_px)
+                                    intrabar_limit_fill = b_open > limit_px
+                            elif b_high >= (limit_px + price_step):
+                                entry_ref = max(b_open, limit_px)
                                 entry_price = q4(entry_ref)
-                                intrabar_limit_fill = bar.open < limit_px
+                                intrabar_limit_fill = b_open < limit_px
                         if entry_price is None:
                             pending.remaining_ttl -= 1
                             if pending.remaining_ttl > 0:
@@ -2179,13 +2282,13 @@ def run_portfolio_replay(
                     else:
                         slip = slip_series[ticker][idx]
                         entry_price = (
-                            q4(bar.open * (_ONE + slip))
+                            q4(b_open * (_ONE + slip))
                             if pending_signal.direction == "LONG"
-                            else q4(bar.open * (_ONE - slip))
+                            else q4(b_open * (_ONE - slip))
                         )
 
-                    sl_dist = q4(config.sl_atr_mult * atr)
-                    tp_dist = q4(config.tp_atr_mult * atr)
+                    sl_dist = q4(config.sl_atr_mult * raw_atr)
+                    tp_dist = q4(config.tp_atr_mult * raw_atr)
                     if (
                         entry_price is not None
                         and sl_dist > ZERO
@@ -2345,15 +2448,15 @@ def run_portfolio_replay(
                                         funding_debit_rub=ZERO,
                                         funding_credit_rub=ZERO,
                                         last_msk_date=cur_msk_day,
-                                        min_price=bar.low,
-                                        max_price=bar.high,
+                                        min_price=b_low,
+                                        max_price=b_high,
                                         ticker=ticker,
                                         initial_margin_rub=spec.initial_margin_rub,
                                         is_futures=is_futures,
                                         spec=spec,
                                         slip_rate_series=slip_series[ticker],
-                                        last_close=bar.close,
-                                        atr_at_entry=atr,
+                                        last_close=b_close,
+                                        atr_at_entry=raw_atr,
                                         partial_tp_taken=False,
                                         entry_msk_date=cur_msk_day,
                                         signal_score=pending_signal.signal_score,
@@ -2495,6 +2598,8 @@ def run_portfolio_replay(
             funding_debit_rub=q2(sum((t.funding_debit_rub for t in t_trades), ZERO)),
             funding_credit_rub=q2(sum((t.funding_credit_rub for t in t_trades), ZERO)),
             net_pnl_rub=q2(sum((t.pnl_rub for t in t_trades), ZERO)),
+            roll_costs_rub=roll_costs_by_ticker.get(ticker, ZERO),
+            roll_count=roll_count_by_ticker.get(ticker, 0),
         )
 
     daily_sharpe, daily_t_stat = compute_daily_equity_stats(daily_returns)
@@ -2522,6 +2627,8 @@ def run_portfolio_replay(
         active_days=active_days,
         overlap_days=overlap_days,
         concurrent_overlap_pct=concurrent_overlap_pct,
+        roll_costs_rub=total_roll_costs_rub,
+        roll_count=total_roll_count,
         daily_returns=daily_returns,
         daily_pnl=daily_pnl,
         daily_sharpe=daily_sharpe,

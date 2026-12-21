@@ -68,6 +68,7 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "forts_carry_trend",
     "pairs_zscore_reversion",
     "forts_tsmom_continuous",
+    "forts_parabolic_short_carry",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -1608,6 +1609,102 @@ class FortsTsmomContinuousStrategy(BotStrategy):
         )
 
 
+class FortsParabolicShortCarryStrategy(BotStrategy):
+    """Stage 17E short-only exhaustion reversion strategy for perpetual FORTS (``1d``).
+
+    Enters strictly ``SHORT`` on extreme parabolic upside extensions above ``EMA20``
+    (``close > EMA20 + 2.5*ATR`` and ``RSI(2) > 92``, or exhaustion candle with a long
+    upper wick at ``>= 2.0*ATR`` extension and ``RSI(2) >= 85``) to capture mean
+    reversion while avoiding positive long funding drag on perpetual futures.
+    """
+
+    id = "forts_parabolic_short_carry"
+    name_ru = "Parabolic Short-Carry (FORTS)"
+    description_ru = (
+        "Контртрендовый short-only вход на экстремальных перегревах выше EMA20 "
+        "(+2.5×ATR и RSI(2) > 92 либо свеча истощения с длинной верхней тенью) "
+        "для возврата к EMA10/EMA20 без уплаты лонгового фандинга вечных FORTS."
+    )
+    default_params = {
+        "ext_atr_mult": "2.5",
+        "rsi2_min": "92",
+        "wick_ext_atr_mult": "2.0",
+        "wick_rsi2_min": "85",
+        "wick_ratio_min": "0.45",
+        "exit_rsi2_max": "25",
+    }
+
+    def __init__(
+        self,
+        *,
+        ext_atr_mult: Decimal = Decimal("2.5"),
+        rsi2_min: Decimal = Decimal("92"),
+        wick_ext_atr_mult: Decimal = Decimal("2.0"),
+        wick_rsi2_min: Decimal = Decimal("85"),
+        wick_ratio_min: Decimal = Decimal("0.45"),
+        exit_rsi2_max: Decimal = Decimal("25"),
+    ) -> None:
+        self.ext_atr_mult = ext_atr_mult
+        self.rsi2_min = rsi2_min
+        self.wick_ext_atr_mult = wick_ext_atr_mult
+        self.wick_rsi2_min = wick_rsi2_min
+        self.wick_ratio_min = wick_ratio_min
+        self.exit_rsi2_max = exit_rsi2_max
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        e20 = ctx.ema20
+        atr = ctx.atr
+        rsi2 = ctx.rsi2
+        if e20 is None or atr is None or atr <= ZERO or rsi2 is None:
+            return None
+        bar = ctx.bar
+        if bar.close <= ZERO:
+            return None
+
+        dist_atr = (bar.close - e20) / atr
+        parabolic = dist_atr >= self.ext_atr_mult and rsi2 > self.rsi2_min
+
+        bar_range = bar.high - bar.low
+        upper_wick = bar.high - max(bar.open, bar.close)
+        wick_ratio = (upper_wick / bar_range) if bar_range > ZERO else ZERO
+        exhaustion_wick = (
+            dist_atr >= self.wick_ext_atr_mult
+            and rsi2 >= self.wick_rsi2_min
+            and wick_ratio >= self.wick_ratio_min
+            and bar.close <= bar.open
+        )
+
+        if not (parabolic or exhaustion_wick):
+            return None
+
+        kind = "parabolic" if parabolic else "wick_exhaustion"
+        score = q4(max(Decimal("0.1"), dist_atr + (rsi2 - Decimal("80")) / Decimal("20")))
+        return Signal(
+            direction="SHORT",
+            reason=(
+                f"Parabolic Short-Carry ({kind}): dist=+{q2(dist_atr)} ATR, "
+                f"RSI2={q2(rsi2)}, wick={q2(wick_ratio * _HUNDRED)}%"
+            ),
+            meta={
+                "strategy": self.id,
+                "trigger": kind,
+                "dist_atr": format(q4(dist_atr), "f"),
+                "rsi2": format(q2(rsi2), "f"),
+                "signal_score": format(score, "f"),
+            },
+            signal_score=score,
+        )
+
+    def check_exit(self, ctx: BarContext, direction: SignalDirection) -> str | None:
+        if direction != "SHORT":
+            return None
+        if ctx.ema20 is not None and ctx.bar.close <= ctx.ema20:
+            return f"Reversion to EMA20 ({q2(ctx.bar.close)} <= {q2(ctx.ema20)})"
+        if ctx.rsi2 is not None and ctx.rsi2 <= self.exit_rsi2_max:
+            return f"RSI2 oversold ({q2(ctx.rsi2)} <= {q2(self.exit_rsi2_max)})"
+        return None
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -1629,6 +1726,7 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     FortsCarryTrendStrategy(),
     PairsZScoreReversionStrategy(),
     FortsTsmomContinuousStrategy(),
+    FortsParabolicShortCarryStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}

@@ -98,6 +98,8 @@ class Stage17CEngineResult(DecimalModel):
     spread_alpha_pnl_rub: Decimal = ZERO
     beta_share_of_gross_pct: Decimal | None = None
     spread_wins_count: int = 0
+    roll_costs_rub: Decimal = ZERO
+    roll_count: int = 0
     trades: list[PairsTradeDetail] = Field(default_factory=list)
     accounting_ok: bool = True
 
