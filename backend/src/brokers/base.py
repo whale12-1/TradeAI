@@ -29,6 +29,12 @@ class BrokerAuthError(BrokerError):
     """Raised when broker credentials are missing, invalid, or rejected."""
 
 
+class FatFingerError(BrokerError):
+    """Raised when an order violates pre-flight Fat-Finger price/notional limits."""
+
+    code: str = "FAT_FINGER_REJECTED"
+
+
 class BrokerConnectionInfo(DecimalModel):
     """Safe, non-secret broker connection metadata exposed to UI and SQLite."""
 
@@ -53,6 +59,8 @@ class OrderRequest(DecimalModel):
     price: Decimal | None = None
     diff_id: str | None = None
     client_order_id: str | None = None
+    reduce_only: bool = False
+    reference_price: Decimal | None = None
 
 
 class OrderResult(DecimalModel):

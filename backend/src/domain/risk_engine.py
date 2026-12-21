@@ -382,6 +382,7 @@ class OrderDiffEvaluation(DecimalModel):
     friction_pct_of_target: Decimal | None = None
     commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT
     is_short_entry: bool = False
+    is_reducing_position: bool = False
     risk_rub: Decimal | None = None
     risk_pct: Decimal | None = None
     potential_profit_rub: Decimal | None = None
@@ -429,6 +430,7 @@ class OrderDiffView(DecimalModel):
     friction_pct_of_target: Decimal | None = None
     commission_rate_pct: Decimal = DEFAULT_COMMISSION_RATE_PCT
     is_short_entry: bool = False
+    is_reducing_position: bool = False
     risk_rub: Decimal | None = None
     risk_pct: Decimal | None = None
     potential_profit_rub: Decimal | None = None
@@ -916,6 +918,10 @@ def evaluate_order_diff(
         estimated_spread_cost_rub = ZERO
     total_friction_rub = q2(round_trip_commission_rub + estimated_spread_cost_rub)
 
+    is_reducing_position = safe_lots > 0 and (
+        (current_qty > 0 and request.side == OrderSide.SELL and quantity <= current_qty)
+        or (current_qty < 0 and request.side == OrderSide.BUY and quantity <= abs(current_qty))
+    )
     is_short_entry = (
         request.side == OrderSide.SELL
         and effective_short_allowed
@@ -1495,7 +1501,37 @@ def evaluate_order_diff(
             "max_pct": format(limits.max_portfolio_heat_pct, "f"),
         },
         "clearing": {"in_window": bool(clearing_active), "window": clearing_label},
+        "is_reducing_position": is_reducing_position,
     }
+
+    # Reduce-Only priority: closing/reducing an open position must NEVER be blocked by entry guards.
+    if is_reducing_position:
+        reduce_only_soft_codes = frozenset(
+            {
+                "DAILY_LOSS_LIMIT",
+                "MAX_POSITION_WEIGHT",
+                "PORTFOLIO_HEAT",
+                "WIDE_SPREAD_VETO",
+                "CORRELATED_EXPOSURE",
+                "MACRO_CONCENTRATION",
+                "THIN_SESSION_MARKET",
+                "ACTIVE_NEWS_SHOCK",
+            }
+        )
+        adjusted_checks: list[RiskCheckItem] = []
+        for item in checks:
+            if item.code in reduce_only_soft_codes and item.severity == "BLOCK":
+                adjusted_checks.append(
+                    RiskCheckItem(
+                        code=item.code,
+                        severity="WARN",
+                        message=f"{item.message} (Reduce-Only: закрытие позиции разрешено)",
+                        details=item.details,
+                    )
+                )
+            else:
+                adjusted_checks.append(item)
+        checks = adjusted_checks
 
     return OrderDiffEvaluation(
         ticker=symbol,
@@ -1521,6 +1557,7 @@ def evaluate_order_diff(
         friction_pct_of_target=friction_pct_of_target,
         commission_rate_pct=comm_rate,
         is_short_entry=is_short_entry,
+        is_reducing_position=is_reducing_position,
         risk_rub=risk_rub,
         risk_pct=risk_pct,
         potential_profit_rub=potential_profit_rub,

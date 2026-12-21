@@ -36,7 +36,7 @@ from src.core.config import Settings
 from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
 from src.db.market_store import MarketStore
-from src.db.sqlite import BrokerProfile, RiskSetting, utc_now
+from src.db.sqlite import BrokerProfile, RiskAuditEvent, RiskSetting, utc_now
 from src.domain.microstructure import MicrostructureSnapshot, analyze_microstructure
 from src.domain.models import (
     ZERO,
@@ -481,6 +481,27 @@ class MarketHub:
     def active_mode(self) -> BrokerMode:
         return self._active_mode
 
+    def _record_risk_audit(
+        self,
+        event_type: str,
+        reason: str,
+        previous_value: str | None = None,
+    ) -> None:
+        """Persist a security/risk audit event (e.g. FAT_FINGER_REJECTED) to SQLite."""
+        try:
+            with self._session_factory() as session:
+                session.add(
+                    RiskAuditEvent(
+                        event_type=event_type,
+                        reason=redact_secrets(reason),
+                        previous_value=previous_value,
+                        created_at=utc_now(),
+                    )
+                )
+                session.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to record risk audit event %s: %s", event_type, exc)
+
     def get_tinvest_candles_client(self) -> TInvestAdapter | None:
         """Return an available T-Invest adapter for historical candles fallback/priority."""
         active = self._tinvest_adapters.get(self._active_mode)
@@ -499,6 +520,10 @@ class MarketHub:
                     sandbox_url=self._settings.tinvest_sandbox_url,
                     prod_url=self._settings.tinvest_prod_url,
                     transport=self._tinvest_transport,
+                    fat_finger_max_deviation_pct=self._settings.fat_finger_max_deviation_pct,
+                    fat_finger_max_order_rub=self._settings.fat_finger_max_order_rub,
+                    live_spec_ttl_sec=self._settings.live_spec_ttl_sec,
+                    audit_callback=self._record_risk_audit,
                 )
                 self._tinvest_adapters[mode] = created
                 return created
@@ -718,6 +743,10 @@ class MarketHub:
             sandbox_url=self._settings.tinvest_sandbox_url,
             prod_url=self._settings.tinvest_prod_url,
             transport=self._tinvest_transport,
+            fat_finger_max_deviation_pct=self._settings.fat_finger_max_deviation_pct,
+            fat_finger_max_order_rub=self._settings.fat_finger_max_order_rub,
+            live_spec_ttl_sec=self._settings.live_spec_ttl_sec,
+            audit_callback=self._record_risk_audit,
         )
         self._tinvest_adapters[self._active_mode] = adapter
         return adapter
@@ -1084,6 +1113,10 @@ class MarketHub:
             sandbox_url=self._settings.tinvest_sandbox_url,
             prod_url=self._settings.tinvest_prod_url,
             transport=self._tinvest_transport,
+            fat_finger_max_deviation_pct=self._settings.fat_finger_max_deviation_pct,
+            fat_finger_max_order_rub=self._settings.fat_finger_max_order_rub,
+            live_spec_ttl_sec=self._settings.live_spec_ttl_sec,
+            audit_callback=self._record_risk_audit,
         )
         self._active_mode = info.mode
         logger.info("Connected T-Invest mode=%s masked=%s", info.mode.value, info.token_masked)
@@ -1128,6 +1161,10 @@ class MarketHub:
                 sandbox_url=self._settings.tinvest_sandbox_url,
                 prod_url=self._settings.tinvest_prod_url,
                 transport=self._tinvest_transport,
+                fat_finger_max_deviation_pct=self._settings.fat_finger_max_deviation_pct,
+                fat_finger_max_order_rub=self._settings.fat_finger_max_order_rub,
+                live_spec_ttl_sec=self._settings.live_spec_ttl_sec,
+                audit_callback=self._record_risk_audit,
             )
 
         now = utc_now()

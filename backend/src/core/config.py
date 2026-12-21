@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,6 +35,9 @@ class Settings(BaseSettings):
     # Broker defaults.
     default_broker_mode: str = "paper"
     allow_live_trading: bool = False
+    fat_finger_max_deviation_pct: Decimal = Decimal("5.00")
+    fat_finger_max_order_rub: Decimal = Decimal("2000000.00")
+    live_spec_ttl_sec: float = 300.0
 
     # Hardware budget policy (single active LLM slot on 32 GB DDR5 laptop).
     max_active_llm_slots: int = 1

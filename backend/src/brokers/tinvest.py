@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import logging
 import ssl
+import time
 import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
@@ -18,6 +22,7 @@ from src.brokers.base import (
     BrokerConnectionInfo,
     BrokerError,
     BrokerStopOrder,
+    FatFingerError,
     OrderRequest,
     OrderResult,
     ReadOnlyBrokerError,
@@ -159,6 +164,199 @@ def _pick_first_account(accounts: list[dict[str, Any]]) -> tuple[str | None, str
     return acc_id, acc_name
 
 
+DEFAULT_FAT_FINGER_MAX_DEVIATION_PCT = Decimal("5.00")
+DEFAULT_FAT_FINGER_MAX_ORDER_RUB = Decimal("2000000.00")
+DEFAULT_LIVE_SPEC_TTL_SEC = 300.0
+
+
+@dataclass(slots=True)
+class LiveInstrumentSpec:
+    """Cached live instrument metadata fetched from T-Invest with TTL."""
+
+    instrument_id: str
+    ticker: str
+    lot: int
+    min_price_increment: Decimal | None
+    trading_status: str
+    fetched_at: float
+
+
+@dataclass(slots=True)
+class PendingExitRetry:
+    """Deferred reduce-only exit order queued for exponential-backoff retry."""
+
+    client_order_id: str
+    order: OrderRequest
+    bot_id: str | None = None
+    reason: str = ""
+    attempts: int = 0
+    max_attempts: int = 12
+    next_retry_at: datetime | None = None
+    last_error: str | None = None
+    status: Literal["PENDING", "COMPLETED", "CANCELLED", "EXHAUSTED"] = "PENDING"
+    created_at: datetime | None = None
+
+
+class PendingExitRetryQueue:
+    """Exponential-backoff retry queue for reduce-only exits rejected during clearing / 5xx."""
+
+    def __init__(
+        self,
+        *,
+        base_delay_sec: float = 5.0,
+        max_delay_sec: float = 300.0,
+    ) -> None:
+        self._base_delay_sec = max(0.1, float(base_delay_sec))
+        self._max_delay_sec = max(self._base_delay_sec, float(max_delay_sec))
+        self._items: dict[str, PendingExitRetry] = {}
+        self._completed_ids: set[str] = set()
+
+    def enqueue(
+        self,
+        order: OrderRequest,
+        *,
+        client_order_id: str | None = None,
+        bot_id: str | None = None,
+        reason: str = "",
+        last_error: str | None = None,
+        now_utc: datetime | None = None,
+        max_attempts: int = 12,
+    ) -> PendingExitRetry:
+        """Enqueue a reduce-only exit with deduplication by ``client_order_id``."""
+        now = _ensure_utc_dt(now_utc) if now_utc is not None else datetime.now(tz=UTC)
+        cid = (
+            client_order_id or order.client_order_id or f"exit:{order.ticker}:{order.side.value}"
+        ).strip()
+        if cid in self._completed_ids:
+            return PendingExitRetry(
+                client_order_id=cid,
+                order=order,
+                bot_id=bot_id,
+                reason=reason,
+                status="COMPLETED",
+                created_at=now,
+            )
+        existing = self._items.get(cid)
+        if existing is not None:
+            existing.last_error = last_error or existing.last_error
+            return existing
+        normalized_order = order.model_copy(update={"client_order_id": cid, "reduce_only": True})
+        item = PendingExitRetry(
+            client_order_id=cid,
+            order=normalized_order,
+            bot_id=bot_id,
+            reason=reason,
+            attempts=0,
+            max_attempts=max(1, int(max_attempts)),
+            next_retry_at=now + timedelta(seconds=self._base_delay_sec),
+            last_error=last_error,
+            status="PENDING",
+            created_at=now,
+        )
+        self._items[cid] = item
+        return item
+
+    def list_pending(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "client_order_id": item.client_order_id,
+                "ticker": item.order.ticker,
+                "side": item.order.side.value,
+                "lots": item.order.lots,
+                "bot_id": item.bot_id,
+                "reason": item.reason,
+                "attempts": item.attempts,
+                "max_attempts": item.max_attempts,
+                "next_retry_at": item.next_retry_at.isoformat() if item.next_retry_at else None,
+                "last_error": item.last_error,
+                "status": item.status,
+            }
+            for item in self._items.values()
+            if item.status == "PENDING"
+        ]
+
+    def cancel_all(self, *, reason: str = "Kill Switch") -> int:
+        cancelled = 0
+        for item in self._items.values():
+            if item.status == "PENDING":
+                item.status = "CANCELLED"
+                item.last_error = reason
+                cancelled += 1
+        self._items.clear()
+        return cancelled
+
+    async def process_due(
+        self,
+        executor: Callable[[OrderRequest], Awaitable[OrderResult]],
+        *,
+        now_utc: datetime | None = None,
+        kill_switch_active: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Retry all due exit orders; cancel all immediately if Kill Switch is active."""
+        if kill_switch_active:
+            cancelled = self.cancel_all(reason="Kill Switch active")
+            return [{"event": "CANCELLED_ALL", "count": cancelled}] if cancelled else []
+
+        now = _ensure_utc_dt(now_utc) if now_utc is not None else datetime.now(tz=UTC)
+        outcomes: list[dict[str, Any]] = []
+        for cid, item in list(self._items.items()):
+            if item.status != "PENDING":
+                self._items.pop(cid, None)
+                continue
+            if item.next_retry_at is not None and now < item.next_retry_at:
+                continue
+            item.attempts += 1
+            try:
+                result = await executor(item.order)
+                item.status = "COMPLETED"
+                self._completed_ids.add(cid)
+                self._items.pop(cid, None)
+                outcomes.append(
+                    {
+                        "client_order_id": cid,
+                        "ticker": item.order.ticker,
+                        "bot_id": item.bot_id,
+                        "status": "COMPLETED",
+                        "order_id": result.order_id,
+                        "attempts": item.attempts,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                err_text = redact_secrets(str(exc))
+                item.last_error = err_text
+                if item.attempts >= item.max_attempts:
+                    item.status = "EXHAUSTED"
+                    self._items.pop(cid, None)
+                    outcomes.append(
+                        {
+                            "client_order_id": cid,
+                            "ticker": item.order.ticker,
+                            "bot_id": item.bot_id,
+                            "status": "EXHAUSTED",
+                            "error": err_text,
+                            "attempts": item.attempts,
+                        }
+                    )
+                else:
+                    delay = min(
+                        self._max_delay_sec,
+                        self._base_delay_sec * (2 ** max(0, item.attempts - 1)),
+                    )
+                    item.next_retry_at = now + timedelta(seconds=delay)
+                    outcomes.append(
+                        {
+                            "client_order_id": cid,
+                            "ticker": item.order.ticker,
+                            "bot_id": item.bot_id,
+                            "status": "RETRY_SCHEDULED",
+                            "error": err_text,
+                            "attempts": item.attempts,
+                            "next_retry_at": item.next_retry_at.isoformat(),
+                        }
+                    )
+        return outcomes
+
+
 class TInvestAdapter:
     """T-Investments REST adapter (``tinvest_sandbox``, ``tinvest_readonly``, ``tinvest_live``)."""
 
@@ -174,6 +372,10 @@ class TInvestAdapter:
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
         candle_page_delay_sec: float = 0.05,
+        fat_finger_max_deviation_pct: Decimal = DEFAULT_FAT_FINGER_MAX_DEVIATION_PCT,
+        fat_finger_max_order_rub: Decimal = DEFAULT_FAT_FINGER_MAX_ORDER_RUB,
+        live_spec_ttl_sec: float = DEFAULT_LIVE_SPEC_TTL_SEC,
+        audit_callback: Callable[[str, str, str | None], None] | None = None,
     ) -> None:
         if mode not in (
             BrokerMode.TINVEST_SANDBOX,
@@ -200,8 +402,17 @@ class TInvestAdapter:
         self._timeout = timeout
         self._transport = transport
         self._candle_page_delay_sec = max(0.0, float(candle_page_delay_sec))
-        # Maps MOEX ticker -> (instrument_id, lot_size)
+        self._fat_finger_max_deviation_pct = Decimal(str(fat_finger_max_deviation_pct))
+        self._fat_finger_max_order_rub = Decimal(str(fat_finger_max_order_rub))
+        self._live_spec_ttl_sec = max(0.0, float(live_spec_ttl_sec))
+        self._audit_callback = audit_callback
+        # Maps MOEX ticker -> (instrument_id, lot_size) (legacy accessor kept in sync)
         self._instrument_cache: dict[str, tuple[str, int]] = {}
+        # TTL-cached live instrument specs (lot, min_price_increment, trading_status)
+        self._live_spec_cache: dict[str, LiveInstrumentSpec] = {}
+        # Last known market prices for pre-flight Fat-Finger deviation guard
+        self._last_price_cache: dict[str, Decimal] = {}
+        self._exit_retry_queue = PendingExitRetryQueue()
 
     @property
     def mode(self) -> BrokerMode:
@@ -440,12 +651,33 @@ class TInvestAdapter:
         )
         return acc_id, self._account_name
 
-    async def find_instrument(self, ticker: str) -> tuple[str, int]:
-        """Resolve a MOEX ticker (share, futures, or bond) to ``(instrument_id, lot_size)``."""
+    @property
+    def exit_retry_queue(self) -> PendingExitRetryQueue:
+        return self._exit_retry_queue
+
+    def _record_audit(
+        self, event_type: str, reason: str, previous_value: str | None = None
+    ) -> None:
+        if self._audit_callback is not None:
+            with contextlib.suppress(Exception):
+                self._audit_callback(event_type, reason, previous_value)
+
+    async def get_live_instrument_spec(
+        self,
+        ticker: str,
+        *,
+        force_refresh: bool = False,
+    ) -> LiveInstrumentSpec:
+        """Fetch and TTL-cache live instrument specs (lot, tick size, trading status)."""
         symbol = ticker.upper().strip()
-        cached = self._instrument_cache.get(symbol)
-        if cached is not None:
-            return cached
+        now_mono = time.monotonic()
+        cached_spec = self._live_spec_cache.get(symbol)
+        if (
+            not force_refresh
+            and cached_spec is not None
+            and (now_mono - cached_spec.fetched_at) < self._live_spec_ttl_sec
+        ):
+            return cached_spec
 
         data = await self._post_json(
             "InstrumentsService/FindInstrument",
@@ -485,8 +717,34 @@ class TInvestAdapter:
         lot_size = (
             int(raw_lot) if isinstance(raw_lot, (int, float)) and raw_lot > 0 else default_lot
         )
+        min_inc = parse_quotation(chosen.get("minPriceIncrement"))
+        trading_status = str(chosen.get("tradingStatus") or "SECURITY_TRADING_STATUS_UNSPECIFIED")
+        spec_obj = LiveInstrumentSpec(
+            instrument_id=instrument_id,
+            ticker=symbol,
+            lot=lot_size,
+            min_price_increment=min_inc,
+            trading_status=trading_status,
+            fetched_at=now_mono,
+        )
+        self._live_spec_cache[symbol] = spec_obj
         self._instrument_cache[symbol] = (instrument_id, lot_size)
-        return instrument_id, lot_size
+        return spec_obj
+
+    async def find_instrument(self, ticker: str) -> tuple[str, int]:
+        """Resolve a MOEX ticker (share, futures, or bond) to ``(instrument_id, lot_size)``."""
+        symbol = ticker.upper().strip()
+        cached_spec = self._live_spec_cache.get(symbol)
+        if (
+            cached_spec is not None
+            and (time.monotonic() - cached_spec.fetched_at) < self._live_spec_ttl_sec
+        ):
+            return cached_spec.instrument_id, cached_spec.lot
+        # Backward-compat: allow tests that pre-populate _instrument_cache directly
+        if cached_spec is None and symbol in self._instrument_cache:
+            return self._instrument_cache[symbol]
+        live_spec = await self.get_live_instrument_spec(symbol)
+        return live_spec.instrument_id, live_spec.lot
 
     async def get_portfolio(self) -> PortfolioSummary:
         account_id, account_name = await self._ensure_account()
@@ -867,6 +1125,7 @@ class TInvestAdapter:
             px = parse_quotation(entry.get("price"))
             if px is not None and px > ZERO:
                 prices[mapped_sym] = q2(px)
+                self._last_price_cache[mapped_sym] = q2(px)
         return prices
 
     async def get_last_trades(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
@@ -1374,6 +1633,51 @@ class TInvestAdapter:
             )
         return cancelled
 
+    def _check_fat_finger(
+        self,
+        order: OrderRequest,
+        *,
+        limit_px: Decimal | None,
+        market_px: Decimal | None,
+        lot_size: int,
+    ) -> None:
+        """Pre-flight Fat-Finger guard: reject extreme price deviation or notional before HTTP."""
+        symbol = order.ticker.upper().strip()
+        spec = get_instrument_spec(symbol)
+        is_limit = order.order_type == "LIMIT"
+
+        if (
+            is_limit
+            and limit_px is not None
+            and market_px is not None
+            and market_px > ZERO
+            and self._fat_finger_max_deviation_pct > ZERO
+        ):
+            deviation_pct = q2(abs(limit_px - market_px) / market_px * Decimal("100"))
+            if deviation_pct > self._fat_finger_max_deviation_pct:
+                msg = (
+                    f"FAT_FINGER_REJECTED: отклонение цены LIMIT по {symbol} "
+                    f"({format(limit_px, 'f')} vs рынок {format(market_px, 'f')}) "
+                    f"= {format(deviation_pct, 'f')}% > лимита "
+                    f"{format(self._fat_finger_max_deviation_pct, 'f')}%."
+                )
+                logger.warning(msg)
+                self._record_audit("fat_finger_rejected", msg, symbol)
+                raise FatFingerError(msg)
+
+        check_px = limit_px if (is_limit and limit_px is not None) else (order.price or market_px)
+        if check_px is not None and check_px > ZERO and self._fat_finger_max_order_rub > ZERO:
+            notional_rub = q2(check_px * Decimal(order.lots * max(lot_size, 1)) * spec.point_value)
+            if notional_rub > self._fat_finger_max_order_rub:
+                msg = (
+                    f"FAT_FINGER_REJECTED: номинал заявки по {symbol} "
+                    f"({format(notional_rub, 'f')} ₽, {order.lots} лот.) превышает лимит "
+                    f"{format(self._fat_finger_max_order_rub, 'f')} ₽."
+                )
+                logger.warning(msg)
+                self._record_audit("fat_finger_rejected", msg, symbol)
+                raise FatFingerError(msg)
+
     async def place_order(self, order: OrderRequest) -> OrderResult:
         # Must raise BEFORE any HTTP request when in read-only mode.
         self._assert_writable()
@@ -1385,8 +1689,46 @@ class TInvestAdapter:
             raise BrokerError(
                 "Для лимитной заявки (LIMIT) необходимо указать положительную цену limit_price."
             )
+        symbol = order.ticker.upper().strip()
+        spec = get_instrument_spec(symbol)
+        # Pre-flight Fat-Finger check BEFORE any network call when reference/cached price is known.
+        ref_market_px: Decimal | None = order.reference_price
+        if (
+            ref_market_px is None
+            and is_limit
+            and order.limit_price is not None
+            and order.price is not None
+            and order.price > ZERO
+            and order.price != order.limit_price
+        ):
+            ref_market_px = order.price
+        if ref_market_px is None:
+            ref_market_px = self._last_price_cache.get(symbol)
+        cached_lot = (
+            self._live_spec_cache[symbol].lot
+            if symbol in self._live_spec_cache
+            else (
+                self._instrument_cache[symbol][1]
+                if symbol in self._instrument_cache
+                else spec.lot_size
+            )
+        )
+        self._check_fat_finger(
+            order,
+            limit_px=limit_px,
+            market_px=ref_market_px,
+            lot_size=cached_lot,
+        )
+
         account_id, _ = await self._ensure_account()
-        instrument_id, lot_size = await self.find_instrument(order.ticker)
+        instrument_id, lot_size = await self.find_instrument(symbol)
+        if lot_size != cached_lot:
+            self._check_fat_finger(
+                order,
+                limit_px=limit_px,
+                market_px=ref_market_px,
+                lot_size=lot_size,
+            )
 
         idem_key = (order.client_order_id or order.diff_id or "").strip()
         order_uid = (

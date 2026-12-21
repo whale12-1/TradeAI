@@ -153,6 +153,7 @@ def _serialize_before_after(
         "friction_pct_of_target": _opt_dec_str(evaluation.friction_pct_of_target),
         "commission_rate_pct": format(evaluation.commission_rate_pct, "f"),
         "is_short_entry": evaluation.is_short_entry,
+        "is_reducing_position": evaluation.is_reducing_position,
         "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
         "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
     }
@@ -289,6 +290,7 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         commission_rate_pct=_parse_opt_dec(metrics.get("commission_rate_pct"))
         or DEFAULT_STOCK_COMMISSION_PCT,
         is_short_entry=bool(metrics.get("is_short_entry", False)),
+        is_reducing_position=bool(metrics.get("is_reducing_position", False)),
         risk_rub=q2(row.risk_rub) if row.risk_rub is not None else None,
         risk_pct=q2(row.risk_pct) if row.risk_pct is not None else None,
         potential_profit_rub=_parse_opt_dec(metrics.get("potential_profit_rub")),
@@ -1259,6 +1261,8 @@ class OrderDiffService:
                     ),
                     diff_id=diff_id,
                     client_order_id=diff_id,
+                    reduce_only=evaluation.is_reducing_position,
+                    reference_price=resolved_price or evaluation.entry_price,
                 )
             )
         except OrderDiffBlockedError:
