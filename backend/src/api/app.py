@@ -277,29 +277,109 @@ def create_app(
             return None
 
     async def _paper_bot_order_handler(signal_payload: dict[str, Any]) -> dict[str, Any]:
-        """AI-to-Money Wall: PAPER bots may route strictly via Paper + RiskEngine."""
+        """AI-to-Money Wall: PAPER/SANDBOX bots route strictly via Paper/Sandbox + RiskEngine."""
         if hub.is_trading_halted():
             return {"status": "PAPER_BLOCKED", "order_diff_id": None}
-        if hub.active_mode != BrokerMode.PAPER:
-            return {"status": "PAPER_BLOCKED", "order_diff_id": None}
-        side = OrderSide.BUY if signal_payload.get("direction") == "LONG" else OrderSide.SELL
-        draft = await order_service.create_diff(
-            {
-                "ticker": signal_payload["ticker"],
-                "side": side.value,
-                "order_type": "MARKET",
-                "lots": 1,
-                "entry_price": signal_payload.get("entry_price"),
-                "stop_loss": signal_payload.get("stop_loss"),
-                "take_profit": signal_payload.get("take_profit"),
-                "source": f"bot_paper:{signal_payload['bot_id']}",
-                "reason": str(signal_payload.get("reason") or "Сигнал бота (PAPER)"),
-            }
-        )
+        active_mode = hub.active_mode
+        if active_mode not in (BrokerMode.PAPER, BrokerMode.TINVEST_SANDBOX):
+            status = (
+                "LIVE_WALL_BLOCKED"
+                if active_mode == BrokerMode.TINVEST_LIVE
+                else "READONLY_BLOCKED"
+            )
+            return {"status": status, "order_diff_id": None}
+
+        is_long = signal_payload.get("direction") == "LONG"
+        side = OrderSide.BUY if is_long else OrderSide.SELL
+        exec_mode = str(signal_payload.get("execution_mode") or "market_open")
+        entry_raw = signal_payload.get("entry_price")
+        sl_raw = signal_payload.get("stop_loss")
+        tp_raw = signal_payload.get("take_profit")
+        order_type = "LIMIT" if (exec_mode == "limit_pullback" and entry_raw) else "MARKET"
+
+        draft_payload: dict[str, Any] = {
+            "ticker": signal_payload["ticker"],
+            "side": side.value,
+            "order_type": order_type,
+            "lots": 1,
+            "entry_price": entry_raw,
+            "stop_loss": sl_raw,
+            "take_profit": tp_raw,
+            "source": f"bot_paper:{signal_payload['bot_id']}",
+            "reason": str(signal_payload.get("reason") or "Сигнал бота (PAPER/SANDBOX)"),
+        }
+        if order_type == "LIMIT" and entry_raw:
+            draft_payload["limit_price"] = entry_raw
+
+        draft = await order_service.create_diff(draft_payload)
         if draft.verdict == "BLOCK":
             return {"status": "PAPER_BLOCKED", "order_diff_id": draft.id}
         executed = await order_service.approve_diff(draft.id)
-        return {"status": "PAPER_SUBMITTED", "order_diff_id": executed.id}
+        broker_order_id = executed.execution.order_id if executed.execution else None
+        exec_price = executed.execution.price if executed.execution else None
+        slippage_bps: str | None = None
+        if exec_price is not None and entry_raw:
+            try:
+                ref_px = Decimal(str(entry_raw))
+                if ref_px > Decimal("0"):
+                    diff_px = (exec_price - ref_px) if is_long else (ref_px - exec_price)
+                    slippage_bps = format(
+                        ((diff_px / ref_px) * Decimal("10000")).quantize(Decimal("0.01")),
+                        "f",
+                    )
+            except Exception:  # noqa: BLE001
+                slippage_bps = None
+
+        broker_stop_order_id: str | None = None
+        execution_venue = "LOCAL_TERMINAL"
+        if active_mode == BrokerMode.TINVEST_SANDBOX and sl_raw:
+            from src.brokers.base import StopOrderRequest
+            from src.domain.instruments import get_instrument_spec
+
+            broker = hub.active_broker
+            post_stop = getattr(broker, "post_stop_order", None)
+            if callable(post_stop):
+                try:
+                    ticker = str(signal_payload["ticker"]).upper()
+                    spec = get_instrument_spec(ticker)
+                    stop_px = Decimal(str(sl_raw))
+                    # Protective tick offset: 2 price steps worse than trigger price
+                    offset = spec.price_step * Decimal("2")
+                    limit_px = (
+                        max(spec.price_step, stop_px - offset) if is_long else (stop_px + offset)
+                    )
+                    stop_res = await post_stop(
+                        StopOrderRequest(
+                            ticker=ticker,
+                            side=OrderSide.SELL if is_long else OrderSide.BUY,
+                            lots=executed.lots or 1,
+                            stop_order_type="STOP_LIMIT",
+                            stop_price=stop_px,
+                            price=limit_px,
+                            client_order_id=f"botstop:{signal_payload.get('id', executed.id)}",
+                        )
+                    )
+                    broker_stop_order_id = getattr(stop_res, "stop_order_id", None)
+                    execution_venue = "BROKER_SERVER"
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Failed to attach BROKER_SERVER stop in tinvest_sandbox for %s: %s",
+                        signal_payload.get("ticker"),
+                        redact_secrets(str(exc)),
+                    )
+
+        return {
+            "status": (
+                "SANDBOX_SUBMITTED"
+                if active_mode == BrokerMode.TINVEST_SANDBOX
+                else "PAPER_SUBMITTED"
+            ),
+            "order_diff_id": executed.id,
+            "broker_order_id": broker_order_id,
+            "broker_stop_order_id": broker_stop_order_id,
+            "execution_venue": execution_venue,
+            "slippage_bps": slippage_bps,
+        }
 
     bot_runner = BotRunnerService(
         session_factory=session_factory,

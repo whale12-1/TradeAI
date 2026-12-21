@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.bots.runner import (
+    AutopilotBotCreateRequest,
+    AutopilotBotUpdateRequest,
     BotBlockedError,
     BotNotFoundError,
     BotReplayRequest,
@@ -194,6 +196,90 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
             raise HTTPException(status_code=503, detail="Модуль торговых ботов недоступен.")
         try:
             return dict(bot_runner.get_analytics())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    # -------------------------------------------------------------- Autopilot (Stage 16C)
+
+    @router.get("/autopilot/status")
+    async def get_autopilot_status() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.get_autopilot_status())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/autopilot/pause")
+    async def pause_autopilot(body: CandidateAdoptRequest | None = None) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.pause_autopilot(body.reason if body is not None else None))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/autopilot/resume")
+    async def resume_autopilot(body: CandidateAdoptRequest | None = None) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.resume_autopilot(body.reason if body is not None else None))
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/autopilot/bots")
+    async def create_autopilot_bot(body: AutopilotBotCreateRequest) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.create_autopilot_bot(body))
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.patch("/autopilot/bots/{bot_id}")
+    async def update_autopilot_bot(
+        bot_id: str,
+        body: AutopilotBotUpdateRequest,
+    ) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.update_autopilot_bot(bot_id, body))
+        except BotNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.delete("/autopilot/bots/{bot_id}")
+    async def delete_autopilot_bot(bot_id: str) -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.delete_autopilot_bot(bot_id))
+        except BotNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/bots/presets/sandbox-forts")
+    async def deploy_sandbox_forts_preset() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.deploy_sandbox_forts_preset())
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 

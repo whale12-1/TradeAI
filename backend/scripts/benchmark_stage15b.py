@@ -375,6 +375,100 @@ def main() -> int:
             f"daily_t={_fmt(best_combo[0])} | Net={_fmt(best_combo[2])} ₽ | "
             f"Max DD={_fmt(best_combo[3])}%"
         )
+
+    # 5. Stage 16C check: 2-strategy 1d portfolio (volatility_squeeze + donchian_breakout)
+    #    with limit_pullback and per_instrument_asymmetric funding.
+    if ctxs_by_tf.get(Timeframe.D1):
+        c1d = ctxs_by_tf[Timeframe.D1]
+        f1d = folds_by_tf[Timeframe.D1]
+        fidxs_1d = sorted({f.fold_index for fs in f1d.values() for f in fs})
+        duo = ("volatility_squeeze", "donchian_breakout")
+        duo_daily: dict[str, dict[str, Decimal]] = {}
+        duo_daily_2x: dict[str, dict[str, Decimal]] = {}
+        duo_cfg = PortfolioReplayConfig(
+            timeframe=Timeframe.D1,
+            tp_atr_mult=Decimal("4.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=18,
+            execution_mode="limit_pullback",
+            limit_offset_atr=Decimal("0.20"),
+            limit_ttl_bars=3,
+            funding_preset="per_instrument_asymmetric",
+        )
+        duo_cfg_2x = duo_cfg.model_copy(
+            update={
+                "commission_pct": duo_cfg.commission_pct * Decimal("2"),
+                "base_slippage_pct": duo_cfg.base_slippage_pct * Decimal("2"),
+            }
+        )
+        for sid in duo:
+            strat = build_strategy(_default_params(sid, Timeframe.D1))
+            dm: dict[str, Decimal] = {}
+            dm2: dict[str, Decimal] = {}
+            for fidx in fidxs_1d:
+                fold_ctxs = {
+                    t: c1d[t][match.test_start : match.test_end]
+                    for t in c1d
+                    if (match := next((f for f in f1d[t] if f.fold_index == fidx), None))
+                    is not None
+                }
+                if not fold_ctxs:
+                    continue
+                r1 = run_portfolio_replay(
+                    fold_ctxs, strat, duo_cfg, use_gates=True, gate_config=gate_cfg
+                )
+                for day, pnl in r1.daily_pnl.items():
+                    dm[day] = dm.get(day, ZERO) + pnl
+                r2 = run_portfolio_replay(
+                    fold_ctxs, strat, duo_cfg_2x, use_gates=True, gate_config=gate_cfg
+                )
+                for day, pnl in r2.daily_pnl.items():
+                    dm2[day] = dm2.get(day, ZERO) + pnl
+            duo_daily[sid] = dm
+            duo_daily_2x[sid] = dm2
+
+        def _eval_duo(
+            series_map: dict[str, dict[str, Decimal]],
+        ) -> tuple[Decimal, Decimal, Decimal | None]:
+            all_d = sorted(set(series_map[duo[0]]) | set(series_map[duo[1]]))
+            eq_val = capital
+            pk = capital
+            mdd = ZERO
+            rets_list: list[Decimal] = []
+            for d in all_d:
+                dpnl = (
+                    series_map[duo[0]].get(d, ZERO) + series_map[duo[1]].get(d, ZERO)
+                ) / Decimal("2")
+                neq = q2(eq_val + dpnl)
+                if eq_val > ZERO:
+                    rets_list.append((neq - eq_val) / eq_val)
+                eq_val = neq
+                if eq_val > pk:
+                    pk = eq_val
+                if pk > ZERO:
+                    dd_v = q2((pk - eq_val) / pk * Decimal("100"))
+                    if dd_v > mdd:
+                        mdd = dd_v
+            _sh, dt_stat = compute_daily_equity_stats(rets_list)
+            return q2(eq_val - capital), mdd, dt_stat
+
+        net_1d, dd_1d, dt_1d = _eval_duo(duo_daily)
+        net_2x_1d, _dd2x, _dt2x = _eval_duo(duo_daily_2x)
+        common_d = sorted(set(duo_daily[duo[0]]) & set(duo_daily[duo[1]]))
+        pair_corr = _pearson_corr_decimal(
+            [duo_daily[duo[0]][d] for d in common_d],
+            [duo_daily[duo[1]][d] for d in common_d],
+        )
+        print(
+            "\n=== Stage 16C 2-Strategy 1D Portfolio "
+            "(limit_pullback + per_instrument_asymmetric) ==="
+        )
+        print(
+            f"  Duo: volatility_squeeze + donchian_breakout | "
+            f"Net={_fmt(net_1d)} ₽ | Stress 2×={_fmt(net_2x_1d)} ₽ | "
+            f"Max DD={_fmt(dd_1d)}% | daily_t={_fmt(dt_1d)} | "
+            f"avg_pairwise_corr={_fmt(pair_corr)}"
+        )
     return 0
 
 

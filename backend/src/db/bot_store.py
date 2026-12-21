@@ -231,6 +231,16 @@ class BotConfigRecord(BotBase):
     rvol_min: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     zscore_threshold: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     commission_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    tickers_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    execution_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="market_open")
+    risk_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False, default=Decimal("1.00"))
+    ml_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="off")
+    ml_min_prob: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("0.50")
+    )
+    is_autopilot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    broker_stop_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    open_position_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="ADOPTED")
     adopted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -293,6 +303,10 @@ class BotLiveSignalRecord(BotBase):
         String(24), nullable=False, default="SHADOW_LOGGED"
     )
     order_diff_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    broker_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    broker_stop_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    execution_venue: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    slippage_bps: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -315,6 +329,22 @@ _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("oos_median_r", "VARCHAR(40)"),
         ("max_consecutive_losses", "INTEGER NOT NULL DEFAULT 0"),
         ("oos_stress_2x_net_pnl_rub", "VARCHAR(40) NOT NULL DEFAULT '0'"),
+    ],
+    "bot_configs": [
+        ("tickers_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("execution_mode", "VARCHAR(24) NOT NULL DEFAULT 'market_open'"),
+        ("risk_pct", "VARCHAR(40) NOT NULL DEFAULT '1.00'"),
+        ("ml_mode", "VARCHAR(24) NOT NULL DEFAULT 'off'"),
+        ("ml_min_prob", "VARCHAR(40) NOT NULL DEFAULT '0.50'"),
+        ("is_autopilot", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("broker_stop_order_id", "VARCHAR(64)"),
+        ("open_position_json", "TEXT"),
+    ],
+    "bot_live_signals": [
+        ("broker_order_id", "VARCHAR(64)"),
+        ("broker_stop_order_id", "VARCHAR(64)"),
+        ("execution_venue", "VARCHAR(32)"),
+        ("slippage_bps", "VARCHAR(40)"),
     ],
 }
 

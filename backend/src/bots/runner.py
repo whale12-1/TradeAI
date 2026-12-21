@@ -45,6 +45,7 @@ from src.bots.strategies import (
     list_bot_strategies,
     session_allowed,
 )
+from src.brokers.tinvest import PendingExitRetryQueue
 from src.db.bot_store import (
     BotCandidateRecord,
     BotConfigRecord,
@@ -130,6 +131,90 @@ class DriftGuardConfig(DecimalModel):
         if value <= ZERO:
             raise ValueError(f"{getattr(info, 'field_name', 'value')} должен быть больше нуля.")
         return value
+
+
+class AutopilotBotCreateRequest(DecimalModel):
+    """Request payload for hot-adding a bot to the live Autopilot runtime."""
+
+    bot_id: str | None = Field(default=None, max_length=64)
+    name_ru: str | None = Field(default=None, max_length=160)
+    strategy_id: str
+    timeframe: Timeframe = Timeframe.D1
+    tickers: list[str] = Field(min_length=1)
+    execution_mode: Literal["market_open", "limit_pullback"] = "limit_pullback"
+    risk_pct: Decimal = Decimal("1.00")
+    tp_atr_mult: Decimal = Decimal("3.0")
+    sl_atr_mult: Decimal = Decimal("2.0")
+    time_exit_bars: int = Field(default=16, ge=1, le=500)
+    session_filter: str = "all"
+    ml_mode: Literal["off", "meta_gate", "meta_sizing"] = "off"
+    ml_min_prob: Decimal = Decimal("0.50")
+    mode: Literal["SHADOW", "PAPER", "PAUSED", "shadow", "paper", "paused"] = "SHADOW"
+    daily_stop_limit_rub: Decimal = _DEFAULT_DAILY_STOP_LIMIT_RUB
+
+    @field_validator("strategy_id")
+    @classmethod
+    def _validate_strategy(cls, value: str) -> str:
+        clean = value.strip()
+        if clean not in STRATEGIES_BY_ID:
+            raise ValueError(f"Неизвестная стратегия бота: {clean}")
+        return clean
+
+    @field_validator("tickers")
+    @classmethod
+    def _normalize_tickers(cls, value: list[str]) -> list[str]:
+        clean: list[str] = []
+        for raw in value:
+            sym = str(raw).upper().strip()
+            if sym and sym not in clean:
+                clean.append(sym)
+        if not clean:
+            raise ValueError("Список тикеров не может быть пустым.")
+        return clean
+
+    @field_validator(
+        "risk_pct",
+        "tp_atr_mult",
+        "sl_atr_mult",
+        "ml_min_prob",
+        "daily_stop_limit_rub",
+        mode="before",
+    )
+    @classmethod
+    def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
+
+    @field_validator("risk_pct")
+    @classmethod
+    def _validate_risk_pct(cls, value: Decimal) -> Decimal:
+        if value <= ZERO or value > Decimal("5.00"):
+            raise ValueError("risk_pct должен быть в диапазоне (0; 5.00].")
+        return q2(value)
+
+    @field_validator("ml_min_prob")
+    @classmethod
+    def _validate_ml_min_prob(cls, value: Decimal) -> Decimal:
+        if value < Decimal("0.05") or value > Decimal("0.95"):
+            raise ValueError("ml_min_prob должен быть в диапазоне [0.05; 0.95].")
+        return q4(value)
+
+
+class AutopilotBotUpdateRequest(DecimalModel):
+    """Partial hot-update payload for a single Autopilot bot without affecting others."""
+
+    mode: str | None = None
+    tickers: list[str] | None = None
+    execution_mode: Literal["market_open", "limit_pullback"] | None = None
+    risk_pct: Decimal | None = None
+    ml_mode: Literal["off", "meta_gate", "meta_sizing"] | None = None
+    ml_min_prob: Decimal | None = None
+    daily_stop_limit_rub: Decimal | None = None
+    reason: str | None = None
+
+    @field_validator("risk_pct", "ml_min_prob", "daily_stop_limit_rub", mode="before")
+    @classmethod
+    def _parse_decimals(cls, value: object, info: object) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(getattr(info, "field_name", "value")))
 
 
 class BotReplayRequest(DecimalModel):
@@ -303,6 +388,13 @@ class BotRunnerService:
         self._live_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._seen_signal_keys: set[str] = set()
+        self._autopilot_paused: bool = False
+        self._started_at: datetime | None = None
+        self._last_cycle_at: datetime | None = None
+        self._cycles_count: int = 0
+        self._last_bot_errors: dict[str, str] = {}
+        self._exit_retry_queue: PendingExitRetryQueue = PendingExitRetryQueue()
+        self._ml_daily_cache: dict[tuple[str, str, str, str], Any] = {}
         self._ensure_seeded()
 
     # ------------------------------------------------------------------ seeding
@@ -1099,6 +1191,423 @@ class BotRunnerService:
 
     # ------------------------------------------------------------------ modes
 
+    def _is_readonly_broker_mode(self) -> bool:
+        if self._broker_mode_provider is None:
+            return False
+        try:
+            return self._broker_mode_provider() == BrokerMode.TINVEST_READONLY
+        except Exception:  # noqa: BLE001
+            return True  # fail-closed
+
+    @property
+    def exit_retry_queue(self) -> PendingExitRetryQueue:
+        return self._exit_retry_queue
+
+    @staticmethod
+    def _parse_config_tickers(cfg_row: BotConfigRecord | None) -> list[str]:
+        if cfg_row is None:
+            return [_DEFAULT_LIVE_TICKER]
+        raw_json = getattr(cfg_row, "tickers_json", None)
+        if raw_json:
+            try:
+                loaded = json.loads(raw_json)
+                if isinstance(loaded, list):
+                    clean = [str(x).upper().strip() for x in loaded if str(x).strip()]
+                    if clean:
+                        return list(dict.fromkeys(clean))
+            except ValueError:
+                pass
+        return [(cfg_row.ticker or _DEFAULT_LIVE_TICKER).upper().strip()]
+
+    def _serialize_autopilot_bot(
+        self,
+        row: BotStateRecord,
+        cfg: BotConfigRecord | None,
+        last_signal: BotLiveSignalRecord | None = None,
+    ) -> dict[str, Any]:
+        tickers = self._parse_config_tickers(cfg)
+        open_pos: dict[str, Any] | None = None
+        if cfg is not None and cfg.open_position_json:
+            try:
+                loaded = json.loads(cfg.open_position_json)
+                if isinstance(loaded, dict):
+                    open_pos = loaded
+            except ValueError:
+                open_pos = None
+        strategy = STRATEGIES_BY_ID.get(row.strategy_id)
+        return {
+            "bot_id": row.id,
+            "strategy_id": row.strategy_id,
+            "name_ru": row.name_ru or (strategy.name_ru if strategy else row.strategy_id),
+            "mode": row.mode,
+            "timeframe": cfg.timeframe if cfg is not None else (row.last_timeframe or "1d"),
+            "tickers": tickers,
+            "execution_mode": cfg.execution_mode if cfg is not None else "market_open",
+            "risk_pct": _fmt_dec(cfg.risk_pct) if cfg is not None else "1.00",
+            "tp_atr_mult": _fmt_dec(cfg.tp_atr_mult) if cfg is not None else "3.0",
+            "sl_atr_mult": _fmt_dec(cfg.sl_atr_mult) if cfg is not None else "2.0",
+            "time_exit_bars": int(cfg.time_exit_bars) if cfg is not None else 16,
+            "session_filter": cfg.session_filter if cfg is not None else "all",
+            "ml_mode": cfg.ml_mode if cfg is not None else "off",
+            "ml_min_prob": _fmt_dec(cfg.ml_min_prob) if cfg is not None else "0.50",
+            "is_autopilot": bool(cfg.is_autopilot) if cfg is not None else False,
+            "daily_pnl_rub": _fmt_dec(row.daily_pnl_rub),
+            "daily_stop_limit_rub": _fmt_dec(row.daily_stop_limit_rub),
+            "broker_stop_order_id": cfg.broker_stop_order_id if cfg is not None else None,
+            "open_position": open_pos,
+            "last_error": self._last_bot_errors.get(row.id),
+            "last_signal": (
+                self._signal_record_to_payload(last_signal) if last_signal is not None else None
+            ),
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        }
+
+    def get_autopilot_status(self) -> dict[str, Any]:
+        """Return runtime status and all registered Autopilot bots."""
+        self._ensure_seeded()
+        broker_mode = (
+            self._broker_mode_provider().value
+            if self._broker_mode_provider is not None
+            else BrokerMode.PAPER.value
+        )
+        with self._session_factory() as session:
+            states = {
+                row.id: row for row in session.execute(select(BotStateRecord)).scalars().all()
+            }
+            configs = {
+                row.bot_id: row for row in session.execute(select(BotConfigRecord)).scalars().all()
+            }
+            autopilot_ids = [
+                bot_id
+                for bot_id, cfg in configs.items()
+                if bool(cfg.is_autopilot) and bot_id in states
+            ]
+            # Also include any non-STOPPED bots so operators see active legacy bots too.
+            for bot_id, row in states.items():
+                if bot_id not in autopilot_ids and row.mode in _ACTIVE_MODES:
+                    autopilot_ids.append(bot_id)
+            autopilot_ids.sort()
+
+            recent_signals = (
+                session.execute(
+                    select(BotLiveSignalRecord)
+                    .order_by(BotLiveSignalRecord.created_at.desc(), BotLiveSignalRecord.id.desc())
+                    .limit(40)
+                )
+                .scalars()
+                .all()
+            )
+            last_sig_by_bot: dict[str, BotLiveSignalRecord] = {}
+            for sig in recent_signals:
+                last_sig_by_bot.setdefault(sig.bot_id, sig)
+
+            bots_payload = [
+                self._serialize_autopilot_bot(
+                    states[bid], configs.get(bid), last_sig_by_bot.get(bid)
+                )
+                for bid in autopilot_ids
+            ]
+
+        active_bots_count = sum(1 for b in bots_payload if b["mode"] in _ACTIVE_MODES)
+        sandbox_auto_bots_count = sum(1 for b in bots_payload if b["mode"] == "PAPER")
+        now = utc_now()
+        uptime_sec = (
+            int(max(0.0, (now - self._started_at).total_seconds()))
+            if self._started_at is not None
+            else 0
+        )
+        return {
+            "autopilot_paused": self._autopilot_paused,
+            "running": self._live_task is not None and not self._live_task.done(),
+            "broker_mode": broker_mode,
+            "live_blocked": broker_mode == BrokerMode.TINVEST_LIVE.value,
+            "kill_switch_active": self._is_global_kill_active(),
+            "started_at": self._started_at.isoformat() if self._started_at else None,
+            "last_cycle_at": self._last_cycle_at.isoformat() if self._last_cycle_at else None,
+            "uptime_sec": uptime_sec,
+            "cycles_count": self._cycles_count,
+            "active_bots_count": active_bots_count,
+            "sandbox_auto_bots_count": sandbox_auto_bots_count,
+            "pending_exit_retries": self._exit_retry_queue.list_pending(),
+            "bots": bots_payload,
+            "recent_events": [self._signal_record_to_payload(s) for s in recent_signals[:20]],
+        }
+
+    def pause_autopilot(self, reason: str | None = None) -> dict[str, Any]:
+        """Soft-pause new Autopilot entries while keeping stops and PendingExitRetry active."""
+        self._autopilot_paused = True
+        with self._session_factory() as session:
+            session.add(
+                BotDriftEventRecord(
+                    bot_id="autopilot",
+                    event_type="AUTOPILOT_PAUSED",
+                    severity="INFO",
+                    action="PAUSED",
+                    reason_ru=(
+                        reason or "Автопилот поставлен на мягкую паузу (новые входы остановлены)."
+                    ).strip(),
+                    metrics_json="{}",
+                    created_at=utc_now(),
+                )
+            )
+            session.commit()
+        return self.get_autopilot_status()
+
+    def resume_autopilot(self, reason: str | None = None) -> dict[str, Any]:
+        """Resume Autopilot new entries (blocked if global Kill Switch is active)."""
+        if self._is_global_kill_active():
+            raise BotBlockedError("Нельзя возобновить автопилот: активен глобальный Kill Switch.")
+        self._autopilot_paused = False
+        with self._session_factory() as session:
+            session.add(
+                BotDriftEventRecord(
+                    bot_id="autopilot",
+                    event_type="AUTOPILOT_RESUMED",
+                    severity="INFO",
+                    action="RESUMED",
+                    reason_ru=(reason or "Автопилот возобновлён.").strip(),
+                    metrics_json="{}",
+                    created_at=utc_now(),
+                )
+            )
+            session.commit()
+        return self.get_autopilot_status()
+
+    def create_autopilot_bot(self, request: AutopilotBotCreateRequest) -> dict[str, Any]:
+        """Hot-add a new bot directly into the live Autopilot runtime without restarting."""
+        self._ensure_seeded()
+        target_mode = request.mode.strip().upper()
+        if target_mode == "PAPER" and self._is_live_broker_mode():
+            raise BotBlockedError("AI-to-Money: авто-режим PAPER запрещён в tinvest_live.")
+        if target_mode in _ACTIVE_MODES and self._is_global_kill_active():
+            raise BotBlockedError("Нельзя активировать бота при включённом глобальном Kill Switch.")
+        strategy = STRATEGIES_BY_ID[request.strategy_id]
+        raw_id = (request.bot_id or "").strip()
+        bot_id = (
+            raw_id or f"ap_{request.strategy_id}_{request.timeframe.value}_{uuid.uuid4().hex[:6]}"
+        )
+        now = utc_now()
+        display_name = (
+            request.name_ru.strip()
+            if request.name_ru and request.name_ru.strip()
+            else f"{strategy.name_ru} ({request.timeframe.value})"
+        )
+        primary_ticker = request.tickers[0]
+        with self._session_factory() as session:
+            state = session.get(BotStateRecord, bot_id)
+            if state is None:
+                state = BotStateRecord(
+                    id=bot_id,
+                    strategy_id=request.strategy_id,
+                    name_ru=display_name,
+                    mode=target_mode,
+                    daily_stop_limit_rub=q2(request.daily_stop_limit_rub),
+                    daily_pnl_rub=Decimal("0.00"),
+                    last_ticker=primary_ticker,
+                    last_timeframe=request.timeframe.value,
+                    last_metrics_json="{}",
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(state)
+            else:
+                if state.mode == "KILLED" and target_mode in _ACTIVE_MODES:
+                    raise BotBlockedError(
+                        f"Бот {bot_id} находится в состоянии KILLED и не может быть перезапущен."
+                    )
+                state.strategy_id = request.strategy_id
+                state.name_ru = display_name
+                state.mode = target_mode
+                state.daily_stop_limit_rub = q2(request.daily_stop_limit_rub)
+                state.last_ticker = primary_ticker
+                state.last_timeframe = request.timeframe.value
+                state.updated_at = now
+
+            cfg = session.get(BotConfigRecord, bot_id)
+            if cfg is None:
+                cfg = BotConfigRecord(
+                    bot_id=bot_id,
+                    candidate_id=None,
+                    strategy_id=request.strategy_id,
+                    ticker=primary_ticker,
+                    timeframe=request.timeframe.value,
+                    tp_atr_mult=request.tp_atr_mult,
+                    sl_atr_mult=request.sl_atr_mult,
+                    time_exit_bars=request.time_exit_bars,
+                    session_filter=request.session_filter,
+                    commission_pct=Decimal("0.05"),
+                    tickers_json=json.dumps(request.tickers, ensure_ascii=False),
+                    execution_mode=request.execution_mode,
+                    risk_pct=q2(request.risk_pct),
+                    ml_mode=request.ml_mode,
+                    ml_min_prob=q4(request.ml_min_prob),
+                    is_autopilot=True,
+                    source="AUTOPILOT",
+                    adopted_at=now,
+                    updated_at=now,
+                )
+                session.add(cfg)
+            else:
+                cfg.strategy_id = request.strategy_id
+                cfg.ticker = primary_ticker
+                cfg.timeframe = request.timeframe.value
+                cfg.tp_atr_mult = request.tp_atr_mult
+                cfg.sl_atr_mult = request.sl_atr_mult
+                cfg.time_exit_bars = request.time_exit_bars
+                cfg.session_filter = request.session_filter
+                cfg.tickers_json = json.dumps(request.tickers, ensure_ascii=False)
+                cfg.execution_mode = request.execution_mode
+                cfg.risk_pct = q2(request.risk_pct)
+                cfg.ml_mode = request.ml_mode
+                cfg.ml_min_prob = q4(request.ml_min_prob)
+                cfg.is_autopilot = True
+                cfg.updated_at = now
+            session.commit()
+            return self._serialize_autopilot_bot(state, cfg)
+
+    def update_autopilot_bot(
+        self, bot_id: str, request: AutopilotBotUpdateRequest
+    ) -> dict[str, Any]:
+        """Hot-update a single Autopilot bot without interrupting other bots."""
+        self._ensure_seeded()
+        now = utc_now()
+        with self._session_factory() as session:
+            state = session.get(BotStateRecord, bot_id)
+            cfg = session.get(BotConfigRecord, bot_id)
+            if state is None:
+                raise BotNotFoundError(f"Бот не найден: {bot_id}")
+
+            if request.mode is not None:
+                norm_mode = request.mode.strip().upper()
+                if norm_mode not in BOT_MODES:
+                    raise ValueError(f"Недопустимый режим бота: {request.mode!r}.")
+                if norm_mode == "PAPER" and self._is_live_broker_mode():
+                    raise BotBlockedError("AI-to-Money: авто-режим PAPER запрещён в tinvest_live.")
+                if norm_mode in _ACTIVE_MODES and self._is_global_kill_active():
+                    raise BotBlockedError(
+                        "Нельзя активировать бота при включённом глобальном Kill Switch."
+                    )
+                if state.mode == "KILLED" and norm_mode in _ACTIVE_MODES:
+                    raise BotBlockedError(f"Бот {bot_id} находится в состоянии KILLED.")
+                state.mode = norm_mode
+                if request.reason:
+                    state.note = request.reason.strip()
+            if request.daily_stop_limit_rub is not None:
+                if request.daily_stop_limit_rub <= ZERO:
+                    raise ValueError("daily_stop_limit_rub должен быть больше нуля.")
+                state.daily_stop_limit_rub = q2(request.daily_stop_limit_rub)
+            state.updated_at = now
+
+            if cfg is not None:
+                if request.tickers is not None:
+                    clean_tickers = [t.upper().strip() for t in request.tickers if t.strip()]
+                    if not clean_tickers:
+                        raise ValueError("Список тикеров не может быть пустым.")
+                    cfg.tickers_json = json.dumps(
+                        list(dict.fromkeys(clean_tickers)), ensure_ascii=False
+                    )
+                    cfg.ticker = clean_tickers[0]
+                    state.last_ticker = clean_tickers[0]
+                if request.execution_mode is not None:
+                    cfg.execution_mode = request.execution_mode
+                if request.risk_pct is not None:
+                    if request.risk_pct <= ZERO or request.risk_pct > Decimal("5.00"):
+                        raise ValueError("risk_pct должен быть в диапазоне (0; 5.00].")
+                    cfg.risk_pct = q2(request.risk_pct)
+                if request.ml_mode is not None:
+                    cfg.ml_mode = request.ml_mode
+                if request.ml_min_prob is not None:
+                    cfg.ml_min_prob = q4(request.ml_min_prob)
+                cfg.updated_at = now
+
+            session.commit()
+            return self._serialize_autopilot_bot(state, cfg)
+
+    def delete_autopilot_bot(self, bot_id: str) -> dict[str, Any]:
+        """Remove a single Autopilot bot cleanly without affecting others."""
+        self._ensure_seeded()
+        with self._session_factory() as session:
+            state = session.get(BotStateRecord, bot_id)
+            cfg = session.get(BotConfigRecord, bot_id)
+            if state is None:
+                raise BotNotFoundError(f"Бот не найден: {bot_id}")
+            if bot_id in STRATEGIES_BY_ID:
+                # Built-in tournament row: detach from autopilot and stop cleanly.
+                state.mode = "STOPPED"
+                state.updated_at = utc_now()
+                if cfg is not None:
+                    cfg.is_autopilot = False
+                    cfg.updated_at = utc_now()
+            else:
+                if cfg is not None:
+                    session.delete(cfg)
+                session.delete(state)
+            session.commit()
+        self._last_bot_errors.pop(bot_id, None)
+        return {"deleted": True, "bot_id": bot_id}
+
+    def deploy_sandbox_forts_preset(self) -> dict[str, Any]:
+        """Idempotently deploy the verified 1D FORTS fleet without duplicates."""
+        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
+        target_active_mode: Literal["SHADOW", "PAPER"] = (
+            "SHADOW" if self._is_live_broker_mode() else "PAPER"
+        )
+        preset_specs = [
+            AutopilotBotCreateRequest(
+                bot_id="forts_1d_vol_squeeze",
+                name_ru="FORTS 1D Volatility Squeeze",
+                strategy_id="volatility_squeeze",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.75"),
+                ml_mode="off",
+                mode=target_active_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="forts_1d_donchian",
+                name_ru="FORTS 1D Donchian Breakout",
+                strategy_id="donchian_breakout",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.75"),
+                ml_mode="off",
+                mode=target_active_mode,
+            ),
+            AutopilotBotCreateRequest(
+                bot_id="forts_1d_orchestrator",
+                name_ru="FORTS 1D Composite Regime Orchestrator",
+                strategy_id="composite_regime_orchestrator",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.50"),
+                ml_mode="off",
+                mode="SHADOW",
+            ),
+        ]
+        deployed: list[dict[str, Any]] = []
+        created_count = 0
+        for spec in preset_specs:
+            with self._session_factory() as session:
+                existed = session.get(BotStateRecord, spec.bot_id or "") is not None
+            if existed:
+                with self._session_factory() as session:
+                    existing_state = session.get(BotStateRecord, spec.bot_id or "")
+                    existing_cfg = session.get(BotConfigRecord, spec.bot_id or "")
+                    if existing_state is not None:
+                        deployed.append(self._serialize_autopilot_bot(existing_state, existing_cfg))
+                continue
+            deployed.append(self.create_autopilot_bot(spec))
+            created_count += 1
+        return {
+            "preset": "sandbox-forts-1d",
+            "created_count": created_count,
+            "total_bots": len(deployed),
+            "bots": deployed,
+        }
+
     def _is_live_broker_mode(self) -> bool:
         if self._broker_mode_provider is None:
             return False
@@ -1203,7 +1712,7 @@ class BotRunnerService:
                 )
             row.updated_at = now
             session.commit()
-            strategy = STRATEGIES_BY_ID[bot_id]
+            strategy = STRATEGIES_BY_ID[row.strategy_id]
             metrics: dict[str, Any] = {}
             if row.last_metrics_json:
                 try:
@@ -1231,7 +1740,14 @@ class BotRunnerService:
                     row.updated_at = now
                     killed += 1
             session.commit()
-        return {"active": True, "killed_bots": killed}
+        cancelled_retries = self._exit_retry_queue.cancel_all(
+            reason=str(reason).strip() if reason else "Глобальный Kill Switch"
+        )
+        return {
+            "active": True,
+            "killed_bots": killed,
+            "cancelled_exit_retries": cancelled_retries,
+        }
 
     # ------------------------------------------------------------------ search
 
@@ -1706,6 +2222,10 @@ class BotRunnerService:
             "regime_label_ru": row.regime_label_ru,
             "execution_status": row.execution_status,
             "order_diff_id": row.order_diff_id,
+            "broker_order_id": row.broker_order_id,
+            "broker_stop_order_id": row.broker_stop_order_id,
+            "execution_venue": row.execution_venue,
+            "slippage_bps": _fmt_dec(row.slippage_bps),
             "created_at": row.created_at.isoformat(),
         }
 
@@ -1740,6 +2260,7 @@ class BotRunnerService:
         """Start the background causal live scanner loop for SHADOW/PAPER bots."""
         if self._live_task is not None and not self._live_task.done():
             return
+        self._started_at = utc_now()
         self._stop_event = asyncio.Event()
         self._live_task = asyncio.create_task(
             self._live_loop(max(0.5, poll_interval_sec)),
@@ -1778,22 +2299,124 @@ class BotRunnerService:
             return (ticks * step).normalize() if ticks != ZERO else ZERO
         return q2(value)
 
+    def _train_live_ml_model_sync(
+        self,
+        bot_id: str,
+        strategy_id: str,
+        strategy: BotStrategy,
+        ticker: str,
+        timeframe: Timeframe,
+        cfg_row: BotConfigRecord | None,
+        eval_candles: list[Any],
+        cutoff_ts: datetime,
+    ) -> Any:
+        """Train a purged l2_logistic meta-model strictly on closed historical bars."""
+        from src.ml.meta_labeling import (
+            collect_purged_train_events,
+            train_meta_model_from_samples,
+        )
+
+        if len(eval_candles) < 40:
+            return None
+        train_ctxs = build_bar_contexts(eval_candles[:-1])
+        embargo_cutoff = cutoff_ts - _TIMEFRAME_DURATION.get(timeframe, timedelta(days=1))
+
+        def _rcfg_factory(sym: str) -> ReplayConfig:
+            return ReplayConfig(
+                ticker=sym,
+                timeframe=timeframe,
+                lot_size=self._lot_size_for(sym),
+                tp_atr_mult=cfg_row.tp_atr_mult if cfg_row is not None else _DEFAULT_TP_ATR_MULT,
+                sl_atr_mult=cfg_row.sl_atr_mult if cfg_row is not None else _DEFAULT_SL_ATR_MULT,
+                time_exit_bars=int(cfg_row.time_exit_bars) if cfg_row is not None else 16,
+            )
+
+        samples, _purged = collect_purged_train_events(
+            {ticker: train_ctxs},
+            strategy,
+            _rcfg_factory,
+            embargo_cutoff,
+            use_gates=True,
+            gate_config=self._gate_config,
+        )
+        if len(samples) < 8:
+            return None
+        return train_meta_model_from_samples(samples, kind="l2_logistic")
+
+    async def _evaluate_live_ml_gate(
+        self,
+        *,
+        bot_id: str,
+        strategy_id: str,
+        strategy: BotStrategy,
+        ticker: str,
+        timeframe: Timeframe,
+        cfg_row: BotConfigRecord | None,
+        eval_candles: list[Any],
+        last_ctx: BarContext,
+        signal: Any,
+        now_utc: datetime,
+    ) -> tuple[Decimal | None, Decimal | None]:
+        """Return ``(prob_decimal, size_mult)`` for live ML meta_gate/meta_sizing."""
+        from src.ml.meta_labeling import apply_meta_policy, extract_meta_features
+
+        ml_mode = (cfg_row.ml_mode if cfg_row is not None else "off") or "off"
+        if ml_mode == "off":
+            return None, Decimal("1")
+
+        day_key = now_utc.strftime("%Y-%m-%d")
+        cache_key = (bot_id, strategy_id, ticker, day_key)
+        model = self._ml_daily_cache.get(cache_key)
+        if model is None:
+            model = await asyncio.to_thread(
+                self._train_live_ml_model_sync,
+                bot_id,
+                strategy_id,
+                strategy,
+                ticker,
+                timeframe,
+                cfg_row,
+                eval_candles,
+                last_ctx.ts,
+            )
+            if model is not None:
+                self._ml_daily_cache[cache_key] = model
+
+        if model is None:
+            return None, Decimal("1")
+
+        feats = extract_meta_features(last_ctx, signal, spread_bps=Decimal("5"))
+        prob = model.predict_proba_decimal(feats)
+        min_prob = cfg_row.ml_min_prob if cfg_row is not None else Decimal("0.50")
+        size_mult = apply_meta_policy(
+            prob,
+            cast(Literal["off", "meta_gate", "meta_sizing"], ml_mode),
+            min_prob=min_prob,
+        )
+        return prob, size_mult
+
     async def run_live_cycle(
         self,
         *,
         closed_bar_only: bool = True,
         now_utc: datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """Evaluate active SHADOW/PAPER bots on the latest closed bar with dedup."""
+        """Evaluate active SHADOW/PAPER bots on the latest closed bar with dedup & isolation."""
         self._ensure_seeded()
-        if self._is_global_kill_active():
-            return []
-
         effective_now = (
             now_utc.replace(tzinfo=UTC)
             if (now_utc is not None and now_utc.tzinfo is None)
             else (now_utc.astimezone(UTC) if now_utc is not None else datetime.now(tz=UTC))
         )
+        self._last_cycle_at = effective_now
+        self._cycles_count += 1
+
+        if self._is_global_kill_active():
+            self._exit_retry_queue.cancel_all(reason="Global Kill Switch active")
+            return []
+
+        if self._autopilot_paused:
+            return []
 
         with self._session_factory() as session:
             active_bots = (
@@ -1816,18 +2439,51 @@ class BotRunnerService:
         for bot_id, strategy_id, mode, cfg_row in bot_specs:
             if self._is_global_kill_active():
                 break
-            ticker = (cfg_row.ticker if cfg_row is not None else _DEFAULT_LIVE_TICKER).upper()
-            raw_tf = cfg_row.timeframe if cfg_row is not None else _DEFAULT_LIVE_TIMEFRAME.value
             try:
-                timeframe = Timeframe(raw_tf)
-            except ValueError:
-                timeframe = _DEFAULT_LIVE_TIMEFRAME
+                bot_emitted = await self._run_single_bot_cycle(
+                    bot_id=bot_id,
+                    strategy_id=strategy_id,
+                    mode=mode,
+                    cfg_row=cfg_row,
+                    closed_bar_only=closed_bar_only,
+                    effective_now=effective_now,
+                )
+                self._last_bot_errors.pop(bot_id, None)
+                emitted.extend(bot_emitted)
+            except Exception as exc:  # noqa: BLE001 - strict per-bot isolation
+                err_msg = f"{type(exc).__name__}: {exc}"
+                self._last_bot_errors[bot_id] = err_msg
+                logger.warning("Isolated error in bot %s: %s", bot_id, err_msg)
+        return emitted
 
-            try:
-                candles = list(self._market_store.get_candles(ticker, timeframe, limit=250))
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Live bot candle fetch failed for %s %s: %s", ticker, timeframe, exc)
-                continue
+    async def _run_single_bot_cycle(
+        self,
+        *,
+        bot_id: str,
+        strategy_id: str,
+        mode: str,
+        cfg_row: BotConfigRecord | None,
+        closed_bar_only: bool,
+        effective_now: datetime,
+    ) -> list[dict[str, Any]]:
+        """Evaluate one bot across all its configured tickers independently."""
+        tickers = self._parse_config_tickers(cfg_row)
+        raw_tf = cfg_row.timeframe if cfg_row is not None else _DEFAULT_LIVE_TIMEFRAME.value
+        try:
+            timeframe = Timeframe(raw_tf)
+        except ValueError:
+            timeframe = _DEFAULT_LIVE_TIMEFRAME
+
+        sess_filter: SessionFilter = cast(
+            SessionFilter, (cfg_row.session_filter if cfg_row is not None else "all")
+        )
+        strategy = self._build_strategy_for_config(strategy_id, cfg_row)
+        emitted: list[dict[str, Any]] = []
+
+        for ticker in tickers:
+            if self._is_global_kill_active():
+                break
+            candles = list(self._market_store.get_candles(ticker, timeframe, limit=250))
             if len(candles) < 2:
                 continue
 
@@ -1848,13 +2504,9 @@ class BotRunnerService:
 
             contexts = build_bar_contexts(eval_candles)
             last_ctx = contexts[-1]
-            sess_filter: SessionFilter = cast(
-                SessionFilter, (cfg_row.session_filter if cfg_row is not None else "all")
-            )
             if not session_allowed(sess_filter, last_ctx.session):
                 continue
 
-            strategy = self._build_strategy_for_config(strategy_id, cfg_row)
             signal = strategy.on_bar(last_ctx)
             if signal is None:
                 continue
@@ -1890,13 +2542,33 @@ class BotRunnerService:
                     ticker, max(Decimal("0.0001"), entry_px - safe_atr * tp_mult)
                 )
 
-            # Strictly read-only diagnostic ML & regime enrichment (NEVER blocks signal!).
+            # Live ML meta-gate / meta-sizing (optional; default ml_mode="off")
             ml_score: Decimal | None = None
-            if self._ml_score_provider is not None:
+            ml_size_mult: Decimal | None = Decimal("1")
+            ml_mode = (cfg_row.ml_mode if cfg_row is not None else "off") or "off"
+            if ml_mode != "off":
+                try:
+                    ml_score, ml_size_mult = await self._evaluate_live_ml_gate(
+                        bot_id=bot_id,
+                        strategy_id=strategy_id,
+                        strategy=strategy,
+                        ticker=ticker,
+                        timeframe=timeframe,
+                        cfg_row=cfg_row,
+                        eval_candles=eval_candles,
+                        last_ctx=last_ctx,
+                        signal=signal,
+                        now_utc=effective_now,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Live ML meta-gate skipped for %s/%s: %s", bot_id, ticker, exc)
+                    ml_score, ml_size_mult = None, Decimal("1")
+            elif self._ml_score_provider is not None:
                 try:
                     ml_score = self._ml_score_provider(ticker, last_ctx)
                 except Exception:  # noqa: BLE001
                     ml_score = None
+
             regime_id: str | None = None
             regime_label_ru: str | None = None
             if self._regime_provider is not None:
@@ -1910,6 +2582,10 @@ class BotRunnerService:
 
             execution_status = "SHADOW_LOGGED"
             order_diff_id: str | None = None
+            broker_order_id: str | None = None
+            broker_stop_order_id: str | None = None
+            execution_venue: str | None = None
+            slippage_bps: Decimal | None = None
             sig_id = f"sig_{uuid.uuid4().hex[:12]}"
             signal_dict: dict[str, Any] = {
                 "id": sig_id,
@@ -1925,16 +2601,23 @@ class BotRunnerService:
                 "take_profit": _fmt_dec(take_profit),
                 "atr": _fmt_dec(q4(safe_atr)),
                 "mode": mode,
+                "execution_mode": cfg_row.execution_mode if cfg_row is not None else "market_open",
+                "risk_pct": _fmt_dec(cfg_row.risk_pct) if cfg_row is not None else "1.00",
+                "ml_size_mult": _fmt_dec(ml_size_mult) if ml_size_mult is not None else "1",
                 "reason": signal.reason,
                 "ml_score": _fmt_dec(ml_score),
                 "regime_id": regime_id,
                 "regime_label_ru": regime_label_ru,
             }
 
-            # AI-to-Money Wall: SHADOW never executes; PAPER is hard-blocked in tinvest_live.
-            if mode == "PAPER" and self._paper_order_handler is not None:
+            if ml_mode != "off" and ml_size_mult is None:
+                execution_status = "ML_FILTERED"
+            elif mode == "PAPER" and self._paper_order_handler is not None:
+                # AI-to-Money Wall: strictly blocked in tinvest_live and tinvest_readonly.
                 if self._is_live_broker_mode():
                     execution_status = "LIVE_WALL_BLOCKED"
+                elif self._is_readonly_broker_mode():
+                    execution_status = "READONLY_BLOCKED"
                 elif self._is_global_kill_active():
                     execution_status = "PAPER_BLOCKED"
                 else:
@@ -1945,6 +2628,15 @@ class BotRunnerService:
                         if isinstance(handler_res, dict):
                             execution_status = str(handler_res.get("status") or "PAPER_SUBMITTED")
                             order_diff_id = handler_res.get("order_diff_id")
+                            broker_order_id = handler_res.get("broker_order_id")
+                            broker_stop_order_id = handler_res.get("broker_stop_order_id")
+                            execution_venue = handler_res.get("execution_venue")
+                            raw_slip = handler_res.get("slippage_bps")
+                            if raw_slip is not None:
+                                try:
+                                    slippage_bps = q2(Decimal(str(raw_slip)))
+                                except Exception:  # noqa: BLE001
+                                    slippage_bps = None
                         else:
                             execution_status = "PAPER_SUBMITTED"
                     except Exception as exc:  # noqa: BLE001
@@ -1972,10 +2664,32 @@ class BotRunnerService:
                 regime_label_ru=regime_label_ru,
                 execution_status=execution_status,
                 order_diff_id=order_diff_id,
+                broker_order_id=broker_order_id,
+                broker_stop_order_id=broker_stop_order_id,
+                execution_venue=execution_venue,
+                slippage_bps=slippage_bps,
                 created_at=now_save,
             )
             with self._session_factory() as session:
                 session.add(rec)
+                if broker_stop_order_id is not None:
+                    cfg_upd = session.get(BotConfigRecord, bot_id)
+                    if cfg_upd is not None:
+                        cfg_upd.broker_stop_order_id = broker_stop_order_id
+                        cfg_upd.open_position_json = json.dumps(
+                            {
+                                "ticker": ticker,
+                                "direction": signal.direction,
+                                "entry_price": _fmt_dec(entry_px),
+                                "stop_loss": _fmt_dec(stop_loss),
+                                "take_profit": _fmt_dec(take_profit),
+                                "broker_order_id": broker_order_id,
+                                "broker_stop_order_id": broker_stop_order_id,
+                                "execution_venue": execution_venue,
+                            },
+                            ensure_ascii=False,
+                        )
+                        cfg_upd.updated_at = now_save
                 session.commit()
                 payload = self._signal_record_to_payload(rec)
             self._seen_signal_keys.add(dedup_key)
