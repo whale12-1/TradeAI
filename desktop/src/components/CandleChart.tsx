@@ -186,27 +186,24 @@ const NEWS_SENTIMENT_LABELS_RU: Record<string, string> = {
 };
 
 function newsMarkerColor(marker: Pick<NewsChartMarker, "shock_level" | "sentiment">): string {
-  if (marker.shock_level === "HIGH") return "#f59e0b";
-  if (marker.sentiment === "POSITIVE") return "#10b981";
-  if (marker.sentiment === "NEGATIVE") return "#f43f5e";
-  return "#38bdf8";
+  if (marker.shock_level === "HIGH") return "#b45309";
+  if (marker.sentiment === "POSITIVE") return "rgba(34, 197, 94, 0.65)";
+  if (marker.sentiment === "NEGATIVE") return "rgba(239, 68, 68, 0.65)";
+  return "#71717a";
 }
 
 function newsMarkerClasses(marker: Pick<NewsChartMarker, "shock_level" | "sentiment">): string {
   const isHigh = marker.shock_level === "HIGH";
+  if (isHigh) {
+    return "bg-[#18181B]/95 text-amber-300 border-amber-500/40 hover:bg-[#222226]";
+  }
   if (marker.sentiment === "POSITIVE") {
-    return isHigh
-      ? "bg-emerald-500/90 text-[#090c10] ring-2 ring-amber-400 border-amber-300"
-      : "bg-emerald-500/25 text-emerald-300 border-emerald-500/60 hover:bg-emerald-500/40";
+    return "bg-[#18181B]/90 text-emerald-400/90 border-white/[0.12] hover:bg-[#222226]";
   }
   if (marker.sentiment === "NEGATIVE") {
-    return isHigh
-      ? "bg-rose-500/90 text-white ring-2 ring-amber-400 border-amber-300"
-      : "bg-rose-500/25 text-rose-300 border-rose-500/60 hover:bg-rose-500/40";
+    return "bg-[#18181B]/90 text-red-400/90 border-white/[0.12] hover:bg-[#222226]";
   }
-  return isHigh
-    ? "bg-amber-500/90 text-[#090c10] ring-2 ring-amber-300/80 border-amber-200"
-    : "bg-sky-500/25 text-sky-300 border-sky-500/60 hover:bg-sky-500/40";
+  return "bg-[#18181B]/90 text-[#A1A1AA] border-white/[0.12] hover:bg-[#222226]";
 }
 
 function formatMskDateTime(iso: string | null | undefined): string {
@@ -988,7 +985,7 @@ export function CandleChart({
     });
 
     const vwapSeries = chart.addLineSeries({
-      color: "#22d3ee",
+      color: "#3B82F6",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: false,
@@ -1640,7 +1637,7 @@ export function CandleChart({
         created.push(
           candleSeries.createPriceLine({
             price: priceNum,
-            color: ov.color || "#38bdf8",
+            color: ov.color || "#3B82F6",
             lineWidth: 1,
             lineStyle: style,
             axisLabelVisible: true,
@@ -1684,15 +1681,14 @@ export function CandleChart({
         continue;
       }
       const isLong = pos.quantity > 0;
-      const pnlSuffix = pos.unrealized_pnl ? ` · ${formatSignedRub(pos.unrealized_pnl)}` : "";
       posLines.push(
         candleSeries.createPriceLine({
           price: avgNum,
-          color: isLong ? "rgba(34, 197, 94, 0.72)" : "rgba(239, 68, 68, 0.72)",
+          color: isLong ? "rgba(34, 197, 94, 0.42)" : "rgba(239, 68, 68, 0.42)",
           lineWidth: 1,
-          lineStyle: LineStyle.Solid,
+          lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `POS ${isLong ? "ЛОНГ" : "ШОРТ"} ${Math.abs(pos.lots)} л.${pnlSuffix}`,
+          title: "",
         }),
       );
     }
@@ -1871,7 +1867,7 @@ export function CandleChart({
       created.push(
         candleSeries.createPriceLine({
           price: eNum,
-          color: "#38bdf8",
+          color: "#3B82F6",
           lineWidth: 2,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
@@ -2042,7 +2038,7 @@ export function CandleChart({
         created.push(
           candleSeries.createPriceLine({
             price: entryNum,
-            color: "#38bdf8",
+            color: "#3B82F6",
             lineWidth: 1,
             lineStyle: isLimit ? LineStyle.Solid : LineStyle.Dashed,
             axisLabelVisible: true,
@@ -2170,7 +2166,7 @@ export function CandleChart({
             ? ann.color || "#f43f5e"
             : isNoiseBound
               ? "#f59e0b"
-              : ann.color || "#38bdf8";
+              : ann.color || "#3B82F6";
       const formattedAnnPrice = formatPrice(ann.price);
       const annTitle = ann.label.includes(formattedAnnPrice)
         ? ann.label
@@ -2226,13 +2222,35 @@ export function CandleChart({
       }
     }
     if (effectiveShowNews && positionedNewsMarkers.length > 0) {
+      // Group news markers by candleTime to prevent stacked yellow "!" clutter.
+      const groupedNews = new Map<
+        number,
+        { time: UTCTimestamp; count: number; hasHigh: boolean; sample: NewsChartMarker }
+      >();
       for (const item of positionedNewsMarkers) {
+        const key = Number(item.candleTime);
+        const existing = groupedNews.get(key);
+        const isHigh = item.marker.shock_level === "HIGH";
+        if (existing) {
+          existing.count += 1;
+          existing.hasHigh = existing.hasHigh || isHigh;
+          if (isHigh) existing.sample = item.marker;
+        } else {
+          groupedNews.set(key, {
+            time: item.candleTime,
+            count: 1,
+            hasHigh: isHigh,
+            sample: item.marker,
+          });
+        }
+      }
+      for (const grp of groupedNews.values()) {
         markers.push({
-          time: item.candleTime,
+          time: grp.time,
           position: "aboveBar",
-          color: newsMarkerColor(item.marker),
+          color: newsMarkerColor(grp.sample),
           shape: "circle",
-          text: item.marker.shock_level === "HIGH" ? "!" : "Н",
+          text: grp.count > 1 ? String(grp.count) : grp.hasHigh ? "!" : "",
         });
       }
     }
@@ -2515,7 +2533,7 @@ export function CandleChart({
                 aria-label="Слои графика"
                 className="absolute right-0 top-[calc(100%+8px)] z-50 w-[236px] rounded-2xl tc-glass p-2 shadow-2xl shadow-black/75 space-y-1"
               >
-                <div className="px-2 py-1 text-[9.5px] uppercase tracking-wider text-[#64748b] font-semibold">
+                <div className="px-2 py-1 text-[9.5px] uppercase tracking-wider text-[#71717A] font-semibold">
                   Индикаторы и слои
                 </div>
 
@@ -2528,13 +2546,13 @@ export function CandleChart({
                   onClick={() => setShowEma20((v) => !v)}
                   className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
                 >
-                  <span className="flex items-center gap-2 text-[#e2e8f0]">
-                    <span className="h-2 w-2 rounded-full bg-teal-400" />
+                  <span className="flex items-center gap-2 text-[#FAFAFA]">
+                    <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
                     EMA 20
                   </span>
                   <span
                     className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
-                      showEma20 ? "bg-teal-500/80" : "bg-white/[0.1]"
+                      showEma20 ? "bg-[#3B82F6]/80" : "bg-white/[0.1]"
                     }`}
                   >
                     <span
@@ -2554,7 +2572,7 @@ export function CandleChart({
                   onClick={() => setShowEma50((v) => !v)}
                   className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
                 >
-                  <span className="flex items-center gap-2 text-[#e2e8f0]">
+                  <span className="flex items-center gap-2 text-[#FAFAFA]">
                     <span className="h-2 w-2 rounded-full bg-amber-400" />
                     EMA 50
                   </span>
@@ -2586,13 +2604,13 @@ export function CandleChart({
                       }
                       className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      <span className="flex items-center gap-2 text-[#e2e8f0]">
-                        <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                      <span className="flex items-center gap-2 text-[#FAFAFA]">
+                        <span className="h-2 w-2 rounded-full bg-[#A1A1AA]" />
                         VWAP
                       </span>
                       <span
                         className={`h-4 w-7 rounded-full p-0.5 transition-colors ${
-                          isIntraday && effectiveShowVwap ? "bg-cyan-500/80" : "bg-white/[0.1]"
+                          isIntraday && effectiveShowVwap ? "bg-[#FAFAFA]/40" : "bg-white/[0.1]"
                         }`}
                       >
                         <span
@@ -2616,7 +2634,7 @@ export function CandleChart({
                       }
                       className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      <span className="flex items-center gap-2 text-[#e2e8f0]">
+                      <span className="flex items-center gap-2 text-[#FAFAFA]">
                         <span className="h-2 w-2 rounded-full bg-emerald-400" />
                         ORB
                       </span>
@@ -2643,7 +2661,7 @@ export function CandleChart({
                   title="Показать/скрыть маркеры новостей на графике"
                   className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
                 >
-                  <span className="flex items-center gap-2 text-[#e2e8f0]">
+                  <span className="flex items-center gap-2 text-[#FAFAFA]">
                     <Newspaper className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                     <span>Новости</span>
                     {newsMarkers.length > 0 && (
@@ -2677,7 +2695,7 @@ export function CandleChart({
                     title="Показать/скрыть слои Python SDK плагинов"
                     className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-[11px] cursor-pointer"
                   >
-                    <span className="flex items-center gap-2 text-[#e2e8f0]">
+                    <span className="flex items-center gap-2 text-[#FAFAFA]">
                       <span className="h-2 w-2 rounded-full bg-violet-400" />
                       <span>SDK ({pluginOverlays.length})</span>
                     </span>
@@ -2709,7 +2727,7 @@ export function CandleChart({
                     setLayersOpen(false);
                   }}
                   title="Кликните на график, чтобы добавить горизонтальный уровень"
-                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#e2e8f0] cursor-pointer"
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#FAFAFA] cursor-pointer"
                 >
                   <Minus className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                   <span>+ Уровень</span>
@@ -2724,9 +2742,9 @@ export function CandleChart({
                   disabled={!onCaptureChart}
                   data-testid="chart-capture-btn"
                   title="Отправить снимок графика в AI Copilot"
-                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#e2e8f0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full h-8 px-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-[11px] text-[#FAFAFA] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <Camera className="h-3.5 w-3.5 text-teal-400 shrink-0" />
+                  <Camera className="h-3.5 w-3.5 text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
                   <span>Снимок в Copilot</span>
                 </button>
               </div>
@@ -2751,7 +2769,7 @@ export function CandleChart({
             </span>
           )}
           {drawMode === "select_range" && (
-            <span className="text-[10px] text-teal-300 shrink-0 whitespace-nowrap">
+            <span className="text-[10px] text-[#A1A1AA] shrink-0 whitespace-nowrap">
               {pendingRangeAnchor === null
                 ? "Протяните мышью или кликните первый бар участка…"
                 : "Кликните второй бар участка…"}
@@ -2845,14 +2863,48 @@ export function CandleChart({
       >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
 
+        {/* Restrained Obsidian position pill (replaces loud green chart brick) */}
+        {(positions ?? [])
+          .filter((p) => p.ticker.toUpperCase() === ticker.toUpperCase() && p.quantity !== 0)
+          .slice(0, 1)
+          .map((pos) => {
+            const isLong = pos.quantity > 0;
+            const pnlSign = decimalSign(pos.unrealized_pnl);
+            const pnlColor =
+              pnlSign === 1
+                ? "text-emerald-400"
+                : pnlSign === -1
+                  ? "text-red-400"
+                  : "text-[#A1A1AA]";
+            return (
+              <div
+                key={`pos-pill-${pos.ticker}`}
+                data-testid="chart-position-pill"
+                className={`pointer-events-none absolute top-2 left-2.5 z-[12] px-2 py-1 rounded-md bg-[#111113]/85 backdrop-blur-sm border border-white/[0.08] border-l-2 ${
+                  isLong ? "border-l-[#22C55E]" : "border-l-[#EF4444]"
+                } flex items-center gap-2 text-[10.5px] font-num tabular-nums shadow-md shadow-black/40`}
+              >
+                <span className="text-[#FAFAFA] font-medium">
+                  {isLong ? "ЛОНГ" : "ШОРТ"} {Math.abs(pos.lots)} л.
+                </span>
+                <span className="text-[#71717A]">ср. {formatPrice(pos.avg_price)}</span>
+                {pos.unrealized_pnl && (
+                  <span className={`font-medium ${pnlColor}`}>
+                    {formatSignedRub(pos.unrealized_pnl)}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+
         {/* Draggable Risk-First Entry / SL / TP handles */}
         {riskFirstOpen && riskPrices && (
           <>
             {(
               [
-                ["entry", "ENTRY", riskPrices.entry, riskHandleCoords.entry, "border-sky-400/80 bg-sky-500/20 text-sky-100"],
-                ["sl", "SL", riskPrices.sl, riskHandleCoords.sl, "border-rose-400/80 bg-rose-500/20 text-rose-100"],
-                ["tp", "TP", riskPrices.tp, riskHandleCoords.tp, "border-emerald-400/80 bg-emerald-500/20 text-emerald-100"],
+                ["entry", "ENTRY", riskPrices.entry, riskHandleCoords.entry, "border-blue-400/60 bg-[#18181B]/90 text-[#FAFAFA]"],
+                ["sl", "SL", riskPrices.sl, riskHandleCoords.sl, "border-red-400/60 bg-[#18181B]/90 text-red-300"],
+                ["tp", "TP", riskPrices.tp, riskHandleCoords.tp, "border-emerald-400/60 bg-[#18181B]/90 text-emerald-300"],
               ] as Array<[RiskDragKey, string, string, number | null, string]>
             ).map(([key, label, priceVal, coordY, cls], idx) => {
               if (!priceVal) return null;
@@ -2876,7 +2928,7 @@ export function CandleChart({
             {/* Compact floating Risk-First sizing badge */}
             <div
               data-testid="risk-first-badge"
-              className="absolute bottom-8 right-[76px] z-30 rounded-xl tc-glass border-sky-400/35 px-2.5 py-1.5 text-[10px] shadow-xl shadow-black/60 flex flex-wrap items-center gap-2 max-w-[calc(100%-96px)]"
+              className="absolute bottom-8 right-[76px] z-30 rounded-lg tc-glass border-white/[0.12] px-2.5 py-1.5 text-[10px] shadow-xl shadow-black/60 flex flex-wrap items-center gap-2 max-w-[calc(100%-96px)]"
             >
               <button
                 type="button"
@@ -2890,7 +2942,7 @@ export function CandleChart({
               >
                 {riskSide === "buy" ? "ЛОНГ" : "ШОРТ"}
               </button>
-              <label className="inline-flex items-center gap-1 text-[#8b9bb0]">
+              <label className="inline-flex items-center gap-1 text-[#A1A1AA]">
                 <span>Риск ₽</span>
                 <input
                   type="text"
@@ -2898,19 +2950,19 @@ export function CandleChart({
                   data-testid="risk-budget-input"
                   value={riskBudgetRub}
                   onChange={(e) => setRiskBudgetRub(e.target.value)}
-                  className="w-16 h-5 px-1 rounded bg-[#090c10] border border-[#1e2937] font-num text-[#f1f5f9] text-right"
+                  className="w-16 h-5 px-1 rounded bg-[#111113] border border-white/[0.1] font-num text-[#FAFAFA] text-right"
                 />
               </label>
               {riskBusy ? (
-                <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+                <Loader2 className="h-3 w-3 animate-spin text-[#A1A1AA]" />
               ) : riskPreview ? (
-                <span className="font-num text-[#e2e8f0] inline-flex items-center gap-2">
+                <span className="font-num text-[#FAFAFA] inline-flex items-center gap-2">
                   <span>
-                    <strong className="text-sky-300">{riskPreview.lots}</strong> лот.
+                    <strong className="text-[#FAFAFA]">{riskPreview.lots}</strong> лот.
                   </span>
                   <span>
                     R:R{" "}
-                    <strong className="text-emerald-300">
+                    <strong className="text-emerald-400">
                       {riskPreview.rr_ratio ? formatPrice(riskPreview.rr_ratio, 2) : "—"}
                     </strong>
                   </span>
@@ -2919,10 +2971,10 @@ export function CandleChart({
                     <strong
                       className={
                         riskPreview.verdict === "BLOCK"
-                          ? "text-rose-400"
+                          ? "text-red-400"
                           : riskPreview.verdict === "WARN"
                             ? "text-amber-300"
-                            : "text-teal-300"
+                            : "text-[#A1A1AA]"
                       }
                     >
                       {formatPercent(riskPreview.portfolio_heat_pct, false, 2)}
@@ -2946,7 +2998,7 @@ export function CandleChart({
                   data-testid="risk-quick-alert-btn"
                   onClick={() => onQuickAlert(ticker, riskPrices.entry)}
                   title="Создать ценовой алерт по цене входа"
-                  className="h-5 px-1.5 rounded border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.08] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer"
+                  className="h-5 px-1.5 rounded border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.08] text-[#E4E4E7] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Bell className="h-2.5 w-2.5 text-amber-300" />
                 </button>
@@ -2956,7 +3008,7 @@ export function CandleChart({
                 data-testid="risk-first-create-diff-btn"
                 disabled={!riskPreview || riskPreview.lots <= 0 || riskCreatingDiff}
                 onClick={() => void handleCreateRiskOrderDiff()}
-                className="h-5 px-2 rounded bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/50 text-sky-100 font-semibold cursor-pointer disabled:opacity-45"
+                className="h-5 px-2 rounded bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-semibold cursor-pointer disabled:opacity-45"
               >
                 {riskCreatingDiff ? "…" : "В DRAFT"}
               </button>
@@ -2964,7 +3016,7 @@ export function CandleChart({
                 type="button"
                 aria-label="Закрыть Risk-First"
                 onClick={() => setRiskFirstOpen(false)}
-                className="h-5 w-5 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#8b9bb0] cursor-pointer"
+                className="h-5 w-5 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#A1A1AA] cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -2988,7 +3040,7 @@ export function CandleChart({
         {dragRect && (
           <div
             data-testid="zone-drag-rect"
-            className="absolute inset-y-0 z-[5] pointer-events-none bg-teal-500/18 border-x border-teal-400/70"
+            className="absolute inset-y-0 z-[5] pointer-events-none bg-white/[0.06] border-x border-white/[0.22]"
             style={{ left: dragRect.left, width: dragRect.width }}
           />
         )}
@@ -2997,7 +3049,7 @@ export function CandleChart({
         {selection && overlayRect && !dragRect && (
           <div
             data-testid="zone-overlay-rect"
-            className="absolute inset-y-0 z-[5] pointer-events-none bg-teal-500/12 border-x border-teal-400/55"
+            className="absolute inset-y-0 z-[5] pointer-events-none bg-white/[0.04] border-x border-white/[0.16]"
             style={{ left: overlayRect.left, width: overlayRect.width }}
           />
         )}
@@ -3046,9 +3098,9 @@ export function CandleChart({
                     )
                   }
                   style={{ left: `${coord.left}px` }}
-                  className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 h-5 min-w-[20px] px-1 rounded-full border text-[9.5px] font-bold flex items-center justify-center shadow-md shadow-black/50 transition-transform hover:scale-110 cursor-pointer ${newsMarkerClasses(marker)} ${
-                    isSelected ? "scale-110 ring-2 ring-white/70" : ""
-                  } ${coord.hasHigh && marker.shock_level !== "HIGH" ? "ring-1 ring-amber-400/80" : ""}`}
+                  className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 h-5 min-w-[20px] px-1 rounded-full border text-[9px] font-medium flex items-center justify-center shadow-sm shadow-black/40 transition-colors cursor-pointer ${newsMarkerClasses(marker)} ${
+                    isSelected ? "ring-1 ring-white/50 text-[#FAFAFA]" : ""
+                  }`}
                 >
                   {coord.hasHigh || marker.shock_level === "HIGH" ? "!" : "Н"}
                   {coord.count > 1 ? (
@@ -3079,10 +3131,10 @@ export function CandleChart({
                 <span
                   className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold font-mono ${
                     activeNewsPopup.shock_level === "HIGH"
-                      ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                      ? "border-amber-500/30 bg-amber-500/12 text-amber-300"
                       : activeNewsPopup.shock_level === "MEDIUM"
-                        ? "border-sky-500/45 bg-sky-500/15 text-sky-300"
-                        : "border-[#334155] bg-[#141b24] text-[#8b9bb0]"
+                        ? "border-blue-500/30 bg-blue-500/12 text-blue-300"
+                        : "border-white/[0.08] bg-white/[0.05] text-[#A1A1AA]"
                   }`}
                 >
                   {activeNewsPopup.shock_level} · {activeNewsPopup.impact_score}/100
@@ -3090,15 +3142,15 @@ export function CandleChart({
                 <span
                   className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${
                     activeNewsPopup.sentiment === "POSITIVE"
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-300"
                       : activeNewsPopup.sentiment === "NEGATIVE"
-                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                        : "border-[#334155] bg-[#141b24] text-[#94a3b8]"
+                        ? "border-red-500/30 bg-red-500/12 text-red-300"
+                        : "border-white/[0.08] bg-white/[0.05] text-[#A1A1AA]"
                   }`}
                 >
                   {NEWS_SENTIMENT_LABELS_RU[activeNewsPopup.sentiment] ?? activeNewsPopup.sentiment}
                 </span>
-                <span className="px-1.5 py-0.5 rounded border border-[#1e2937] bg-[#141b24] text-[9px] text-[#94a3b8]">
+                <span className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-white/[0.05] text-[9px] text-[#A1A1AA]">
                   {NEWS_CATEGORY_LABELS_RU[activeNewsPopup.category] ?? activeNewsPopup.category}
                 </span>
                 {activeNewsPopup.repost_count > 1 && (
@@ -3114,17 +3166,17 @@ export function CandleChart({
                 type="button"
                 onClick={() => setActiveNewsPopup(null)}
                 aria-label="Закрыть новость"
-                className="h-5 w-5 shrink-0 rounded hover:bg-[#1a2430] flex items-center justify-center text-[#8b9bb0] hover:text-white cursor-pointer"
+                className="h-5 w-5 shrink-0 rounded hover:bg-[#222226] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="text-[11.5px] font-medium text-[#e6edf3] leading-snug break-words">
+            <div className="text-[11.5px] font-medium text-[#FAFAFA] leading-snug break-words">
               {activeNewsPopup.title}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[#8b9bb0]">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[#A1A1AA]">
               <span className="font-num">{formatMskDateTime(activeNewsPopup.ts)}</span>
               <span className="truncate max-w-[160px]" title={activeNewsPopup.primary_source}>
                 {activeNewsPopup.primary_source}
@@ -3132,8 +3184,8 @@ export function CandleChart({
             </div>
 
             {(activeNewsPopup.ret_5m_pct != null || activeNewsPopup.ret_15m_pct != null) && (
-              <div className="flex items-center gap-2 rounded border border-[#1e2937] bg-[#090c10] px-2 py-1 text-[10px] font-num">
-                <span className="text-[#5d6d82] font-sans">Реакция:</span>
+              <div className="flex items-center gap-2 rounded border border-white/[0.08] bg-[#111113] px-2 py-1 text-[10px] font-num">
+                <span className="text-[#71717A] font-sans">Реакция:</span>
                 <span>
                   5м:{" "}
                   <span
@@ -3142,7 +3194,7 @@ export function CandleChart({
                         ? "text-emerald-300"
                         : decimalSign(activeNewsPopup.ret_5m_pct) === -1
                           ? "text-rose-300"
-                          : "text-[#cbd5e1]"
+                          : "text-[#E4E4E7]"
                     }
                   >
                     {formatPercent(activeNewsPopup.ret_5m_pct, true, 2)}
@@ -3156,7 +3208,7 @@ export function CandleChart({
                         ? "text-emerald-300"
                         : decimalSign(activeNewsPopup.ret_15m_pct) === -1
                           ? "text-rose-300"
-                          : "text-[#cbd5e1]"
+                          : "text-[#E4E4E7]"
                     }
                   >
                     {formatPercent(activeNewsPopup.ret_15m_pct, true, 2)}
@@ -3184,7 +3236,7 @@ export function CandleChart({
                     });
                     setActiveNewsPopup(null);
                   }}
-                  className="flex-1 h-6 px-2 rounded border border-teal-500/50 bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 text-[10px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                  className="flex-1 h-6 px-2 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[10px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
                 >
                   <Sparkles className="h-3 w-3 shrink-0" />
                   <span>Разобрать новость в Copilot</span>
@@ -3197,7 +3249,7 @@ export function CandleChart({
                   rel="noopener noreferrer"
                   data-testid="news-popover-link"
                   title="Открыть источник"
-                  className="h-6 px-2 rounded border border-[#1e2937] bg-[#141b24] hover:border-teal-500/45 text-[#8b9bb0] hover:text-[#e6edf3] text-[10px] inline-flex items-center gap-1 shrink-0 transition-colors"
+                  className="h-6 px-2 rounded-md border border-white/[0.08] bg-[#18181B] hover:bg-[#222226] text-[#A1A1AA] hover:text-[#FAFAFA] text-[10px] inline-flex items-center gap-1 shrink-0 transition-colors"
                 >
                   <ExternalLink className="h-3 w-3" />
                   <span>Источник</span>
@@ -3225,11 +3277,11 @@ export function CandleChart({
                   }
                 : undefined
             }
-            className={`absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-16px)] rounded-2xl tc-glass border-teal-400/40 px-2.5 py-1.5 shadow-xl shadow-black/55 ${
+            className={`absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-16px)] rounded-lg tc-glass border-white/[0.14] px-2.5 py-1.5 shadow-xl shadow-black/55 ${
               overlayRect ? "" : "bottom-8 left-1/2 -translate-x-1/2"
             }`}
           >
-            <span className="text-[10px] font-num text-[#d7e0ea] whitespace-nowrap px-0.5">
+            <span className="text-[10px] font-num text-[#E4E4E7] whitespace-nowrap px-0.5">
               {formatBarsLabelRu(selection.bars_count)}
               {selection.change_pct !== null && selection.change_pct !== undefined
                 ? ` · ${formatPercent(selection.change_pct, true, 1)}`
@@ -3257,7 +3309,7 @@ export function CandleChart({
                 type="button"
                 data-testid="zone-ask-ai-btn"
                 onClick={() => onAnalyzeSelection(selection)}
-                className="h-5 px-2 rounded bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/50 text-[10px] font-semibold text-teal-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-5 px-2 rounded bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[10px] font-semibold text-[#09090B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <Sparkles className="h-2.5 w-2.5 shrink-0" />
                 <span>Спросить ИИ: что происходит?</span>
@@ -3280,7 +3332,7 @@ export function CandleChart({
                 type="button"
                 onClick={() => onChangeSelection(null)}
                 aria-label="Снять выделение"
-                className="h-5 w-5 rounded hover:bg-[#1a2430] flex items-center justify-center text-[#8b9bb0] hover:text-white cursor-pointer"
+                className="h-5 w-5 rounded hover:bg-[#222226] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -3356,7 +3408,7 @@ export function CandleChart({
         )}
 
         {!loading && !error && normalizedCandles.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center text-[12px] text-[#5d6d82] pointer-events-none">
+          <div className="absolute inset-0 flex items-center justify-center text-[12px] text-[#71717A] pointer-events-none">
             Нет локальных свечей для {ticker} ({timeframe.toUpperCase()}). Запустите seed_moex.
           </div>
         )}

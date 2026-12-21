@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Plus, ScrollText, Shield, XCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Plus, ScrollText, Settings, Shield, XCircle } from "lucide-react";
+import { Button, IconButton } from "./ui";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { AlertsPanel } from "./AlertsPanel";
 import { BacktestLabTab } from "./BacktestLabTab";
@@ -200,21 +201,21 @@ function venueInfo(venue: string | undefined): { short: string; full: string } {
 
 function conditionalStatusClass(status: ConditionalOrderStatus): string {
   if (status === "ACTIVE") {
-    return "border-emerald-500/40 bg-emerald-500/12 text-emerald-300";
+    return "border-emerald-500/25 bg-[#22C55E]/[0.12] text-emerald-400";
   }
   if (status === "DRAFT") {
-    return "border-sky-500/40 bg-sky-500/12 text-sky-300";
+    return "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400";
   }
   if (status === "TRIGGERED") {
-    return "border-amber-500/40 bg-amber-500/12 text-amber-300";
+    return "border-amber-500/25 bg-[#F59E0B]/[0.12] text-amber-400";
   }
   if (status === "FILLED") {
-    return "border-teal-500/40 bg-teal-500/12 text-teal-300";
+    return "border-white/[0.1] bg-white/[0.06] text-[#FAFAFA]";
   }
   if (status === "REJECTED") {
-    return "border-rose-500/40 bg-rose-500/12 text-rose-300";
+    return "border-red-500/25 bg-[#EF4444]/[0.12] text-red-400";
   }
-  return "border-slate-400/20 bg-[#090c10] text-[#8b9bb0]";
+  return "border-white/[0.07] bg-white/[0.04] text-[#A1A1AA]";
 }
 
 function isConditionalCancellable(status: ConditionalOrderStatus): boolean {
@@ -223,12 +224,12 @@ function isConditionalCancellable(status: ConditionalOrderStatus): boolean {
 
 function diffStatusClass(status: OrderDiffStatus): string {
   if (status === "APPROVED_EXECUTED") {
-    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-300";
+    return "border-emerald-500/25 bg-[#22C55E]/[0.12] text-emerald-400";
   }
   if (status === "REJECTED" || status === "EXPIRED") {
-    return "border-[#2a384b] bg-[#090c10] text-[#8b9bb0]";
+    return "border-white/[0.07] bg-white/[0.04] text-[#71717A]";
   }
-  return "border-sky-500/40 bg-sky-500/10 text-sky-300";
+  return "border-blue-500/25 bg-[#3B82F6]/[0.12] text-blue-400";
 }
 
 function verdictClass(verdict: RiskCheckSeverity): string {
@@ -367,6 +368,8 @@ export function BottomPanel({
   onRefreshAlerts,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [domSettingsOpen, setDomSettingsOpen] = useState(false);
+  const domSettingsRef = useRef<HTMLDivElement | null>(null);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
   // Stage 13B — DOM Pro lots, drag-and-drop, Time & Sales filter, Risk Audit
   const [domLots, setDomLots] = useState<number>(1);
@@ -426,6 +429,28 @@ export function BottomPanel({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [cancellingAllOrders, setCancellingAllOrders] = useState(false);
+
+  useEffect(() => {
+    if (!domSettingsOpen) {
+      return;
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      if (domSettingsRef.current && !domSettingsRef.current.contains(e.target as Node)) {
+        setDomSettingsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDomSettingsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [domSettingsOpen]);
 
   useEffect(() => {
     if (!visibleTabs.some(([id]) => id === tab)) {
@@ -920,20 +945,20 @@ export function BottomPanel({
       {/* Tab Body */}
       {tab === "orderbook" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Unified Single Non-Overlapping DOM Control Bar */}
-          <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-3 text-[10.5px] overflow-x-auto no-scrollbar whitespace-nowrap">
-            {/* Left: Microstructure Metrics */}
-            <div data-testid="microstructure-strip" className="flex items-center gap-3 min-w-0 shrink-0">
-              <span className="text-[var(--text-secondary)]">
+          {/* Unified Compact DOM Control Bar — execution actions always visible */}
+          <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-2 text-[10.5px] whitespace-nowrap">
+            {/* Left: Key Microstructure Metrics */}
+            <div data-testid="microstructure-strip" className="flex items-center gap-2.5 min-w-0 overflow-hidden">
+              <span className="text-[var(--text-secondary)] shrink-0">
                 Спред:{" "}
                 <span className="font-num font-medium text-[var(--text-primary)]">
                   {formatDecimalRu(microstructure?.spread_bps, 1)} б.п.
                 </span>
               </span>
 
-              <div className="flex items-center gap-1.5" title="Дисбаланс Bid/Ask в стакане">
-                <span className="text-[var(--text-secondary)]">Дисбаланс:</span>
-                <div className="w-[56px] h-[5px] rounded-full bg-white/[0.06] overflow-hidden flex shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0" title="Дисбаланс Bid/Ask в стакане">
+                <span className="hidden min-[1360px]:inline text-[var(--text-secondary)]">Дисбаланс:</span>
+                <div className="w-[46px] h-[5px] rounded-full bg-white/[0.06] overflow-hidden flex shrink-0">
                   <div
                     className="h-full bg-[#22C55E]/75 transition-[width] duration-150"
                     style={{ width: imbWidths.bidPct }}
@@ -948,7 +973,21 @@ export function BottomPanel({
                 </span>
               </div>
 
-              <span className="hidden xl:inline text-[var(--text-secondary)]">
+              <span
+                data-testid="tape-cvd-badge"
+                title="Кумулятивная дельта сессии (CVD): покупки минус продажи"
+                className={`hidden min-[1360px]:inline-flex items-center px-1.5 py-px rounded font-num text-[10px] font-medium shrink-0 ${
+                  decimalSign(microstructure?.cvd_rub) === 1
+                    ? "bg-[var(--color-up-tint)] text-[#22C55E]"
+                    : decimalSign(microstructure?.cvd_rub) === -1
+                      ? "bg-[var(--color-down-tint)] text-[#EF4444]"
+                      : "bg-white/[0.04] text-[var(--text-secondary)]"
+                }`}
+              >
+                CVD {microstructure?.cvd_lots ?? 0} л. · {formatSignedRub(microstructure?.cvd_rub ?? "0")}
+              </span>
+
+              <span className="hidden 2xl:inline text-[var(--text-secondary)] shrink-0">
                 Покупки:{" "}
                 <span className="font-num font-medium text-[#22C55E]">
                   {formatPercent(microstructure?.tape_buy_pressure_pct, false, 1)}
@@ -960,21 +999,7 @@ export function BottomPanel({
               </span>
 
               <span
-                data-testid="tape-cvd-badge"
-                title="Кумулятивная дельта сессии (CVD): покупки минус продажи"
-                className={`px-1.5 py-px rounded font-num text-[10px] font-medium ${
-                  decimalSign(microstructure?.cvd_rub) === 1
-                    ? "bg-[var(--color-up-tint)] text-[#22C55E]"
-                    : decimalSign(microstructure?.cvd_rub) === -1
-                      ? "bg-[var(--color-down-tint)] text-[#EF4444]"
-                      : "bg-white/[0.04] text-[var(--text-secondary)]"
-                }`}
-              >
-                CVD {microstructure?.cvd_lots ?? 0} л. · {formatSignedRub(microstructure?.cvd_rub ?? "0")}
-              </span>
-
-              <span
-                className={`hidden min-[1440px]:inline text-[10px] font-num ${
+                className={`hidden 2xl:inline text-[10px] font-num shrink-0 ${
                   walls.length > 0 ? "text-[#F59E0B]" : "text-[var(--text-muted)]"
                 }`}
               >
@@ -982,10 +1007,10 @@ export function BottomPanel({
               </span>
             </div>
 
-            {/* Right: Controls & Restrained Execution Actions */}
+            {/* Right: Lots, Settings Popover & Always-Visible Quick Execution Actions */}
             <div data-testid="execution-pro-bar" className="flex items-center gap-1.5 shrink-0">
               <div
-                className="inline-flex items-center gap-0.5 rounded-md bg-[var(--bg-elevated)] p-0.5"
+                className="inline-flex items-center gap-0.5 rounded-md bg-[var(--bg-elevated)] border border-white/[0.06] p-0.5"
                 data-testid="dom-lots-selector"
               >
                 {[1, 5, 10].map((preset) => (
@@ -999,8 +1024,8 @@ export function BottomPanel({
                     }}
                     className={`h-[18px] px-1.5 rounded text-[10px] font-num cursor-pointer ${
                       domLots === preset
-                        ? "bg-white/[0.12] text-[var(--text-primary)] font-semibold"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        ? "bg-[#27272A] text-[#FAFAFA] font-semibold"
+                        : "text-[#71717A] hover:text-[#FAFAFA]"
                     }`}
                   >
                     {preset}
@@ -1020,73 +1045,121 @@ export function BottomPanel({
                     }
                   }}
                   title="Пользовательское кол-во лотов для клика по стакану"
-                  className="w-8 h-[18px] px-1 bg-transparent text-[10px] font-num text-[var(--text-primary)] text-right focus:outline-none"
+                  className="w-8 h-[18px] px-1 bg-transparent text-[10px] font-num text-[#FAFAFA] text-right focus:outline-none"
                 />
               </div>
 
-              {onChangeDomLinkGroup && (
-                <select
-                  aria-label="Цветовая группа DOM"
-                  data-testid="dom-link-group"
-                  value={domLinkGroup}
-                  onChange={(e) => onChangeDomLinkGroup(e.target.value as LinkGroup)}
-                  className="h-[22px] px-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]"
+              {/* Secondary DOM Settings Popover (link group, tape filter, simulator, densities) */}
+              <div className="relative" ref={domSettingsRef}>
+                <IconButton
+                  size="xs"
+                  active={domSettingsOpen}
+                  data-testid="dom-settings-btn"
+                  aria-expanded={domSettingsOpen}
+                  aria-label="Настройки стакана"
+                  title="Настройки стакана: группа, фильтр ленты, симулятор, плотности"
+                  onClick={() => setDomSettingsOpen((prev) => !prev)}
                 >
-                  <option value="none">Без</option>
-                  <option value="blue">Синий</option>
-                  <option value="green">Зелёный</option>
-                  <option value="amber">Янтар.</option>
-                </select>
-              )}
+                  <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </IconButton>
 
-              <select
-                aria-label="Фильтр крупных принтов"
-                data-testid="tape-size-filter"
-                value={tapeMinNotional}
-                onChange={(e) => setTapeMinNotional(e.target.value)}
-                className="h-[22px] px-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]"
-              >
-                <option value="">Лента: все</option>
-                <option value="50000">≥ 50 тыс. ₽</option>
-                <option value="250000">≥ 250 тыс. ₽</option>
-                <option value="1000000">≥ 1 млн ₽</option>
-              </select>
-
-              {showObSimToggle && onToggleSimulator && (
-                <button
-                  type="button"
-                  data-testid="orderbook-simulator-toggle"
-                  aria-pressed={simulatorEnabled || feedStatus === "simulator"}
-                  onClick={() => void onToggleSimulator(!(simulatorEnabled || feedStatus === "simulator"))}
-                  className={`h-[22px] px-2 rounded-md border border-transparent text-[10px] font-medium cursor-pointer transition-colors ${
-                    simulatorEnabled || feedStatus === "simulator"
-                      ? "bg-[var(--color-warn-tint)] text-[#F59E0B]"
-                      : "text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-[#F59E0B]"
-                  }`}
+                <div
+                  data-testid="dom-settings-popover"
+                  className={
+                    domSettingsOpen
+                      ? "absolute right-0 top-full mt-1.5 w-[236px] rounded-lg border border-white/[0.12] bg-[#18181B] shadow-2xl shadow-black/75 p-2.5 z-40 space-y-2.5 text-[11px]"
+                      : "hidden"
+                  }
                 >
-                  Симулятор
-                </button>
-              )}
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#71717A] pb-1 border-b border-white/[0.07]">
+                    Настройки стакана и ленты
+                  </div>
+
+                  {onChangeDomLinkGroup && (
+                    <label className="flex items-center justify-between gap-2 text-[#A1A1AA]">
+                      <span>Цветовая группа</span>
+                      <select
+                        aria-label="Цветовая группа DOM"
+                        data-testid="dom-link-group"
+                        value={domLinkGroup}
+                        onChange={(e) => onChangeDomLinkGroup(e.target.value as LinkGroup)}
+                        className="h-6 px-1.5 rounded-md bg-[#111113] border border-white/[0.08] text-[10.5px] text-[#FAFAFA]"
+                      >
+                        <option value="none">Без</option>
+                        <option value="blue">Синий</option>
+                        <option value="green">Зелёный</option>
+                        <option value="amber">Янтар.</option>
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between gap-2 text-[#A1A1AA]">
+                    <span>Фильтр ленты</span>
+                    <select
+                      aria-label="Фильтр крупных принтов"
+                      data-testid="tape-size-filter"
+                      value={tapeMinNotional}
+                      onChange={(e) => setTapeMinNotional(e.target.value)}
+                      className="h-6 px-1.5 rounded-md bg-[#111113] border border-white/[0.08] text-[10.5px] text-[#FAFAFA]"
+                    >
+                      <option value="">Лента: все</option>
+                      <option value="50000">≥ 50 тыс. ₽</option>
+                      <option value="250000">≥ 250 тыс. ₽</option>
+                      <option value="1000000">≥ 1 млн ₽</option>
+                    </select>
+                  </label>
+
+                  <div className="flex items-center justify-between gap-2 text-[#A1A1AA]">
+                    <span>Плотности в стакане</span>
+                    <span
+                      className={`font-num font-medium ${
+                        walls.length > 0 ? "text-[#F59E0B]" : "text-[#71717A]"
+                      }`}
+                    >
+                      {walls.length}
+                    </span>
+                  </div>
+
+                  {showObSimToggle && onToggleSimulator && (
+                    <Button
+                      variant={simulatorEnabled || feedStatus === "simulator" ? "secondary" : "ghost"}
+                      size="xs"
+                      data-testid="orderbook-simulator-toggle"
+                      aria-pressed={simulatorEnabled || feedStatus === "simulator"}
+                      onClick={() =>
+                        void onToggleSimulator(!(simulatorEnabled || feedStatus === "simulator"))
+                      }
+                      className={`w-full ${
+                        simulatorEnabled || feedStatus === "simulator"
+                          ? "text-[#F59E0B]"
+                          : ""
+                      }`}
+                    >
+                      {simulatorEnabled || feedStatus === "simulator"
+                        ? "Симулятор: ВКЛ"
+                        : "Включить симулятор"}
+                    </Button>
+                  )}
+                </div>
+              </div>
 
               <span className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" aria-hidden="true" />
 
-              <button
-                type="button"
+              <Button
+                variant={ticketOpen ? "secondary" : "success"}
+                size="xs"
                 data-testid="toggle-order-ticket-btn"
                 onClick={() => setTicketOpen((prev) => !prev)}
-                className={`h-[22px] px-2 rounded-md border border-transparent font-medium cursor-pointer inline-flex items-center gap-1 transition-colors ${
-                  ticketOpen
-                    ? "bg-[#22C55E]/25 text-[#22C55E]"
-                    : "bg-[var(--color-up-tint)] hover:bg-[#22C55E]/20 text-[#22C55E]"
-                }`}
+                className="h-[22px] px-2 text-[10.5px]"
               >
                 <Plus className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                <span>{ticketOpen ? "Скрыть" : `Заявка`}</span>
-              </button>
+                <span>{ticketOpen ? "Скрыть" : `Заявка ${ticker}`}</span>
+              </Button>
 
               {onFlattenPosition && (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="xs"
                   data-testid="btn-flatten-position"
                   disabled={tradingHalted || execBusy !== null}
                   onClick={() => {
@@ -1094,16 +1167,16 @@ export function BottomPanel({
                     Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
                   }}
                   title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
-                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[#F59E0B] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
+                  className="h-[22px] px-2 text-[10.5px] hover:text-[#F59E0B]"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]/70" aria-hidden="true" />
                   <span>{execBusy === "flatten" ? "Закрытие…" : "Flatten"}</span>
-                </button>
+                </Button>
               )}
 
               {onReversePosition && (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="xs"
                   data-testid="btn-reverse-position"
                   disabled={tradingHalted || execBusy !== null}
                   onClick={() => {
@@ -1111,31 +1184,32 @@ export function BottomPanel({
                     Promise.resolve(onReversePosition(ticker)).finally(() => setExecBusy(null));
                   }}
                   title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
-                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
+                  className="h-[22px] px-2 text-[10.5px]"
                 >
                   <ArrowLeftRight className="h-3 w-3 shrink-0" strokeWidth={1.5} />
                   <span>{execBusy === "reverse" ? "Разворот…" : "Reverse"}</span>
-                </button>
+                </Button>
               )}
 
               {onCancelAllOrders && (
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="xs"
                   data-testid="btn-exec-cancel-all"
                   disabled={cancellingAllOrders}
                   onClick={() => void handleCancelAll()}
                   title="Отменить все активные лимитные и условные заявки"
-                  className="h-[22px] px-2 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[#EF4444] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1 transition-colors"
+                  className="h-[22px] px-2 text-[10.5px]"
                 >
-                  <XCircle className="h-3 w-3 shrink-0 text-[#EF4444]/75" strokeWidth={1.5} />
+                  <XCircle className="h-3 w-3 shrink-0" strokeWidth={1.5} />
                   <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
-                </button>
+                </Button>
               )}
 
               {brokerError && (
                 <span
                   data-testid="broker-degraded-banner"
-                  className="text-[10px] text-[#EF4444] truncate max-w-[200px]"
+                  className="text-[10px] text-[#EF4444] truncate max-w-[160px]"
                   title={brokerError}
                 >
                   Ошибка: {brokerError}
@@ -1162,14 +1236,14 @@ export function BottomPanel({
           <div className="min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)] overflow-hidden" data-testid="orderbook-panel">
             {/* Bids */}
             <div className="flex flex-col min-h-0 overflow-hidden">
-              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
+              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1.2fr)_38px_minmax(0,1fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#71717A]">
                 <span className="truncate">Сумма</span>
                 <span className="text-right">Лоты</span>
                 <span className="text-right text-emerald-400/80">Bid</span>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto">
                 {bids.length === 0 ? (
-                  <div className="p-3 text-[11px] text-[#5d6d82] text-center">
+                  <div className="p-3 text-[11px] text-[#71717A] text-center">
                     Ожидание стакана…
                   </div>
                 ) : (
@@ -1216,7 +1290,7 @@ export function BottomPanel({
                           className="absolute inset-y-0 right-0 bg-[#22C55E]/[0.10] pointer-events-none"
                           style={{ width: barWidthPct(lvl, maxTotal) }}
                         />
-                        <span className="relative text-[#8b9bb0] truncate flex items-center gap-1 min-w-0">
+                        <span className="relative text-[#A1A1AA] truncate flex items-center gap-1 min-w-0">
                           {lvlLimits.map((ord) => (
                             <span
                               key={ord.id}
@@ -1270,7 +1344,7 @@ export function BottomPanel({
                             {formatRub(wall ? wall.notional_rub : lvl.total_rub, 0)}
                           </span>
                         </span>
-                        <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
+                        <span className="relative text-right text-[#FAFAFA]">{formatVolume(lvl.quantity)}</span>
                         <span className="relative text-right font-medium text-emerald-400 truncate">
                           {formatPrice(lvl.price)}
                         </span>
@@ -1283,14 +1357,14 @@ export function BottomPanel({
 
             {/* Asks */}
             <div className="flex flex-col min-h-0 overflow-hidden">
-              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
+              <div className="h-[22px] shrink-0 grid grid-cols-[minmax(0,1fr)_38px_minmax(0,1.2fr)] gap-1.5 px-2 items-center text-[10px] uppercase tracking-wider text-[#71717A]">
                 <span className="text-red-400/80">Ask</span>
                 <span className="text-right">Лоты</span>
                 <span className="text-right truncate">Сумма</span>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto">
                 {asks.length === 0 ? (
-                  <div className="p-3 text-[11px] text-[#5d6d82] text-center">
+                  <div className="p-3 text-[11px] text-[#71717A] text-center">
                     Ожидание стакана…
                   </div>
                 ) : (
@@ -1340,8 +1414,8 @@ export function BottomPanel({
                         <span className="relative font-medium text-red-400 truncate">
                           {formatPrice(lvl.price)}
                         </span>
-                        <span className="relative text-right text-[#e6edf3]">{formatVolume(lvl.quantity)}</span>
-                        <span className="relative text-right text-[#8b9bb0] truncate flex items-center justify-end gap-1 min-w-0">
+                        <span className="relative text-right text-[#FAFAFA]">{formatVolume(lvl.quantity)}</span>
+                        <span className="relative text-right text-[#A1A1AA] truncate flex items-center justify-end gap-1 min-w-0">
                           <span className="truncate">
                             {formatRub(wall ? wall.notional_rub : lvl.total_rub, 0)}
                           </span>
@@ -1405,7 +1479,7 @@ export function BottomPanel({
 
           {/* Right: Live Tape (Лента сделок) */}
           <div className="flex flex-col min-w-0 min-h-0 overflow-hidden" data-testid="tape-panel">
-            <div className="h-[22px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#64748b]">
+            <div className="h-[22px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#71717A]">
               <span>Время</span>
               <span className="text-right">Цена</span>
               <span className="text-right">Лоты</span>
@@ -1414,7 +1488,7 @@ export function BottomPanel({
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
               {filteredTape.length === 0 ? (
-                <div className="p-3 text-[11px] text-[#64748b] text-center">
+                <div className="p-3 text-[11px] text-[#71717A] text-center">
                   {tapeMinNotional ? "Нет крупных принтов по фильтру" : "Ожидание ленты сделок…"}
                 </div>
               ) : (
@@ -1433,7 +1507,7 @@ export function BottomPanel({
                         isLarge ? "bg-amber-500/10 ring-1 ring-inset ring-amber-400/25" : ""
                       }`}
                     >
-                      <span className="text-[#5d6d82] truncate">{formatTimeShort(item.ts)}</span>
+                      <span className="text-[#71717A] truncate">{formatTimeShort(item.ts)}</span>
                       <span
                         className={`text-right font-medium truncate ${
                           isBuy ? "text-emerald-400" : "text-red-400"
@@ -1441,7 +1515,7 @@ export function BottomPanel({
                       >
                         {formatPrice(item.price)}
                       </span>
-                      <span className="text-right text-[#e6edf3]">{formatVolume(item.lots)}</span>
+                      <span className="text-right text-[#FAFAFA]">{formatVolume(item.lots)}</span>
                       <span
                         className={`text-center text-[9.5px] font-mono font-semibold ${
                           isBuy ? "text-emerald-400" : "text-red-400"
@@ -1449,7 +1523,7 @@ export function BottomPanel({
                       >
                         {item.side}
                       </span>
-                      <span className="text-right text-[#8b9bb0] truncate">
+                      <span className="text-right text-[#A1A1AA] truncate">
                         {formatRub(item.notional_rub, 0)}
                       </span>
                     </div>
@@ -1473,8 +1547,8 @@ export function BottomPanel({
                   data-testid="orders-subtab-regular"
                   className={`h-[22px] px-2.5 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out flex items-center gap-1 ${
                     ordersSubTab === "regular"
-                      ? "bg-white/[0.09] text-[#f1f5f9]"
-                      : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                      ? "bg-white/[0.09] text-[#FAFAFA]"
+                      : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                   }`}
                 >
                   <span>Обычные</span>
@@ -1492,7 +1566,7 @@ export function BottomPanel({
                     className={`h-[22px] px-2.5 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out flex items-center gap-1 ${
                       ordersSubTab === "conditional"
                         ? "bg-amber-500/20 text-amber-200"
-                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                        : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                     }`}
                   >
                     <span>Условные</span>
@@ -1519,7 +1593,7 @@ export function BottomPanel({
                   type="button"
                   onClick={() => onOpenConditionalOrderModal(ticker)}
                   data-testid="open-conditional-order-btn"
-                  className="h-[22px] px-2 rounded border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/20 text-[10.5px] font-medium text-teal-200 cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
+                  className="h-[22px] px-2 rounded-md bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[10.5px] font-medium text-[#FAFAFA] cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
                 >
                   <Plus className="h-3 w-3 shrink-0" />
                   <span>Условная заявка</span>
@@ -1555,12 +1629,12 @@ export function BottomPanel({
           {ordersSubTab === "regular" ? (
             <div className="flex-1 min-h-0 overflow-y-auto">
               {activeOrders.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]" data-testid="orders-empty-state">
+                <div className="px-3 py-6 text-center text-[11px] text-[#71717A]" data-testid="orders-empty-state">
                   Нет активных лимитных заявок
                 </div>
               ) : (
                 <table className="w-full text-[11px] border-collapse" data-testid="active-orders-table">
-                  <thead className="sticky top-0 bg-[#0d1117]/95 backdrop-blur-sm z-10 border-b border-white/[0.06] text-[10px] uppercase tracking-wider text-[#64748b]">
+                  <thead className="sticky top-0 bg-[#111113] z-10 border-b border-white/[0.07] text-[10px] uppercase tracking-wider text-[#71717A]">
                     <tr>
                       <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
                       <th className="py-1 px-2 text-left font-medium">Сторона</th>
@@ -1577,7 +1651,7 @@ export function BottomPanel({
                       const isBusy = cancellingOrderId === order.id || cancellingAllOrders;
                       return (
                         <tr key={order.id} className="hover:bg-white/[0.04] transition-colors" data-testid={`active-order-row-${order.id}`}>
-                          <td className="py-1 px-2.5 font-sans font-semibold text-[#e6edf3]">
+                          <td className="py-1 px-2.5 font-sans font-semibold text-[#FAFAFA]">
                             {order.ticker}
                           </td>
                           <td
@@ -1587,22 +1661,22 @@ export function BottomPanel({
                           >
                             {isBuy ? "Покупка" : "Продажа"}
                           </td>
-                          <td className="py-1 px-2 text-right text-sky-300 font-medium">
+                          <td className="py-1 px-2 text-right text-[#FAFAFA] font-medium">
                             {formatPrice(order.limit_price)} ₽
                           </td>
                           <td
-                            className="py-1 px-2 text-right text-[#e6edf3]"
+                            className="py-1 px-2 text-right text-[#FAFAFA]"
                             title={`${order.quantity} шт.`}
                           >
                             {order.lots}
                           </td>
-                          <td className="py-1 px-2 text-right text-[#8b9bb0]">
+                          <td className="py-1 px-2 text-right text-[#A1A1AA]">
                             {isBuy
                               ? formatRub(order.reserved_cash_rub)
                               : `${formatVolume(order.reserved_shares)} шт.`}
                           </td>
                           <td className="py-1 px-2 text-center">
-                            <span className="inline-block px-1.5 py-px rounded border border-sky-500/40 bg-sky-500/10 text-[9px] font-mono text-sky-300">
+                            <span className="inline-block px-1.5 py-px rounded bg-[#3B82F6]/[0.12] text-[9px] font-mono text-blue-400">
                               {order.status}
                             </span>
                           </td>
@@ -1612,7 +1686,7 @@ export function BottomPanel({
                               disabled={!onCancelOrder || isBusy}
                               onClick={() => void handleCancelOneOrder(order.id)}
                               data-testid={`btn-cancel-order-${order.id}`}
-                              className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                              className="h-[20px] px-2 rounded-md border border-white/[0.08] bg-[#18181B] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[#A1A1AA] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                             >
                               {cancellingOrderId === order.id ? "…" : "Отменить"}
                             </button>
@@ -1627,19 +1701,19 @@ export function BottomPanel({
           ) : (
             <div className="flex-1 min-h-0 overflow-y-auto">
               {conditionalLoading && conditionalOrders.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[11px] text-[#5d6d82]">
+                <div className="px-3 py-6 text-center text-[11px] text-[#71717A]">
                   Загрузка условных заявок…
                 </div>
               ) : conditionalOrders.length === 0 ? (
                 <div
-                  className="px-3 py-6 text-center text-[11px] text-[#5d6d82]"
+                  className="px-3 py-6 text-center text-[11px] text-[#71717A]"
                   data-testid="conditional-orders-empty"
                 >
                   Условных заявок (STOP-LIMIT / OCO / TRAILING) пока нет
                 </div>
               ) : (
                 <table className="w-full text-[11px] border-collapse" data-testid="conditional-orders-table">
-                  <thead className="sticky top-0 bg-[#0d1117]/95 backdrop-blur-sm z-10 border-b border-white/[0.06] text-[10px] uppercase tracking-wider text-[#64748b]">
+                  <thead className="sticky top-0 bg-[#111113] z-10 border-b border-white/[0.07] text-[10px] uppercase tracking-wider text-[#71717A]">
                     <tr>
                       <th className="py-1 px-2.5 text-left font-medium">Тип</th>
                       <th className="py-1 px-2 text-left font-medium">Тикер</th>
@@ -1664,7 +1738,7 @@ export function BottomPanel({
                           className="hover:bg-white/[0.04] transition-colors"
                         >
                           <td className="py-1 px-2.5 font-sans whitespace-nowrap">
-                            <span className="font-mono text-[10px] text-[#e6edf3]">
+                            <span className="font-mono text-[10px] text-[#FAFAFA]">
                               {ord.order_type}
                             </span>
                             <span
@@ -1680,12 +1754,12 @@ export function BottomPanel({
                                 : "Локальная (терминал)"}
                             </span>
                             {ord.oco_leg_role && (
-                              <span className="ml-1 px-1 py-px rounded border border-teal-500/35 bg-teal-500/10 text-[9px] font-mono text-teal-300">
+                              <span className="ml-1 px-1 py-px rounded bg-white/[0.08] text-[9px] font-mono text-[#A1A1AA]">
                                 {ord.oco_leg_role}
                               </span>
                             )}
                           </td>
-                          <td className="py-1 px-2 font-sans font-semibold text-[#e6edf3]">
+                          <td className="py-1 px-2 font-sans font-semibold text-[#FAFAFA]">
                             {ord.ticker}
                           </td>
                           <td
@@ -1695,21 +1769,21 @@ export function BottomPanel({
                           >
                             {isBuy ? "Покупка" : "Продажа"}
                           </td>
-                          <td className="py-1 px-2 text-right text-[#e6edf3] font-medium whitespace-nowrap">
+                          <td className="py-1 px-2 text-right text-[#FAFAFA] font-medium whitespace-nowrap">
                             {formatPrice(ord.trigger_price)} ₽
                           </td>
                           <td className="py-1 px-2 text-right text-amber-300 whitespace-nowrap">
                             {ord.limit_price ? `${formatPrice(ord.limit_price)} ₽` : "—"}
-                            <span className="ml-1 text-[9.5px] text-[#8b9bb0]">
+                            <span className="ml-1 text-[9.5px] text-[#A1A1AA]">
                               ({formatPercent(ord.protective_spread_pct, false, 2)})
                             </span>
                           </td>
-                          <td className="py-1 px-2 text-right text-[#8b9bb0] whitespace-nowrap">
+                          <td className="py-1 px-2 text-right text-[#A1A1AA] whitespace-nowrap">
                             {ord.peak_price ? (
                               <>
                                 {formatPrice(ord.peak_price)} ₽
                                 {ord.trail_offset_pct && (
-                                  <span className="ml-1 text-[9.5px] text-[#5d6d82]">
+                                  <span className="ml-1 text-[9.5px] text-[#71717A]">
                                     (−{formatPercent(ord.trail_offset_pct, false, 2)})
                                   </span>
                                 )}
@@ -1718,7 +1792,7 @@ export function BottomPanel({
                               "—"
                             )}
                           </td>
-                          <td className="py-1 px-2 text-right text-[#e6edf3]" title={`${ord.quantity} шт.`}>
+                          <td className="py-1 px-2 text-right text-[#FAFAFA]" title={`${ord.quantity} шт.`}>
                             {ord.lots}
                           </td>
                           <td className="py-1 px-2 text-center whitespace-nowrap">
@@ -1735,12 +1809,12 @@ export function BottomPanel({
                                 disabled={isBusy}
                                 onClick={() => void handleCancelConditional(ord.id)}
                                 data-testid={`btn-cancel-conditional-${ord.id}`}
-                                className="h-[20px] px-2 rounded border border-[#2a384b] bg-[#090c10] hover:border-rose-500/45 hover:text-rose-300 text-[10px] font-sans text-[#8b9bb0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                                className="h-[20px] px-2 rounded-md border border-white/[0.08] bg-[#18181B] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[#A1A1AA] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                               >
                                 {cancellingCondId === ord.id ? "…" : "Отменить"}
                               </button>
                             ) : (
-                              <span className="text-[10px] text-[#5d6d82]">—</span>
+                              <span className="text-[10px] text-[#71717A]">—</span>
                             )}
                           </td>
                         </tr>
@@ -1834,8 +1908,8 @@ export function BottomPanel({
                     data-testid={`journal-subtab-${id}`}
                     className={`h-[20px] px-2 rounded-md text-[11px] font-medium transition-all duration-200 ease-out cursor-pointer whitespace-nowrap ${
                       journalSubTab === id
-                        ? "bg-white/[0.09] text-[#f1f5f9]"
-                        : "text-[#8b9bb0] hover:text-[#f1f5f9]"
+                        ? "bg-white/[0.09] text-[#FAFAFA]"
+                        : "text-[#A1A1AA] hover:text-[#FAFAFA]"
                     }`}
                   >
                     {label}
@@ -1858,7 +1932,7 @@ export function BottomPanel({
                         "csv",
                       )
                     }
-                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#E4E4E7] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                   >
                     <Download className="h-2.5 w-2.5" />
                     <span>CSV</span>
@@ -1877,7 +1951,7 @@ export function BottomPanel({
                         "json",
                       )
                     }
-                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#cbd5e1] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                    className="h-[20px] px-1.5 rounded border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.08] text-[9.5px] text-[#E4E4E7] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                   >
                     <Download className="h-2.5 w-2.5" />
                     <span>JSON</span>
@@ -1910,10 +1984,10 @@ export function BottomPanel({
             {journalSubTab === "diffs" && (
               <div className="flex-1 min-h-0 overflow-y-auto">
                 {orderDiffs.length === 0 ? (
-                  <div className="px-3 py-3 text-[11px] text-[#5d6d82]">Order Diff пока нет</div>
+                  <div className="px-3 py-3 text-[11px] text-[#71717A]">Order Diff пока нет</div>
                 ) : (
                   <table className="w-full text-[11px] border-collapse">
-                    <thead className="sticky top-0 bg-[#10151d] z-10 border-b border-[#1e2937]/70 text-[10px] uppercase tracking-wider text-[#5d6d82]">
+                    <thead className="sticky top-0 bg-[#111113] z-10 border-b border-white/[0.07] text-[10px] uppercase tracking-wider text-[#71717A]">
                       <tr>
                         <th className="py-1 px-2 text-left font-medium">Статус</th>
                         <th className="py-1 px-2 text-left font-medium">Верд.</th>
@@ -1925,7 +1999,7 @@ export function BottomPanel({
                         <th className="py-1 px-2 text-right font-medium">Действия</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1e2937]/40">
+                    <tbody className="divide-y divide-white/[0.05]">
                       {orderDiffs.map((diff) => {
                         const isDraft = diff.status === "DRAFT";
                         const isBusy = diffBusyId === diff.id;
@@ -1939,7 +2013,7 @@ export function BottomPanel({
                             key={diff.id}
                             onClick={() => onSelectOrderDiff?.(diff)}
                             data-testid={`order-diff-row-${diff.id}`}
-                            className={`hover:bg-[#141b24]/70 ${onSelectOrderDiff ? "cursor-pointer" : ""}`}
+                            className={`hover:bg-white/[0.03] ${onSelectOrderDiff ? "cursor-pointer" : ""}`}
                           >
                             <td className="py-1 px-2 whitespace-nowrap">
                               <span
@@ -1955,7 +2029,7 @@ export function BottomPanel({
                                 {diff.verdict}
                               </span>
                             </td>
-                            <td className="py-1 px-2 font-medium text-[#e6edf3]">{diff.ticker}</td>
+                            <td className="py-1 px-2 font-medium text-[#FAFAFA]">{diff.ticker}</td>
                             <td
                               className={`py-1 px-2 whitespace-nowrap ${
                                 diff.side === "buy" ? "text-emerald-400" : "text-rose-400"
@@ -1963,11 +2037,11 @@ export function BottomPanel({
                             >
                               {diff.side === "buy" ? "Покупка" : "Продажа"}
                             </td>
-                            <td className="py-1 px-2 text-right font-num text-[#e6edf3]">
+                            <td className="py-1 px-2 text-right font-num text-[#FAFAFA]">
                               {diff.lots}
                             </td>
-                            <td className="py-1 px-2 text-right font-num text-[#8b9bb0] whitespace-nowrap">
-                              <span className="text-sky-300">{formatPrice(diff.entry_price)}</span>
+                            <td className="py-1 px-2 text-right font-num text-[#A1A1AA] whitespace-nowrap">
+                              <span className="text-[#FAFAFA]">{formatPrice(diff.entry_price)}</span>
                               {" / "}
                               <span className="text-rose-300">{formatPrice(diff.stop_loss)}</span>
                               {" / "}
@@ -1975,7 +2049,7 @@ export function BottomPanel({
                                 {formatPrice(diff.take_profit)}
                               </span>
                             </td>
-                            <td className="py-1 px-2 text-right font-num text-[#e6edf3] whitespace-nowrap">
+                            <td className="py-1 px-2 text-right font-num text-[#FAFAFA] whitespace-nowrap">
                               {formatPercent(diff.risk_pct)}
                             </td>
                             <td
@@ -1988,7 +2062,7 @@ export function BottomPanel({
                                     type="button"
                                     disabled={!onRejectOrderDiff || isBusy}
                                     onClick={() => void handleRejectDiff(diff.id)}
-                                    className="h-[18px] px-1.5 rounded border border-[#2a384b] bg-[#090c10] text-[10px] text-[#8b9bb0] hover:text-[#e6edf3] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    className="h-[18px] px-1.5 rounded border border-white/[0.08] bg-[#18181B] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                                   >
                                     Откл.
                                   </button>
@@ -2002,7 +2076,7 @@ export function BottomPanel({
                                   </button>
                                 </div>
                               ) : (
-                                <span className="text-[10px] text-[#5d6d82]">—</span>
+                                <span className="text-[10px] text-[#71717A]">—</span>
                               )}
                             </td>
                           </tr>
@@ -2020,7 +2094,7 @@ export function BottomPanel({
                 data-testid="risk-audit-list"
               >
                 {riskAuditItems.length === 0 ? (
-                  <div className="text-[#5d6d82] py-2">Журнал риск-событий пока пуст</div>
+                  <div className="text-[#71717A] py-2">Журнал риск-событий пока пуст</div>
                 ) : (
                   riskAuditItems.map((item) => (
                     <div
@@ -2028,7 +2102,7 @@ export function BottomPanel({
                       data-testid={`risk-audit-row-${item.id}`}
                       className="flex items-baseline gap-2 border-b border-white/[0.03] py-1"
                     >
-                      <span className="text-[#5d6d82] font-num shrink-0">
+                      <span className="text-[#71717A] font-num shrink-0">
                         {formatTimeShort(item.created_at)}
                       </span>
                       <span
@@ -2037,12 +2111,12 @@ export function BottomPanel({
                             ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
                             : item.event_type.includes("warn")
                               ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                              : "border-slate-500/30 bg-slate-500/10 text-[#9db0c6]"
+                              : "border-white/[0.07] bg-white/[0.04] text-[#A1A1AA]"
                         }`}
                       >
                         {item.event_type}
                       </span>
-                      <span className="text-[#cbd5e1] break-words">{item.reason}</span>
+                      <span className="text-[#E4E4E7] break-words">{item.reason}</span>
                     </div>
                   ))
                 )}
@@ -2051,16 +2125,16 @@ export function BottomPanel({
 
             {journalSubTab === "events" && (
               <div className="flex-1 min-h-0 overflow-y-auto px-3 py-1.5 space-y-1 font-mono text-[11px]">
-                <div className="flex items-center gap-1.5 text-[10px] text-[#5d6d82] pb-1 border-b border-[#1e2937]/40 mb-1">
-                  <ScrollText className="h-3 w-3 text-teal-400" />
+                <div className="flex items-center gap-1.5 text-[10px] text-[#71717A] pb-1 border-b border-white/[0.06] mb-1">
+                  <ScrollText className="h-3 w-3 text-[#A1A1AA]" strokeWidth={1.5} />
                   <span>События текущей сессии</span>
                 </div>
                 {events.length === 0 ? (
-                  <div className="text-[#5d6d82] py-2">Пока нет событий</div>
+                  <div className="text-[#71717A] py-2">Пока нет событий</div>
                 ) : (
                   events.map((ev) => (
                     <div key={ev.id} className="flex items-baseline gap-2">
-                      <span className="text-[#5d6d82] font-num shrink-0">
+                      <span className="text-[#71717A] font-num shrink-0">
                         {formatTimeShort(ev.ts)}
                       </span>
                       <span
@@ -2069,7 +2143,7 @@ export function BottomPanel({
                             ? "text-amber-300"
                             : ev.level === "ok"
                               ? "text-emerald-300"
-                              : "text-[#8b9bb0]"
+                              : "text-[#A1A1AA]"
                         }
                       >
                         {ev.text}
@@ -2083,8 +2157,8 @@ export function BottomPanel({
 
           {/* Right compact column: RiskEngine Limits */}
           <div className="w-[248px] shrink-0 flex flex-col min-h-0 rounded-xl bg-white/[0.025] overflow-hidden">
-            <div className="h-[32px] shrink-0 px-3 border-b border-white/[0.05] flex items-center gap-1.5 text-[11px] font-medium text-[#f1f5f9]">
-              <Shield className="h-3.5 w-3.5 text-teal-400 shrink-0" />
+            <div className="h-[32px] shrink-0 px-3 border-b border-white/[0.05] flex items-center gap-1.5 text-[11px] font-medium text-[#FAFAFA]">
+              <Shield className="h-3.5 w-3.5 text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
               <span className="truncate">Лимиты RiskEngine</span>
               {tradingHalted && (
                 <span className="ml-auto px-1 py-px rounded border border-red-500/40 bg-red-500/15 text-[9px] font-mono text-red-300">
@@ -2096,7 +2170,7 @@ export function BottomPanel({
               onSubmit={(e) => void handleSaveLimits(e)}
               className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 flex flex-col gap-1.5"
             >
-              <label className="flex items-center justify-between gap-2 text-[10px] text-[#8b9bb0]">
+              <label className="flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA]">
                 <span className="truncate">Макс. риск / сделка, %</span>
                 <input
                   type="text"
@@ -2108,11 +2182,11 @@ export function BottomPanel({
                   }}
                   placeholder="1,0"
                   data-testid="risk-limit-per-trade"
-                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-[10px] text-[#8b9bb0]">
+              <label className="flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA]">
                 <span className="truncate">Макс. вес позиции, %</span>
                 <input
                   type="text"
@@ -2124,11 +2198,11 @@ export function BottomPanel({
                   }}
                   placeholder="25,0"
                   data-testid="risk-limit-position-weight"
-                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-[10px] text-[#8b9bb0]">
+              <label className="flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA]">
                 <span className="truncate">Дневной лимит убытка, %</span>
                 <input
                   type="text"
@@ -2140,12 +2214,12 @@ export function BottomPanel({
                   }}
                   placeholder="3,0"
                   data-testid="risk-limit-daily-loss"
-                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                  className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                 />
               </label>
 
-              <div className="border-t border-[#1e2937]/60 pt-1.5 mt-0.5 space-y-1.5">
-                <label className="flex items-center justify-between gap-2 text-[10px] text-[#8b9bb0]">
+              <div className="border-t border-white/[0.06] pt-1.5 mt-0.5 space-y-1.5">
+                <label className="flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA]">
                   <span className="truncate">Макс. сделок/день</span>
                   <input
                     type="text"
@@ -2157,11 +2231,11 @@ export function BottomPanel({
                     }}
                     placeholder="10"
                     data-testid="risk-limit-max-trades"
-                    className="w-[64px] h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                    className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                   />
                 </label>
 
-                <div className="flex items-center justify-between gap-1 text-[10px] text-[#8b9bb0]">
+                <div className="flex items-center justify-between gap-1 text-[10px] text-[#A1A1AA]">
                   <span className="truncate" title="Охлаждение: стопов подряд / минут">
                     Охлаждение: стоп / мин
                   </span>
@@ -2178,9 +2252,9 @@ export function BottomPanel({
                       }}
                       placeholder="3"
                       data-testid="risk-limit-cooldown-losses"
-                      className="w-[34px] h-[22px] px-1 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                      className="w-[34px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                     />
-                    <span className="text-[#5d6d82]">/</span>
+                    <span className="text-[#71717A]">/</span>
                     <input
                       type="text"
                       inputMode="numeric"
@@ -2193,13 +2267,13 @@ export function BottomPanel({
                       }}
                       placeholder="30"
                       data-testid="risk-limit-cooldown-minutes"
-                      className="w-[40px] h-[22px] px-1 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                      className="w-[40px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-1.5">
-                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#8b9bb0]">
+                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#A1A1AA]">
                     <span className="truncate">Тариф акции %</span>
                     <input
                       type="text"
@@ -2211,11 +2285,11 @@ export function BottomPanel({
                       }}
                       placeholder="0,05"
                       data-testid="risk-limit-stock-commission"
-                      className="w-full h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                      className="w-full h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                     />
                   </label>
 
-                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#8b9bb0]">
+                  <label className="flex flex-col gap-0.5 text-[9.5px] text-[#A1A1AA]">
                     <span className="truncate">FORTS %</span>
                     <input
                       type="text"
@@ -2227,7 +2301,7 @@ export function BottomPanel({
                       }}
                       placeholder="0,01"
                       data-testid="risk-limit-futures-commission"
-                      className="w-full h-[22px] px-1.5 rounded bg-[#090c10] border border-[#1e2937] focus:border-teal-500/60 focus:outline-none text-right font-num text-[11px] text-[#e6edf3]"
+                      className="w-full h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
                     />
                   </label>
                 </div>
@@ -2244,7 +2318,7 @@ export function BottomPanel({
                       {limitsMessage.text}
                     </span>
                   ) : (
-                    <span className="text-[#5d6d82]">Формат: 1,5</span>
+                    <span className="text-[#71717A]">Формат: 1,5</span>
                   )}
                 </div>
                 <button

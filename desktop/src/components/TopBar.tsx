@@ -3,6 +3,9 @@ import {
   Activity,
   Flame,
   Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
   PanelRightOpen,
   Search,
   ShieldAlert,
@@ -10,6 +13,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { IconButton } from "./ui";
 import {
   decimalSign,
   formatPercent,
@@ -65,9 +69,12 @@ export interface TopBarProps {
   } | null;
   tradingHalted: boolean;
   killSwitchBusy: boolean;
+  leftSidebarOpen?: boolean;
+  onToggleLeftSidebar?: () => void;
   copilotOpen: boolean;
   onToggleKillSwitch: () => void;
   onOpenCopilot?: () => void;
+  onToggleCopilot?: () => void;
   sessionStatus?: SessionGuardStatus | null;
   onResetCooldown?: (reason: string) => Promise<void>;
   onOpenCommandPalette?: () => void;
@@ -100,9 +107,12 @@ export function TopBar({
   liveSummary,
   tradingHalted,
   killSwitchBusy,
+  leftSidebarOpen = true,
+  onToggleLeftSidebar,
   copilotOpen,
   onToggleKillSwitch,
   onOpenCopilot,
+  onToggleCopilot,
   sessionStatus = null,
   onResetCooldown,
   onOpenCommandPalette,
@@ -218,8 +228,24 @@ export function TopBar({
           renderWindowControls ? "pr-0" : "pr-2.5"
         }`}
       >
-        {/* Left: Compact Brand + Flat Workspace Tabs */}
-        <div className="flex items-center gap-2 shrink-0 min-w-0">
+        {/* Left: Compact Brand + Sidebar Toggle + Flat Workspace Tabs */}
+        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+          {onToggleLeftSidebar && (
+            <IconButton
+              size="sm"
+              onClick={onToggleLeftSidebar}
+              aria-label={leftSidebarOpen ? "Свернуть левую панель" : "Развернуть левую панель"}
+              aria-pressed={leftSidebarOpen}
+              title={leftSidebarOpen ? "Свернуть Watchlist" : "Показать Watchlist"}
+              data-testid="toggle-left-sidebar-btn"
+            >
+              {leftSidebarOpen ? (
+                <PanelLeftClose className="h-3.5 w-3.5" strokeWidth={1.5} />
+              ) : (
+                <PanelLeftOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </IconButton>
+          )}
           <div className="flex items-center gap-1.5 shrink-0 pointer-events-none">
             <div className="h-6 w-6 rounded-md bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-primary)]">
               <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -337,16 +363,21 @@ export function TopBar({
 
           {onDetachWindow && <TearOffControls onDetach={onDetachWindow} />}
 
-          {!copilotOpen && copilotAllowed && onOpenCopilot && (
-            <button
-              type="button"
-              onClick={onOpenCopilot}
-              className="h-7 w-7 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 transition-colors"
-              title="Открыть AI Copilot (Ctrl+K)"
-              aria-label="Открыть AI Copilot"
+          {copilotAllowed && (onToggleCopilot || (!copilotOpen && onOpenCopilot)) && (
+            <IconButton
+              size="sm"
+              onClick={onToggleCopilot ?? onOpenCopilot}
+              data-testid="toggle-copilot-btn"
+              title={copilotOpen ? "Свернуть AI Copilot (Ctrl+K)" : "Открыть AI Copilot (Ctrl+K)"}
+              aria-label={copilotOpen ? "Свернуть AI Copilot" : "Открыть AI Copilot"}
+              aria-pressed={copilotOpen}
             >
-              <PanelRightOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
-            </button>
+              {copilotOpen ? (
+                <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.5} />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </IconButton>
           )}
 
           {/* Restrained Kill Switch */}

@@ -99,7 +99,7 @@ const SESSION_BADGE_META: Record<
   },
   CLOSED: {
     label: "Закрыто",
-    className: "text-[#8b9bb0]",
+    className: "text-[#A1A1AA]",
     dotClassName: "bg-[#71717A]",
   },
 };

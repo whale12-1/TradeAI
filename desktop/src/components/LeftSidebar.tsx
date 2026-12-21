@@ -27,9 +27,9 @@ const FORTS_TICKERS = new Set(["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF"]);
 
 const REGIME_DOT_COLORS: Record<RegimeId, string> = {
   calm_trend_up: "bg-emerald-400",
-  calm_trend_down: "bg-rose-400",
+  calm_trend_down: "bg-red-400",
   choppy_range: "bg-amber-400",
-  high_vol_stress: "bg-sky-400",
+  high_vol_stress: "bg-[#3B82F6]",
 };
 
 function isFuturesQuote(q: Quote): boolean {
@@ -346,7 +346,7 @@ export function LeftSidebar({
   };
 
   return (
-    <aside className="w-[258px] shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden">
+    <aside className="w-[258px] h-full shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden">
       {/* Flat Segmented Tabs */}
       <div className="px-2 pt-2 pb-1.5 shrink-0 border-b border-[var(--border-subtle)]">
         <div
@@ -810,7 +810,7 @@ export function LeftSidebar({
       )}
 
       {/* Footer */}
-      <div className="h-7 shrink-0 border-t border-white/[0.05] px-3 flex items-center justify-between text-[10px] text-[#64748b]">
+      <div className="h-7 shrink-0 border-t border-white/[0.05] px-3 flex items-center justify-between text-[10px] text-[#71717A]">
         <span className="truncate">{portfolio?.account_name ?? "MOEX TQBR"}</span>
         <span className="font-num tabular-nums">
           {tab === "watchlist"

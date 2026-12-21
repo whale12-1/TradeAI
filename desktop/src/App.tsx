@@ -239,6 +239,7 @@ export function App() {
   const [resetBusy, setResetBusy] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [modelHubOpen, setModelHubOpen] = useState(false);
@@ -2280,7 +2281,7 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#09090B] text-[var(--text-primary)]"
       data-universe-stocks={universeCounts?.stocks ?? undefined}
     >
       <TopBar
@@ -2288,11 +2289,21 @@ export function App() {
         liveSummary={null}
         tradingHalted={tradingHalted}
         killSwitchBusy={killSwitchBusy}
+        leftSidebarOpen={leftSidebarOpen}
+        onToggleLeftSidebar={() => setLeftSidebarOpen((v) => !v)}
         copilotOpen={copilotOpen}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
         onOpenCopilot={() => {
           setCopilotOpen(true);
           requestAnimationFrame(() => copilotInputRef.current?.focus());
+        }}
+        onToggleCopilot={() => {
+          setCopilotOpen((prev) => {
+            if (!prev) {
+              requestAnimationFrame(() => copilotInputRef.current?.focus());
+            }
+            return !prev;
+          });
         }}
         onDetachWindow={handleDetachWindow}
         sessionStatus={sessionStatus}
@@ -2329,10 +2340,10 @@ export function App() {
 
       {/* Flat Obsidian IDE workspace separated by 1px subtle dividers */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
-        {centerViewType !== "quik_table" && centerViewType !== "bonds" && (
+        {leftSidebarOpen && centerViewType !== "quik_table" && centerViewType !== "bonds" && (
           <>
             <div
-              className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
+              className="h-full shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0 [&>aside]:h-full"
               style={{ width: layout.leftWidth }}
             >
               <LeftSidebar
@@ -2513,7 +2524,7 @@ export function App() {
               <span className="absolute inset-y-0 -left-1 -right-1" />
             </div>
             <div
-              className="shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0"
+              className="h-full shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0 [&>aside]:h-full"
               style={{ width: layout.copilotWidth }}
             >
               <CopilotPanel
@@ -2676,7 +2687,7 @@ export function App() {
             <div
               key={toast.id}
               data-testid={`alert-toast-${toast.id}`}
-              className="rounded-xl border border-amber-500/45 bg-[#121821]/95 backdrop-blur-md px-3 py-2 shadow-2xl shadow-black/70 flex items-start gap-2 text-[11px] text-[#f1f5f9]"
+              className="rounded-lg border border-amber-500/35 bg-[#18181B]/95 backdrop-blur-md px-3 py-2 shadow-2xl shadow-black/70 flex items-start gap-2 text-[11px] text-[#FAFAFA]"
             >
               <Bell className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0 leading-snug">{toast.message}</div>
@@ -2686,7 +2697,7 @@ export function App() {
                 onClick={() =>
                   setAlertToasts((prev) => prev.filter((item) => item.id !== toast.id))
                 }
-                className="h-4 w-4 rounded hover:bg-white/[0.1] flex items-center justify-center text-[#8b9bb0] shrink-0 cursor-pointer"
+                className="h-4 w-4 rounded hover:bg-white/[0.1] flex items-center justify-center text-[#A1A1AA] shrink-0 cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
