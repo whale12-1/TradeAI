@@ -106,7 +106,41 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(defaults to TRADECURSOR_TINVEST_TOKEN or TINVEST_TOKEN env var)."
         ),
     )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help=(
+            "Use T-Invest sandbox endpoint (BrokerMode.TINVEST_SANDBOX). "
+            "Auto-enabled when TRADECURSOR_DEFAULT_BROKER_MODE=tinvest_sandbox."
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def _load_dotenv_defaults(env_path: Path) -> bool:
+    """Load key=value defaults from a local .env file without overriding process env vars."""
+    if not env_path.is_file():
+        return False
+    loaded_any = False
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        clean_key = key.strip()
+        if not clean_key:
+            continue
+        clean_value = value.strip()
+        if (
+            len(clean_value) >= 2
+            and clean_value[0] == clean_value[-1]
+            and clean_value[0] in ("'", '"')
+        ):
+            clean_value = clean_value[1:-1]
+        if clean_key not in os.environ:
+            os.environ[clean_key] = clean_value
+            loaded_any = True
+    return loaded_any
 
 
 async def _fetch_ticker_pair(
@@ -174,6 +208,9 @@ async def seed_market_data(
     *,
     skip_1d: bool = False,
     tinvest_token: str | None = None,
+    tinvest_mode: BrokerMode = BrokerMode.TINVEST_READONLY,
+    tinvest_sandbox_url: str | None = None,
+    tinvest_prod_url: str | None = None,
     tinvest_client: CandleProvider | None = None,
     moex_client: MoexIssClient | None = None,
 ) -> int:
@@ -188,10 +225,21 @@ async def seed_market_data(
 
     active_tinvest = tinvest_client
     if active_tinvest is None and tinvest_token and tinvest_token.strip():
-        active_tinvest = TInvestAdapter(
-            token=tinvest_token.strip(),
-            mode=BrokerMode.TINVEST_READONLY,
-        )
+        if tinvest_mode not in (BrokerMode.TINVEST_SANDBOX, BrokerMode.TINVEST_READONLY):
+            raise ValueError(f"seed_moex supports only sandbox/readonly modes, got {tinvest_mode}")
+        adapter_kwargs: dict[str, object] = {
+            "token": tinvest_token.strip(),
+            "mode": tinvest_mode,
+        }
+        if tinvest_sandbox_url:
+            if not tinvest_sandbox_url.startswith("https://"):
+                raise ValueError("tinvest_sandbox_url must use https://")
+            adapter_kwargs["sandbox_url"] = tinvest_sandbox_url
+        if tinvest_prod_url:
+            if not tinvest_prod_url.startswith("https://"):
+                raise ValueError("tinvest_prod_url must use https://")
+            adapter_kwargs["prod_url"] = tinvest_prod_url
+        active_tinvest = TInvestAdapter(**adapter_kwargs)  # type: ignore[arg-type]
 
     store = MarketStore(market_dir)
     sem = asyncio.Semaphore(max(1, concurrency))
@@ -231,7 +279,11 @@ async def seed_market_data(
                     meta_map = {}
             else:
                 meta_map = {}
-            source_label = "T-Invest + secure MOEX ISS" if active_tinvest is not None else base_url
+            source_label = (
+                f"T-Invest ({tinvest_mode.value}) + secure MOEX ISS"
+                if active_tinvest is not None
+                else base_url
+            )
             print(
                 f"Seeding {len(norm_tickers)} tickers from {source_label} -> {market_dir} "
                 f"(1d: {days_1d}d, 1h: {days_1h}d, metadata: {len(meta_map)})"
@@ -320,6 +372,7 @@ async def seed_market_data(
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    _load_dotenv_defaults(Path(__file__).resolve().parents[1] / ".env")
     args = _parse_args(argv)
     settings = Settings()
     market_dir = args.market_dir if args.market_dir is not None else settings.resolved_market_dir
@@ -336,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
         or os.environ.get("TRADECURSOR_TINVEST_TOKEN")
         or os.environ.get("TINVEST_TOKEN")
     )
+    use_sandbox = bool(
+        args.sandbox
+        or settings.default_broker_mode.strip().lower() == BrokerMode.TINVEST_SANDBOX.value
+    )
+    tinvest_mode = BrokerMode.TINVEST_SANDBOX if use_sandbox else BrokerMode.TINVEST_READONLY
     return asyncio.run(
         seed_market_data(
             tickers=tickers,
@@ -346,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=args.concurrency,
             skip_1d=args.skip_1d,
             tinvest_token=tinvest_token,
+            tinvest_mode=tinvest_mode,
+            tinvest_sandbox_url=settings.tinvest_sandbox_url,
+            tinvest_prod_url=settings.tinvest_prod_url,
         )
     )
 

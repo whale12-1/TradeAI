@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
+import pytest
 
 from scripts import seed_moex
 from src.bots.evaluator import (
@@ -33,12 +36,14 @@ from src.bots.strategies import (
     Signal,
     build_bar_contexts,
 )
+from src.brokers.base import BrokerError
+from src.brokers.tinvest import TInvestAdapter
 from src.domain.instruments import (
     FORTS_INSTRUMENT_SPECS,
     get_instrument_spec,
     resolve_funding_preset_bps,
 )
-from src.domain.models import ZERO, Candle, Timeframe
+from src.domain.models import ZERO, BrokerMode, Candle, Timeframe
 from src.domain.universe import EXTENDED_FORTS_PERPETUAL_TICKERS, FORTS_PERPETUAL_TICKERS
 from src.ml.meta_labeling import (
     META_FEATURE_NAMES,
@@ -365,3 +370,100 @@ def test_breakout_retest_limit_override_requires_strict_step_cross() -> None:
         assert all(
             s.limit_price_override is not None and s.limit_price_override > ZERO for s in emitted
         )
+
+
+def test_seed_moex_sandbox_dotenv_and_https_enforcement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# comment\nTRADECURSOR_DEFAULT_BROKER_MODE=tinvest_sandbox\n"
+        'TRADECURSOR_ALLOW_LIVE_TRADING="false"\n'
+        "EXISTING_VAR=from_file\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("TRADECURSOR_DEFAULT_BROKER_MODE", raising=False)
+    monkeypatch.delenv("TRADECURSOR_ALLOW_LIVE_TRADING", raising=False)
+    monkeypatch.setenv("EXISTING_VAR", "from_process")
+
+    assert seed_moex._load_dotenv_defaults(env_file) is True
+    assert os.environ["TRADECURSOR_DEFAULT_BROKER_MODE"] == "tinvest_sandbox"
+    assert os.environ["TRADECURSOR_ALLOW_LIVE_TRADING"] == "false"
+    # Existing process env vars must never be overwritten by .env.
+    assert os.environ["EXISTING_VAR"] == "from_process"
+
+    with pytest.raises(ValueError, match="https://"):
+        TInvestAdapter(
+            mode=BrokerMode.TINVEST_SANDBOX,
+            token="t.testtoken1234567890",
+            sandbox_url="http://sandbox-invest-public-api.tbank.ru/rest",
+        )
+
+    with pytest.raises(ValueError, match="https://"):
+        asyncio.run(
+            seed_moex.seed_market_data(
+                tickers=["SBERF"],
+                market_dir=tmp_path / "market",
+                base_url="https://iss.moex.com/iss",
+                tinvest_token="t.testtoken1234567890",
+                tinvest_mode=BrokerMode.TINVEST_SANDBOX,
+                tinvest_sandbox_url="http://sandbox-invest-public-api.tbank.ru/rest",
+            )
+        )
+
+
+def test_tinvest_sandbox_account_helpers_and_deep_1h_pagination() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if request.url.path.endswith("OpenSandboxAccount"):
+            return httpx.Response(200, json={"accountId": "sb-acc-1"})
+        if request.url.path.endswith("SandboxPayIn"):
+            return httpx.Response(
+                200,
+                json={"balance": {"currency": "rub", "units": "1000000", "nano": 0}},
+            )
+        if request.url.path.endswith("FindInstrument"):
+            return httpx.Response(
+                200,
+                json={
+                    "instruments": [
+                        {"ticker": "SBERF", "classCode": "RFUD", "uid": "uid-sberf", "lot": 1}
+                    ]
+                },
+            )
+        if request.url.path.endswith("GetCandles"):
+            return httpx.Response(200, json={"candles": []})
+        return httpx.Response(404, json={"message": "not found"})
+
+    async def _run() -> None:
+        ro = TInvestAdapter(
+            mode=BrokerMode.TINVEST_READONLY,
+            token="t.testtoken1234567890",
+            transport=httpx.MockTransport(handler),
+        )
+        with pytest.raises(BrokerError):
+            await ro.open_sandbox_account()
+        with pytest.raises(BrokerError):
+            await ro.sandbox_pay_in(Decimal("1000"))
+
+        sb = TInvestAdapter(
+            mode=BrokerMode.TINVEST_SANDBOX,
+            token="t.testtoken1234567890",
+            sandbox_url="https://sandbox-invest-public-api.tbank.ru/rest",
+            transport=httpx.MockTransport(handler),
+            candle_page_delay_sec=0.0,
+        )
+        assert await sb.open_sandbox_account("Test") == "sb-acc-1"
+        assert await sb.sandbox_pay_in(Decimal("1000000")) == Decimal("1000000.00")
+
+        # 3 years of 1h candles requires > 120 7-day pages (must not truncate at 120).
+        end = datetime(2026, 12, 1, tzinfo=UTC)
+        start = end - timedelta(days=1095)
+        await sb.get_candles("SBERF", Timeframe.H1, start, end)
+
+    asyncio.run(_run())
+    candle_calls = [u for u in seen_urls if u.endswith("GetCandles")]
+    assert len(candle_calls) > 150
+    assert all(u.startswith("https://sandbox-invest-public-api.tbank.ru/") for u in seen_urls)

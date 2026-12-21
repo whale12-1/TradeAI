@@ -189,8 +189,14 @@ class TInvestAdapter:
         self._token = clean_token
         self._account_id = account_id
         self._account_name = account_name
-        self._sandbox_url = sandbox_url.rstrip("/")
-        self._prod_url = prod_url.rstrip("/")
+        clean_sandbox_url = sandbox_url.rstrip("/")
+        clean_prod_url = prod_url.rstrip("/")
+        if not clean_sandbox_url.startswith("https://"):
+            raise ValueError("sandbox_url must use https:// (insecure http:// is forbidden).")
+        if not clean_prod_url.startswith("https://"):
+            raise ValueError("prod_url must use https:// (insecure http:// is forbidden).")
+        self._sandbox_url = clean_sandbox_url
+        self._prod_url = clean_prod_url
         self._timeout = timeout
         self._transport = transport
         self._candle_page_delay_sec = max(0.0, float(candle_page_delay_sec))
@@ -375,6 +381,42 @@ class TInvestAdapter:
                 ) from None
             detail = redact_secrets(str(sandbox_exc))
             raise BrokerError(f"Не удалось проверить токен Т-Инвестиций: {detail}") from None
+
+    async def open_sandbox_account(self, name: str = "TradeCursor Sandbox") -> str:
+        """Open a new sandbox account via SandboxService/OpenSandboxAccount."""
+        if self._mode != BrokerMode.TINVEST_SANDBOX:
+            raise BrokerError("Открытие счёта доступно только в режиме tinvest_sandbox.")
+        payload: dict[str, Any] = {"name": name.strip()} if name.strip() else {}
+        data = await self._post_json("SandboxService/OpenSandboxAccount", payload, mutating=True)
+        acc_id = str(data.get("accountId") or "").strip()
+        if not acc_id:
+            raise BrokerError("Песочница Т-Инвестиций не вернула accountId.")
+        self._account_id = acc_id
+        self._account_name = name.strip() or "Sandbox счёт"
+        return acc_id
+
+    async def sandbox_pay_in(self, amount_rub: Decimal) -> Decimal:
+        """Top up the active sandbox account in RUB via SandboxService/SandboxPayIn."""
+        if self._mode != BrokerMode.TINVEST_SANDBOX:
+            raise BrokerError("Пополнение песочницы доступно только в режиме tinvest_sandbox.")
+        if amount_rub <= ZERO:
+            raise BrokerError("Сумма пополнения должна быть положительной.")
+        account_id, _ = await self._ensure_account()
+        quotation = _decimal_to_quotation(q2(amount_rub))
+        data = await self._post_json(
+            "SandboxService/SandboxPayIn",
+            {
+                "accountId": account_id,
+                "amount": {
+                    "currency": "rub",
+                    "units": quotation["units"],
+                    "nano": quotation["nano"],
+                },
+            },
+            mutating=True,
+        )
+        balance = parse_quotation(data.get("balance"))
+        return q2(balance) if balance is not None else ZERO
 
     async def _ensure_account(self) -> tuple[str, str]:
         if self._account_id:
@@ -691,7 +733,9 @@ class TInvestAdapter:
         by_ts: dict[datetime, Candle] = {}
         cursor = start_utc
         page_index = 0
-        max_pages = 120
+        # Ensure deep multi-year 1h pagination (e.g. 3y = ~157 7-day pages) is not truncated.
+        estimated_pages = int((end_utc - start_utc) / max_window) + 2
+        max_pages = max(120, min(estimated_pages, 400))
 
         while cursor < end_utc and page_index < max_pages:
             window_end = min(cursor + max_window, end_utc)
