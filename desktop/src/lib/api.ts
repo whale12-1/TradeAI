@@ -1720,6 +1720,15 @@ export async function deploySandboxPortableAlphaPreset(): Promise<DeploySandboxF
   );
 }
 
+export async function deploySandboxGlobalMacroPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>(
+    "/api/v1/bots/presets/sandbox-global-macro",
+    {
+      method: "POST",
+    },
+  );
+}
+
 export async function fetchBasisRadar(limit = 12): Promise<AutopilotBasisRadarResponse> {
   return requestJson<AutopilotBasisRadarResponse>(
     `/api/v1/autopilot/basis-radar?limit=${encodeURIComponent(String(limit))}`,
