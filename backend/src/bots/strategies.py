@@ -16,6 +16,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from src.bots.layers import HtfBiasSnapshot, is_at_or_after_eod_msk, project_htf_context
 from src.domain.intraday import (
     ORB_END_MSK,
     ORB_START_MSK,
@@ -58,6 +59,8 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "exhaustion_reversion",
     "breakout_retest",
     "composite_regime_orchestrator",
+    "adaptive_multi_layer_swing",
+    "neo_intraday_momentum",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -158,6 +161,7 @@ class Signal:
     meta: dict[str, str] = field(default_factory=dict)
     risk_multiplier: Decimal = _ONE
     limit_price_override: Decimal | None = None
+    signal_score: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +213,10 @@ class BarContext:
     regime_id: CausalRegimeId = "choppy_range"
     bb_squeeze: bool = False
     prev_bb_squeeze: bool = False
+    # Stage 17A Layer 1: strictly causal higher-timeframe bias.
+    htf_trend_dir: int = 0
+    htf_regime_id: CausalRegimeId = "choppy_range"
+    htf_atr_pct_rank: Decimal | None = None
 
 
 class BotStrategyMeta(DecimalModel):
@@ -860,6 +868,196 @@ class CompositeRegimeOrchestratorStrategy(BotStrategy):
         return None
 
 
+class AdaptiveMultiLayerSwingStrategy(BotStrategy):
+    """Stage 17A multi-layer swing strategy for FORTS 1D + BTCUSDF perpetuals.
+
+    Combines volatility squeeze release and Donchian-20 breakout with causal
+    HTF/slow-trend bias, regime-aware risk throttling (``0.5x`` in
+    ``high_vol_stress``), and a causal ``signal_score`` for cross-sectional
+    portfolio ranking.
+    """
+
+    id = "adaptive_multi_layer_swing"
+    name_ru = "Adaptive Multi-Layer Swing"
+    description_ru = (
+        "Многослойная свинг-стратегия для FORTS 1D / BTCUSDF: сжатие волатильности "
+        "(BB/KC) и пробой Donchian-20 с каузальным HTF-фильтром, снижением риска "
+        "0.5× в режиме high_vol_stress и ранжированием по signal_score."
+    )
+    default_params = {
+        "squeeze_rvol_min": "1.0",
+        "stress_risk_mult": "0.5",
+        "use_htf_filter": "true",
+    }
+
+    def __init__(
+        self,
+        *,
+        squeeze_rvol_min: Decimal = _ONE,
+        stress_risk_mult: Decimal = _STRESS_RISK_MULTIPLIER,
+        use_htf_filter: bool = True,
+    ) -> None:
+        self._squeeze = VolatilitySqueezeStrategy(rvol_min=squeeze_rvol_min)
+        self._donchian = DonchianBreakoutStrategy()
+        self._stress_risk_mult = stress_risk_mult
+        self._use_htf_filter = use_htf_filter
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if ctx.atr is None or ctx.atr <= ZERO:
+            return None
+
+        sq_sig = self._squeeze.on_bar(ctx)
+        don_sig = self._donchian.on_bar(ctx) if sq_sig is None else None
+        base_sig = sq_sig or don_sig
+        if base_sig is None:
+            return None
+
+        sig_dir_num = 1 if base_sig.direction == "LONG" else -1
+        if self._use_htf_filter and ctx.htf_trend_dir != 0 and ctx.htf_trend_dir != sig_dir_num:
+            return None
+
+        # Causal signal_score: normalized breakout strength + squeeze boost + trend bonus
+        score = _ONE
+        if sq_sig is not None:
+            score += Decimal("1.0")
+            if ctx.bb_kc_ratio is not None and ctx.bb_kc_ratio > ZERO:
+                score += max(ZERO, _ONE - ctx.bb_kc_ratio)
+        if don_sig is not None:
+            if base_sig.direction == "LONG" and ctx.donchian_high_20 is not None:
+                score += max(ZERO, (ctx.bar.close - ctx.donchian_high_20) / ctx.atr)
+            elif base_sig.direction == "SHORT" and ctx.donchian_low_20 is not None:
+                score += max(ZERO, (ctx.donchian_low_20 - ctx.bar.close) / ctx.atr)
+        if ctx.htf_trend_dir == sig_dir_num:
+            score += Decimal("0.5")
+        if ctx.rvol is not None and ctx.rvol > _ONE:
+            score += min(Decimal("1.5"), (ctx.rvol - _ONE) * Decimal("0.5"))
+
+        risk_mult = base_sig.risk_multiplier
+        if ctx.regime_id == "high_vol_stress":
+            risk_mult = q4(risk_mult * self._stress_risk_mult)
+
+        branch = "volatility_squeeze" if sq_sig is not None else "donchian_breakout"
+        return Signal(
+            direction=base_sig.direction,
+            reason=f"[Adaptive:{branch}] {base_sig.reason}",
+            meta={
+                **base_sig.meta,
+                "branch": branch,
+                "regime": ctx.regime_id,
+                "htf_trend_dir": str(ctx.htf_trend_dir),
+                "signal_score": format(q4(score), "f"),
+            },
+            risk_multiplier=risk_mult,
+            limit_price_override=base_sig.limit_price_override,
+            signal_score=q4(score),
+        )
+
+
+class NeoIntradayMomentumStrategy(BotStrategy):
+    """Stage 17A intraday momentum strategy for SPBDMFUT neo-assets (15m / 1h).
+
+    Trades causal Donchian-10 breakouts confirmed by RVOL >= ``rvol_min``,
+    filtered by causal ``1d`` HTF bias (``htf_trend_dir``), and blocks new
+    entries within 30 minutes of the ``23:40 MSK`` EOD flat cutoff so positions
+    stay strictly intraday (0% commission, zero overnight funding).
+    """
+
+    id = "neo_intraday_momentum"
+    name_ru = "Neo Intraday Momentum"
+    description_ru = (
+        "Внутридневной импульс для неоактивов СПБ (15m/1h): пробой Donchian-10 "
+        "с подтверждением RVOL, каузальным фильтром дневного тренда (1d) "
+        "и запретом новых входов перед принудительным EOD-выходом (23:40 МСК)."
+    )
+    default_params = {
+        "rvol_min": "1.2",
+        "entry_cutoff_msk": "23:10",
+    }
+
+    def __init__(
+        self,
+        *,
+        rvol_min: Decimal = Decimal("1.2"),
+        entry_cutoff_msk: str = "23:10",
+        use_htf_filter: bool = True,
+    ) -> None:
+        self._rvol_min = rvol_min
+        self._entry_cutoff_msk = entry_cutoff_msk
+        self._use_htf_filter = use_htf_filter
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if (
+            ctx.donchian_high_10 is None
+            or ctx.donchian_low_10 is None
+            or ctx.prev_close is None
+            or ctx.atr is None
+            or ctx.atr <= ZERO
+        ):
+            return None
+        # Do not open new intraday positions close to EOD flat cutoff
+        if is_at_or_after_eod_msk(ctx.ts, self._entry_cutoff_msk):
+            return None
+        # Require at least 2 bars in the session before firing momentum entries
+        if ctx.bars_in_session < 2:
+            return None
+        if self._rvol_min > ZERO and ctx.rvol is not None and ctx.rvol < self._rvol_min:
+            return None
+
+        close = ctx.bar.close
+        rvol_val = ctx.rvol if ctx.rvol is not None else _ONE
+        if (
+            close > ctx.donchian_high_10
+            and ctx.prev_close <= ctx.donchian_high_10
+            and close > ctx.bar.open
+        ):
+            if self._use_htf_filter and ctx.htf_trend_dir == -1:
+                return None
+            strength = (close - ctx.donchian_high_10) / ctx.atr
+            score = q4(
+                max(Decimal("0.1"), strength) * rvol_val
+                + (Decimal("0.5") if ctx.htf_trend_dir == 1 else ZERO)
+            )
+            return Signal(
+                direction="LONG",
+                reason=(
+                    f"Neo пробой High10 {_fmt(ctx.donchian_high_10)} "
+                    f"(RVOL {_fmt(rvol_val)}, HTF {ctx.htf_trend_dir:+d})"
+                ),
+                meta={
+                    "rvol": _fmt(rvol_val) or "",
+                    "htf_trend_dir": str(ctx.htf_trend_dir),
+                    "signal_score": format(score, "f"),
+                },
+                signal_score=score,
+            )
+        if (
+            close < ctx.donchian_low_10
+            and ctx.prev_close >= ctx.donchian_low_10
+            and close < ctx.bar.open
+        ):
+            if self._use_htf_filter and ctx.htf_trend_dir == 1:
+                return None
+            strength = (ctx.donchian_low_10 - close) / ctx.atr
+            score = q4(
+                max(Decimal("0.1"), strength) * rvol_val
+                + (Decimal("0.5") if ctx.htf_trend_dir == -1 else ZERO)
+            )
+            return Signal(
+                direction="SHORT",
+                reason=(
+                    f"Neo пробой Low10 {_fmt(ctx.donchian_low_10)} "
+                    f"(RVOL {_fmt(rvol_val)}, HTF {ctx.htf_trend_dir:+d})"
+                ),
+                meta={
+                    "rvol": _fmt(rvol_val) or "",
+                    "htf_trend_dir": str(ctx.htf_trend_dir),
+                    "signal_score": format(score, "f"),
+                },
+                signal_score=score,
+            )
+        return None
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -872,6 +1070,8 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     ExhaustionReversionStrategy(),
     BreakoutRetestStrategy(),
     CompositeRegimeOrchestratorStrategy(),
+    AdaptiveMultiLayerSwingStrategy(),
+    NeoIntradayMomentumStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}
@@ -1066,7 +1266,12 @@ def _classify_causal_regime_decimal(
     return "choppy_range"
 
 
-def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
+def build_bar_contexts(
+    candles: Sequence[Candle],
+    *,
+    htf_candles: Sequence[Candle] | None = None,
+    htf_timeframe: Timeframe = Timeframe.D1,
+) -> list[BarContext]:
     """Build causal :class:`BarContext` snapshots for every bar in ``candles``."""
     ordered = _prepare_ordered(candles)
     n = len(ordered)
@@ -1156,10 +1361,49 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
                 or_low_by_idx[idx] = q4(min(fallback_lows))
                 orb_ready_by_idx[idx] = True
 
+    # Stage 17A Layer 1: strictly causal HTF projection (or slow-EMA proxy on 1d)
+    htf_snapshots: list[HtfBiasSnapshot] | None = None
+    if htf_candles:
+        htf_snapshots = project_htf_context(
+            [_ensure_utc(c.ts) for c in ordered],
+            htf_candles,
+            htf_timeframe=htf_timeframe,
+        )
+
     contexts: list[BarContext] = []
     for idx, candle in enumerate(ordered):
         vwap, upper_1s, lower_1s, upper_2s, lower_2s = vwap_series[idx]
         prev = ordered[idx - 1] if idx > 0 else None
+        regime_val = _classify_causal_regime_decimal(
+            close=candle.close,
+            ema20=ema20_series[idx],
+            ema50=ema50_series[idx],
+            ema100=ema100_series[idx],
+            atr=atr_series[idx],
+            atr_sma20=atr_sma20_series[idx],
+            atr_pct_rank_60=atr_pct_rank_series[idx],
+        )
+        if htf_snapshots is not None:
+            htf_snap = htf_snapshots[idx]
+            htf_dir = htf_snap.htf_trend_dir
+            htf_reg: CausalRegimeId = htf_snap.htf_regime_id
+            htf_rank = htf_snap.htf_atr_pct_rank
+        else:
+            # Causal slow-trend proxy when no external HTF series is passed (e.g. 1d)
+            e50 = ema50_series[idx]
+            e100 = ema100_series[idx]
+            if e50 is not None and e100 is not None:
+                if e50 > e100 and candle.close >= e100:
+                    htf_dir = 1
+                elif e50 < e100 and candle.close <= e100:
+                    htf_dir = -1
+                else:
+                    htf_dir = 0
+            else:
+                htf_dir = 0
+            htf_reg = regime_val
+            htf_rank = atr_pct_rank_series[idx]
+
         contexts.append(
             BarContext(
                 ticker=candle.ticker,
@@ -1203,17 +1447,12 @@ def build_bar_contexts(candles: Sequence[Candle]) -> list[BarContext]:
                 kc_lower_20=kc_lower[idx],
                 bb_kc_ratio=bb_kc_ratio[idx],
                 local_vol_20=local_vol_series[idx],
-                regime_id=_classify_causal_regime_decimal(
-                    close=candle.close,
-                    ema20=ema20_series[idx],
-                    ema50=ema50_series[idx],
-                    ema100=ema100_series[idx],
-                    atr=atr_series[idx],
-                    atr_sma20=atr_sma20_series[idx],
-                    atr_pct_rank_60=atr_pct_rank_series[idx],
-                ),
+                regime_id=regime_val,
                 bb_squeeze=squeeze_flags[idx],
                 prev_bb_squeeze=squeeze_flags[idx - 1] if idx > 0 else False,
+                htf_trend_dir=htf_dir,
+                htf_regime_id=htf_reg,
+                htf_atr_pct_rank=htf_rank,
             )
         )
     return contexts

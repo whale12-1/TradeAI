@@ -27,6 +27,13 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from src.bots.layers import (
+    CrossSectionalAllocator,
+    DrawdownThrottle,
+    ExitPolicy,
+    RankedCandidate,
+    is_at_or_after_eod_msk,
+)
 from src.bots.strategies import (
     MSK_TZ,
     SESSION_BUCKETS,
@@ -56,7 +63,7 @@ from src.domain.models import (
 )
 from src.domain.risk_engine import parse_strict_decimal
 
-ExitReason = Literal["TP", "SL", "TIME_EXIT"]
+ExitReason = Literal["TP", "SL", "TIME_EXIT", "PARTIAL_TP", "STAGNATION", "EOD_FLAT"]
 BotDecision = Literal["SHADOW_READY", "HOLD", "FROZEN"]
 GateBlockReason = Literal["SPREAD_TO_ATR", "ACTIVE_NEWS_SHOCK", "LOW_ML_SCORE"]
 CostFlag = Literal["OK", "COST_DOMINATED"]
@@ -148,6 +155,10 @@ class ReplayConfig(DecimalModel):
     fixed_rub_per_contract: Decimal | None = None
     fee_model: Literal["percent_notional", "fixed_rub_per_contract"] | None = None
     instrument_spec: InstrumentSpec | None = None
+    # Stage 17A modular layers (optional, strictly backward-compatible)
+    exit_policy: ExitPolicy | None = None
+    dd_throttle_pct: Decimal | None = None
+    dd_throttle_mult: Decimal = Decimal("0.50")
 
     @field_validator("ticker", mode="before")
     @classmethod
@@ -506,6 +517,12 @@ class _OpenPosition:
     spec: InstrumentSpec | None = None
     slip_rate_series: list[Decimal] | None = None
     last_close: Decimal = ZERO
+    # Stage 17A smart exit state
+    atr_at_entry: Decimal = ZERO
+    partial_tp_taken: bool = False
+    entry_msk_date: str = ""
+    signal_score: Decimal = ZERO
+    is_intraday_fee_mode: bool = False
 
     @property
     def funding_cost_rub(self) -> Decimal:
@@ -759,7 +776,7 @@ def _run_with_contexts(
     allow_overnight = config.effective_allow_overnight()
     allow_short = config.effective_allow_short(spec)
     lot_unit_mult = spec.unit_multiplier
-    is_futures = spec.asset_class == "forts_futures"
+    is_futures = spec.asset_class in ("forts_futures", "neo_perp")
     price_step = spec.price_step
     short_borrow_bps_per_day = spec.short_borrow_bps_per_day
     planned_risk_rub = config.initial_capital_rub * config.risk_per_trade_pct / HUNDRED
@@ -1481,11 +1498,19 @@ class PortfolioReplayConfig(DecimalModel):
     short_funding_bps_per_day: Decimal | None = None
     funding_preset: FundingPreset | None = None
     short_borrow_bps_per_day: Decimal | None = None
+    # Stage 17A modular layers (optional, strictly backward-compatible)
+    max_cluster_risk_pct: Decimal | None = None
+    exit_policy: ExitPolicy | None = None
+    dd_throttle_pct: Decimal | None = None
+    dd_throttle_mult: Decimal = Decimal("0.50")
 
     @field_validator(
         "initial_capital_rub",
         "risk_per_trade_pct",
         "max_portfolio_risk_pct",
+        "max_cluster_risk_pct",
+        "dd_throttle_pct",
+        "dd_throttle_mult",
         "tp_atr_mult",
         "sl_atr_mult",
         "commission_pct",
@@ -1528,6 +1553,9 @@ class PortfolioReplayConfig(DecimalModel):
             "short_funding_bps_per_day": self.short_funding_bps_per_day,
             "funding_preset": self.funding_preset,
             "short_borrow_bps_per_day": self.short_borrow_bps_per_day,
+            "exit_policy": self.exit_policy,
+            "dd_throttle_pct": self.dd_throttle_pct,
+            "dd_throttle_mult": self.dd_throttle_mult,
         }
         if lot_size is not None and lot_size >= 1:
             kwargs["lot_size"] = lot_size
@@ -1568,6 +1596,8 @@ class PortfolioReplayResult(DecimalModel):
     max_dd_pct: Decimal = ZERO
     max_dd_rub: Decimal = ZERO
     rejected_portfolio_heat: int = 0
+    rejected_cluster_cap: int = 0
+    dd_throttle_triggers: int = 0
     unfilled_limit_orders: int = 0
     ml_filtered_signals_count: int = 0
     active_days: int = 0
@@ -1638,10 +1668,24 @@ def run_portfolio_replay(
     all_trades: list[TradeSim] = []
     trades_by_ticker: dict[str, list[TradeSim]] = {t: [] for t in active_tickers}
     rejected_portfolio_heat = 0
+    rejected_cluster_cap = 0
+    dd_throttle_triggers = 0
     unfilled_limit_orders = 0
     ml_filtered_signals_count = 0
     daily_equity: dict[str, Decimal] = {}
     max_open_by_day: dict[str, int] = {}
+
+    allocator = CrossSectionalAllocator(
+        max_concurrent_positions=config.max_concurrent_positions,
+        max_portfolio_risk_pct=config.max_portfolio_risk_pct,
+        max_cluster_risk_pct=config.max_cluster_risk_pct,
+    )
+    dd_throttle = DrawdownThrottle(
+        dd_throttle_pct=config.dd_throttle_pct,
+        dd_throttle_mult=config.dd_throttle_mult,
+    )
+    was_dd_throttled = False
+    policy = config.exit_policy or ExitPolicy()
 
     def _current_equity() -> Decimal:
         eq = cash
@@ -1685,7 +1729,11 @@ def run_portfolio_replay(
         )
         exit_fill = max(ZERO, exit_fill)
         exit_notional = q2(exit_fill * pos.unit_mult)
-        exit_comm = spec.leg_commission_rub(exit_notional, pos.lots)
+        is_intraday_rt = pos.is_intraday_fee_mode or (
+            pos.entry_msk_date != ""
+            and pos.entry_msk_date == ctx.ts.astimezone(MSK_TZ).date().isoformat()
+        )
+        exit_comm = spec.leg_commission_rub(exit_notional, pos.lots, is_intraday=is_intraday_rt)
         funding_debit = q2(pos.funding_debit_rub)
         funding_credit = q2(pos.funding_credit_rub)
         net_funding = q2(funding_debit - funding_credit)
@@ -1749,6 +1797,110 @@ def run_portfolio_replay(
         trades_by_ticker[ticker].append(trade)
         del positions[ticker]
 
+    def _close_partial_position(
+        ticker: str,
+        pos: _OpenPosition,
+        lots_to_close: int,
+        idx: int,
+        ctx: BarContext,
+        exit_ref: Decimal,
+    ) -> None:
+        nonlocal cash
+        if lots_to_close <= 0 or lots_to_close >= pos.lots:
+            return
+        spec = specs[ticker]
+        is_futures = pos.is_futures
+        total_lots = pos.lots
+        frac = Decimal(lots_to_close) / Decimal(total_lots)
+        lot_unit_mult = spec.unit_multiplier
+        close_unit_mult = Decimal(lots_to_close) * lot_unit_mult
+        close_qty = lots_to_close * spec.lot_size
+
+        exit_slip = slip_series[ticker][idx]
+        exit_fill = (
+            q4(exit_ref * (_ONE - exit_slip))
+            if pos.direction == "LONG"
+            else q4(exit_ref * (_ONE + exit_slip))
+        )
+        exit_fill = max(ZERO, exit_fill)
+        exit_notional = q2(exit_fill * close_unit_mult)
+        is_intraday_rt = pos.is_intraday_fee_mode or (
+            pos.entry_msk_date != ""
+            and pos.entry_msk_date == ctx.ts.astimezone(MSK_TZ).date().isoformat()
+        )
+        exit_comm = spec.leg_commission_rub(
+            exit_notional, lots_to_close, is_intraday=is_intraday_rt
+        )
+
+        # Split entry costs, funding, and risk_rub proportionally; keep exact remainder on pos.
+        part_entry_comm = q2(pos.entry_comm * frac)
+        part_entry_slip = q2(pos.entry_slip_cost * frac)
+        part_funding_debit = q2(pos.funding_debit_rub * frac)
+        part_funding_credit = q2(pos.funding_credit_rub * frac)
+        part_risk_rub = q2(pos.risk_rub * frac)
+        part_net_funding = q2(part_funding_debit - part_funding_credit)
+
+        dir_sign = _ONE if pos.direction == "LONG" else -_ONE
+        if is_futures:
+            variation_margin = q2(dir_sign * (exit_fill - pos.entry_price) * close_unit_mult)
+            cash = q2(cash + variation_margin - exit_comm - part_net_funding)
+            price_pnl = variation_margin
+        elif pos.direction == "LONG":
+            cash = q2(cash + exit_notional - exit_comm - part_net_funding)
+            entry_notional_part = q2(pos.entry_price * close_unit_mult)
+            price_pnl = q2(exit_notional - entry_notional_part)
+        else:
+            cash = q2(cash - exit_notional - exit_comm - part_net_funding)
+            entry_notional_part = q2(pos.entry_price * close_unit_mult)
+            price_pnl = q2(entry_notional_part - exit_notional)
+
+        total_comm = q2(part_entry_comm + exit_comm)
+        exit_slip_cost = q2(abs(exit_ref - exit_fill) * close_unit_mult)
+        total_slip = q2(part_entry_slip + exit_slip_cost)
+        total_costs = q2(total_comm + total_slip + part_net_funding)
+        pnl_net = q2(price_pnl - total_comm - part_net_funding)
+        gross = q2(pnl_net + total_costs)
+        pnl_r = q4(pnl_net / part_risk_rub) if part_risk_rub > ZERO else ZERO
+
+        trade = TradeSim(
+            entry_ts=pos.entry_ts.isoformat(),
+            exit_ts=ctx.ts.isoformat(),
+            direction=pos.direction,
+            entry_price=pos.entry_price,
+            exit_price=exit_fill,
+            lots=lots_to_close,
+            quantity=close_qty,
+            exit_reason="PARTIAL_TP",
+            pnl_gross_rub=gross,
+            pnl_rub=pnl_net,
+            pnl_r=pnl_r,
+            commission_rub=total_comm,
+            slippage_cost_rub=total_slip,
+            funding_cost_rub=part_net_funding,
+            funding_debit_rub=part_funding_debit,
+            funding_credit_rub=part_funding_credit,
+            total_costs_rub=total_costs,
+            session=pos.session,
+            tp_price=pos.tp_price,
+            sl_price=pos.sl_price,
+            bars_held=idx - pos.entry_idx,
+            entry_reason=f"{pos.reason} [partial_tp]",
+            risk_rub=part_risk_rub,
+        )
+        all_trades.append(trade)
+        trades_by_ticker[ticker].append(trade)
+
+        # Update remaining open position with exact remainders.
+        pos.lots = total_lots - lots_to_close
+        pos.qty = pos.lots * spec.lot_size
+        pos.unit_mult = Decimal(pos.lots) * lot_unit_mult
+        pos.entry_comm = q2(pos.entry_comm - part_entry_comm)
+        pos.entry_slip_cost = q2(pos.entry_slip_cost - part_entry_slip)
+        pos.funding_debit_rub = q2(pos.funding_debit_rub - part_funding_debit)
+        pos.funding_credit_rub = q2(pos.funding_credit_rub - part_funding_credit)
+        pos.risk_rub = q2(pos.risk_rub - part_risk_rub)
+        pos.partial_tp_taken = True
+
     def _manage_position_on_bar(
         ticker: str,
         idx: int,
@@ -1760,6 +1912,7 @@ def run_portfolio_replay(
         if pos is None:
             return
         bar = ctx.bar
+        spec = specs[ticker]
         pos.last_close = bar.close
         if bar.low < pos.min_price:
             pos.min_price = bar.low
@@ -1785,16 +1938,114 @@ def run_portfolio_replay(
             elif tp_hit:
                 exit_reason = "TP"
                 exit_ref = bar.open if bar.open <= pos.tp_price else pos.tp_price
+
+        # Layer 3 — Smart Exit Manager (partial TP, breakeven, Chandelier, stagnation, EOD flat)
+        if exit_reason is None and pos.risk_per_unit > ZERO:
+            if (
+                allow_same_bar_tp
+                and policy.partial_tp_r is not None
+                and not pos.partial_tp_taken
+                and pos.lots >= 2
+            ):
+                if pos.direction == "LONG":
+                    ptp_level = q4(pos.entry_price + policy.partial_tp_r * pos.risk_per_unit)
+                    if bar.high >= ptp_level:
+                        lots_close = max(
+                            1,
+                            min(
+                                pos.lots - 1,
+                                int(
+                                    (
+                                        Decimal(pos.lots) * policy.partial_tp_fraction
+                                    ).to_integral_value(rounding=ROUND_FLOOR)
+                                ),
+                            ),
+                        )
+                        _close_partial_position(
+                            ticker,
+                            pos,
+                            lots_close,
+                            idx,
+                            ctx,
+                            bar.open if bar.open >= ptp_level else ptp_level,
+                        )
+                else:
+                    ptp_level = q4(pos.entry_price - policy.partial_tp_r * pos.risk_per_unit)
+                    if bar.low <= ptp_level:
+                        lots_close = max(
+                            1,
+                            min(
+                                pos.lots - 1,
+                                int(
+                                    (
+                                        Decimal(pos.lots) * policy.partial_tp_fraction
+                                    ).to_integral_value(rounding=ROUND_FLOOR)
+                                ),
+                            ),
+                        )
+                        _close_partial_position(
+                            ticker,
+                            pos,
+                            lots_close,
+                            idx,
+                            ctx,
+                            bar.open if bar.open <= ptp_level else ptp_level,
+                        )
+
+            # Breakeven stop ratchet (only moves toward profit, applied for subsequent bars)
+            if policy.breakeven_r is not None:
+                fee_buf = policy.breakeven_fee_buffer_bps / _TEN_THOUSAND
+                if pos.direction == "LONG":
+                    fav_r = (pos.max_price - pos.entry_price) / pos.risk_per_unit
+                    if fav_r >= policy.breakeven_r:
+                        be_stop = q4(pos.entry_price * (_ONE + fee_buf))
+                        if be_stop > pos.sl_price:
+                            pos.sl_price = be_stop
+                else:
+                    fav_r = (pos.entry_price - pos.min_price) / pos.risk_per_unit
+                    if fav_r >= policy.breakeven_r:
+                        be_stop = q4(pos.entry_price * (_ONE - fee_buf))
+                        if be_stop < pos.sl_price:
+                            pos.sl_price = be_stop
+
+            # Chandelier ATR trailing stop (only ratchets toward profit)
+            if policy.chandelier_atr_mult is not None and ctx.atr is not None and ctx.atr > ZERO:
+                if pos.direction == "LONG":
+                    cand_sl = q4(pos.max_price - policy.chandelier_atr_mult * ctx.atr)
+                    if cand_sl > pos.sl_price and cand_sl < bar.close:
+                        pos.sl_price = cand_sl
+                else:
+                    cand_sl = q4(pos.min_price + policy.chandelier_atr_mult * ctx.atr)
+                    if cand_sl < pos.sl_price and cand_sl > bar.close:
+                        pos.sl_price = cand_sl
+
+            # Stagnation exit (cut flat/losing trades early to save funding)
+            if policy.stagnation_bars is not None and idx - pos.entry_idx >= policy.stagnation_bars:
+                dir_sign = _ONE if pos.direction == "LONG" else -_ONE
+                unrealized_r = (dir_sign * (bar.close - pos.entry_price)) / pos.risk_per_unit
+                if unrealized_r < policy.stagnation_min_r:
+                    exit_reason = "STAGNATION"
+                    exit_ref = bar.close
+
         if exit_reason is None:
             cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
             ctxs = contexts_by_ticker[ticker]
             is_last_bar = idx == bar_counts[ticker] - 1
+            force_eod = policy.force_eod_flat or (not allow_overnight and spec.force_eod_flat)
+            eod_cutoff = policy.eod_flat_time_msk or spec.eod_flat_time_msk
+            eod_triggered = force_eod and (
+                is_at_or_after_eod_msk(ctx.ts, eod_cutoff)
+                or (not is_last_bar and ctxs[idx + 1].ts.astimezone(MSK_TZ).date() != cur_msk_date)
+            )
             session_ended = (
                 not allow_overnight
                 and not is_last_bar
                 and ctxs[idx + 1].ts.astimezone(MSK_TZ).date() != cur_msk_date
             )
-            if idx - pos.entry_idx >= config.time_exit_bars or is_last_bar or session_ended:
+            if eod_triggered:
+                exit_reason = "EOD_FLAT"
+                exit_ref = bar.close
+            elif idx - pos.entry_idx >= config.time_exit_bars or is_last_bar or session_ended:
                 exit_reason = "TIME_EXIT"
                 exit_ref = bar.close
         if exit_reason is not None and exit_ref is not None:
@@ -1838,15 +2089,34 @@ def run_portfolio_replay(
                     ctx = contexts_by_ticker[ticker][idx]
                     _manage_position_on_bar(ticker, idx, ctx, allow_same_bar_tp=True)
 
-            # 2. Process pending entries under shared equity & portfolio-heat caps.
-            for ticker, idx in batch:
+            # 2. Process pending entries ranked by causal signal_score (Layer 2 + Layer 4).
+            eq_for_throttle = _current_equity()
+            dd_mult = dd_throttle.update(eq_for_throttle, peak_equity)
+            if dd_throttle.active and not was_dd_throttled:
+                dd_throttle_triggers += 1
+            was_dd_throttled = dd_throttle.active
+
+            ranked_batch = sorted(
+                (
+                    (ticker, idx)
+                    for ticker, idx in batch
+                    if ticker in pendings and ticker not in positions
+                ),
+                key=lambda pair: (-pendings[pair[0]].signal.signal_score, pair[0]),
+            )
+            for ticker, idx in ranked_batch:
                 pending = pendings.get(ticker)
                 if pending is None or ticker in positions:
                     continue
                 ctx = contexts_by_ticker[ticker][idx]
                 bar = ctx.bar
                 spec = specs[ticker]
-                is_futures = spec.asset_class == "forts_futures"
+                is_futures = spec.asset_class in ("forts_futures", "neo_perp")
+                is_intraday_fee_mode = (
+                    not allow_overnight
+                    or policy.force_eod_flat
+                    or (spec.intraday_commission_bps is not None and spec.force_eod_flat)
+                )
                 lot_unit_mult = spec.unit_multiplier
                 price_step = spec.price_step
                 signal_ctx = pending.signal_ctx
@@ -1902,17 +2172,63 @@ def run_portfolio_replay(
                             eq_now = _current_equity()
                             planned_risk_rub = eq_now * config.risk_per_trade_pct / HUNDRED
                             eff_risk_mult = (
-                                pending.risk_multiplier if pending.risk_multiplier > ZERO else ZERO
+                                pending.risk_multiplier * dd_mult
+                                if pending.risk_multiplier > ZERO
+                                else ZERO
                             )
-                            risk_per_lot = sl_dist * lot_unit_mult
-                            lots_by_risk = int(
-                                (planned_risk_rub * eff_risk_mult / risk_per_lot).to_integral_value(
-                                    rounding=ROUND_FLOOR
+                            # Layer 2: Cross-sectional cluster risk cap check (scale or reject).
+                            cluster_scale = _ONE
+                            if config.max_cluster_risk_pct is not None and eff_risk_mult > ZERO:
+                                open_cluster_risk: dict[str, Decimal] = {}
+                                for p_tkr, p_obj in positions.items():
+                                    cl = specs[p_tkr].risk_cluster
+                                    open_cluster_risk[cl] = (
+                                        open_cluster_risk.get(cl, ZERO) + p_obj.risk_rub
+                                    )
+                                open_port_risk = sum((p.risk_rub for p in positions.values()), ZERO)
+                                alloc_decisions = allocator.allocate_batch(
+                                    [
+                                        RankedCandidate(
+                                            ticker=ticker,
+                                            risk_cluster=spec.risk_cluster,
+                                            signal_score=pending_signal.signal_score,
+                                            intended_risk_rub=planned_risk_rub,
+                                            risk_multiplier=eff_risk_mult,
+                                        )
+                                    ],
+                                    equity_rub=eq_now,
+                                    open_positions_count=len(positions),
+                                    open_portfolio_risk_rub=open_port_risk,
+                                    open_cluster_risk_rub=open_cluster_risk,
                                 )
+                                dec = alloc_decisions[0]
+                                if not dec.accepted:
+                                    if dec.reject_reason == "CLUSTER_RISK_CAP":
+                                        rejected_cluster_cap += 1
+                                    else:
+                                        rejected_portfolio_heat += 1
+                                    eff_risk_mult = ZERO
+                                else:
+                                    cluster_scale = dec.scale_factor
+                                    eff_risk_mult = q4(eff_risk_mult * cluster_scale)
+
+                            risk_per_lot = sl_dist * lot_unit_mult
+                            lots_by_risk = (
+                                int(
+                                    (
+                                        planned_risk_rub * eff_risk_mult / risk_per_lot
+                                    ).to_integral_value(rounding=ROUND_FLOOR)
+                                )
+                                if eff_risk_mult > ZERO and risk_per_lot > ZERO
+                                else 0
                             )
                             # Single-leg notional never exceeds account equity.
                             single_leg_unit = entry_price * lot_unit_mult
-                            if spec.fee_model == "fixed_rub_per_contract":
+                            if is_intraday_fee_mode and spec.intraday_commission_bps is not None:
+                                single_leg_unit *= (
+                                    _ONE + spec.intraday_commission_bps / _TEN_THOUSAND
+                                )
+                            elif spec.fee_model == "fixed_rub_per_contract":
                                 single_leg_unit += spec.fixed_rub_per_contract
                             else:
                                 single_leg_unit *= _ONE + spec.commission_pct / HUNDRED
@@ -1929,7 +2245,9 @@ def run_portfolio_replay(
                             if lots > 0:
                                 unit_mult = Decimal(lots) * lot_unit_mult
                                 entry_notional = q2(entry_price * unit_mult)
-                                entry_comm = spec.leg_commission_rub(entry_notional, lots)
+                                entry_comm = spec.leg_commission_rub(
+                                    entry_notional, lots, is_intraday=is_intraday_fee_mode
+                                )
                                 new_risk_rub = q2(sl_dist * unit_mult)
                                 open_risk_rub = sum((p.risk_rub for p in positions.values()), ZERO)
                                 max_total_risk_rub = q2(
@@ -1999,6 +2317,11 @@ def run_portfolio_replay(
                                         spec=spec,
                                         slip_rate_series=slip_series[ticker],
                                         last_close=bar.close,
+                                        atr_at_entry=atr,
+                                        partial_tp_taken=False,
+                                        entry_msk_date=cur_msk_day,
+                                        signal_score=pending_signal.signal_score,
+                                        is_intraday_fee_mode=is_intraday_fee_mode,
                                     )
                                     opened = True
                                     # Check SL/TP on fill bar (no same-bar TP on limit fill).
@@ -2155,6 +2478,8 @@ def run_portfolio_replay(
         max_dd_pct=q2(max_dd_pct),
         max_dd_rub=q2(max_dd_rub),
         rejected_portfolio_heat=rejected_portfolio_heat,
+        rejected_cluster_cap=rejected_cluster_cap,
+        dd_throttle_triggers=dd_throttle_triggers,
         unfilled_limit_orders=unfilled_limit_orders,
         ml_filtered_signals_count=ml_filtered_signals_count,
         active_days=active_days,

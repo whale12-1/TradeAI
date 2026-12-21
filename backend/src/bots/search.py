@@ -753,6 +753,10 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         return BreakoutRetestStrategy(rvol_min=params.rvol_min or Decimal("1.0"))
     if strategy_id == "composite_regime_orchestrator":
         return CompositeRegimeOrchestratorStrategy()
+    if strategy_id == "adaptive_multi_layer_swing":
+        return STRATEGIES_BY_ID["adaptive_multi_layer_swing"]
+    if strategy_id == "neo_intraday_momentum":
+        return STRATEGIES_BY_ID["neo_intraday_momentum"]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
 
 
