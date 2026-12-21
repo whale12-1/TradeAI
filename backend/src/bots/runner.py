@@ -9,13 +9,17 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import Decimal
 from typing import Any, Literal, cast
 
 from pydantic import Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.bots import runner_exits as _exits
+from src.bots import runner_presets as _presets
+from src.bots import runner_reconcile as _reconcile
+from src.bots import runner_telemetry as _telemetry
 from src.bots.basis_collector import BasisCarryCollector
 from src.bots.evaluator import (
     GateConfig,
@@ -24,19 +28,27 @@ from src.bots.evaluator import (
     StrategyReplayResult,
     evaluate_strategy_pair,
 )
-from src.bots.layers import ExitPolicy, compute_edge_to_cost_ratio, is_at_or_after_eod_msk
+from src.bots.layers import ExitPolicy, compute_edge_to_cost_ratio
 from src.bots.portfolio_vol import (
     AllocationMode,
     StrategyRiskParityAllocator,
     compute_cash_overlay_plan,
     compute_live_vol_scale,
 )
+from src.bots.runner_exits import compute_one_r_lots as compute_one_r_lots
+from src.bots.runner_telemetry import (
+    _fmt_dec,
+    _funnel_payload,
+    _outcome_summary,
+    _pearson,
+)
+from src.bots.runner_telemetry import (
+    _int_field as _int_field,
+)
 from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
     CandidateResult,
-    SearchBreakdowns,
-    SearchFunnelSummary,
     SearchReport,
     build_strategy,
     run_portfolio_search,
@@ -54,7 +66,6 @@ from src.bots.strategies import (
     session_allowed,
 )
 from src.bots.tsmom import should_rebalance_lots
-from src.brokers.base import OrderRequest, StopOrderRequest
 from src.brokers.tinvest import PendingExitRetryQueue
 from src.db.bot_store import (
     AutopilotRiskConfigRecord,
@@ -69,8 +80,8 @@ from src.db.bot_store import (
     BotTrialRecord,
 )
 from src.db.sqlite import utc_now
-from src.domain.instruments import InstrumentSpec, get_instrument_spec
-from src.domain.models import ZERO, BrokerMode, DecimalModel, OrderSide, Timeframe, q2, q4
+from src.domain.instruments import get_instrument_spec
+from src.domain.models import ZERO, BrokerMode, DecimalModel, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
 
@@ -371,133 +382,6 @@ class AutopilotPortfolioRiskUpdateRequest(DecimalModel):
         return q2(value)
 
 
-def compute_one_r_lots(
-    equity_rub: Decimal,
-    risk_pct: Decimal,
-    entry_price: Decimal,
-    stop_loss: Decimal,
-    spec: InstrumentSpec,
-    *,
-    ml_size_mult: Decimal = Decimal("1"),
-    vol_scale: Decimal = Decimal("1"),
-    max_vol_scale: Decimal = Decimal("2.50"),
-    min_lots: int = 1,
-) -> int:
-    """Compute exact ``Decimal`` 1R position size in lots (``ROUND_FLOOR``).
-
-    Single source of truth shared by ``runner.py`` and ``app.py`` matching
-    ``evaluator.py`` sizing via ``spec.unit_multiplier`` (``lot_size * point_value``).
-    For bond specs quoted in ``%`` of par, ``step_price / price_step`` converts
-    percentage-point moves directly into RUB per bond.
-    """
-    if equity_rub <= ZERO or risk_pct <= ZERO or entry_price <= ZERO:
-        return min_lots
-    sl_dist = abs(entry_price - stop_loss)
-    if sl_dist <= ZERO:
-        return min_lots
-    unit_mult = spec.unit_multiplier
-    if unit_mult <= ZERO:
-        return min_lots
-    risk_per_lot = sl_dist * unit_mult
-    if risk_per_lot <= ZERO:
-        return min_lots
-    clamped_vol = max(ZERO, min(max_vol_scale, vol_scale))
-    effective_mult = max(ZERO, ml_size_mult) * clamped_vol
-    risk_budget = equity_rub * (risk_pct / Decimal("100")) * effective_mult
-    raw_lots = int((risk_budget / risk_per_lot).to_integral_value(rounding=ROUND_FLOOR))
-    # Ensure notional/margin sanity when capital is available.
-    if spec.initial_margin_rub is not None and spec.initial_margin_rub > ZERO:
-        max_margin_lots = int(
-            (equity_rub * Decimal("0.80") / spec.initial_margin_rub).to_integral_value(
-                rounding=ROUND_FLOOR
-            )
-        )
-        raw_lots = min(raw_lots, max_margin_lots)
-    return (
-        max(min_lots, raw_lots)
-        if raw_lots >= min_lots
-        else (0 if effective_mult <= ZERO else min_lots)
-    )
-
-
-def _fmt_dec(value: Decimal | None) -> str | None:
-    return format(value, "f") if value is not None else None
-
-
-def _pearson(x: list[Decimal], y: list[Decimal]) -> Decimal | None:
-    """Pure Decimal Pearson correlation; returns ``None`` for degenerate series."""
-    n = len(x)
-    if n < 2 or len(y) != n:
-        return None
-    n_dec = Decimal(n)
-    mean_x = sum(x, ZERO) / n_dec
-    mean_y = sum(y, ZERO) / n_dec
-    cov = sum(((a - mean_x) * (b - mean_y) for a, b in zip(x, y, strict=True)), ZERO)
-    var_x = sum(((a - mean_x) * (a - mean_x) for a in x), ZERO)
-    var_y = sum(((b - mean_y) * (b - mean_y) for b in y), ZERO)
-    if var_x <= ZERO or var_y <= ZERO:
-        return None
-    return q2(cov / (var_x.sqrt() * var_y.sqrt()))
-
-
-def _int_field(source: dict[str, Any], key: str, default: int = 0) -> int:
-    """Read an integer counter from a JSON metric payload without raising."""
-    value = source.get(key, default)
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    try:
-        return int(str(value))
-    except (TypeError, ValueError):
-        return default
-
-
-def _funnel_payload(
-    metrics: dict[str, Any] | None,
-    *,
-    strategy_id: str,
-    ticker: str | None = None,
-    timeframe: str | None = None,
-) -> dict[str, Any]:
-    """Normalize Stage 11.2 signal-funnel counters from a replay metrics payload."""
-    source = metrics if isinstance(metrics, dict) else {}
-    executed = _int_field(
-        source,
-        "executed_trades_count",
-        _int_field(source, "trades_count"),
-    )
-    return {
-        "strategy_id": strategy_id,
-        "ticker": source.get("ticker", ticker),
-        "timeframe": source.get("timeframe", timeframe),
-        "raw_signals_count": _int_field(source, "raw_signals_count"),
-        "blocked_by_session": _int_field(source, "blocked_by_session"),
-        "blocked_by_spread_atr": _int_field(source, "blocked_by_spread_atr"),
-        "blocked_by_news_shock": _int_field(source, "blocked_by_news_shock"),
-        "blocked_by_ml_gate": _int_field(source, "blocked_by_ml_gate"),
-        "blocked_by_risk_or_cooldown": _int_field(source, "blocked_by_risk_or_cooldown"),
-        "executed_trades_count": executed,
-    }
-
-
-def _outcome_summary(outcome: ReplayOutcome) -> dict[str, Any]:
-    """Serialize a replay outcome without the heavy per-trade arrays."""
-    payload = outcome.model_dump(mode="json")
-    for key in ("raw", "gated"):
-        section = payload.get(key)
-        if isinstance(section, dict):
-            section.pop("trades", None)
-    active = payload.get("gated") if isinstance(payload.get("gated"), dict) else payload.get("raw")
-    payload["signal_funnel"] = _funnel_payload(
-        active if isinstance(active, dict) else None,
-        strategy_id=outcome.strategy_id,
-        ticker=outcome.ticker,
-        timeframe=outcome.timeframe.value,
-    )
-    return payload
-
-
 class BotRunnerService:
     """Runs the 4-strategy tournament, persists bot state, and enforces safety guards."""
 
@@ -669,31 +553,7 @@ class BotRunnerService:
         }
 
     def _trade_payload(self, row: BotTradeRecord) -> dict[str, Any]:
-        total_costs = q2(row.commission_rub + row.slippage_cost_rub)
-        return {
-            "id": row.id,
-            "run_id": row.run_id,
-            "group_id": row.group_id,
-            "bot_id": row.bot_id,
-            "ticker": row.ticker,
-            "timeframe": row.timeframe,
-            "direction": row.direction,
-            "is_gated": bool(row.is_gated),
-            "entry_ts": row.entry_ts,
-            "exit_ts": row.exit_ts,
-            "entry_price": _fmt_dec(row.entry_price),
-            "exit_price": _fmt_dec(row.exit_price),
-            "lots": row.lots,
-            "quantity": row.quantity,
-            "exit_reason": row.exit_reason,
-            "pnl_rub": _fmt_dec(row.pnl_rub),
-            "pnl_r": _fmt_dec(row.pnl_r),
-            "commission_rub": _fmt_dec(row.commission_rub),
-            "slippage_cost_rub": _fmt_dec(row.slippage_cost_rub),
-            "total_costs_rub": _fmt_dec(total_costs),
-            "session": row.session,
-            "entry_reason": row.entry_reason,
-        }
+        return _telemetry.trade_payload(row)
 
     # ------------------------------------------------------------------ tournament
 
@@ -789,42 +649,10 @@ class BotRunnerService:
         }
 
     def _config_payload(self, row: BotConfigRecord | None) -> dict[str, Any] | None:
-        if row is None:
-            return None
-        return {
-            "bot_id": row.bot_id,
-            "candidate_id": row.candidate_id,
-            "strategy_id": row.strategy_id,
-            "ticker": row.ticker,
-            "timeframe": row.timeframe,
-            "tp_atr_mult": _fmt_dec(row.tp_atr_mult),
-            "sl_atr_mult": _fmt_dec(row.sl_atr_mult),
-            "time_exit_bars": row.time_exit_bars,
-            "session_filter": row.session_filter,
-            "rvol_min": _fmt_dec(row.rvol_min),
-            "zscore_threshold": _fmt_dec(row.zscore_threshold),
-            "commission_pct": _fmt_dec(row.commission_pct),
-            "source": row.source,
-            "adopted_at": row.adopted_at.isoformat(),
-        }
+        return _telemetry.config_payload(row)
 
     def _drift_event_payload(self, row: BotDriftEventRecord) -> dict[str, Any]:
-        try:
-            metrics = json.loads(row.metrics_json)
-        except ValueError:
-            metrics = {}
-        return {
-            "id": row.id,
-            "bot_id": row.bot_id,
-            "event_type": row.event_type,
-            "severity": row.severity,
-            "action": row.action,
-            "previous_mode": row.previous_mode,
-            "new_mode": row.new_mode,
-            "reason_ru": row.reason_ru,
-            "metrics": metrics if isinstance(metrics, dict) else {},
-            "created_at": row.created_at.isoformat(),
-        }
+        return _telemetry.drift_event_payload(row)
 
     def get_drift_events(
         self,
@@ -2216,586 +2044,36 @@ class BotRunnerService:
         return self.create_autopilot_bot(spec), True
 
     def deploy_sandbox_forts_preset(self) -> dict[str, Any]:
-        """Idempotently deploy the verified 1D FORTS fleet without duplicates.
-
-        Stage 17A ablation-verified defaults:
-        * ``max_cluster_risk_pct=1.25`` on all 3 bots (boosted Donchian daily_t 1.63 -> 1.97).
-        * Smart Exit (BE +1.0R, Partial TP 50% @ +1.5R, Chandelier 2.5x ATR, Stagnation 12b)
-          enabled ONLY on ``volatility_squeeze`` (daily_t 1.75 -> 2.17, Max DD 4.48% -> 3.17%).
-        * ``dd_throttle_pct`` intentionally kept OFF (reduced OOS return/t-stat in ablation).
-        """
-        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
-        target_active_mode: Literal["SHADOW", "PAPER"] = (
-            "SHADOW" if self._is_live_broker_mode() else "PAPER"
-        )
-        squeeze_smart_exit = ExitPolicy(
-            breakeven_r=Decimal("1.0"),
-            partial_tp_r=Decimal("1.5"),
-            partial_tp_fraction=Decimal("0.50"),
-            chandelier_atr_mult=Decimal("2.5"),
-            stagnation_bars=12,
-        )
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="forts_1d_vol_squeeze",
-                name_ru="FORTS 1D Volatility Squeeze",
-                strategy_id="volatility_squeeze",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.75"),
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.25"),
-                exit_policy=squeeze_smart_exit,
-                mode=target_active_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="forts_1d_donchian",
-                name_ru="FORTS 1D Donchian Breakout",
-                strategy_id="donchian_breakout",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.75"),
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.25"),
-                mode=target_active_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="forts_1d_adaptive_swing",
-                name_ru="FORTS 1D Adaptive Multi-Layer Swing",
-                strategy_id="adaptive_multi_layer_swing",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.75"),
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.25"),
-                mode=target_active_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="forts_1d_orchestrator",
-                name_ru="FORTS 1D Composite Regime Orchestrator",
-                strategy_id="composite_regime_orchestrator",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.50"),
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.25"),
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-        return {
-            "preset": "sandbox-forts-1d",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "bots": deployed,
-        }
+        """Deploy the sandbox FORTS fleet preset (blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_forts_preset(self)
 
     def deploy_sandbox_equities_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17C TQBR & FORTS Carry-Trend bots.
-
-        Only ``forts_carry_trend`` passed ``PROMOTED_SHADOW`` in Experiment 2
-        (``N=211``, ``S2x=+34 123 RUB``, ``DD=9.42%``, ``daily_t=1.75``, ``trade_t=2.24``),
-        so it is eligible for ``PAPER`` (always ``SHADOW`` in ``tinvest_live``).
-        ``tqbr_cross_sectional_momentum`` and ``tqbr_ibs_mean_reversion`` stay strictly
-        in ``SHADOW`` (observation only).
-        """
-        tqbr_common = [
-            "SBER",
-            "LKOH",
-            "GAZP",
-            "ROSN",
-            "NVTK",
-            "YDEX",
-            "T",
-            "GMKN",
-            "PLZL",
-            "MOEX",
-            "VTBR",
-            "TATN",
-            "SNGS",
-            "NLMK",
-            "CHMF",
-            "MTSS",
-            "ALRS",
-            "PHOR",
-        ]
-        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
-        promoted_mode: Literal["SHADOW", "PAPER"] = (
-            "SHADOW" if self._is_live_broker_mode() else "PAPER"
-        )
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="forts_1d_carry_trend",
-                name_ru="FORTS 1D Carry-Trend (асимметр.)",
-                strategy_id="forts_carry_trend",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.75"),
-                tp_atr_mult=Decimal("3.5"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.25"),
-                mode=promoted_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="tqbr_1d_xmom",
-                name_ru="TQBR 1D X-Sectional Momentum",
-                strategy_id="tqbr_cross_sectional_momentum",
-                timeframe=Timeframe.D1,
-                tickers=tqbr_common,
-                execution_mode="market_open",
-                risk_pct=Decimal("0.75"),
-                tp_atr_mult=Decimal("4.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=20,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.50"),
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="tqbr_1d_ibs_mr",
-                name_ru="TQBR 1D IBS Mean-Reversion",
-                strategy_id="tqbr_ibs_mean_reversion",
-                timeframe=Timeframe.D1,
-                tickers=tqbr_common,
-                execution_mode="limit_pullback",
-                risk_pct=Decimal("0.50"),
-                tp_atr_mult=Decimal("3.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=7,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.50"),
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-        return {
-            "preset": "sandbox-equities",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "bots": deployed,
-        }
+        """Deploy the sandbox TQBR equities preset (blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_equities_preset(self)
 
     def deploy_sandbox_pairs_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17C/17D pairs stat-arb bots.
-
-        Stage 17D honest quant audit demoted ``SBER/SBERP`` ``long_only_switch`` strictly
-        to ``SHADOW``: 91.5% of gross P&L (+412k of +450k RUB) came from accidental long
-        ``SBER`` market beta on rebound days, while pure spread alpha (+38.4k RUB) was
-        smaller than round-trip costs (44.5k RUB). Market-neutral ``long_short`` with
-        16%/yr stock borrow is deeply unprofitable. All three pairs stay in ``SHADOW``.
-        """
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="pairs_sber_sberp",
-                name_ru="Пары SBER/SBERP (Switch, SHADOW — beta audit)",
-                strategy_id="pairs_zscore_reversion",
-                timeframe=Timeframe.D1,
-                tickers=["SBER", "SBERP"],
-                execution_mode="market_open",
-                risk_pct=Decimal("0.75"),
-                tp_atr_mult=Decimal("3.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.50"),
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="pairs_sngs_sngsp",
-                name_ru="Пары SNGS/SNGSP (Switch, SHADOW)",
-                strategy_id="pairs_zscore_reversion",
-                timeframe=Timeframe.D1,
-                tickers=["SNGS", "SNGSP"],
-                execution_mode="market_open",
-                risk_pct=Decimal("0.50"),
-                tp_atr_mult=Decimal("3.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.00"),
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="pairs_fx_usdrubf_cnyrubf",
-                name_ru="Пары FX USDRUBF/CNYRUBF (SHADOW)",
-                strategy_id="pairs_zscore_reversion",
-                timeframe=Timeframe.D1,
-                tickers=["USDRUBF", "CNYRUBF"],
-                execution_mode="market_open",
-                risk_pct=Decimal("0.50"),
-                tp_atr_mult=Decimal("3.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.00"),
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-        return {
-            "preset": "sandbox-pairs",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "bots": deployed,
-        }
+        """Deploy the sandbox pairs preset (strictly SHADOW, blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_pairs_preset(self)
 
     def deploy_sandbox_commodities_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17E/17F FORTS dated commodity futures bots in strict SHADOW.
-
-        Hard-blocked in ``tinvest_live``. Per the honest Stage 17F benchmark on the 8-contract
-        liquid basket (``BR/NG/SV/GD/PT/PD/CE/CC``, 0 bps daily funding + honest roll costs):
-        * ``comm_vol_squeeze_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +81.5k RUB,
-          daily_t = 1.64, trade_t = 1.83, DD = 4.17%, r = +0.07 vs Core7 Trio);
-        * ``comm_donchian_1d`` reached ``CANDIDATE_WATCH`` (Stress 2x = +43.6k RUB,
-          daily_t = 1.16, trade_t = 1.45, r = +0.11);
-        * ``comm_tsmom_cont_1d`` stayed positive in Stress 2x (+5.7k RUB, DD = 0.94%,
-          daily_t = 0.86, r = +0.07).
-        None cleared ``PROMOTED_SHADOW`` (daily_t >= 1.65 & trade_t >= 1.65), so all deploy
-        strictly in ``SHADOW``.
-        """
-        if self._is_live_broker_mode():
-            raise BotBlockedError(
-                "Пресет Товары FORTS (sandbox-commodities) заблокирован в режиме tinvest_live."
-            )
-        commodity_tickers = [
-            "BR_CONT",
-            "NG_CONT",
-            "SV_CONT",
-            "GD_CONT",
-            "PT_CONT",
-            "PD_CONT",
-            "CE_CONT",
-            "CC_CONT",
-        ]
-        smart_exit = ExitPolicy(
-            breakeven_r=Decimal("1.2"),
-            partial_tp_r=Decimal("1.5"),
-            partial_tp_fraction=Decimal("0.50"),
-            chandelier_atr_mult=Decimal("2.5"),
-            stagnation_bars=12,
-            stagnation_min_r=Decimal("0.30"),
-        )
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="comm_donchian_1d",
-                name_ru="Товары Donchian+Cluster (SHADOW, WATCH)",
-                strategy_id="donchian_breakout",
-                timeframe=Timeframe.D1,
-                tickers=commodity_tickers,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.00"),
-                exit_policy=smart_exit,
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="comm_tsmom_cont_1d",
-                name_ru="Товары TSMOM Continuous buf=35% (SHADOW)",
-                strategy_id="forts_tsmom_continuous",
-                timeframe=Timeframe.D1,
-                tickers=commodity_tickers,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.00"),
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="comm_vol_squeeze_1d",
-                name_ru="Товары Vol-Squeeze+SmartExit (SHADOW)",
-                strategy_id="volatility_squeeze",
-                timeframe=Timeframe.D1,
-                tickers=commodity_tickers,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.00"),
-                exit_policy=smart_exit,
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-        return {
-            "preset": "sandbox-commodities",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "bots": deployed,
-        }
+        """Deploy the sandbox commodities preset (strictly SHADOW, blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_commodities_preset(self)
 
     def deploy_sandbox_portable_alpha_preset(self) -> dict[str, Any]:
-        """Idempotently deploy Stage 17G 4-leg Stress-Hardened Portable Alpha fleet.
-
-        Hard-blocked in ``tinvest_live`` (``AI-to-Money`` wall). Applies the honest
-        Stage 17G benchmark verdicts:
-        * ``pa_core_vol_squeeze_1d`` (``PROMOTED_SHADOW``: ``S2x=+191.7k``, ``DD=3.29%``,
-          ``dt=2.41``, ``tt=3.22`` with ``min_atr_to_cost_ratio=4.0``) -> ``PAPER``
-          in sandbox (strictly ``SHADOW`` in live).
-        * ``pa_core_carry_trend_1d`` (``PROMOTED_SHADOW``: ``S2x=+83.1k``, ``dt=1.83``,
-          ``tt=2.68`` with ``e2c=OFF``) -> ``PAPER`` in sandbox (strictly ``SHADOW`` in live).
-        * ``pa_comm_vol_squeeze_1d`` (``CANDIDATE_WATCH``: ``dt=1.64 < 1.65``) -> ``SHADOW``.
-        * ``pa_comm_donchian_1d`` (``CANDIDATE_WATCH``: ``dt=1.16 < 1.65``) -> ``SHADOW``.
-
-        Configures portfolio risk to the winning Stage 17G settings:
-        ``allocation_mode="risk_parity"``, ``VT=12%``, ``max_vol_scale=3.00``,
-        ``cash_overlay_enabled=True`` (``LQDT 80%``).
-        """
-        if self._is_live_broker_mode():
-            raise BotBlockedError(
-                "Стена AI-to-Money: пресет Portable Alpha жёстко заблокирован в tinvest_live."
-            )
-        forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
-        commodity_basket = [
-            "BR_CONT",
-            "NG_CONT",
-            "SV_CONT",
-            "GD_CONT",
-            "PT_CONT",
-            "PD_CONT",
-            "CE_CONT",
-            "CC_CONT",
-        ]
-        smart_exit = ExitPolicy(
-            breakeven_r=Decimal("1.2"),
-            partial_tp_r=Decimal("1.5"),
-            partial_tp_fraction=Decimal("0.50"),
-            chandelier_atr_mult=Decimal("2.5"),
-            stagnation_bars=12,
-            stagnation_min_r=Decimal("0.30"),
-        )
-        promoted_mode: Literal["SHADOW", "PAPER"] = (
-            "SHADOW" if self._is_live_broker_mode() else "PAPER"
-        )
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="pa_core_vol_squeeze_1d",
-                name_ru="PA Core Vol-Squeeze+SE (E2C≥4)",
-                strategy_id="volatility_squeeze",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.50"),
-                exit_policy=smart_exit,
-                min_atr_to_cost_ratio=Decimal("4.00"),
-                mode=promoted_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="pa_core_carry_trend_1d",
-                name_ru="PA Core Carry-Trend+SE",
-                strategy_id="forts_carry_trend",
-                timeframe=Timeframe.D1,
-                tickers=forts_basket,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.50"),
-                exit_policy=smart_exit,
-                min_atr_to_cost_ratio=None,
-                mode=promoted_mode,
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="pa_comm_vol_squeeze_1d",
-                name_ru="PA Comm Vol-Squeeze 8B (SHADOW)",
-                strategy_id="volatility_squeeze",
-                timeframe=Timeframe.D1,
-                tickers=commodity_basket,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.50"),
-                exit_policy=smart_exit,
-                min_atr_to_cost_ratio=None,
-                mode="SHADOW",
-            ),
-            AutopilotBotCreateRequest(
-                bot_id="pa_comm_donchian_1d",
-                name_ru="PA Comm Donchian 8B (SHADOW)",
-                strategy_id="donchian_breakout",
-                timeframe=Timeframe.D1,
-                tickers=commodity_basket,
-                execution_mode="market_open",
-                risk_pct=Decimal("1.00"),
-                tp_atr_mult=Decimal("5.0"),
-                sl_atr_mult=Decimal("2.0"),
-                time_exit_bars=25,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("2.50"),
-                exit_policy=smart_exit,
-                min_atr_to_cost_ratio=None,
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-
-        # Persist winning Stage 17G portfolio risk defaults.
-        self.update_portfolio_risk_config(
-            AutopilotPortfolioRiskUpdateRequest(
-                vol_target_enabled=True,
-                target_annual_vol_pct=Decimal("12.00"),
-                max_vol_scale=Decimal("3.00"),
-                cash_overlay_enabled=True,
-                cash_overlay_target_pct=Decimal("80.00"),
-                allocation_mode="risk_parity",
-            )
-        )
-        return {
-            "preset": "sandbox-portable-alpha",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "allocation_mode": "risk_parity",
-            "target_annual_vol_pct": "12.00",
-            "max_vol_scale": "3.00",
-            "bots": deployed,
-        }
+        """Deploy the frozen 4-leg Portable Alpha preset (blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_portable_alpha_preset(self)
 
     def deploy_sandbox_bonds_preset(self) -> dict[str, Any]:
-        """Idempotently deploy the liquid OFZ-PD ``bond_carry_rotation`` bot in safe SHADOW mode.
-
-        Long-only over verified TQOB OFZ-PD issues plus ``RGBIF``. Defaults strictly to
-        ``SHADOW`` until operator verifies Walk-Forward OOS promotion.
-        """
-        bonds_basket = [
-            "SU26238RMFS4",
-            "SU26243RMFS4",
-            "SU26244RMFS2",
-            "SU26246RMFS7",
-            "SU26247RMFS5",
-            "SU26248RMFS3",
-            "RGBIF",
-        ]
-        spec = AutopilotBotCreateRequest(
-            bot_id="bonds_1d_carry_rotation",
-            name_ru="ОФЗ 1D Carry + Rotation",
-            strategy_id="bond_carry_rotation",
-            timeframe=Timeframe.D1,
-            tickers=bonds_basket,
-            execution_mode="limit_pullback",
-            risk_pct=Decimal("0.75"),
-            tp_atr_mult=Decimal("4.0"),
-            sl_atr_mult=Decimal("2.0"),
-            time_exit_bars=40,
-            ml_mode="off",
-            max_cluster_risk_pct=Decimal("2.50"),
-            mode="SHADOW",
-        )
-        bot_payload, created = self._upsert_preset_bot(spec)
-        return {
-            "preset": "sandbox-bonds",
-            "created_count": 1 if created else 0,
-            "total_bots": 1,
-            "bots": [bot_payload],
-        }
+        """Deploy the sandbox OFZ bonds preset (blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_bonds_preset(self)
 
     def deploy_sandbox_neo_intraday_preset(self) -> dict[str, Any]:
-        """Idempotently deploy SPBDMFUT neo-asset intraday bots in safe SHADOW mode.
+        """Deploy the sandbox SPBDMFUT neo-intraday preset (blocked in tinvest_live)."""
+        return _presets.deploy_sandbox_neo_intraday_preset(self)
 
-        Stage 17A ablation showed negative OOS expectancy after realistic 6 bps spread
-        on 1h/15m intraday neo-assets, so this preset strictly defaults to ``SHADOW``
-        for live signal observation without auto-execution.
-        """
-        neo_basket = [
-            "TSLAPERPA",
-            "NVDAPERPA",
-            "AMDPERPA",
-            "COINPERPA",
-            "AAPLPERPA",
-            "AMZNPERPA",
-        ]
-        neo_exit = ExitPolicy(
-            breakeven_r=Decimal("1.0"),
-            chandelier_atr_mult=Decimal("2.0"),
-            force_eod_flat=True,
-            eod_flat_time_msk="23:40",
-        )
-        preset_specs = [
-            AutopilotBotCreateRequest(
-                bot_id="neo_1h_intraday_momentum",
-                name_ru="Neo 1H Intraday Momentum",
-                strategy_id="neo_intraday_momentum",
-                timeframe=Timeframe.H1,
-                tickers=neo_basket,
-                execution_mode="market_open",
-                risk_pct=Decimal("0.50"),
-                tp_atr_mult=Decimal("2.5"),
-                sl_atr_mult=Decimal("1.5"),
-                time_exit_bars=12,
-                ml_mode="off",
-                max_cluster_risk_pct=Decimal("1.00"),
-                exit_policy=neo_exit,
-                force_eod_flat=True,
-                mode="SHADOW",
-            ),
-        ]
-        deployed: list[dict[str, Any]] = []
-        created_count = 0
-        for spec in preset_specs:
-            bot_payload, created = self._upsert_preset_bot(spec)
-            deployed.append(bot_payload)
-            if created:
-                created_count += 1
-        return {
-            "preset": "sandbox-neo-intraday",
-            "created_count": created_count,
-            "total_bots": len(deployed),
-            "bots": deployed,
-        }
+    def deploy_sandbox_global_macro_preset(self) -> dict[str, Any]:
+        """Deploy Stage 18A global macro continuous futures strictly in SHADOW."""
+        return _presets.deploy_sandbox_global_macro_preset(self)
 
     def _is_live_broker_mode(self) -> bool:
         if self._broker_mode_provider is None:
@@ -2806,42 +2084,8 @@ class BotRunnerService:
             return True  # fail-closed
 
     def demote_paper_bots_for_live(self, reason: str | None = None) -> int:
-        """AI-to-Money Wall: force all PAPER bots to SHADOW when terminal enters tinvest_live."""
-        self._ensure_seeded()
-        now = utc_now()
-        msg = (
-            str(reason).strip()
-            if reason
-            else "AI-to-Money: автоматический перевод в SHADOW при входе в tinvest_live."
-        )
-        demoted = 0
-        with self._session_factory() as session:
-            rows = (
-                session.execute(select(BotStateRecord).where(BotStateRecord.mode == "PAPER"))
-                .scalars()
-                .all()
-            )
-            for row in rows:
-                row.mode = "SHADOW"
-                row.note = msg
-                row.updated_at = now
-                session.add(
-                    BotDriftEventRecord(
-                        bot_id=row.id,
-                        event_type="AUTO_DEMOTE_LIVE_WALL",
-                        severity="WARN",
-                        action="DEMOTED",
-                        previous_mode="PAPER",
-                        new_mode="SHADOW",
-                        reason_ru=msg,
-                        metrics_json="{}",
-                        created_at=now,
-                    )
-                )
-                demoted += 1
-            if demoted > 0:
-                session.commit()
-        return demoted
+        """Auto-demote PAPER bots to SHADOW on entry to tinvest_live."""
+        return _reconcile.demote_paper_bots_for_live(self, reason=reason)
 
     def set_mode(
         self,
@@ -2941,38 +2185,15 @@ class BotRunnerService:
     # ------------------------------------------------------------------ search
 
     def _search_summary(self, report: SearchReport) -> dict[str, Any]:
-        return {
-            "run_id": report.run_id,
-            "created_at": report.created_at,
-            "tickers": report.tickers,
-            "timeframes": report.timeframes,
-            "folds_requested": report.folds_requested,
-            "embargo_bars": report.embargo_bars,
-            "trials_total": report.trials_total,
-            "trials_evaluated": report.trials_evaluated,
-            "trials_skipped": report.trials_skipped,
-            "skipped_datasets": report.skipped_datasets,
-            "promoted_shadow": report.promoted_shadow,
-            "candidate_watch": report.candidate_watch,
-            "rejected_overfit": report.rejected_overfit,
-            "rejected_costs": report.rejected_costs,
-            "cost_dominated_trials": report.cost_dominated_trials,
-            "cost_dominated_pairs": report.cost_dominated_pairs,
-            "oos_survivors": report.oos_survivors,
-            "duration_ms": report.duration_ms,
-            "preset": report.preset,
-            "filter_config": report.filter_config.model_dump(mode="json"),
-            "funnel_summary": report.funnel_summary.model_dump(mode="json"),
-            "breakdowns": report.breakdowns.model_dump(mode="json"),
-        }
+        return _telemetry.search_summary(report)
 
     @staticmethod
     def _empty_funnel_summary() -> dict[str, Any]:
-        return SearchFunnelSummary().model_dump(mode="json")
+        return _telemetry.empty_funnel_summary()
 
     @staticmethod
     def _empty_breakdowns() -> dict[str, Any]:
-        return SearchBreakdowns().model_dump(mode="json")
+        return _telemetry.empty_breakdowns()
 
     def run_search(self, request: BotSearchRequest) -> dict[str, Any]:
         """Run the mass Walk-Forward search, persist trials/candidates, optionally promote."""
@@ -3391,32 +2612,7 @@ class BotRunnerService:
 
     @staticmethod
     def _signal_record_to_payload(row: BotLiveSignalRecord) -> dict[str, Any]:
-        return {
-            "id": row.id,
-            "dedup_key": row.dedup_key,
-            "bot_id": row.bot_id,
-            "strategy_id": row.strategy_id,
-            "ticker": row.ticker,
-            "timeframe": row.timeframe,
-            "bar_ts": row.bar_ts,
-            "direction": row.direction,
-            "entry_price": _fmt_dec(row.entry_price),
-            "stop_loss": _fmt_dec(row.stop_loss),
-            "take_profit": _fmt_dec(row.take_profit),
-            "atr": _fmt_dec(row.atr),
-            "mode": row.mode,
-            "reason": row.reason,
-            "ml_score": _fmt_dec(row.ml_score),
-            "regime_id": row.regime_id,
-            "regime_label_ru": row.regime_label_ru,
-            "execution_status": row.execution_status,
-            "order_diff_id": row.order_diff_id,
-            "broker_order_id": row.broker_order_id,
-            "broker_stop_order_id": row.broker_stop_order_id,
-            "execution_venue": row.execution_venue,
-            "slippage_bps": _fmt_dec(row.slippage_bps),
-            "created_at": row.created_at.isoformat(),
-        }
+        return _telemetry.signal_record_to_payload(row)
 
     def list_live_signals(
         self,
@@ -3467,99 +2663,8 @@ class BotRunnerService:
             return None
 
     async def reconcile_positions_on_boot(self) -> dict[str, Any]:
-        """Reconcile SQLite ``open_position_json`` and ``broker_stop_order_id`` on boot.
-
-        Never re-submits orders. Clears phantom positions closed while offline and
-        logs a ``BOOT_RECONCILE_CLOSED`` drift event for operator visibility.
-        """
-        broker = self._get_broker_adapter()
-        if broker is None:
-            self._last_reconcile_status = "SKIPPED_NO_BROKER"
-            return {"status": self._last_reconcile_status, "cleared": 0}
-        try:
-            portfolio = await broker.get_portfolio()
-            open_pos_by_ticker = {
-                str(p.ticker).upper(): p for p in getattr(portfolio, "positions", []) if p.lots > 0
-            }
-            active_stop_ids: set[str] = set()
-            get_stops = getattr(broker, "get_stop_orders", None)
-            if callable(get_stops):
-                stops = await get_stops()
-                active_stop_ids = {
-                    str(s.stop_order_id) for s in stops if getattr(s, "stop_order_id", None)
-                }
-        except Exception as exc:  # noqa: BLE001
-            self._last_reconcile_status = "ERROR"
-            logger.warning("BotRunner boot reconciliation failed: %s", exc)
-            return {"status": "ERROR", "error": str(exc), "cleared": 0}
-
-        now = utc_now()
-        cleared = 0
-        stops_cleared = 0
-        with self._session_factory() as session:
-            cfgs = session.execute(select(BotConfigRecord)).scalars().all()
-            for cfg in cfgs:
-                changed = False
-                pos_data: dict[str, Any] | None = None
-                if cfg.open_position_json:
-                    try:
-                        loaded = json.loads(cfg.open_position_json)
-                        if isinstance(loaded, dict):
-                            pos_data = loaded
-                    except ValueError:
-                        pos_data = None
-                if pos_data is not None and pos_data.get("status") != "PENDING_LIMIT":
-                    ticker = str(pos_data.get("ticker") or "").upper()
-                    if ticker and ticker not in open_pos_by_ticker:
-                        cfg.open_position_json = None
-                        cfg.broker_stop_order_id = None
-                        cfg.updated_at = now
-                        changed = True
-                        cleared += 1
-                        self._log_drift_event(
-                            session,
-                            bot_id=cfg.bot_id,
-                            event_type="BOOT_RECONCILE_CLOSED",
-                            severity="INFO",
-                            action="CLEARED_STALE_POSITION",
-                            previous_mode=None,
-                            new_mode=None,
-                            reason_ru=(
-                                f"Boot reconciliation: позиция {ticker} отсутствует у брокера "
-                                "(закрыта по стопу/вручную во время простоя) — состояние очищено."
-                            ),
-                            metrics={"ticker": ticker},
-                            now=now,
-                        )
-                if (
-                    cfg.broker_stop_order_id
-                    and not changed
-                    and cfg.broker_stop_order_id not in active_stop_ids
-                ):
-                    stale_stop = cfg.broker_stop_order_id
-                    cfg.broker_stop_order_id = None
-                    if pos_data is not None:
-                        pos_data["broker_stop_order_id"] = None
-                        cfg.open_position_json = json.dumps(pos_data, ensure_ascii=False)
-                    cfg.updated_at = now
-                    stops_cleared += 1
-                    self._log_drift_event(
-                        session,
-                        bot_id=cfg.bot_id,
-                        event_type="BOOT_RECONCILE_STOP_MISSING",
-                        severity="WARN",
-                        action="CLEARED_STALE_STOP",
-                        previous_mode=None,
-                        new_mode=None,
-                        reason_ru=(
-                            f"Boot reconciliation: серверный стоп {stale_stop} не найден у брокера."
-                        ),
-                        metrics={"broker_stop_order_id": stale_stop},
-                        now=now,
-                    )
-            session.commit()
-        self._last_reconcile_status = "OK"
-        return {"status": "OK", "cleared": cleared, "stops_cleared": stops_cleared}
+        """Reconcile persisted bot open positions against broker reality without re-submitting."""
+        return await _reconcile.reconcile_positions_on_boot(self)
 
     async def _replace_server_stop_safely(
         self,
@@ -3571,59 +2676,15 @@ class BotRunnerService:
         new_stop_price: Decimal,
         old_stop_order_id: str | None,
     ) -> str | None:
-        """Replace a ``BROKER_SERVER`` stop without leaving the position unprotected.
-
-        Invariant: ALWAYS place the new stop FIRST, confirm success, and ONLY THEN
-        cancel the old stop order. Returns the new ``stop_order_id`` on success, or
-        ``old_stop_order_id`` unchanged if placement fails.
-        """
-        broker = self._get_broker_adapter()
-        if broker is None or lots <= 0:
-            return old_stop_order_id
-        post_stop = getattr(broker, "post_stop_order", None)
-        if not callable(post_stop):
-            return old_stop_order_id
-        spec = get_instrument_spec(ticker)
-        stop_px = self._quantize_for_ticker(ticker, new_stop_price)
-        offset = spec.price_step * Decimal("2")
-        limit_px = max(spec.price_step, stop_px - offset) if is_long else (stop_px + offset)
-        try:
-            stop_res = await post_stop(
-                StopOrderRequest(
-                    ticker=ticker,
-                    side=OrderSide.SELL if is_long else OrderSide.BUY,
-                    lots=lots,
-                    stop_order_type="STOP_LIMIT",
-                    stop_price=stop_px,
-                    price=limit_px,
-                    client_order_id=f"botstop:{bot_id}:{uuid.uuid4().hex[:8]}",
-                )
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Safe stop replacement aborted for %s/%s (keeping old stop %s): %s",
-                bot_id,
-                ticker,
-                old_stop_order_id,
-                exc,
-            )
-            return old_stop_order_id
-        new_stop_id = getattr(stop_res, "stop_order_id", None)
-        if not new_stop_id:
-            return old_stop_order_id
-        if old_stop_order_id and old_stop_order_id != new_stop_id:
-            cancel_stop = getattr(broker, "cancel_stop_order", None)
-            if callable(cancel_stop):
-                try:
-                    await cancel_stop(old_stop_order_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Failed to cancel old stop %s after placing %s: %s",
-                        old_stop_order_id,
-                        new_stop_id,
-                        exc,
-                    )
-        return str(new_stop_id)
+        return await _exits.replace_server_stop_safely(
+            self,
+            bot_id=bot_id,
+            ticker=ticker,
+            is_long=is_long,
+            lots=lots,
+            new_stop_price=new_stop_price,
+            old_stop_order_id=old_stop_order_id,
+        )
 
     async def _submit_reduce_only_close(
         self,
@@ -3634,31 +2695,14 @@ class BotRunnerService:
         lots: int,
         reason: str,
     ) -> bool:
-        """Close ``lots`` on the active sandbox/paper broker strictly reduce-only."""
-        if self._is_live_broker_mode() or self._is_readonly_broker_mode():
-            return False
-        broker = self._get_broker_adapter()
-        if broker is None or lots <= 0:
-            return False
-        place_order = getattr(broker, "place_order", None)
-        if not callable(place_order):
-            return False
-        try:
-            await place_order(
-                OrderRequest(
-                    ticker=ticker,
-                    side=OrderSide.SELL if is_long else OrderSide.BUY,
-                    order_type="MARKET",
-                    lots=lots,
-                    client_order_id=f"botexit:{bot_id}:{uuid.uuid4().hex[:8]}",
-                    reduce_only=True,
-                )
-            )
-            logger.info("Bot %s closed %d lots of %s (%s)", bot_id, lots, ticker, reason)
-            return True
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Reduce-only exit failed for %s/%s: %s", bot_id, ticker, exc)
-            return False
+        return await _exits.submit_reduce_only_close(
+            self,
+            bot_id=bot_id,
+            ticker=ticker,
+            is_long=is_long,
+            lots=lots,
+            reason=reason,
+        )
 
     async def _manage_pending_limit_live(
         self,
@@ -3669,100 +2713,14 @@ class BotRunnerService:
         last_ctx: BarContext,
         effective_now: datetime,
     ) -> bool:
-        """Track a working ``limit_pullback`` order; return True while still pending."""
-        broker = self._get_broker_adapter()
-        ticker = str(pos_data.get("ticker") or "").upper()
-        broker_order_id = pos_data.get("broker_order_id")
-        ttl_bars = int(pos_data.get("ttl_bars") or 1)
-        bars_waited = int(pos_data.get("bars_waited") or 0)
-        last_bar_ts = pos_data.get("last_bar_ts")
-        cur_bar_ts = last_ctx.ts.isoformat()
-        if last_bar_ts != cur_bar_ts:
-            bars_waited += 1
-            pos_data["bars_waited"] = bars_waited
-            pos_data["last_bar_ts"] = cur_bar_ts
-
-        # Check if the broker already filled the position.
-        if broker is not None:
-            try:
-                portfolio = await broker.get_portfolio()
-                pos_obj = next(
-                    (
-                        p
-                        for p in getattr(portfolio, "positions", [])
-                        if str(p.ticker).upper() == ticker and p.lots > 0
-                    ),
-                    None,
-                )
-                if pos_obj is not None:
-                    is_long = str(pos_data.get("direction") or "LONG") == "LONG"
-                    sl_raw = pos_data.get("stop_loss")
-                    new_stop_id: str | None = pos_data.get("broker_stop_order_id")
-                    if sl_raw and not new_stop_id:
-                        new_stop_id = await self._replace_server_stop_safely(
-                            bot_id=bot_id,
-                            ticker=ticker,
-                            is_long=is_long,
-                            lots=int(pos_obj.lots),
-                            new_stop_price=Decimal(str(sl_raw)),
-                            old_stop_order_id=None,
-                        )
-                    pos_data["status"] = "OPEN"
-                    pos_data["lots"] = int(pos_obj.lots)
-                    pos_data["bars_held"] = 0
-                    pos_data["partial_tp_taken"] = False
-                    pos_data["broker_stop_order_id"] = new_stop_id
-                    pos_data["high_watermark"] = pos_data.get("entry_price")
-                    pos_data["low_watermark"] = pos_data.get("entry_price")
-                    with self._session_factory() as session:
-                        cfg_upd = session.get(BotConfigRecord, bot_id)
-                        if cfg_upd is not None:
-                            cfg_upd.broker_stop_order_id = new_stop_id
-                            cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
-                            cfg_upd.updated_at = effective_now
-                            session.commit()
-                    return False
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Pending limit fill check failed for %s: %s", bot_id, exc)
-
-        # Cancel if TTL expired.
-        if bars_waited >= ttl_bars:
-            if broker is not None and broker_order_id:
-                cancel_fn = getattr(broker, "cancel_order", None)
-                if callable(cancel_fn):
-                    with contextlib.suppress(Exception):
-                        await cancel_fn(str(broker_order_id))
-            with self._session_factory() as session:
-                cfg_upd = session.get(BotConfigRecord, bot_id)
-                if cfg_upd is not None:
-                    cfg_upd.open_position_json = None
-                    cfg_upd.broker_stop_order_id = None
-                    cfg_upd.updated_at = effective_now
-                    self._log_drift_event(
-                        session,
-                        bot_id=bot_id,
-                        event_type="LIMIT_TTL_CANCELLED",
-                        severity="INFO",
-                        action="CANCELLED",
-                        previous_mode=None,
-                        new_mode=None,
-                        reason_ru=(
-                            f"limit_pullback заявка {broker_order_id or ticker} отменена "
-                            f"по TTL ({bars_waited}/{ttl_bars} баров)."
-                        ),
-                        metrics={"ticker": ticker, "bars_waited": bars_waited},
-                        now=effective_now,
-                    )
-                    session.commit()
-            return False
-
-        with self._session_factory() as session:
-            cfg_upd = session.get(BotConfigRecord, bot_id)
-            if cfg_upd is not None:
-                cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
-                cfg_upd.updated_at = effective_now
-                session.commit()
-        return True
+        return await _exits.manage_pending_limit_live(
+            self,
+            bot_id=bot_id,
+            cfg_row=cfg_row,
+            pos_data=pos_data,
+            last_ctx=last_ctx,
+            effective_now=effective_now,
+        )
 
     async def _manage_open_position_live(
         self,
@@ -3773,212 +2731,14 @@ class BotRunnerService:
         last_ctx: BarContext,
         effective_now: datetime,
     ) -> None:
-        """Apply live ``ExitPolicy`` rules to an open bot position on each closed bar/cycle."""
-        if self._is_live_broker_mode() or self._is_readonly_broker_mode():
-            return
-        ticker = str(pos_data.get("ticker") or "").upper()
-        if not ticker or ticker != last_ctx.ticker.upper():
-            return
-        policy = ExitPolicy()
-        if cfg_row.exit_policy_json and cfg_row.exit_policy_json.strip() not in ("", "{}"):
-            with contextlib.suppress(ValueError):
-                policy = ExitPolicy.model_validate_json(cfg_row.exit_policy_json)
-        if cfg_row.force_eod_flat and not policy.force_eod_flat:
-            policy = policy.model_copy(update={"force_eod_flat": True})
-        if not policy.has_any_active():
-            return
-
-        is_long = str(pos_data.get("direction") or "LONG") == "LONG"
-        entry_px = Decimal(str(pos_data.get("entry_price") or "0"))
-        cur_sl = Decimal(str(pos_data.get("stop_loss") or "0"))
-        open_lots = max(1, int(pos_data.get("lots") or 1))
-        risk_per_unit = Decimal(str(pos_data.get("risk_per_unit") or "0"))
-        if risk_per_unit <= ZERO and entry_px > ZERO and cur_sl > ZERO:
-            risk_per_unit = abs(entry_px - cur_sl)
-            pos_data["risk_per_unit"] = _fmt_dec(risk_per_unit)
-        if entry_px <= ZERO or risk_per_unit <= ZERO:
-            return
-
-        cur_close = last_ctx.bar.close
-        prev_high = Decimal(str(pos_data.get("high_watermark") or entry_px))
-        prev_low = Decimal(str(pos_data.get("low_watermark") or entry_px))
-        high_wm = max(prev_high, last_ctx.bar.high)
-        low_wm = min(prev_low, last_ctx.bar.low)
-        pos_data["high_watermark"] = _fmt_dec(high_wm)
-        pos_data["low_watermark"] = _fmt_dec(low_wm)
-
-        cur_bar_ts = last_ctx.ts.isoformat()
-        bars_held = int(pos_data.get("bars_held") or 0)
-        if pos_data.get("last_bar_ts") != cur_bar_ts:
-            bars_held += 1
-            pos_data["bars_held"] = bars_held
-            pos_data["last_bar_ts"] = cur_bar_ts
-
-        # 1. EOD Flat check (uses real MSK timestamp)
-        if policy.force_eod_flat and is_at_or_after_eod_msk(
-            effective_now, policy.eod_flat_time_msk
-        ):
-            closed = await self._submit_reduce_only_close(
-                bot_id=bot_id,
-                ticker=ticker,
-                is_long=is_long,
-                lots=open_lots,
-                reason="EOD_FLAT",
-            )
-            if closed:
-                old_stop = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
-                broker = self._get_broker_adapter()
-                if old_stop and broker is not None:
-                    cancel_stop = getattr(broker, "cancel_stop_order", None)
-                    if callable(cancel_stop):
-                        with contextlib.suppress(Exception):
-                            await cancel_stop(str(old_stop))
-                with self._session_factory() as session:
-                    cfg_upd = session.get(BotConfigRecord, bot_id)
-                    if cfg_upd is not None:
-                        cfg_upd.open_position_json = None
-                        cfg_upd.broker_stop_order_id = None
-                        cfg_upd.updated_at = effective_now
-                        session.commit()
-            return
-
-        # 2. Stagnation exit
-        unrealized_r = (
-            ((cur_close - entry_px) / risk_per_unit)
-            if is_long
-            else ((entry_px - cur_close) / risk_per_unit)
+        await _exits.manage_open_position_live(
+            self,
+            bot_id=bot_id,
+            cfg_row=cfg_row,
+            pos_data=pos_data,
+            last_ctx=last_ctx,
+            effective_now=effective_now,
         )
-        if (
-            policy.stagnation_bars is not None
-            and bars_held >= policy.stagnation_bars
-            and unrealized_r < policy.stagnation_min_r
-        ):
-            closed = await self._submit_reduce_only_close(
-                bot_id=bot_id,
-                ticker=ticker,
-                is_long=is_long,
-                lots=open_lots,
-                reason="STAGNATION",
-            )
-            if closed:
-                old_stop = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
-                broker = self._get_broker_adapter()
-                if old_stop and broker is not None:
-                    cancel_stop = getattr(broker, "cancel_stop_order", None)
-                    if callable(cancel_stop):
-                        with contextlib.suppress(Exception):
-                            await cancel_stop(str(old_stop))
-                with self._session_factory() as session:
-                    cfg_upd = session.get(BotConfigRecord, bot_id)
-                    if cfg_upd is not None:
-                        cfg_upd.open_position_json = None
-                        cfg_upd.broker_stop_order_id = None
-                        cfg_upd.updated_at = effective_now
-                        session.commit()
-            return
-
-        # 3. Partial TP (only when open_lots >= 2 and not yet taken)
-        old_stop_id = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
-        new_stop_id = old_stop_id
-        changed = False
-        if (
-            policy.partial_tp_r is not None
-            and not bool(pos_data.get("partial_tp_taken", False))
-            and open_lots >= 2
-        ):
-            fav_px = high_wm if is_long else low_wm
-            fav_r = (
-                ((fav_px - entry_px) / risk_per_unit)
-                if is_long
-                else ((entry_px - fav_px) / risk_per_unit)
-            )
-            if fav_r >= policy.partial_tp_r:
-                close_lots = int(
-                    (Decimal(open_lots) * policy.partial_tp_fraction).to_integral_value(
-                        rounding=ROUND_FLOOR
-                    )
-                )
-                close_lots = max(1, min(open_lots - 1, close_lots))
-                if await self._submit_reduce_only_close(
-                    bot_id=bot_id,
-                    ticker=ticker,
-                    is_long=is_long,
-                    lots=close_lots,
-                    reason="PARTIAL_TP",
-                ):
-                    open_lots -= close_lots
-                    pos_data["lots"] = open_lots
-                    pos_data["partial_tp_taken"] = True
-                    changed = True
-                    if cur_sl > ZERO:
-                        new_stop_id = await self._replace_server_stop_safely(
-                            bot_id=bot_id,
-                            ticker=ticker,
-                            is_long=is_long,
-                            lots=open_lots,
-                            new_stop_price=cur_sl,
-                            old_stop_order_id=str(old_stop_id) if old_stop_id else None,
-                        )
-                        old_stop_id = new_stop_id
-
-        # 4. Breakeven + Chandelier trailing stop ratchet (strictly toward profit)
-        target_sl = cur_sl
-        fav_px = high_wm if is_long else low_wm
-        fav_r = (
-            ((fav_px - entry_px) / risk_per_unit)
-            if is_long
-            else ((entry_px - fav_px) / risk_per_unit)
-        )
-        if policy.breakeven_r is not None and fav_r >= policy.breakeven_r:
-            fee_buf = policy.breakeven_fee_buffer_bps / Decimal("10000")
-            be_px = (
-                entry_px * (Decimal("1") + fee_buf)
-                if is_long
-                else entry_px * (Decimal("1") - fee_buf)
-            )
-            be_px = self._quantize_for_ticker(ticker, be_px)
-            if (is_long and be_px > target_sl) or (
-                not is_long and (target_sl <= ZERO or be_px < target_sl)
-            ):
-                target_sl = be_px
-        if (
-            policy.chandelier_atr_mult is not None
-            and last_ctx.atr is not None
-            and last_ctx.atr > ZERO
-        ):
-            cand_sl = (
-                high_wm - policy.chandelier_atr_mult * last_ctx.atr
-                if is_long
-                else low_wm + policy.chandelier_atr_mult * last_ctx.atr
-            )
-            cand_sl = self._quantize_for_ticker(ticker, max(Decimal("0.0001"), cand_sl))
-            if (is_long and cand_sl > target_sl) or (
-                not is_long and (target_sl <= ZERO or cand_sl < target_sl)
-            ):
-                target_sl = cand_sl
-
-        if target_sl != cur_sl and target_sl > ZERO:
-            new_stop_id = await self._replace_server_stop_safely(
-                bot_id=bot_id,
-                ticker=ticker,
-                is_long=is_long,
-                lots=open_lots,
-                new_stop_price=target_sl,
-                old_stop_order_id=str(old_stop_id) if old_stop_id else None,
-            )
-            if new_stop_id != old_stop_id or self._get_broker_adapter() is None:
-                pos_data["stop_loss"] = _fmt_dec(target_sl)
-                pos_data["broker_stop_order_id"] = new_stop_id
-                changed = True
-
-        if changed or prev_high != high_wm or prev_low != low_wm:
-            with self._session_factory() as session:
-                cfg_upd = session.get(BotConfigRecord, bot_id)
-                if cfg_upd is not None:
-                    cfg_upd.broker_stop_order_id = new_stop_id
-                    cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
-                    cfg_upd.updated_at = effective_now
-                    session.commit()
 
     async def stop(self) -> None:
         """Stop the background live scanner loop cleanly."""
@@ -4395,8 +3155,8 @@ class BotRunnerService:
                     if isinstance(reg, dict):
                         regime_id = reg.get("regime_id")
                         regime_label_ru = reg.get("label_ru")
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Regime provider skipped for %s/%s: %s", bot_id, ticker, exc)
 
             execution_status = "SHADOW_LOGGED"
             submitted_lots = 1
@@ -4569,39 +3329,15 @@ class BotRunnerService:
     # ------------------------------------------------------------------ search reads
 
     def _empty_search_run(self) -> dict[str, Any]:
-        return {
-            "has_data": False,
-            "run_id": None,
-            "status": None,
-            "created_at": None,
-            "request": None,
-            "summary": None,
-            "preset": None,
-            "filter_config": None,
-            "funnel_summary": self._empty_funnel_summary(),
-            "breakdowns": self._empty_breakdowns(),
-            "candidates": [],
-            "trials": [],
-            "total_trials": 0,
-        }
+        return _telemetry.empty_search_run()
 
     @staticmethod
     def _candidate_filter_reasons(row: BotCandidateRecord) -> list[str]:
-        try:
-            loaded = json.loads(row.filter_reasons_json or "[]")
-        except ValueError:
-            return []
-        if isinstance(loaded, list):
-            return [str(item) for item in loaded]
-        return []
+        return _telemetry.candidate_filter_reasons(row)
 
     @staticmethod
     def _candidate_funnels(row: BotCandidateRecord) -> dict[str, Any]:
-        try:
-            loaded = json.loads(row.funnel_json or "{}")
-        except ValueError:
-            return {}
-        return loaded if isinstance(loaded, dict) else {}
+        return _telemetry.candidate_funnels(row)
 
     def _search_run_payload(
         self,
@@ -4840,27 +3576,7 @@ class BotRunnerService:
     # ------------------------------------------------------------------ analytics
 
     def _empty_analytics(self) -> dict[str, Any]:
-        return {
-            "has_data": False,
-            "group_id": None,
-            "ticker": None,
-            "timeframe": None,
-            "created_at": None,
-            "initial_capital_rub": "0.00",
-            "total_net_pnl_rub": "0.00",
-            "total_gross_pnl_rub": "0.00",
-            "total_costs_rub": "0.00",
-            "total_fees_rub": "0.00",
-            "total_slippage_rub": "0.00",
-            "cost_share_pct": None,
-            "cost_flag": "OK",
-            "combined_max_dd_pct": "0.00",
-            "combined_max_dd_rub": "0.00",
-            "combined_end_equity_rub": "0.00",
-            "combined_equity_curve": [],
-            "bots": [],
-            "correlation": {"bot_ids": [], "bot_names": [], "dates": [], "matrix": []},
-        }
+        return _telemetry.empty_analytics()
 
     def get_analytics(self) -> dict[str, Any]:
         """Aggregate equity curves, drawdown, cost share, and cross-bot correlation."""

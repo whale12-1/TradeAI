@@ -1,0 +1,359 @@
+/** Order, RiskEngine, OrderDiff, ActiveOrder and ConditionalOrder API types (Stage 18A split). */
+
+import type { ActiveNewsShock, PersonalMetaPrediction } from "./api";
+import type { BrokerMode } from "./market";
+
+export type OrderSide = "buy" | "sell";
+export type OrderType = "MARKET" | "LIMIT";
+export type ActiveOrderStatus = "ACTIVE" | "FILLED" | "CANCELLED";
+export type RiskCheckSeverity = "OK" | "WARN" | "BLOCK";
+export type OrderDiffStatus = "DRAFT" | "EXECUTING" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
+
+export interface RiskLimits {
+  trading_halted: boolean;
+  reason?: string | null;
+  max_risk_per_trade_pct: string;
+  max_position_weight_pct: string;
+  max_position_pct: string;
+  daily_loss_limit_pct: string;
+  max_daily_loss_rub: string;
+  max_trades_per_day?: number;
+  cooldown_losses_trigger?: number;
+  cooldown_minutes?: number;
+  cooldown_until_utc?: string | null;
+  stock_commission_pct?: string;
+  futures_commission_pct?: string;
+  block_overnight_warn?: boolean;
+  updated_at?: string | null;
+}
+
+export interface RiskLimitsUpdatePayload {
+  max_risk_per_trade_pct?: string;
+  max_position_weight_pct?: string;
+  daily_loss_limit_pct?: string;
+  max_daily_loss_rub?: string;
+  max_trades_per_day?: number;
+  cooldown_losses_trigger?: number;
+  cooldown_minutes?: number;
+  stock_commission_pct?: string;
+  futures_commission_pct?: string;
+  block_overnight_warn?: boolean;
+}
+
+export interface RiskCheckItem {
+  code: string;
+  severity: RiskCheckSeverity;
+  message: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface OrderDiffSideSnapshot {
+  cash_rub: string;
+  position_lots: number;
+  position_qty: number;
+  position_value_rub: string;
+  ticker_weight_pct: string;
+  sector_weight_pct: string;
+}
+
+export interface OrderExecutionResult {
+  order_id: string;
+  ticker: string;
+  side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
+  lots: number;
+  quantity: number;
+  price: string;
+  commission_rub: string;
+  status: string;
+  executed_at: string;
+}
+
+export interface PreTradeChecks {
+  spread?: {
+    spread_abs: string | null;
+    spread_bps: string | null;
+    spread_atr_pct: string | null;
+    status: RiskCheckSeverity;
+  };
+  correlation?: {
+    status: RiskCheckSeverity;
+    group: string | null;
+    max_effective_corr: string;
+    peers: Array<{ ticker: string; corr: string | null; group: string | null; effective: string }>;
+  };
+  news_shock?: ActiveNewsShock | null;
+  portfolio_heat?: {
+    open_risk_rub: string;
+    heat_pct: string;
+    warn_pct: string;
+    max_pct: string;
+  };
+  clearing?: { in_window: boolean; window: string | null };
+}
+
+export interface NewsShockEvent {
+  id: string;
+  title: string;
+  sentiment: string;
+  impact_score: number;
+  shock_level: string;
+  category: string;
+  tickers: string[];
+  primary_source: string;
+  url: string;
+  classified_by?: string;
+  ts_published_utc: string;
+}
+
+export interface PostTradeMetric {
+  ticker: string;
+  side: "LONG" | "SHORT";
+  entry_ts: string;
+  exit_ts: string;
+  entry_price: string;
+  exit_price: string;
+  lots: number;
+  net_pnl_rub: string;
+  commission_rub: string;
+  order_diff_id: string | null;
+  journal_tags: string[];
+  discipline_score: number | null;
+  planned_sl: string | null;
+  planned_risk_rub: string | null;
+  mae: string | null;
+  mfe: string | null;
+  mae_r: string | null;
+  mfe_r: string | null;
+  realized_r: string | null;
+  fees_to_gross_pct: string | null;
+  early_exit_high_mfe: boolean;
+  stop_status: "OK" | "VIOLATED" | "NO_STOP";
+  stop_violated: boolean;
+  stop_reason: string | null;
+}
+
+export interface PostTradeFacts {
+  trades_count: number;
+  win_rate_pct?: string;
+  net_pnl_rub?: string;
+  avg_mae_r?: string | null;
+  avg_mfe_r?: string | null;
+  avg_realized_r?: string | null;
+  stop_violated_count?: number;
+  findings: Array<{ code: string; severity: string; fact: string }>;
+}
+
+export interface PostTradeCoachResponse {
+  provider: string;
+  facts: PostTradeFacts;
+  coach_markdown: string;
+  trades: PostTradeMetric[];
+}
+
+export interface OrderDiffView {
+  id: string;
+  broker_mode: BrokerMode;
+  source: string;
+  status: OrderDiffStatus;
+  verdict: RiskCheckSeverity;
+  ticker: string;
+  ticker_name: string;
+  sector: string;
+  side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  entry_price: string;
+  stop_loss: string | null;
+  take_profit: string | null;
+  stop_distance_pct: string | null;
+  take_distance_pct: string | null;
+  notional_rub: string;
+  commission_rub: string;
+  total_cash_impact_rub: string;
+  risk_rub: string | null;
+  risk_pct: string | null;
+  potential_profit_rub: string | null;
+  risk_reward_ratio: string | null;
+  before: OrderDiffSideSnapshot;
+  after: OrderDiffSideSnapshot;
+  stop_noise_prob_pct?: string | null;
+  safe_stop_price?: string | null;
+  noise_band_low?: string | null;
+  noise_band_high?: string | null;
+  round_trip_commission_rub?: string;
+  estimated_spread_cost_rub?: string;
+  total_friction_rub?: string;
+  friction_pct_of_target?: string | null;
+  commission_rate_pct?: string;
+  is_short_entry?: boolean;
+  personal_meta?: PersonalMetaPrediction | null;
+  active_news_shock?: ActiveNewsShock | null;
+  pre_trade_checks?: PreTradeChecks | null;
+  checks: RiskCheckItem[];
+  execution: OrderExecutionResult | null;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+  executed_at: string | null;
+}
+
+export interface OrderDiffCreatePayload {
+  ticker: string;
+  side: OrderSide;
+  order_type?: OrderType;
+  limit_price?: string | null;
+  entry_price?: string | null;
+  stop_loss?: string | null;
+  take_profit?: string | null;
+  risk_pct?: string | null;
+  risk_rub?: string | null;
+  notional_rub?: string | null;
+  lots?: number | null;
+  source?: string;
+  reason?: string | null;
+}
+
+export interface TradeRecordView {
+  id: number;
+  account_id: string;
+  ticker: string;
+  side: OrderSide;
+  quantity: number;
+  lots: number;
+  lot_size: number;
+  price: string;
+  notional_rub: string;
+  commission_rub: string;
+  executed_at: string;
+}
+
+/* ============================================================================
+ * Stage 2 — Model Hub
+ * ========================================================================== */
+
+
+export interface TapePrint {
+  ts: string;
+  price: string;
+  lots: number;
+  side: "BUY" | "SELL";
+  notional_rub: string;
+}
+
+export interface ActiveOrder {
+  id: string;
+  ticker: string;
+  ticker_name: string;
+  side: OrderSide;
+  order_type: OrderType;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  limit_price: string;
+  reserved_cash_rub: string;
+  reserved_shares: number;
+  status: ActiveOrderStatus;
+  created_at: string;
+  updated_at: string;
+  filled_at: string | null;
+  cancelled_at: string | null;
+  diff_id: string | null;
+}
+
+export interface OrderUpdateEvent {
+  event: "PLACED" | "FILLED" | "CANCELLED";
+  order_id: string;
+  ticker: string;
+  side: OrderSide;
+  order_type: OrderType;
+  lots: number;
+  quantity: number;
+  price: string;
+  status: ActiveOrderStatus;
+  ts: string;
+  message: string | null;
+}
+
+export interface CancelAllOrdersResponse {
+  cancelled_count: number;
+}
+
+
+export type ExecutionVenue = "LOCAL_TERMINAL" | "BROKER_SERVER";
+export type ConditionalOrderType =
+  | "STOP_LIMIT"
+  | "STOP_LOSS"
+  | "TAKE_PROFIT"
+  | "OCO"
+  | "TRAILING_STOP";
+export type ConditionalOrderStatus =
+  | "DRAFT"
+  | "ACTIVE"
+  | "TRIGGERED"
+  | "FILLED"
+  | "CANCELLED"
+  | "CANCELLED_BY_OCO"
+  | "REJECTED";
+
+export interface ConditionalOrderView {
+  id: string;
+  ticker: string;
+  side: "buy" | "sell";
+  order_type: ConditionalOrderType;
+  status: ConditionalOrderStatus;
+  lots: number;
+  quantity: number;
+  lot_size: number;
+  trigger_price: string;
+  limit_price: string | null;
+  protective_spread_pct: string;
+  trail_offset_pct: string | null;
+  peak_price: string | null;
+  oco_group_id: string | null;
+  oco_leg_role: string | null;
+  linked_order_id: string | null;
+  estimated_notional_rub: string | null;
+  estimated_commission_rub: string | null;
+  max_slippage_rub: string | null;
+  thesis: string;
+  risk_notes: string[];
+  broker_order_id: string | null;
+  broker_stop_order_id?: string | null;
+  execution_venue?: ExecutionVenue;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConditionalOrdersListResponse {
+  orders: ConditionalOrderView[];
+  count: number;
+}
+
+export interface ConditionalOrderDraftPayload {
+  ticker: string;
+  side: "buy" | "sell";
+  order_type: ConditionalOrderType;
+  lots: number;
+  trigger_price?: string;
+  protective_spread_pct?: string;
+  take_profit_price?: string;
+  stop_loss_price?: string;
+  trail_offset_pct?: string;
+  reference_price?: string;
+  execution_venue?: ExecutionVenue;
+  thesis?: string;
+}
+
+export interface ConditionalOrderMutationResponse {
+  order: ConditionalOrderView;
+  orders: ConditionalOrderView[];
+  oco_group_id?: string | null;
+  count: number;
+}
+
+// Python Extensions SDK

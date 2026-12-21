@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
-  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -19,6 +18,7 @@ import {
   deploySandboxCommoditiesPreset,
   deploySandboxEquitiesPreset,
   deploySandboxFortsPreset,
+  deploySandboxGlobalMacroPreset,
   deploySandboxNeoIntradayPreset,
   deploySandboxPairsPreset,
   deploySandboxPortableAlphaPreset,
@@ -40,6 +40,9 @@ import type {
   Timeframe,
 } from "../types/api";
 import { Badge, Button, type BadgeVariant } from "./ui";
+import { AutopilotBasisStrip } from "./autopilot/AutopilotBasisStrip";
+import { AutopilotBotRow } from "./autopilot/AutopilotBotRow";
+import { AutopilotRiskBar } from "./autopilot/AutopilotRiskBar";
 
 const STRATEGY_OPTIONS = [
   { id: "forts_tsmom_continuous", label: "FORTS TSMOM Continuous (CTA, SHADOW)" },
@@ -338,6 +341,26 @@ export function AutopilotView({
     }
   };
 
+  const handleDeployGlobalMacroPreset = async () => {
+    if (isLiveBlocked) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxGlobalMacroPreset();
+      onEvent?.(
+        "ok",
+        `Пресет Глобал развёрнут в SHADOW (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Не удалось развернуть пресет Глобал (SHADOW)",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAddBot = async (e: FormEvent) => {
     e.preventDefault();
     const tickers = tickersInput
@@ -565,247 +588,23 @@ export function AutopilotView({
         </div>
       )}
 
-      {/* Stage 17C: Compact Portfolio Risk & Vol-Targeting Bar */}
-      <div
-        data-testid="autopilot-portfolio-risk-bar"
-        className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-      >
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="text-[var(--text-muted)] whitespace-nowrap">Vol-Target:</span>
-          <div className="inline-flex items-center rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5">
-            {(
-              [
-                { value: "0", label: "Выкл" },
-                { value: "10", label: "10%" },
-                { value: "12", label: "12%" },
-                { value: "15", label: "15%" },
-              ] as const
-            ).map((opt) => {
-              const pr = status?.portfolio_risk;
-              const activeVal = pr?.vol_target_enabled
-                ? String(Math.round(Number(pr.target_annual_vol_pct)))
-                : "0";
-              const isSelected = activeVal === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  data-testid={`vol-target-btn-${opt.value}`}
-                  disabled={busy}
-                  onClick={() => void handleSetVolTarget(opt.value)}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium font-num transition-colors ${
-                    isSelected
-                      ? "bg-[#3B82F6]/20 text-[#93C5FD]"
-                      : "text-[var(--text-secondary)] hover:bg-white/[0.06]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* Stage 17C/18A: Compact Portfolio Risk & Vol-Targeting Bar */}
+      <AutopilotRiskBar
+        status={status}
+        busy={busy}
+        isLiveBlocked={isLiveBlocked}
+        onSetVolTarget={(v) => void handleSetVolTarget(v)}
+        onSetAllocationMode={(m) => void handleSetAllocationMode(m)}
+        onToggleCashOverlay={() => void handleToggleCashOverlay()}
+        onDeployEquitiesPreset={() => void handleDeployEquitiesPreset()}
+        onDeployPairsPreset={() => void handleDeployPairsPreset()}
+        onDeployCommoditiesPreset={() => void handleDeployCommoditiesPreset()}
+        onDeployPortableAlphaPreset={() => void handleDeployPortableAlphaPreset()}
+        onDeployGlobalMacroPreset={() => void handleDeployGlobalMacroPreset()}
+      />
 
-          <span
-            data-testid="vol-target-scale-badge"
-            className="text-[var(--text-secondary)] font-num whitespace-nowrap"
-          >
-            Scale:{" "}
-            <strong className="text-[var(--text-primary)]">
-              {status?.portfolio_risk?.current_vol_scale
-                ? `${formatPrice(status.portfolio_risk.current_vol_scale)}×`
-                : "1,00×"}
-            </strong>
-          </span>
-
-          <span className="text-[var(--text-secondary)] font-num whitespace-nowrap">
-            Heat:{" "}
-            <strong className="text-[var(--text-primary)]">
-              {status?.portfolio_risk
-                ? `${formatPrice(status.portfolio_risk.current_heat_pct)}% / ${formatPrice(status.portfolio_risk.max_portfolio_heat_pct)}%`
-                : "—"}
-            </strong>
-          </span>
-
-          <span className="text-[var(--text-muted)] whitespace-nowrap">Аллокация:</span>
-          <div
-            data-testid="allocation-mode-toggle"
-            className="inline-flex items-center rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5"
-          >
-            {(
-              [
-                { value: "equal", label: "Равные" },
-                { value: "risk_parity", label: "Risk Parity" },
-              ] as const
-            ).map((opt) => {
-              const activeMode = status?.portfolio_risk?.allocation_mode ?? "equal";
-              const isSelected = activeMode === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  data-testid={`allocation-mode-btn-${opt.value}`}
-                  disabled={busy}
-                  onClick={() => void handleSetAllocationMode(opt.value)}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? "bg-[#3B82F6]/20 text-[#93C5FD]"
-                      : "text-[var(--text-secondary)] hover:bg-white/[0.06]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            data-testid="cash-overlay-toggle-btn"
-            disabled={busy || isLiveBlocked}
-            onClick={() => void handleToggleCashOverlay()}
-            title={
-              isLiveBlocked
-                ? "Заблокировано в tinvest_live"
-                : "Парковать до 80% свободного кэша в LQDT (20% буфер под ГО)"
-            }
-            className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium transition-colors whitespace-nowrap ${
-              status?.portfolio_risk?.cash_overlay_enabled
-                ? "border-[#22C55E]/40 bg-[#22C55E]/12 text-[#86EFAC]"
-                : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:bg-white/[0.06]"
-            } disabled:opacity-50`}
-          >
-            Cash-Overlay (LQDT 80%)
-            {status?.portfolio_risk?.cash_overlay_enabled ? " • ВКЛ" : ""}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-equities-preset-btn"
-            onClick={() => void handleDeployEquitiesPreset()}
-            disabled={busy}
-            title="Развернуть пресет Акции TQBR + FORTS Carry-Trend"
-          >
-            <span>Акции TQBR</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-pairs-preset-btn"
-            onClick={() => void handleDeployPairsPreset()}
-            disabled={busy}
-            title="Развернуть пресет Пары (все в SHADOW после аудита беты SBER/SBERP)"
-          >
-            <span>Пары</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-commodities-preset-btn"
-            onClick={() => void handleDeployCommoditiesPreset()}
-            disabled={busy}
-            title="Развернуть срочные товарные фьючерсы FORTS BR/NG/SV/GD (все в SHADOW)"
-          >
-            <span>Товары (BR/NG/SV/GD)</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-portable-alpha-btn"
-            onClick={() => void handleDeployPortableAlphaPreset()}
-            disabled={busy || isLiveBlocked}
-            title={
-              isLiveBlocked
-                ? "Заблокировано в tinvest_live (стена AI-to-Money)"
-                : "Развернуть проверенный 4-ногий Portable Alpha (Risk Parity, VT 12%, LQDT 80%)"
-            }
-          >
-            <Rocket className="h-3.5 w-3.5 text-[#3B82F6]" strokeWidth={1.5} />
-            <span>Portable Alpha (4 ноги)</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Stage 17D: Compact Perpetual-vs-Spot Basis Radar strip */}
-      <div
-        data-testid="autopilot-basis-radar"
-        className="shrink-0 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px]"
-      >
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <span className="text-[var(--text-muted)] uppercase tracking-wider font-medium whitespace-nowrap">
-            Basis Radar
-          </span>
-          {!basisRadar || basisRadar.pairs.length === 0 ? (
-            <span className="text-[var(--text-muted)]">Ожидание котировок…</span>
-          ) : (
-            basisRadar.pairs.map((pair) => {
-              const liveVal = pair.latest_live?.basis_pct ?? null;
-              const histVal = pair.historical_1d.last_basis_pct;
-              const rawVal = liveVal ?? histVal;
-              const numVal = rawVal != null ? Number(rawVal) : null;
-              const colorClass =
-                numVal == null
-                  ? "text-[var(--text-muted)]"
-                  : numVal > 0
-                    ? "text-[#22C55E]"
-                    : numVal < 0
-                      ? "text-[#EF4444]"
-                      : "text-[var(--text-secondary)]";
-              return (
-                <span
-                  key={`${pair.perp_ticker}/${pair.spot_ticker}`}
-                  data-testid={`basis-pair-${pair.perp_ticker}`}
-                  className="inline-flex items-center gap-1 font-num whitespace-nowrap"
-                  title={
-                    pair.historical_1d.avg_30d_basis_pct
-                      ? `30д средн.: ${formatPrice(pair.historical_1d.avg_30d_basis_pct)}%`
-                      : "Нет 30д истории"
-                  }
-                >
-                  <span className="text-[var(--text-secondary)]">
-                    {pair.perp_ticker}/{pair.spot_ticker}:
-                  </span>
-                  <span className={colorClass}>
-                    {rawVal != null ? `${numVal != null && numVal > 0 ? "+" : ""}${formatPrice(rawVal)}%` : "—"}
-                  </span>
-                </span>
-              );
-            })
-          )}
-        </div>
-        <div className="flex items-center gap-3 shrink-0 font-num">
-          {status?.forward_test && (
-            <span
-              data-testid="autopilot-forward-test-badge"
-              className="inline-flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)] whitespace-nowrap"
-              title={
-                status.forward_test.frozen_at
-                  ? `Заморозка параметров: ${status.forward_test.frozen_at}`
-                  : "Параметры ещё не заморожены"
-              }
-            >
-              <Badge variant={status.forward_test.ready_for_review ? "positive" : "neutral"}>
-                Форвард-тест: {status.forward_test.active_trading_days}/{status.forward_test.target_days} дн.
-              </Badge>
-              <span>
-                Fill {status.forward_test.fill_rate_pct != null ? `${formatPrice(status.forward_test.fill_rate_pct)}%` : "—"}
-                {" / "}
-                Slip {status.forward_test.avg_slippage_bps != null ? `${formatPrice(status.forward_test.avg_slippage_bps)} б.п.` : "—"}
-              </span>
-              {status.forward_test.e2c_filtered_count > 0 && (
-                <span className="text-[#F59E0B]">
-                  E2C: {status.forward_test.e2c_filtered_count}
-                </span>
-              )}
-            </span>
-          )}
-          <span className="text-[10px] font-num text-[var(--text-muted)] whitespace-nowrap">
-            Снимков: {basisRadar?.snapshots_count ?? 0}
-          </span>
-        </div>
-      </div>
+      {/* Stage 17D/17G: Compact Perpetual-vs-Spot Basis Radar strip */}
+      <AutopilotBasisStrip basisRadar={basisRadar} status={status} />
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -843,170 +642,18 @@ export function AutopilotView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {status.bots.map((bot) => {
-                    const isActive = bot.mode === "SHADOW" || bot.mode === "PAPER";
-                    const isAuto = bot.mode === "PAPER";
-                    const pnlNum = Number(bot.daily_pnl_rub || 0);
-                    const rawLayers = bot.active_layers ?? [];
-                    const hasE2cBadge = rawLayers.some((l) => l.startsWith("E2C"));
-                    const layers =
-                      !hasE2cBadge &&
-                      bot.min_atr_to_cost_ratio != null &&
-                      Number(bot.min_atr_to_cost_ratio) > 0
-                        ? [...rawLayers, `E2C ≥ ${formatPrice(bot.min_atr_to_cost_ratio)}`]
-                        : rawLayers;
-                    return (
-                      <tr
-                        key={bot.bot_id}
-                        data-testid={`autopilot-bot-row-${bot.bot_id}`}
-                        className="hover:bg-[var(--bg-hover)]/50 transition-colors"
-                      >
-                        <td className="py-2 px-3">
-                          <div className="font-medium text-[var(--text-primary)] whitespace-nowrap">
-                            {bot.name_ru}
-                          </div>
-                          <div className="text-[10px] text-[var(--text-muted)] font-mono whitespace-nowrap">
-                            {bot.strategy_id} · {bot.execution_mode}
-                          </div>
-                          {bot.last_error && (
-                            <div className="text-[10px] text-[#FCA5A5] truncate max-w-[260px]">
-                              {bot.last_error}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 px-2 font-mono text-[var(--text-secondary)] whitespace-nowrap">
-                          {bot.timeframe}
-                        </td>
-                        <td className="py-2 px-2 text-[var(--text-secondary)] max-w-[200px]">
-                          <div className="truncate">{bot.tickers.join(", ")}</div>
-                          {bot.active_contracts &&
-                            Object.keys(bot.active_contracts).length > 0 && (
-                              <div
-                                data-testid={`bot-active-contracts-${bot.bot_id}`}
-                                className="text-[10px] text-[var(--text-muted)] font-mono truncate"
-                                title={Object.entries(bot.active_contracts)
-                                  .map(([sym, con]) => `${sym} → ${con}`)
-                                  .join(", ")}
-                              >
-                                {Object.entries(bot.active_contracts)
-                                  .map(([, con]) => con)
-                                  .join(" · ")}
-                              </div>
-                            )}
-                        </td>
-                        <td className="py-2 px-2 whitespace-nowrap">
-                          {layers.length > 0 ? (
-                            <div className="flex flex-wrap gap-1" data-testid={`bot-layers-${bot.bot_id}`}>
-                              {layers.map((lbl) => (
-                                <Badge key={lbl} variant="neutral">
-                                  {lbl}
-                                </Badge>
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="text-[var(--text-muted)]">—</span>
-                          )}
-                        </td>
-                        <td className="py-2 px-2 whitespace-nowrap">
-                          <Badge variant={isAuto ? "positive" : isActive ? "accent" : "neutral"}>
-                            {isAuto
-                              ? brokerMode === "tinvest_sandbox"
-                                ? "SANDBOX AUTO"
-                                : "PAPER AUTO"
-                              : bot.mode}
-                          </Badge>
-                        </td>
-                        <td className="py-2 px-2 whitespace-nowrap">
-                          {bot.broker_stop_order_id || bot.server_stop_active ? (
-                            <span
-                              className="inline-flex items-center gap-1 text-[10.5px] text-[#22C55E]"
-                              data-testid={`bot-stop-status-${bot.bot_id}`}
-                            >
-                              <ShieldCheck className="h-3 w-3" strokeWidth={1.5} />
-                              {bot.open_position?.stop_loss
-                                ? `Активен ${formatPrice(String(bot.open_position.stop_loss))}`
-                                : "BROKER_SERVER"}
-                            </span>
-                          ) : (
-                            <span className="text-[var(--text-muted)]">—</span>
-                          )}
-                        </td>
-                        <td
-                          className="py-2 px-2 text-right font-num text-[var(--text-secondary)] whitespace-nowrap"
-                          data-testid={`bot-weight-${bot.bot_id}`}
-                          title={
-                            bot.risk_parity_multiplier
-                              ? `Множитель риска: ${formatPrice(bot.risk_parity_multiplier)}×`
-                              : undefined
-                          }
-                        >
-                          {bot.allocation_weight_pct != null
-                            ? `${formatPrice(bot.allocation_weight_pct)}%`
-                            : "—"}
-                        </td>
-                        <td
-                          className="py-2 px-2 text-right font-num text-[var(--text-secondary)] whitespace-nowrap"
-                          data-testid={`bot-telemetry-${bot.bot_id}`}
-                        >
-                          {bot.fill_rate_pct != null ? `${bot.fill_rate_pct}%` : "—"}
-                          {" / "}
-                          {bot.avg_slippage_bps != null ? `${bot.avg_slippage_bps} б.п.` : "—"}
-                        </td>
-                        <td
-                          className={`py-2 px-2 text-right font-num whitespace-nowrap ${
-                            pnlNum > 0
-                              ? "text-[#22C55E]"
-                              : pnlNum < 0
-                                ? "text-[#EF4444]"
-                                : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {formatPrice(bot.daily_pnl_rub)} ₽
-                        </td>
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy || isLiveBlocked}
-                              onClick={() => void handlePromoteSandbox(bot)}
-                              title={
-                                isLiveBlocked
-                                  ? "Заблокировано в tinvest_live"
-                                  : isAuto
-                                    ? "Перевести в SHADOW"
-                                    : "Активировать авто-исполнение"
-                              }
-                            >
-                              {isAuto ? "SHADOW" : "AUTO"}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => void handleToggleBotMode(bot)}
-                              title={isActive ? "Пауза бота" : "Активировать бота"}
-                            >
-                              {isActive ? (
-                                <Pause className="h-3.5 w-3.5 text-[#F59E0B]" strokeWidth={1.5} />
-                              ) : (
-                                <Play className="h-3.5 w-3.5 text-[#22C55E]" strokeWidth={1.5} />
-                              )}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => void handleDeleteBot(bot.bot_id)}
-                              title="Удалить бота"
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)] hover:text-[#EF4444]" strokeWidth={1.5} />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {status.bots.map((bot) => (
+                    <AutopilotBotRow
+                      key={bot.bot_id}
+                      bot={bot}
+                      brokerMode={brokerMode}
+                      busy={busy}
+                      isLiveBlocked={isLiveBlocked}
+                      onPromoteSandbox={(b) => void handlePromoteSandbox(b)}
+                      onToggleBotMode={(b) => void handleToggleBotMode(b)}
+                      onDeleteBot={(id) => void handleDeleteBot(id)}
+                    />
+                  ))}
                 </tbody>
               </table>
             )}
