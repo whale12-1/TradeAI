@@ -67,6 +67,7 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "tqbr_cross_sectional_momentum",
     "forts_carry_trend",
     "pairs_zscore_reversion",
+    "forts_tsmom_continuous",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -1529,6 +1530,84 @@ class PairsZScoreReversionStrategy(BotStrategy):
         return None
 
 
+class FortsTsmomContinuousStrategy(BotStrategy):
+    """Stage 17D continuous multi-horizon CTA / TSMOM strategy for FORTS perpetuals (``1d``).
+
+    Emits strictly causal multi-horizon (``20d / 60d / 120d``) volatility-normalized trend
+    signals with asymmetric FORTS carry tilt and rebalance buffer metadata. Full portfolio
+    inverse-volatility sizing + cluster cap + rebalance deadband runs in
+    :func:`src.bots.tsmom.run_forts_tsmom_replay` and in ``BotRunnerService``.
+    """
+
+    id = "forts_tsmom_continuous"
+    name_ru = "FORTS TSMOM Continuous (CTA)"
+    description_ru = (
+        "Непрерывный мульти-горизонтный CTA-тренд (20/60/120 дн.) с нормировкой к "
+        "EWMA-волатильности, кластерным лимитом и буфером ребалансировки (25–35%), "
+        "снижающим оборачиваемость и потери в Stress 2×."
+    )
+    default_params = {
+        "horizons": "20,60,120",
+        "rebalance_buffer_pct": "0.30",
+        "target_annual_vol_pct": "10.00",
+        "min_abs_signal": "0.05",
+    }
+
+    def __init__(
+        self,
+        *,
+        min_abs_signal: Decimal = Decimal("0.20"),
+        rebalance_buffer_pct: Decimal = Decimal("0.30"),
+    ) -> None:
+        self.min_abs_signal = min_abs_signal
+        self.rebalance_buffer_pct = rebalance_buffer_pct
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        from src.domain.instruments import get_instrument_spec
+
+        vol = ctx.local_vol_20
+        e20 = ctx.ema20
+        e50 = ctx.ema50
+        e100 = ctx.ema100
+        if vol is None or vol <= ZERO or e20 is None or e50 is None:
+            return None
+        close = ctx.bar.close
+        if close <= ZERO:
+            return None
+
+        # Causal multi-horizon proxy from BarContext (fast: EMA20 vs EMA50, slow: EMA50 vs EMA100)
+        z_fast = ((close - e20) / close) / (vol * Decimal("4.47"))
+        z_med = ((e20 - e50) / e50) / (vol * Decimal("7.75"))
+        z_slow = ((e50 - e100) / e100) / (vol * Decimal("10.95")) if e100 is not None else z_med
+        s_fast = z_fast / (_ONE + abs(z_fast))
+        s_med = z_med / (_ONE + abs(z_med))
+        s_slow = z_slow / (_ONE + abs(z_slow))
+        sig = q4(Decimal("0.25") * s_fast + Decimal("0.40") * s_med + Decimal("0.35") * s_slow)
+
+        spec = get_instrument_spec(ctx.ticker)
+        long_bps, _short_bps = spec.asymmetric_funding_bps()
+        if sig > ZERO and long_bps > ZERO:
+            sig = q4(max(ZERO, sig - long_bps * Decimal("0.025")))
+
+        if abs(sig) < self.min_abs_signal:
+            return None
+        direction: SignalDirection = "LONG" if sig > ZERO else "SHORT"
+        return Signal(
+            direction=direction,
+            reason=(
+                f"TSMOM Continuous {direction}: score={q2(sig)}, "
+                f"buf={q2(self.rebalance_buffer_pct * _HUNDRED)}%"
+            ),
+            meta={
+                "strategy": self.id,
+                "tsmom_signal": format(sig, "f"),
+                "rebalance_buffer_pct": format(self.rebalance_buffer_pct, "f"),
+                "signal_score": format(abs(sig), "f"),
+            },
+            signal_score=q4(abs(sig)),
+        )
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -1549,6 +1628,7 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     TqbrCrossSectionalMomentumStrategy(),
     FortsCarryTrendStrategy(),
     PairsZScoreReversionStrategy(),
+    FortsTsmomContinuousStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}

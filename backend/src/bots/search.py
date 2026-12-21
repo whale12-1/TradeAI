@@ -766,6 +766,7 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         "tqbr_cross_sectional_momentum",
         "forts_carry_trend",
         "pairs_zscore_reversion",
+        "forts_tsmom_continuous",
     ):
         return STRATEGIES_BY_ID[strategy_id]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
