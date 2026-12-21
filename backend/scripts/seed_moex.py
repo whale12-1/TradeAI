@@ -112,9 +112,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--commodity-futures",
         action="store_true",
         help=(
-            "Fetch dated FORTS commodity futures (BR, NG monthly; SV, GD quarterly) "
-            "for 2022-2026 via strict-TLS MOEX ISS, stitch causally, and store "
-            "BR_CONT, NG_CONT, SV_CONT, GD_CONT + roll metadata."
+            "Fetch dated FORTS commodity futures (BR, NG, CC monthly; SV, GD, PT, PD, CE "
+            "quarterly) for 2022-2026 via strict-TLS MOEX ISS, stitch causally, and store "
+            "BR/NG/SV/GD/PT/PD/CE/CC_CONT + roll metadata."
         ),
     )
     parser.add_argument(

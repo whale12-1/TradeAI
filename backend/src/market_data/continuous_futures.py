@@ -107,6 +107,38 @@ COMMODITY_SERIES_SPECS: dict[str, CommoditySeriesSpec] = {
         name_ru="Золото USD (склейка FORTS)",
         risk_cluster="COMMODITIES_METALS",
     ),
+    "PT_CONT": CommoditySeriesSpec(
+        symbol="PT_CONT",
+        asset_prefix="PT",
+        moex_asset_code="PLT",
+        monthly=False,
+        name_ru="Платина USD (склейка FORTS)",
+        risk_cluster="COMMODITIES_METALS",
+    ),
+    "PD_CONT": CommoditySeriesSpec(
+        symbol="PD_CONT",
+        asset_prefix="PD",
+        moex_asset_code="PLD",
+        monthly=False,
+        name_ru="Палладий USD (склейка FORTS)",
+        risk_cluster="COMMODITIES_METALS",
+    ),
+    "CE_CONT": CommoditySeriesSpec(
+        symbol="CE_CONT",
+        asset_prefix="CE",
+        moex_asset_code="COPPER",
+        monthly=False,
+        name_ru="Медь USD (склейка FORTS)",
+        risk_cluster="COMMODITIES_METALS",
+    ),
+    "CC_CONT": CommoditySeriesSpec(
+        symbol="CC_CONT",
+        asset_prefix="CC",
+        moex_asset_code="COCOA",
+        monthly=True,
+        name_ru="Какао RUB (склейка FORTS)",
+        risk_cluster="COMMODITIES_AGRI",
+    ),
 }
 
 COMMODITY_CONTINUOUS_TICKERS: tuple[str, ...] = tuple(COMMODITY_SERIES_SPECS.keys())

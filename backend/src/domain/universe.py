@@ -122,6 +122,10 @@ COMMODITY_CONTINUOUS_TICKERS: tuple[str, ...] = (
     "NG_CONT",
     "SV_CONT",
     "GD_CONT",
+    "PT_CONT",
+    "PD_CONT",
+    "CE_CONT",
+    "CC_CONT",
 )
 
 IMOEX_TICKER = "IMOEX"
@@ -304,6 +308,10 @@ COMMODITY_FUTURES_META: dict[str, TickerMeta] = {
     "NG_CONT": _forts_perp("NG_CONT", "Природный газ HH (срочн. склейка)"),
     "SV_CONT": _forts_perp("SV_CONT", "Серебро (срочн. склейка)"),
     "GD_CONT": _forts_perp("GD_CONT", "Золото USD (срочн. склейка)"),
+    "PT_CONT": _forts_perp("PT_CONT", "Платина USD (срочн. склейка)"),
+    "PD_CONT": _forts_perp("PD_CONT", "Палладий USD (срочн. склейка)"),
+    "CE_CONT": _forts_perp("CE_CONT", "Медь USD (срочн. склейка)"),
+    "CC_CONT": _forts_perp("CC_CONT", "Какао RUB (срочн. склейка)"),
 }
 
 
