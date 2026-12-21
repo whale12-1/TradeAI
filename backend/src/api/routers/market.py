@@ -8,6 +8,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 
 from src.domain.models import Candle, Timeframe
+from src.domain.universe import (
+    ALL_GLOBAL_CONTINUOUS_TICKERS,
+    COMMODITY_CONTINUOUS_TICKERS,
+    EXTENDED_FORTS_STAGE17A_TICKERS,
+    LIQUID_BONDS_UNIVERSE_TICKERS,
+    LIQUID_EQUITIES_STAGE17C_TICKERS,
+    MONEY_MARKET_TICKERS,
+    NEO_PERP_TICKERS,
+)
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -105,6 +114,72 @@ def create_market_router(
             ],
             "count": len(selected),
             "universe_counts": counts,
+        }
+
+    @router.get("/market/asset-classes")
+    async def market_asset_classes() -> dict[str, Any]:
+        """Return summary of all supported MOEX/FORTS/SPB asset classes and cache status."""
+        cached_fn = getattr(market_store, "list_cached_tickers", None)
+        cached_set: set[str] = set()
+        if callable(cached_fn):
+            try:
+                cached_set = {str(t).upper() for t in cached_fn(Timeframe.D1)}
+            except Exception:  # noqa: BLE001
+                cached_set = set()
+        else:
+            candles_fn = getattr(market_store, "load_candles", None)
+            if callable(candles_fn):
+                probe_list = (
+                    list(LIQUID_EQUITIES_STAGE17C_TICKERS)
+                    + list(EXTENDED_FORTS_STAGE17A_TICKERS)
+                    + list(ALL_GLOBAL_CONTINUOUS_TICKERS)
+                    + list(LIQUID_BONDS_UNIVERSE_TICKERS)
+                    + list(NEO_PERP_TICKERS)
+                )
+                for sym in probe_list:
+                    try:
+                        if candles_fn(sym, Timeframe.D1, limit=1):
+                            cached_set.add(sym.upper())
+                    except Exception:  # noqa: BLE001
+                        continue
+
+        def _row(
+            asset_class_id: str,
+            label_ru: str,
+            board: str,
+            tickers: tuple[str, ...] | list[str],
+        ) -> dict[str, Any]:
+            uniq = {t.upper() for t in tickers}
+            cached_cnt = sum(1 for t in uniq if t in cached_set)
+            return {
+                "asset_class": asset_class_id,
+                "label_ru": label_ru,
+                "board": board,
+                "instruments_count": len(uniq),
+                "cached_candles_count": cached_cnt,
+                "cache_ready": cached_cnt > 0,
+            }
+
+        etf_tickers = [*MONEY_MARKET_TICKERS, "TMOS", "SBMX", "SBGB", "GOLD"]
+        bond_tickers = [t for t in LIQUID_BONDS_UNIVERSE_TICKERS if t not in MONEY_MARKET_TICKERS]
+        classes = [
+            _row("stock", "Акции MOEX", "TQBR", LIQUID_EQUITIES_STAGE17C_TICKERS),
+            _row("bond", "Облигации ОФЗ / ВДО", "TQOB", bond_tickers),
+            _row("etf", "БПИФы / ETF", "TQTF", etf_tickers),
+            _row("futures_perp", "Вечные фьючерсы FORTS", "RFUD", EXTENDED_FORTS_STAGE17A_TICKERS),
+            _row("futures_commodity", "Срочные товары FORTS", "RFUD", COMMODITY_CONTINUOUS_TICKERS),
+            _row(
+                "futures_global",
+                "Глобальные и макро FORTS",
+                "RFUD",
+                [t for t in ALL_GLOBAL_CONTINUOUS_TICKERS if t not in COMMODITY_CONTINUOUS_TICKERS],
+            ),
+            _row("neo_perp", "Неоактивы СПБ", "SPBDMFUT", NEO_PERP_TICKERS),
+            _row("option", "Опционы FORTS (фундамент 18B)", "ROPD", []),
+        ]
+        return {
+            "total_instruments": sum(int(c["instruments_count"]) for c in classes),
+            "classes": classes,
         }
 
     @router.get("/market/{ticker}/candles", response_model=list[Candle])

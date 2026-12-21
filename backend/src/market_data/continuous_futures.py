@@ -143,6 +143,129 @@ COMMODITY_SERIES_SPECS: dict[str, CommoditySeriesSpec] = {
 
 COMMODITY_CONTINUOUS_TICKERS: tuple[str, ...] = tuple(COMMODITY_SERIES_SPECS.keys())
 
+# Stage 18A verified global & macro continuous futures (strictly >= 950 real daily bars).
+GLOBAL_SERIES_SPECS: dict[str, CommoditySeriesSpec] = {
+    "SF_CONT": CommoditySeriesSpec(
+        symbol="SF_CONT",
+        asset_prefix="SF",
+        moex_asset_code="SPYF",
+        monthly=False,
+        name_ru="S&P 500 (склейка FORTS)",
+        risk_cluster="GLOBAL_EQUITY",
+    ),
+    "NA_CONT": CommoditySeriesSpec(
+        symbol="NA_CONT",
+        asset_prefix="NA",
+        moex_asset_code="NASD",
+        monthly=False,
+        name_ru="Nasdaq-100 (склейка FORTS)",
+        risk_cluster="GLOBAL_EQUITY",
+    ),
+    "HS_CONT": CommoditySeriesSpec(
+        symbol="HS_CONT",
+        asset_prefix="HS",
+        moex_asset_code="HANG",
+        monthly=False,
+        name_ru="Hang Seng (склейка FORTS)",
+        risk_cluster="GLOBAL_EQUITY",
+    ),
+    "DX_CONT": CommoditySeriesSpec(
+        symbol="DX_CONT",
+        asset_prefix="DX",
+        moex_asset_code="DAX",
+        monthly=False,
+        name_ru="DAX (склейка FORTS)",
+        risk_cluster="GLOBAL_EQUITY",
+    ),
+    "N2_CONT": CommoditySeriesSpec(
+        symbol="N2_CONT",
+        asset_prefix="N2",
+        moex_asset_code="NIKK",
+        monthly=False,
+        name_ru="Nikkei 225 (склейка FORTS)",
+        risk_cluster="GLOBAL_EQUITY",
+    ),
+    "ED_CONT": CommoditySeriesSpec(
+        symbol="ED_CONT",
+        asset_prefix="ED",
+        moex_asset_code="ED",
+        monthly=False,
+        name_ru="EUR/USD (склейка FORTS)",
+        risk_cluster="FX_G10",
+    ),
+    "JP_CONT": CommoditySeriesSpec(
+        symbol="JP_CONT",
+        asset_prefix="JP",
+        moex_asset_code="UJPY",
+        monthly=False,
+        name_ru="USD/JPY (склейка FORTS)",
+        risk_cluster="FX_G10",
+    ),
+    "GU_CONT": CommoditySeriesSpec(
+        symbol="GU_CONT",
+        asset_prefix="GU",
+        moex_asset_code="GBPU",
+        monthly=False,
+        name_ru="GBP/USD (склейка FORTS)",
+        risk_cluster="FX_G10",
+    ),
+    "UC_CONT": CommoditySeriesSpec(
+        symbol="UC_CONT",
+        asset_prefix="UC",
+        moex_asset_code="UCNY",
+        monthly=False,
+        name_ru="USD/CNY (склейка FORTS)",
+        risk_cluster="FX_G10",
+    ),
+    "RB_CONT": CommoditySeriesSpec(
+        symbol="RB_CONT",
+        asset_prefix="RB",
+        moex_asset_code="RGBI",
+        monthly=False,
+        name_ru="ОФЗ RGBI (склейка FORTS)",
+        risk_cluster="RU_MACRO",
+    ),
+    "MIX_CONT": CommoditySeriesSpec(
+        symbol="MIX_CONT",
+        asset_prefix="MX",
+        moex_asset_code="MIX",
+        monthly=False,
+        name_ru="Индекс МосБиржи (склейка FORTS)",
+        risk_cluster="RU_MACRO",
+    ),
+    "RI_CONT": CommoditySeriesSpec(
+        symbol="RI_CONT",
+        asset_prefix="RI",
+        moex_asset_code="RTS",
+        monthly=False,
+        name_ru="Индекс РТС (склейка FORTS)",
+        risk_cluster="RU_MACRO",
+    ),
+    "SI_CONT": CommoditySeriesSpec(
+        symbol="SI_CONT",
+        asset_prefix="Si",
+        moex_asset_code="Si",
+        monthly=False,
+        name_ru="USD/RUB (склейка FORTS)",
+        risk_cluster="RU_MACRO",
+    ),
+    "CR_CONT": CommoditySeriesSpec(
+        symbol="CR_CONT",
+        asset_prefix="CR",
+        moex_asset_code="CNY",
+        monthly=False,
+        name_ru="CNY/RUB (склейка FORTS)",
+        risk_cluster="RU_MACRO",
+    ),
+}
+
+GLOBAL_CONTINUOUS_TICKERS: tuple[str, ...] = tuple(GLOBAL_SERIES_SPECS.keys())
+ALL_CONTINUOUS_SERIES_SPECS: dict[str, CommoditySeriesSpec] = {
+    **COMMODITY_SERIES_SPECS,
+    **GLOBAL_SERIES_SPECS,
+}
+ALL_CONTINUOUS_TICKERS: tuple[str, ...] = tuple(ALL_CONTINUOUS_SERIES_SPECS.keys())
+
 
 class ContractBar(DecimalModel):
     """Single unadjusted daily bar of one specific FORTS futures contract."""
@@ -581,7 +704,7 @@ def load_all_continuous_bundles(market_dir: Path) -> dict[str, ContinuousSeriesB
     if not out_dir.is_dir():
         return {}
     bundles: dict[str, ContinuousSeriesBundle] = {}
-    for sym in COMMODITY_CONTINUOUS_TICKERS:
+    for sym in ALL_CONTINUOUS_TICKERS:
         b = load_continuous_bundle(market_dir, sym)
         if b is not None and b.bars:
             bundles[sym] = b

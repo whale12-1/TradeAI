@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,8 @@ from src.domain.universe import (
 )
 from src.market_data.continuous_futures import (
     COMMODITY_SERIES_SPECS,
+    GLOBAL_SERIES_SPECS,
+    CommoditySeriesSpec,
     fetch_and_stitch_commodity_series,
     save_continuous_bundle,
 )
@@ -115,6 +118,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Fetch dated FORTS commodity futures (BR, NG, CC monthly; SV, GD, PT, PD, CE "
             "quarterly) for 2022-2026 via strict-TLS MOEX ISS, stitch causally, and store "
             "BR/NG/SV/GD/PT/PD/CE/CC_CONT + roll metadata."
+        ),
+    )
+    parser.add_argument(
+        "--global-futures",
+        action="store_true",
+        help=(
+            "Fetch Stage 18A global & macro dated FORTS futures "
+            "(GLOBAL_EQUITY: SF/NA/HS/DX/N2; FX_G10: ED/JP/GU/UC; RU_MACRO: RB/MIX/RI/SI/CR) "
+            "for 2022-2026 via strict-TLS MOEX ISS and store *_CONT + roll metadata."
         ),
     )
     parser.add_argument(
@@ -448,18 +460,20 @@ async def seed_commodity_futures(
     start_year: int = 2022,
     end_year: int = 2027,
     concurrency: int = 6,
+    specs: Mapping[str, CommoditySeriesSpec] | None = None,
 ) -> int:
-    """Download, causally stitch, and save BR_CONT, NG_CONT, SV_CONT, GD_CONT."""
+    """Download, causally stitch, and save continuous FORTS futures series."""
     t_start = time.perf_counter()
     store = MarketStore(market_dir)
     all_candles: list[Candle] = []
+    target_specs = specs if specs is not None else COMMODITY_SERIES_SPECS
     print()
     print(
         f"{'SYMBOL':<10} {'BARS':>6} {'CONTRACTS':>10} {'ROLLS':>6} "
         f"{'FIRST DATE':<11} {'LAST DATE':<11} {'LAST RAW':>10} {'LAST ADJ':>10}"
     )
     print("-" * 86)
-    for spec in COMMODITY_SERIES_SPECS.values():
+    for spec in target_specs.values():
         bundle = await fetch_and_stitch_commodity_series(
             spec,
             base_url=base_url,
@@ -498,6 +512,15 @@ def main(argv: list[str] | None = None) -> int:
                 market_dir=market_dir,
                 base_url=settings.moex_base_url,
                 concurrency=max(1, args.concurrency),
+            )
+        )
+    if args.global_futures:
+        return asyncio.run(
+            seed_commodity_futures(
+                market_dir=market_dir,
+                base_url=settings.moex_base_url,
+                concurrency=max(1, args.concurrency),
+                specs=GLOBAL_SERIES_SPECS,
             )
         )
     if args.tickers:

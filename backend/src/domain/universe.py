@@ -128,6 +128,47 @@ COMMODITY_CONTINUOUS_TICKERS: tuple[str, ...] = (
     "CC_CONT",
 )
 
+GLOBAL_EQUITY_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    "SF_CONT",
+    "NA_CONT",
+    "HS_CONT",
+    "DX_CONT",
+    "N2_CONT",
+)
+
+FX_G10_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    "ED_CONT",
+    "JP_CONT",
+    "GU_CONT",
+    "UC_CONT",
+)
+
+RU_MACRO_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    "RB_CONT",
+    "MIX_CONT",
+    "RI_CONT",
+    "SI_CONT",
+    "CR_CONT",
+)
+
+GLOBAL_MACRO_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    *GLOBAL_EQUITY_CONTINUOUS_TICKERS,
+    *FX_G10_CONTINUOUS_TICKERS,
+    *RU_MACRO_CONTINUOUS_TICKERS,
+)
+
+ALL_GLOBAL_CONTINUOUS_TICKERS: tuple[str, ...] = (
+    *COMMODITY_CONTINUOUS_TICKERS,
+    *GLOBAL_MACRO_CONTINUOUS_TICKERS,
+)
+
+EXTRA_ETF_TICKERS: tuple[str, ...] = (
+    "TMOS",
+    "SBMX",
+    "SBGB",
+    "GOLD",
+)
+
 IMOEX_TICKER = "IMOEX"
 ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MOEX_TOP20_TICKERS,
@@ -297,6 +338,32 @@ LIQUID_BONDS_META: dict[str, TickerMeta] = {
     "TMON": _money_market_etf("TMON", "Т-Капитал Денежный рынок"),
 }
 
+
+def _equity_etf(ticker: str, name: str, sector: str) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector=sector,
+        lot_size=1,
+        board="TQTF",
+        engine="stock",
+        market="shares",
+        asset_class="etf",
+        short_allowed=False,
+        default_commission_pct=Decimal("0.04"),
+        is_index=False,
+    )
+
+
+ETF_UNIVERSE_META: dict[str, TickerMeta] = {
+    "LQDT": LIQUID_BONDS_META["LQDT"],
+    "TMON": LIQUID_BONDS_META["TMON"],
+    "TMOS": _equity_etf("TMOS", "Т-Капитал Индекс МосБиржи", "БПИФ Акции РФ"),
+    "SBMX": _equity_etf("SBMX", "Первая – Фонд Топ Российских акций", "БПИФ Акции РФ"),
+    "SBGB": _equity_etf("SBGB", "Первая – Фонд Государственные облигации", "БПИФ ОФЗ"),
+    "GOLD": _equity_etf("GOLD", "ВИМ – Золото", "БПИФ Золото"),
+}
+
 PREF_EQUITY_META: dict[str, TickerMeta] = {
     "SBERP": _stock("SBERP", "Сбербанк (прив.)", "Финансы", 10),
     "TATNP": _stock("TATNP", "Татнефть (прив.)", "Нефть и газ", 1),
@@ -314,15 +381,34 @@ COMMODITY_FUTURES_META: dict[str, TickerMeta] = {
     "CC_CONT": _forts_perp("CC_CONT", "Какао RUB (срочн. склейка)"),
 }
 
+GLOBAL_FUTURES_META: dict[str, TickerMeta] = {
+    "SF_CONT": _forts_perp("SF_CONT", "S&P 500 (срочн. склейка)"),
+    "NA_CONT": _forts_perp("NA_CONT", "Nasdaq-100 (срочн. склейка)"),
+    "HS_CONT": _forts_perp("HS_CONT", "Hang Seng (срочн. склейка)"),
+    "DX_CONT": _forts_perp("DX_CONT", "DAX (срочн. склейка)"),
+    "N2_CONT": _forts_perp("N2_CONT", "Nikkei 225 (срочн. склейка)"),
+    "ED_CONT": _forts_perp("ED_CONT", "EUR/USD (срочн. склейка)"),
+    "JP_CONT": _forts_perp("JP_CONT", "USD/JPY (срочн. склейка)"),
+    "GU_CONT": _forts_perp("GU_CONT", "GBP/USD (срочн. склейка)"),
+    "UC_CONT": _forts_perp("UC_CONT", "USD/CNY (срочн. склейка)"),
+    "RB_CONT": _forts_perp("RB_CONT", "ОФЗ RGBI (срочн. склейка)"),
+    "MIX_CONT": _forts_perp("MIX_CONT", "Индекс МосБиржи (срочн. склейка)"),
+    "RI_CONT": _forts_perp("RI_CONT", "Индекс РТС (срочн. склейка)"),
+    "SI_CONT": _forts_perp("SI_CONT", "USD/RUB (срочн. склейка)"),
+    "CR_CONT": _forts_perp("CR_CONT", "CNY/RUB (срочн. склейка)"),
+}
+
 
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
-    """Return metadata for any default, pref, extended FORTS, commodity, neo-asset, or bond."""
+    """Return metadata for any stock, pref, FORTS, global/commodity, neo-asset, ETF, or bond."""
     symbol = ticker.upper().strip()
     return (
         DEFAULT_TICKER_META.get(symbol)
         or PREF_EQUITY_META.get(symbol)
         or EXTENDED_FORTS_META.get(symbol)
         or COMMODITY_FUTURES_META.get(symbol)
+        or GLOBAL_FUTURES_META.get(symbol)
         or NEO_PERP_META.get(symbol)
         or LIQUID_BONDS_META.get(symbol)
+        or ETF_UNIVERSE_META.get(symbol)
     )

@@ -21,7 +21,7 @@ from src.domain.universe import DEFAULT_TICKER_META
 
 logger = logging.getLogger(__name__)
 
-WideAssetClass = Literal["stock", "futures", "bond", "index", "etf"]
+WideAssetClass = Literal["stock", "futures", "bond", "index", "etf", "option"]
 
 _SNAPSHOT_FILENAME = "wide_snapshot.json"
 _TWO = Decimal("2")
