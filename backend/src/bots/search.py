@@ -761,6 +761,13 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         return STRATEGIES_BY_ID["bond_carry_rotation"]
     if strategy_id == "passive_pullback_reversion":
         return STRATEGIES_BY_ID["passive_pullback_reversion"]
+    if strategy_id in (
+        "tqbr_ibs_mean_reversion",
+        "tqbr_cross_sectional_momentum",
+        "forts_carry_trend",
+        "pairs_zscore_reversion",
+    ):
+        return STRATEGIES_BY_ID[strategy_id]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
 
 

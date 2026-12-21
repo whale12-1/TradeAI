@@ -63,7 +63,9 @@ from src.domain.models import (
 )
 from src.domain.risk_engine import parse_strict_decimal
 
-ExitReason = Literal["TP", "SL", "TIME_EXIT", "PARTIAL_TP", "STAGNATION", "EOD_FLAT"]
+ExitReason = Literal[
+    "TP", "SL", "TIME_EXIT", "PARTIAL_TP", "STAGNATION", "EOD_FLAT", "STRATEGY_EXIT"
+]
 BotDecision = Literal["SHADOW_READY", "HOLD", "FROZEN"]
 GateBlockReason = Literal["SPREAD_TO_ATR", "ACTIVE_NEWS_SHOCK", "LOW_ML_SCORE"]
 CostFlag = Literal["OK", "COST_DOMINATED"]
@@ -523,6 +525,7 @@ class _OpenPosition:
     entry_msk_date: str = ""
     signal_score: Decimal = ZERO
     is_intraday_fee_mode: bool = False
+    stagnation_bars_override: int | None = None
 
     @property
     def funding_cost_rub(self) -> Decimal:
@@ -2025,12 +2028,24 @@ def run_portfolio_replay(
                         pos.sl_price = cand_sl
 
             # Stagnation exit (cut flat/losing trades early to save funding)
-            if policy.stagnation_bars is not None and idx - pos.entry_idx >= policy.stagnation_bars:
+            eff_stagnation_bars = (
+                pos.stagnation_bars_override
+                if pos.stagnation_bars_override is not None
+                else policy.stagnation_bars
+            )
+            if eff_stagnation_bars is not None and idx - pos.entry_idx >= eff_stagnation_bars:
                 dir_sign = _ONE if pos.direction == "LONG" else -_ONE
                 unrealized_r = (dir_sign * (bar.close - pos.entry_price)) / pos.risk_per_unit
                 if unrealized_r < policy.stagnation_min_r:
                     exit_reason = "STAGNATION"
                     exit_ref = bar.close
+
+        # Stage 17C optional strategy-specific causal exit (e.g. IBS rebound on TQBR).
+        if exit_reason is None and idx > pos.entry_idx:
+            strat_exit = strategy.check_exit(ctx, pos.direction)
+            if strat_exit is not None:
+                exit_reason = "STRATEGY_EXIT"
+                exit_ref = bar.close
 
         if exit_reason is None:
             cur_msk_date = ctx.ts.astimezone(MSK_TZ).date()
@@ -2301,6 +2316,15 @@ def run_portfolio_replay(
                                         else:
                                             cash = q2(cash - entry_comm)
                                     entry_slip_cost = q2(abs(entry_price - entry_ref) * unit_mult)
+                                    raw_stag = pending_signal.meta.get("stagnation_bars")
+                                    stag_override: int | None = None
+                                    if raw_stag is not None:
+                                        try:
+                                            parsed_stag = int(raw_stag)
+                                            if parsed_stag > 0:
+                                                stag_override = parsed_stag
+                                        except ValueError:
+                                            stag_override = None
                                     positions[ticker] = _OpenPosition(
                                         direction=pending_signal.direction,
                                         entry_ts=signal_ctx.ts,
@@ -2334,6 +2358,7 @@ def run_portfolio_replay(
                                         entry_msk_date=cur_msk_day,
                                         signal_score=pending_signal.signal_score,
                                         is_intraday_fee_mode=is_intraday_fee_mode,
+                                        stagnation_bars_override=stag_override,
                                     )
                                     opened = True
                                     # Check SL/TP on fill bar (no same-bar TP on limit fill).

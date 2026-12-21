@@ -63,6 +63,10 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "neo_intraday_momentum",
     "bond_carry_rotation",
     "passive_pullback_reversion",
+    "tqbr_ibs_mean_reversion",
+    "tqbr_cross_sectional_momentum",
+    "forts_carry_trend",
+    "pairs_zscore_reversion",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -219,6 +223,13 @@ class BarContext:
     htf_trend_dir: int = 0
     htf_regime_id: CausalRegimeId = "choppy_range"
     htf_atr_pct_rank: Decimal | None = None
+    # Stage 17C strictly causal equity mean-reversion & cross-sectional momentum indicators.
+    ema150: Decimal | None = None
+    ema200: Decimal | None = None
+    rsi2: Decimal | None = None
+    ibs: Decimal | None = None
+    high_10: Decimal | None = None
+    mom_60_skip5: Decimal | None = None
 
 
 class BotStrategyMeta(DecimalModel):
@@ -249,6 +260,11 @@ class BotStrategy:
 
     def on_bar(self, ctx: BarContext) -> Signal | None:  # pragma: no cover - interface
         raise NotImplementedError
+
+    def check_exit(self, ctx: BarContext, direction: SignalDirection) -> str | None:
+        """Optional causal strategy-specific exit trigger checked on closed bar."""
+        _ = (ctx, direction)
+        return None
 
 
 class OrbRvolStrategy(BotStrategy):
@@ -1198,6 +1214,321 @@ class PassivePullbackReversionStrategy(BotStrategy):
         return None
 
 
+class TqbrIbsMeanReversionStrategy(BotStrategy):
+    """Stage 17C causal short-term panic buy on TQBR blue-chips (``1d``, ``long_only``).
+
+    Buys sharp oversold pullbacks inside a macro uptrend (``close > ema150/ema200``)
+    when ``IBS < 0.22`` and either ``RSI(2) < 20`` or pullback from 10-bar high
+    is ``>= 1.5 * ATR``. Exits quickly on rebound (``close > prev_high`` or ``IBS > 0.78``)
+    via :meth:`check_exit`, zero TQBR daily funding.
+    """
+
+    id = "tqbr_ibs_mean_reversion"
+    name_ru = "TQBR IBS Выкуп паники (1D)"
+    description_ru = (
+        "Краткосрочный mean-reversion на ликвидных акциях TQBR (long_only, 0 фандинг): "
+        "покупает пролив (IBS < 0.22 и RSI2 < 20 или откат >= 1.5×ATR) в макро-аптренде "
+        "и быстро фиксирует отскок (close > prev_high или IBS > 0.78)."
+    )
+    default_params = {
+        "ibs_entry_max": "0.22",
+        "rsi2_entry_max": "20",
+        "pullback_atr_min": "1.5",
+        "ibs_exit_min": "0.78",
+        "limit_offset_atr": "0.15",
+    }
+
+    def __init__(
+        self,
+        *,
+        ibs_entry_max: Decimal = Decimal("0.22"),
+        rsi2_entry_max: Decimal = Decimal("20"),
+        pullback_atr_min: Decimal = Decimal("1.5"),
+        ibs_exit_min: Decimal = Decimal("0.78"),
+        limit_offset_atr: Decimal = Decimal("0.15"),
+    ) -> None:
+        self.ibs_entry_max = ibs_entry_max
+        self.rsi2_entry_max = rsi2_entry_max
+        self.pullback_atr_min = pullback_atr_min
+        self.ibs_exit_min = ibs_exit_min
+        self.limit_offset_atr = limit_offset_atr
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        ibs = ctx.ibs
+        rsi2 = ctx.rsi2
+        atr = ctx.atr
+        trend_ema = (
+            ctx.ema200
+            if ctx.ema200 is not None
+            else (ctx.ema150 if ctx.ema150 is not None else ctx.ema100)
+        )
+        if ibs is None or atr is None or atr <= ZERO or trend_ema is None:
+            return None
+        if ctx.bar.close <= trend_ema:
+            return None
+        if ibs >= self.ibs_entry_max:
+            return None
+        rsi_ok = rsi2 is not None and rsi2 < self.rsi2_entry_max
+        pullback_atr = (
+            ((ctx.high_10 - ctx.bar.close) / atr)
+            if ctx.high_10 is not None and atr > ZERO
+            else ZERO
+        )
+        pb_ok = pullback_atr >= self.pullback_atr_min
+        if not (rsi_ok or pb_ok):
+            return None
+        limit_px = q4(max(Decimal("0.0001"), ctx.bar.close - self.limit_offset_atr * atr))
+        rsi_bonus = (
+            max(ZERO, (self.rsi2_entry_max - rsi2) / Decimal("20")) if rsi2 is not None else ZERO
+        )
+        score = q4((self.ibs_entry_max - ibs) * Decimal("5") + rsi_bonus + _ONE)
+        return Signal(
+            direction="LONG",
+            reason=(
+                f"TQBR IBS MR LONG: IBS={q2(ibs)}, RSI2={_fmt(rsi2) or '—'}, "
+                f"откат={q2(pullback_atr)} ATR, > EMA"
+            ),
+            meta={
+                "strategy": self.id,
+                "ibs": format(ibs, "f"),
+                "rsi2": _fmt(rsi2) or "",
+                "pullback_atr": format(q2(pullback_atr), "f"),
+            },
+            limit_price_override=limit_px,
+            signal_score=score,
+        )
+
+    def check_exit(self, ctx: BarContext, direction: SignalDirection) -> str | None:
+        if direction != "LONG":
+            return None
+        if ctx.prev_high is not None and ctx.bar.close > ctx.prev_high:
+            return "STRATEGY_EXIT"
+        if ctx.ibs is not None and ctx.ibs > self.ibs_exit_min:
+            return "STRATEGY_EXIT"
+        return None
+
+
+class TqbrCrossSectionalMomentumStrategy(BotStrategy):
+    """Stage 17C causal cross-sectional risk-adjusted momentum for TQBR equities (``long_only``).
+
+    Ranks equities by ``mom_60_skip5 / local_vol_20`` (60d return skipping the last 5
+    bars to avoid short-term overheating, normalized by 20d realized volatility) on
+    periodic rebalance bars (every ``rebalance_bars`` bars). Strictly ``long_only``.
+    """
+
+    id = "tqbr_cross_sectional_momentum"
+    name_ru = "TQBR Кросс-секционный моментум (1D)"
+    description_ru = (
+        "Ротация лидеров TQBR по риск-скорректированному моментуму "
+        "(ret_60d с пропуском 5 дней / vol_20d) с фильтром тренда и парковкой свободного "
+        "капитала в LQDT."
+    )
+    default_params = {
+        "rebalance_bars": "10",
+        "min_mom_pct": "2.0",
+    }
+
+    def __init__(
+        self,
+        *,
+        rebalance_bars: int = 10,
+        min_mom: Decimal = Decimal("0.02"),
+    ) -> None:
+        self.rebalance_bars = max(1, int(rebalance_bars))
+        self.min_mom = min_mom
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        mom = ctx.mom_60_skip5
+        vol = ctx.local_vol_20
+        e50 = ctx.ema50
+        e100 = ctx.ema100
+        if mom is None or vol is None or vol <= ZERO or e50 is None:
+            return None
+        if ctx.idx % self.rebalance_bars != 0:
+            return None
+        if ctx.regime_id == "high_vol_stress":
+            return None
+        if ctx.bar.close <= e50 or (e100 is not None and ctx.bar.close <= e100):
+            return None
+        if mom < self.min_mom:
+            return None
+        score = q4(mom / vol)
+        return Signal(
+            direction="LONG",
+            reason=(
+                f"TQBR X-Mom LONG: mom60s5={q2(mom * _HUNDRED)}%, "
+                f"vol20={q2(vol * _HUNDRED)}%, score={q2(score)}"
+            ),
+            meta={
+                "strategy": self.id,
+                "mom_60_skip5": format(mom, "f"),
+                "local_vol_20": format(vol, "f"),
+                "signal_score": format(score, "f"),
+            },
+            signal_score=score,
+        )
+
+
+class FortsCarryTrendStrategy(BotStrategy):
+    """Stage 17C funding-aware asymmetric trend + carry strategy for FORTS perpetuals (``1d``).
+
+    Explicitly reads ``default_long_funding_bps_per_day`` / ``short`` from
+    :func:`src.domain.instruments.get_instrument_spec`:
+    * expensive ``LONG``s (positive daily funding drag) demand a stricter breakout
+      and trend-strength threshold and tag a tighter ``stagnation_bars=8``;
+    * favorable ``SHORT``s (zero/negative funding) accept an earlier trend entry
+      and allow longer holding (``stagnation_bars=18``) to harvest trend + carry.
+    """
+
+    id = "forts_carry_trend"
+    name_ru = "FORTS Carry-Trend (асимметр.)"
+    description_ru = (
+        "Учитывает асимметричный фандинг FORTS: жёсткий фильтр и быстрый stagnation-выход "
+        "для дорогих лонгов, мягче вход и длиннее удержание для шортов с благоприятным кэри."
+    )
+    default_params = {
+        "long_stagnation_bars": "8",
+        "short_stagnation_bars": "18",
+        "long_min_trend_atr": "0.80",
+        "short_min_trend_atr": "0.35",
+    }
+
+    def __init__(
+        self,
+        *,
+        long_stagnation_bars: int = 8,
+        short_stagnation_bars: int = 18,
+        long_min_trend_atr: Decimal = Decimal("0.80"),
+        short_min_trend_atr: Decimal = Decimal("0.35"),
+    ) -> None:
+        self.long_stagnation_bars = long_stagnation_bars
+        self.short_stagnation_bars = short_stagnation_bars
+        self.long_min_trend_atr = long_min_trend_atr
+        self.short_min_trend_atr = short_min_trend_atr
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        from src.domain.instruments import get_instrument_spec
+
+        e20 = ctx.ema20
+        e50 = ctx.ema50
+        atr = ctx.atr
+        if e20 is None or e50 is None or atr is None or atr <= ZERO:
+            return None
+        if ctx.regime_id == "high_vol_stress":
+            return None
+
+        spec = get_instrument_spec(ctx.ticker)
+        long_bps, short_bps = spec.asymmetric_funding_bps()
+        close = ctx.bar.close
+
+        # Expensive LONG path: stricter trend strength + 20-bar breakout + faster stagnation.
+        long_req = self.long_min_trend_atr + max(ZERO, long_bps) * Decimal("0.10")
+        long_strength = (close - e50) / atr
+        if (
+            ctx.donchian_high_20 is not None
+            and close > ctx.donchian_high_20
+            and e20 > e50
+            and close > e50
+            and long_strength >= long_req
+        ):
+            score = q4(max(Decimal("0.1"), long_strength - max(ZERO, long_bps) * Decimal("0.05")))
+            return Signal(
+                direction="LONG",
+                reason=(
+                    f"Carry-Trend LONG ({q2(long_bps)} bps/d): break {q2(ctx.donchian_high_20)}, "
+                    f"сила {q2(long_strength)} >= {q2(long_req)} ATR"
+                ),
+                meta={
+                    "strategy": self.id,
+                    "funding_bps_day": format(long_bps, "f"),
+                    "stagnation_bars": str(self.long_stagnation_bars),
+                    "signal_score": format(score, "f"),
+                },
+                signal_score=score,
+            )
+
+        # Favorable SHORT path: softer 10-bar breakdown + longer carry-friendly stagnation.
+        short_req = self.short_min_trend_atr + max(ZERO, short_bps) * Decimal("0.10")
+        short_strength = (e50 - close) / atr
+        if (
+            ctx.donchian_low_10 is not None
+            and close < ctx.donchian_low_10
+            and e20 <= e50
+            and close < e50
+            and short_strength >= short_req
+        ):
+            score = q4(max(Decimal("0.1"), short_strength + Decimal("0.25")))
+            return Signal(
+                direction="SHORT",
+                reason=(
+                    f"Carry-Trend SHORT ({q2(short_bps)} bps/d): break {q2(ctx.donchian_low_10)}, "
+                    f"сила {q2(short_strength)} >= {q2(short_req)} ATR"
+                ),
+                meta={
+                    "strategy": self.id,
+                    "funding_bps_day": format(short_bps, "f"),
+                    "stagnation_bars": str(self.short_stagnation_bars),
+                    "signal_score": format(score, "f"),
+                },
+                signal_score=score,
+            )
+        return None
+
+
+class PairsZScoreReversionStrategy(BotStrategy):
+    """Stage 17C marker / single-leg wrapper for causal pairs z-score reversion.
+
+    Full two-legged FORTS FX (``long/short``) and TQBR common/pref (``long_only_switch``)
+    execution with rolling causal OLS ``beta_t`` and ``ln(P_A) - beta_t * ln(P_B)`` runs in
+    :func:`src.bots.pairs_and_rotation.run_pairs_zscore_replay`.
+    When invoked via single-bar ``on_bar(ctx)``, emits a causal BB/z-score reversion signal
+    so the registry stays uniform.
+    """
+
+    id = "pairs_zscore_reversion"
+    name_ru = "Парный Z-Score (стат-арб)"
+    description_ru = (
+        "Рыночно-нейтральный возврат спреда log(P_A) - beta_t * log(P_B) к среднему: "
+        "двухногий long/short для валютных фьючерсов FORTS и long-only switch для "
+        "пар Обычка/Преф (SBER/SBERP, TATN/TATNP, SNGS/SNGSP)."
+    )
+    default_params = {
+        "lookback": "60",
+        "entry_z": "2.0",
+        "exit_z": "0.3",
+        "max_hold_bars": "25",
+    }
+
+    def __init__(
+        self,
+        *,
+        entry_z: Decimal = Decimal("2.0"),
+        exit_z: Decimal = Decimal("0.3"),
+    ) -> None:
+        self.entry_z = entry_z
+        self.exit_z = exit_z
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        if ctx.bb_mid_20 is None or ctx.bb_std_20 is None or ctx.bb_std_20 <= ZERO:
+            return None
+        z = q4((ctx.bar.close - ctx.bb_mid_20) / ctx.bb_std_20)
+        if z <= -self.entry_z:
+            return Signal(
+                direction="LONG",
+                reason=f"Pairs fallback LONG: z={q2(z)} <= -{q2(self.entry_z)}",
+                meta={"strategy": self.id, "z": format(z, "f")},
+                signal_score=q4(abs(z)),
+            )
+        if z >= self.entry_z:
+            return Signal(
+                direction="SHORT",
+                reason=f"Pairs fallback SHORT: z={q2(z)} >= {q2(self.entry_z)}",
+                meta={"strategy": self.id, "z": format(z, "f")},
+                signal_score=q4(abs(z)),
+            )
+        return None
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -1214,6 +1545,10 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     NeoIntradayMomentumStrategy(),
     BondCarryRotationStrategy(),
     PassivePullbackReversionStrategy(),
+    TqbrIbsMeanReversionStrategy(),
+    TqbrCrossSectionalMomentumStrategy(),
+    FortsCarryTrendStrategy(),
+    PairsZScoreReversionStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}
@@ -1429,11 +1764,25 @@ def build_bar_contexts(
     ema20_series = compute_ema_series(closes, _EMA_FAST)
     ema50_series = compute_ema_series(closes, _EMA_SLOW)
     ema100_series = compute_ema_series(closes, _EMA_REGIME)
+    ema150_series = compute_ema_series(closes, 150)
+    ema200_series = compute_ema_series(closes, 200)
     atr_sma20_series = _compute_atr_sma_series(atr_series, period=_BB_PERIOD)
     atr_pct_rank_series = _compute_atr_pct_rank_series(atr_series, window=_ATR_RANK_WINDOW)
     local_vol_series = _compute_local_vol_series(closes, window=_LOCAL_VOL_WINDOW)
     rsi14_series = _compute_rsi_series(closes, period=_RSI_PERIOD)
     rsi3_series = _compute_rsi_series(closes, period=_RSI_FAST_PERIOD)
+    rsi2_series = _compute_rsi_series(closes, period=2)
+    ibs_series: list[Decimal | None] = [
+        q4((c.close - c.low) / (c.high - c.low)) if c.high > c.low else Decimal("0.5000")
+        for c in ordered
+    ]
+    high_10_series: list[Decimal | None] = [q4(max(highs[max(0, i - 9) : i + 1])) for i in range(n)]
+    mom_60_skip5_series: list[Decimal | None] = [
+        q4((closes[i - 5] - closes[i - 65]) / closes[i - 65])
+        if i >= 65 and closes[i - 65] > ZERO
+        else None
+        for i in range(n)
+    ]
     donchian_high, donchian_low = _compute_donchian_series(highs, lows, period=_DONCHIAN_PERIOD)
     donchian_high_10, donchian_low_10 = _compute_donchian_series(
         highs, lows, period=_DONCHIAN_FAST_PERIOD
@@ -1595,6 +1944,12 @@ def build_bar_contexts(
                 htf_trend_dir=htf_dir,
                 htf_regime_id=htf_reg,
                 htf_atr_pct_rank=htf_rank,
+                ema150=ema150_series[idx],
+                ema200=ema200_series[idx],
+                rsi2=rsi2_series[idx],
+                ibs=ibs_series[idx],
+                high_10=high_10_series[idx],
+                mom_60_skip5=mom_60_skip5_series[idx],
             )
         )
     return contexts
