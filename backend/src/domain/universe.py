@@ -68,6 +68,25 @@ NEO_PERP_TICKERS: tuple[str, ...] = (
     "AMZNPERPA",
 )
 
+LIQUID_OFZ_TICKERS: tuple[str, ...] = (
+    "SU26238RMFS4",
+    "SU26243RMFS4",
+    "SU26244RMFS2",
+    "SU26246RMFS7",
+    "SU26247RMFS5",
+    "SU26248RMFS3",
+)
+
+MONEY_MARKET_TICKERS: tuple[str, ...] = (
+    "LQDT",
+    "TMON",
+)
+
+LIQUID_BONDS_UNIVERSE_TICKERS: tuple[str, ...] = (
+    *LIQUID_OFZ_TICKERS,
+    *MONEY_MARKET_TICKERS,
+)
+
 IMOEX_TICKER = "IMOEX"
 ALL_UNIVERSE_TICKERS: tuple[str, ...] = (
     *MOEX_TOP20_TICKERS,
@@ -194,11 +213,56 @@ NEO_PERP_META: dict[str, TickerMeta] = {
 }
 
 
+def _ofz_bond(ticker: str, name: str) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector="ОФЗ-ПД",
+        lot_size=1,
+        board="TQOB",
+        engine="stock",
+        market="bonds",
+        asset_class="bond",
+        short_allowed=False,
+        default_commission_pct=Decimal("0.04"),
+        is_index=False,
+    )
+
+
+def _money_market_etf(ticker: str, name: str) -> TickerMeta:
+    return TickerMeta(
+        ticker=ticker,
+        name=name,
+        sector="Денежный рынок",
+        lot_size=1,
+        board="TQTF",
+        engine="stock",
+        market="shares",
+        asset_class="etf",
+        short_allowed=False,
+        default_commission_pct=Decimal("0.00"),
+        is_index=False,
+    )
+
+
+LIQUID_BONDS_META: dict[str, TickerMeta] = {
+    "SU26238RMFS4": _ofz_bond("SU26238RMFS4", "ОФЗ 26238 (2041, 7.1%)"),
+    "SU26243RMFS4": _ofz_bond("SU26243RMFS4", "ОФЗ 26243 (2038, 9.8%)"),
+    "SU26244RMFS2": _ofz_bond("SU26244RMFS2", "ОФЗ 26244 (2034, 11.25%)"),
+    "SU26246RMFS7": _ofz_bond("SU26246RMFS7", "ОФЗ 26246 (2036, 12.0%)"),
+    "SU26247RMFS5": _ofz_bond("SU26247RMFS5", "ОФЗ 26247 (2039, 12.25%)"),
+    "SU26248RMFS3": _ofz_bond("SU26248RMFS3", "ОФЗ 26248 (2040, 12.25%)"),
+    "LQDT": _money_market_etf("LQDT", "ВИМ – Ликвидность"),
+    "TMON": _money_market_etf("TMON", "Т-Капитал Денежный рынок"),
+}
+
+
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
-    """Return metadata for any default, extended FORTS perpetual, or neo-asset ticker."""
+    """Return metadata for any default, extended FORTS perpetual, neo-asset, or bond ticker."""
     symbol = ticker.upper().strip()
     return (
         DEFAULT_TICKER_META.get(symbol)
         or EXTENDED_FORTS_META.get(symbol)
         or NEO_PERP_META.get(symbol)
+        or LIQUID_BONDS_META.get(symbol)
     )

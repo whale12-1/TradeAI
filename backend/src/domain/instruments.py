@@ -30,8 +30,12 @@ from src.domain.universe import (
     get_ticker_meta,
 )
 
-InstrumentAssetClass = Literal["moex_equity", "forts_futures", "neo_perp", "moex_index"]
-RiskCluster = Literal["FX_RUB", "RU_INDEX", "RU_EQUITY", "METALS", "CRYPTO", "US_TECH"]
+InstrumentAssetClass = Literal[
+    "moex_equity", "forts_futures", "neo_perp", "moex_index", "moex_bond", "moex_etf"
+]
+RiskCluster = Literal[
+    "FX_RUB", "RU_INDEX", "RU_EQUITY", "METALS", "CRYPTO", "US_TECH", "RU_BOND", "MONEY_MARKET"
+]
 FeeModel = Literal["percent_notional", "fixed_rub_per_contract"]
 
 _DEFAULT_EQUITY_COMMISSION_PCT = Decimal("0.05")
@@ -81,6 +85,11 @@ class InstrumentSpec(DecimalModel):
     intraday_commission_bps: Decimal | None = None
     force_eod_flat: bool = False
     eod_flat_time_msk: str = "23:40"
+    # Stage 17B bond & money-market fields (strict Decimal).
+    is_bond: bool = False
+    quote_is_percent_of_par: bool = False
+    face_value: Decimal = Decimal("1000")
+    annual_coupon_pct: Decimal = ZERO
 
     @field_validator(
         "commission_pct",
@@ -95,6 +104,8 @@ class InstrumentSpec(DecimalModel):
         "short_borrow_bps_per_day",
         "initial_margin_rub",
         "intraday_commission_bps",
+        "face_value",
+        "annual_coupon_pct",
         mode="before",
     )
     @classmethod
@@ -126,8 +137,33 @@ class InstrumentSpec(DecimalModel):
 
     @property
     def unit_multiplier(self) -> Decimal:
-        """RUB value of a 1.0 quote move per single lot (``lot_size * point_value``)."""
+        """RUB value of a 1.0 quote move per single lot (``lot_size * point_value``).
+
+        For bonds quoted in percent of par (``quote_is_percent_of_par=True``), a 1.0%
+        quote move equals ``face_value / 100`` RUB per bond (e.g. ``10.00 ₽`` for a
+        ``1000 ₽`` OFZ), multiplied by ``lot_size``.
+        """
+        if self.is_bond and self.quote_is_percent_of_par:
+            return Decimal(self.lot_size) * (self.face_value / Decimal("100"))
         return Decimal(self.lot_size) * self.point_value
+
+    def quote_to_rub(self, quote_price: Decimal) -> Decimal:
+        """Convert a quote price into RUB per single unit/bond."""
+        if self.is_bond and self.quote_is_percent_of_par:
+            return quote_price * self.face_value / Decimal("100")
+        return quote_price
+
+    def daily_coupon_rub(self, qty: int, days_elapsed: int) -> Decimal:
+        """Compute honest positive coupon carry for a LONG bond position (strict Decimal)."""
+        if not self.is_bond or qty <= 0 or days_elapsed <= 0 or self.annual_coupon_pct <= ZERO:
+            return ZERO
+        return q2(
+            self.face_value
+            * (self.annual_coupon_pct / Decimal("100"))
+            / Decimal("365")
+            * Decimal(days_elapsed)
+            * Decimal(qty)
+        )
 
     def leg_commission_rub(
         self,
@@ -571,6 +607,76 @@ NEO_PERP_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
 }
 
 
+def _ofz_spec(ticker: str, annual_coupon_pct: str) -> InstrumentSpec:
+    # Verified TQOB OFZ-PD specs from MOEX ISS (2026-12-21):
+    # face_value = 1000 RUB, MINSTEP = 0.001% = 0.01 RUB per bond => point_value = 10 RUB per 1%.
+    return InstrumentSpec(
+        ticker=ticker,
+        asset_class="moex_bond",
+        board="TQOB",
+        fee_model="percent_notional",
+        commission_pct=Decimal("0.04"),
+        fixed_rub_per_contract=ZERO,
+        lot_size=1,
+        price_step=Decimal("0.001"),
+        step_price=Decimal("0.01"),
+        overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=False,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=(),
+        initial_margin_rub=None,
+        lot_volume=1,
+        risk_cluster="RU_BOND",
+        is_bond=True,
+        quote_is_percent_of_par=True,
+        face_value=Decimal("1000"),
+        annual_coupon_pct=Decimal(annual_coupon_pct),
+    )
+
+
+def _money_market_spec(ticker: str) -> InstrumentSpec:
+    # Price series already embeds accrued money-market yield => annual_coupon_pct = 0.
+    return InstrumentSpec(
+        ticker=ticker,
+        asset_class="moex_etf",
+        board="TQTF",
+        fee_model="percent_notional",
+        commission_pct=ZERO,
+        fixed_rub_per_contract=ZERO,
+        lot_size=1,
+        price_step=Decimal("0.0001"),
+        step_price=Decimal("0.0001"),
+        overnight_funding_bps_per_day=ZERO,
+        short_borrow_bps_per_day=ZERO,
+        short_allowed=False,
+        sessions=("morning", "main", "evening"),
+        clearing_windows_msk=(),
+        initial_margin_rub=None,
+        lot_volume=1,
+        risk_cluster="MONEY_MARKET",
+        is_bond=False,
+        quote_is_percent_of_par=False,
+        face_value=Decimal("1000"),
+        annual_coupon_pct=ZERO,
+    )
+
+
+LIQUID_BOND_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
+    "SU26238RMFS4": _ofz_spec("SU26238RMFS4", "7.10"),
+    "SU26243RMFS4": _ofz_spec("SU26243RMFS4", "9.80"),
+    "SU26244RMFS2": _ofz_spec("SU26244RMFS2", "11.25"),
+    "SU26246RMFS7": _ofz_spec("SU26246RMFS7", "12.00"),
+    "SU26247RMFS5": _ofz_spec("SU26247RMFS5", "12.25"),
+    "SU26248RMFS3": _ofz_spec("SU26248RMFS3", "12.25"),
+}
+
+MONEY_MARKET_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
+    "LQDT": _money_market_spec("LQDT"),
+    "TMON": _money_market_spec("TMON"),
+}
+
+
 def get_instrument_spec(
     ticker: str,
     *,
@@ -589,6 +695,10 @@ def get_instrument_spec(
         base = FORTS_INSTRUMENT_SPECS[symbol]
     elif symbol in NEO_PERP_INSTRUMENT_SPECS:
         base = NEO_PERP_INSTRUMENT_SPECS[symbol]
+    elif symbol in LIQUID_BOND_INSTRUMENT_SPECS:
+        base = LIQUID_BOND_INSTRUMENT_SPECS[symbol]
+    elif symbol in MONEY_MARKET_INSTRUMENT_SPECS:
+        base = MONEY_MARKET_INSTRUMENT_SPECS[symbol]
     elif symbol in EXTENDED_FORTS_PERPETUAL_TICKERS or symbol in EXTENDED_FORTS_STAGE17A_TICKERS:
         base = InstrumentSpec(
             ticker=symbol,
@@ -655,8 +765,12 @@ def get_instrument_spec(
 
 
 def list_instrument_specs() -> list[InstrumentSpec]:
-    """Return specs for all known MOEX equities, FORTS perpetuals, and neo-assets."""
+    """Return specs for all known MOEX equities, FORTS perpetuals, neo-assets, and bonds."""
     all_tickers = sorted(
-        set(DEFAULT_TICKER_META) | set(FORTS_INSTRUMENT_SPECS) | set(NEO_PERP_META)
+        set(DEFAULT_TICKER_META)
+        | set(FORTS_INSTRUMENT_SPECS)
+        | set(NEO_PERP_META)
+        | set(LIQUID_BOND_INSTRUMENT_SPECS)
+        | set(MONEY_MARKET_INSTRUMENT_SPECS)
     )
     return [get_instrument_spec(ticker) for ticker in all_tickers]

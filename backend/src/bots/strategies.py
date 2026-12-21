@@ -61,6 +61,8 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "composite_regime_orchestrator",
     "adaptive_multi_layer_swing",
     "neo_intraday_momentum",
+    "bond_carry_rotation",
+    "passive_pullback_reversion",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -1058,6 +1060,144 @@ class NeoIntradayMomentumStrategy(BotStrategy):
         return None
 
 
+class BondCarryRotationStrategy(BotStrategy):
+    """Causal long-only OFZ-PD trend + coupon carry strategy (Stage 17B).
+
+    Emits ``LONG`` only when a bond / ``RGBIF`` shows confirmed upward momentum
+    above ``EMA50`` with ``EMA20 >= EMA50`` and non-stress regime. Ranks candidates
+    by causal trend strength ``(close - ema50) / atr`` so the allocator picks the
+    strongest duration issues during rate-cutting cycles and steps aside during
+    rate-hiking drawdowns (capital rotates into ``LQDT`` / ``TMON`` in the portfolio
+    cash-overlay layer). Strictly ``long_only`` — never emits ``SHORT``.
+    """
+
+    id = "bond_carry_rotation"
+    name_ru = "Ротация ОФЗ (Carry + Trend)"
+    description_ru = (
+        "Каузальная long-only стратегия по длинным ОФЗ-ПД и RGBIF: держит сильнейшие "
+        "выпуски в восходящем тренде (рост тела + купонный кэри) и выходит в защитный "
+        "LQDT/TMON при сломе тренда."
+    )
+    default_params = {
+        "ema_fast": "20",
+        "ema_slow": "50",
+        "min_trend_atr": "0.15",
+    }
+
+    def __init__(self, *, min_trend_atr: Decimal = Decimal("0.15")) -> None:
+        self.min_trend_atr = min_trend_atr
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        e20 = ctx.ema20
+        e50 = ctx.ema50
+        atr = ctx.atr
+        if e20 is None or e50 is None or atr is None or atr <= ZERO:
+            return None
+        if ctx.regime_id == "high_vol_stress":
+            return None
+        if ctx.bar.close <= e50 or e20 < e50:
+            return None
+        trend_strength = q4((ctx.bar.close - e50) / atr)
+        if trend_strength < self.min_trend_atr:
+            return None
+        # Only enter on fresh alignment or constructive pullback near EMA20.
+        near_ema20 = ctx.bar.low <= e20 + atr * Decimal("0.50")
+        fresh_cross = ctx.prev_close is not None and ctx.prev_close <= e50
+        if not (near_ema20 or fresh_cross):
+            return None
+        score = q4(max(_ONE, trend_strength))
+        return Signal(
+            direction="LONG",
+            reason=(
+                f"ОФЗ Carry+Trend LONG: close {q2(ctx.bar.close)} > EMA50 {q2(e50)}, "
+                f"EMA20 {q2(e20)} >= EMA50, сила {q2(trend_strength)} ATR"
+            ),
+            meta={
+                "strategy": self.id,
+                "trend_strength_atr": format(trend_strength, "f"),
+                "regime": ctx.regime_id,
+            },
+            signal_score=score,
+        )
+
+
+class PassivePullbackReversionStrategy(BotStrategy):
+    """Causal passive limit-pullback entry inside trend (Stage 17B).
+
+    Designed to test whether avoiding spread-crossing on volatile crypto perpetuals
+    (``BTCUSDF``/``ETHUSDF``/``SOLUSDF``) and neo-assets (``SPBDMFUT`` ``1h``/``4h``)
+    can eliminate ``COST_DOMINATED`` drag. Sets ``limit_price_override`` strictly
+    from the closed bar (``close - pullback_atr * atr`` for LONG, ``+`` for SHORT).
+    """
+
+    id = "passive_pullback_reversion"
+    name_ru = "Пассивный откат (Limit Pullback)"
+    description_ru = (
+        "Каузальный пассивный лимитный вход на откате внутри тренда без пересечения "
+        "спреда (для волатильных крипто-перпов и неоактивов 1h/4h)."
+    )
+    default_params = {
+        "pullback_atr": "0.35",
+        "rsi3_long_max": "32",
+        "rsi3_short_min": "68",
+    }
+
+    def __init__(
+        self,
+        *,
+        pullback_atr: Decimal = Decimal("0.35"),
+        rsi3_long_max: Decimal = Decimal("32"),
+        rsi3_short_min: Decimal = Decimal("68"),
+    ) -> None:
+        self.pullback_atr = pullback_atr
+        self.rsi3_long_max = rsi3_long_max
+        self.rsi3_short_min = rsi3_short_min
+
+    def on_bar(self, ctx: BarContext) -> Signal | None:
+        e20 = ctx.ema20
+        e50 = ctx.ema50
+        atr = ctx.atr
+        rsi3 = ctx.rsi3
+        if e20 is None or e50 is None or atr is None or atr <= ZERO or rsi3 is None:
+            return None
+        if ctx.regime_id == "high_vol_stress":
+            return None
+        offset = atr * self.pullback_atr
+        if e20 > e50 and ctx.bar.close >= e50 and rsi3 <= self.rsi3_long_max:
+            limit_px = q4(max(Decimal("0.0001"), ctx.bar.close - offset))
+            score = q4((self.rsi3_long_max - rsi3) / Decimal("10") + _ONE)
+            return Signal(
+                direction="LONG",
+                reason=(
+                    f"Passive pullback LONG: EMA20>EMA50, RSI3={q2(rsi3)}, limit={q4(limit_px)}"
+                ),
+                meta={
+                    "strategy": self.id,
+                    "rsi3": format(rsi3, "f"),
+                    "limit_px": format(limit_px, "f"),
+                },
+                limit_price_override=limit_px,
+                signal_score=score,
+            )
+        if e20 < e50 and ctx.bar.close <= e50 and rsi3 >= self.rsi3_short_min:
+            limit_px = q4(ctx.bar.close + offset)
+            score = q4((rsi3 - self.rsi3_short_min) / Decimal("10") + _ONE)
+            return Signal(
+                direction="SHORT",
+                reason=(
+                    f"Passive pullback SHORT: EMA20<EMA50, RSI3={q2(rsi3)}, limit={q4(limit_px)}"
+                ),
+                meta={
+                    "strategy": self.id,
+                    "rsi3": format(rsi3, "f"),
+                    "limit_px": format(limit_px, "f"),
+                },
+                limit_price_override=limit_px,
+                signal_score=score,
+            )
+        return None
+
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -1072,6 +1212,8 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     CompositeRegimeOrchestratorStrategy(),
     AdaptiveMultiLayerSwingStrategy(),
     NeoIntradayMomentumStrategy(),
+    BondCarryRotationStrategy(),
+    PassivePullbackReversionStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}

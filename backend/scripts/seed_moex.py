@@ -21,6 +21,7 @@ from src.domain.models import BrokerMode, Candle, Timeframe
 from src.domain.universe import (
     ALL_UNIVERSE_TICKERS,
     EXTENDED_FORTS_STAGE17A_TICKERS,
+    LIQUID_BONDS_UNIVERSE_TICKERS,
     NEO_PERP_TICKERS,
 )
 from src.market_data.moex import MoexIssClient
@@ -80,6 +81,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Seed SPBDMFUT neo-asset perpetuals (TSLAPERPA, NVDAPERPA, AMDPERPA, "
             "COINPERPA, AAPLPERPA, AMZNPERPA) with 1d, 1h, and 15m candles via T-Invest."
+        ),
+    )
+    parser.add_argument(
+        "--liquid-bonds",
+        action="store_true",
+        help=(
+            "Seed liquid long OFZ-PD bonds (SU26238RMFS4, SU26243RMFS4, SU26244RMFS2, "
+            "SU26246RMFS7, SU26247RMFS5, SU26248RMFS3) and money-market funds (LQDT, TMON) "
+            "with up to 5y 1d history via T-Invest."
         ),
     )
     parser.add_argument(
@@ -420,17 +430,27 @@ def main(argv: list[str] | None = None) -> int:
         tickers = list(NEO_PERP_TICKERS)
     elif args.extended_forts:
         tickers = list(EXTENDED_FORTS_STAGE17A_TICKERS)
+    elif args.liquid_bonds:
+        tickers = list(LIQUID_BONDS_UNIVERSE_TICKERS)
     else:
         tickers = list(ALL_UNIVERSE_TICKERS)
     days_1d = (
         args.days_1d
         if args.days_1d is not None
-        else (1825 if args.extended_forts else (365 if args.neo_assets else 1095))
+        else (
+            1825
+            if (args.extended_forts or args.liquid_bonds)
+            else (365 if args.neo_assets else 1095)
+        )
     )
     days_1h = (
         args.days_1h
         if args.days_1h is not None
-        else (1095 if args.extended_forts else (180 if args.neo_assets else 365))
+        else (
+            1095
+            if args.extended_forts
+            else (180 if args.neo_assets else (60 if args.liquid_bonds else 365))
+        )
     )
     days_15m = args.days_15m if args.days_15m is not None else (120 if args.neo_assets else 0)
     tinvest_token = (

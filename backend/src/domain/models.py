@@ -31,9 +31,9 @@ class Timeframe(StrEnum):
     D1 = "1d"
 
 
-AssetClass = Literal["stock", "futures", "index"]
+AssetClass = Literal["stock", "futures", "index", "bond", "etf"]
 MoexEngine = Literal["stock", "futures"]
-MoexMarket = Literal["shares", "forts", "index"]
+MoexMarket = Literal["shares", "forts", "index", "bonds"]
 
 
 class OrderSide(StrEnum):

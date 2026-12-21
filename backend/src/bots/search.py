@@ -757,6 +757,10 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         return STRATEGIES_BY_ID["adaptive_multi_layer_swing"]
     if strategy_id == "neo_intraday_momentum":
         return STRATEGIES_BY_ID["neo_intraday_momentum"]
+    if strategy_id == "bond_carry_rotation":
+        return STRATEGIES_BY_ID["bond_carry_rotation"]
+    if strategy_id == "passive_pullback_reversion":
+        return STRATEGIES_BY_ID["passive_pullback_reversion"]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")
 
 

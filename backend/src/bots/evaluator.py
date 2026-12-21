@@ -814,27 +814,32 @@ def _run_with_contexts(
             cur_msk_day = cur_msk_date.isoformat()
             intrabar_limit_fill = False
 
-            # 0. Charge/credit directional overnight funding & short-borrow on MSK date rollovers.
+            # 0. Charge/credit directional overnight funding, bond coupon carry & short-borrow.
             if (
                 pos is not None
                 and allow_overnight
                 and pos.last_msk_date
                 and pos.last_msk_date != cur_msk_day
             ):
-                daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
-                if not is_futures and pos.direction == "SHORT":
-                    daily_carry_bps = daily_carry_bps + short_borrow_bps_per_day
-                if daily_carry_bps != ZERO:
-                    prev_date = datetime.fromisoformat(pos.last_msk_date).date()
-                    days_elapsed = max(1, (cur_msk_date - prev_date).days)
-                    ref_notional = q2(bar.open * pos.unit_mult)
-                    day_funding = q2(
-                        ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
-                    )
-                    if day_funding >= ZERO:
-                        pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
-                    else:
-                        pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
+                prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                if spec.is_bond and pos.direction == "LONG":
+                    coupon_carry = spec.daily_coupon_rub(pos.qty, days_elapsed)
+                    if coupon_carry > ZERO:
+                        pos.funding_credit_rub = q2(pos.funding_credit_rub + coupon_carry)
+                else:
+                    daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
+                    if not is_futures and pos.direction == "SHORT":
+                        daily_carry_bps = daily_carry_bps + short_borrow_bps_per_day
+                    if daily_carry_bps != ZERO:
+                        ref_notional = q2(bar.open * pos.unit_mult)
+                        day_funding = q2(
+                            ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
+                        )
+                        if day_funding >= ZERO:
+                            pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
+                        else:
+                            pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
                 pos.last_msk_date = cur_msk_day
 
             # 1. Execute the pending entry (signal from a strictly earlier closed bar).
@@ -2067,20 +2072,27 @@ def run_portfolio_replay(
                 pos.last_close = ctx.bar.close
                 if allow_overnight and pos.last_msk_date and pos.last_msk_date != cur_msk_day:
                     spec = specs[ticker]
-                    daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
-                    if not pos.is_futures and pos.direction == "SHORT":
-                        daily_carry_bps = daily_carry_bps + spec.short_borrow_bps_per_day
-                    if daily_carry_bps != ZERO:
-                        prev_date = datetime.fromisoformat(pos.last_msk_date).date()
-                        days_elapsed = max(1, (cur_msk_date - prev_date).days)
-                        ref_notional = q2(ctx.bar.open * pos.unit_mult)
-                        day_funding = q2(
-                            ref_notional * (daily_carry_bps / _TEN_THOUSAND) * Decimal(days_elapsed)
-                        )
-                        if day_funding >= ZERO:
-                            pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
-                        else:
-                            pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
+                    prev_date = datetime.fromisoformat(pos.last_msk_date).date()
+                    days_elapsed = max(1, (cur_msk_date - prev_date).days)
+                    if spec.is_bond and pos.direction == "LONG":
+                        coupon_carry = spec.daily_coupon_rub(pos.qty, days_elapsed)
+                        if coupon_carry > ZERO:
+                            pos.funding_credit_rub = q2(pos.funding_credit_rub + coupon_carry)
+                    else:
+                        daily_carry_bps = spec.effective_funding_bps_per_day(pos.direction)
+                        if not pos.is_futures and pos.direction == "SHORT":
+                            daily_carry_bps = daily_carry_bps + spec.short_borrow_bps_per_day
+                        if daily_carry_bps != ZERO:
+                            ref_notional = q2(ctx.bar.open * pos.unit_mult)
+                            day_funding = q2(
+                                ref_notional
+                                * (daily_carry_bps / _TEN_THOUSAND)
+                                * Decimal(days_elapsed)
+                            )
+                            if day_funding >= ZERO:
+                                pos.funding_debit_rub = q2(pos.funding_debit_rub + day_funding)
+                            else:
+                                pos.funding_credit_rub = q2(pos.funding_credit_rub + (-day_funding))
                     pos.last_msk_date = cur_msk_day
 
             # 1. Manage existing open positions first (frees slots, risk budget & capital).
