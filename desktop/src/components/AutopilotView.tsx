@@ -16,6 +16,7 @@ import {
   createAutopilotBot,
   deleteAutopilotBot,
   deploySandboxBondsPreset,
+  deploySandboxCommoditiesPreset,
   deploySandboxEquitiesPreset,
   deploySandboxFortsPreset,
   deploySandboxNeoIntradayPreset,
@@ -272,6 +273,25 @@ export function AutopilotView({
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось развернуть пресет Пары");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployCommoditiesPreset = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxCommoditiesPreset();
+      onEvent?.(
+        "ok",
+        `Пресет Товары FORTS развёрнут в SHADOW (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Не удалось развернуть пресет Товары FORTS",
+      );
     } finally {
       setBusy(false);
     }
@@ -607,6 +627,16 @@ export function AutopilotView({
           >
             <span>Пары</span>
           </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="autopilot-deploy-commodities-preset-btn"
+            onClick={() => void handleDeployCommoditiesPreset()}
+            disabled={busy}
+            title="Развернуть срочные товарные фьючерсы FORTS BR/NG/SV/GD (все в SHADOW)"
+          >
+            <span>Товары (BR/NG/SV/GD)</span>
+          </Button>
         </div>
       </div>
 
@@ -724,8 +754,22 @@ export function AutopilotView({
                         <td className="py-2 px-2 font-mono text-[var(--text-secondary)] whitespace-nowrap">
                           {bot.timeframe}
                         </td>
-                        <td className="py-2 px-2 text-[var(--text-secondary)] max-w-[200px] truncate">
-                          {bot.tickers.join(", ")}
+                        <td className="py-2 px-2 text-[var(--text-secondary)] max-w-[200px]">
+                          <div className="truncate">{bot.tickers.join(", ")}</div>
+                          {bot.active_contracts &&
+                            Object.keys(bot.active_contracts).length > 0 && (
+                              <div
+                                data-testid={`bot-active-contracts-${bot.bot_id}`}
+                                className="text-[10px] text-[var(--text-muted)] font-mono truncate"
+                                title={Object.entries(bot.active_contracts)
+                                  .map(([sym, con]) => `${sym} → ${con}`)
+                                  .join(", ")}
+                              >
+                                {Object.entries(bot.active_contracts)
+                                  .map(([, con]) => con)
+                                  .join(" · ")}
+                              </div>
+                            )}
                         </td>
                         <td className="py-2 px-2 whitespace-nowrap">
                           {layers.length > 0 ? (

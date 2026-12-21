@@ -1702,6 +1702,15 @@ export async function deploySandboxPairsPreset(): Promise<DeploySandboxFortsPres
   });
 }
 
+export async function deploySandboxCommoditiesPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>(
+    "/api/v1/bots/presets/sandbox-commodities",
+    {
+      method: "POST",
+    },
+  );
+}
+
 export async function fetchBasisRadar(limit = 12): Promise<AutopilotBasisRadarResponse> {
   return requestJson<AutopilotBasisRadarResponse>(
     `/api/v1/autopilot/basis-radar?limit=${encodeURIComponent(String(limit))}`,

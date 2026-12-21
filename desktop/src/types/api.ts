@@ -3048,6 +3048,7 @@ export interface AutopilotBot {
   mode: string;
   timeframe: string;
   tickers: string[];
+  active_contracts?: Record<string, string> | null;
   execution_mode: AutopilotExecutionMode | string;
   risk_pct: string;
   tp_atr_mult: string;
