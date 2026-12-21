@@ -3119,6 +3119,41 @@ export interface UpdateAutopilotPortfolioRiskPayload {
   cash_overlay_target_pct?: string;
 }
 
+export interface AutopilotBasisSnapshot {
+  ts_utc: string;
+  perp_ticker: string;
+  spot_ticker: string;
+  perp_price: string;
+  spot_price: string;
+  basis_pct: string;
+  annualized_basis_pct: string;
+  spread_bps: string | null;
+}
+
+export interface AutopilotBasisHistoricalStats {
+  bars_count: number;
+  last_date: string | null;
+  last_basis_pct: string | null;
+  avg_30d_basis_pct: string | null;
+  min_basis_pct: string | null;
+  max_basis_pct: string | null;
+}
+
+export interface AutopilotBasisPair {
+  perp_ticker: string;
+  spot_ticker: string;
+  latest_live: AutopilotBasisSnapshot | null;
+  historical_1d: AutopilotBasisHistoricalStats;
+}
+
+export interface AutopilotBasisRadarResponse {
+  pairs: AutopilotBasisPair[];
+  snapshots_count: number;
+  recent_snapshots: AutopilotBasisSnapshot[];
+  last_collected_at: string | null;
+  note_ru: string;
+}
+
 export interface AutopilotStatus {
   autopilot_paused: boolean;
   running: boolean;

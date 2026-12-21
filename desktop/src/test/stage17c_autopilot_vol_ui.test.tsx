@@ -41,6 +41,13 @@ const mockStatus: AutopilotStatus = {
 
 const apiMocks = vi.hoisted(() => ({
   fetchAutopilotStatus: vi.fn(),
+  fetchBasisRadar: vi.fn().mockResolvedValue({
+    pairs: [],
+    snapshots_count: 0,
+    recent_snapshots: [],
+    last_collected_at: null,
+    note_ru: "",
+  }),
   updateAutopilotPortfolioRisk: vi.fn(),
   deploySandboxEquitiesPreset: vi.fn(),
   deploySandboxPairsPreset: vi.fn(),

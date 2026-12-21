@@ -21,6 +21,7 @@ import {
   deploySandboxNeoIntradayPreset,
   deploySandboxPairsPreset,
   fetchAutopilotStatus,
+  fetchBasisRadar,
   pauseAutopilot,
   resumeAutopilot,
   updateAutopilotBot,
@@ -28,6 +29,7 @@ import {
 } from "../lib/api";
 import { formatPrice, formatTimeShort } from "../lib/format";
 import type {
+  AutopilotBasisRadarResponse,
   AutopilotBot,
   AutopilotExecutionMode,
   AutopilotMlMode,
@@ -38,6 +40,7 @@ import type {
 import { Badge, Button, type BadgeVariant } from "./ui";
 
 const STRATEGY_OPTIONS = [
+  { id: "forts_tsmom_continuous", label: "FORTS TSMOM Continuous (CTA, SHADOW)" },
   { id: "forts_carry_trend", label: "FORTS Carry-Trend (асимметр.)" },
   { id: "pairs_zscore_reversion", label: "Парный Z-Score (стат-арб)" },
   { id: "tqbr_cross_sectional_momentum", label: "TQBR Кросс-секционный моментум (1D)" },
@@ -82,6 +85,7 @@ export function AutopilotView({
   onEvent,
 }: AutopilotViewProps) {
   const [status, setStatus] = useState<AutopilotStatus | null>(null);
+  const [basisRadar, setBasisRadar] = useState<AutopilotBasisRadarResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +113,12 @@ export function AutopilotView({
       setError(err instanceof Error ? err.message : "Не удалось загрузить статус автопилота");
     } finally {
       setLoading(false);
+    }
+    try {
+      const radar = await fetchBasisRadar(12);
+      setBasisRadar(radar);
+    } catch {
+      // Non-critical telemetry strip: keep UI responsive if basis radar is unavailable.
     }
   }, [onStatusChange]);
 
@@ -593,11 +603,63 @@ export function AutopilotView({
             data-testid="autopilot-deploy-pairs-preset-btn"
             onClick={() => void handleDeployPairsPreset()}
             disabled={busy}
-            title="Развернуть пресет Пары (SBER/SBERP PROMOTED, остальные SHADOW)"
+            title="Развернуть пресет Пары (все в SHADOW после аудита беты SBER/SBERP)"
           >
             <span>Пары</span>
           </Button>
         </div>
+      </div>
+
+      {/* Stage 17D: Compact Perpetual-vs-Spot Basis Radar strip */}
+      <div
+        data-testid="autopilot-basis-radar"
+        className="shrink-0 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px]"
+      >
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <span className="text-[var(--text-muted)] uppercase tracking-wider font-medium whitespace-nowrap">
+            Basis Radar
+          </span>
+          {!basisRadar || basisRadar.pairs.length === 0 ? (
+            <span className="text-[var(--text-muted)]">Ожидание котировок…</span>
+          ) : (
+            basisRadar.pairs.map((pair) => {
+              const liveVal = pair.latest_live?.basis_pct ?? null;
+              const histVal = pair.historical_1d.last_basis_pct;
+              const rawVal = liveVal ?? histVal;
+              const numVal = rawVal != null ? Number(rawVal) : null;
+              const colorClass =
+                numVal == null
+                  ? "text-[var(--text-muted)]"
+                  : numVal > 0
+                    ? "text-[#22C55E]"
+                    : numVal < 0
+                      ? "text-[#EF4444]"
+                      : "text-[var(--text-secondary)]";
+              return (
+                <span
+                  key={`${pair.perp_ticker}/${pair.spot_ticker}`}
+                  data-testid={`basis-pair-${pair.perp_ticker}`}
+                  className="inline-flex items-center gap-1 font-num whitespace-nowrap"
+                  title={
+                    pair.historical_1d.avg_30d_basis_pct
+                      ? `30д средн.: ${formatPrice(pair.historical_1d.avg_30d_basis_pct)}%`
+                      : "Нет 30д истории"
+                  }
+                >
+                  <span className="text-[var(--text-secondary)]">
+                    {pair.perp_ticker}/{pair.spot_ticker}:
+                  </span>
+                  <span className={colorClass}>
+                    {rawVal != null ? `${numVal != null && numVal > 0 ? "+" : ""}${formatPrice(rawVal)}%` : "—"}
+                  </span>
+                </span>
+              );
+            })
+          )}
+        </div>
+        <span className="text-[10px] font-num text-[var(--text-muted)] whitespace-nowrap">
+          Снимков: {basisRadar?.snapshots_count ?? 0}
+        </span>
       </div>
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}

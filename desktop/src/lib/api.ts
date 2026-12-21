@@ -1602,6 +1602,7 @@ export async function downloadAuditExport(
 // ---------------------------------------------------------------- Stage 16C Autopilot
 
 import type {
+  AutopilotBasisRadarResponse,
   AutopilotBot,
   AutopilotStatus,
   CreateAutopilotBotPayload,
@@ -1699,4 +1700,10 @@ export async function deploySandboxPairsPreset(): Promise<DeploySandboxFortsPres
   return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-pairs", {
     method: "POST",
   });
+}
+
+export async function fetchBasisRadar(limit = 12): Promise<AutopilotBasisRadarResponse> {
+  return requestJson<AutopilotBasisRadarResponse>(
+    `/api/v1/autopilot/basis-radar?limit=${encodeURIComponent(String(limit))}`,
+  );
 }

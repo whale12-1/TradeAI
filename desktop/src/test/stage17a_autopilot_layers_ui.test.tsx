@@ -8,6 +8,13 @@ vi.mock("../lib/api", async () => {
   return {
     ...actual,
     fetchAutopilotStatus: vi.fn(),
+  fetchBasisRadar: vi.fn().mockResolvedValue({
+    pairs: [],
+    snapshots_count: 0,
+    recent_snapshots: [],
+    last_collected_at: null,
+    note_ru: "",
+  }),
   };
 });
 

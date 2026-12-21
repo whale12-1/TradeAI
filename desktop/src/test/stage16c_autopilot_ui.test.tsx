@@ -48,6 +48,13 @@ const mockStatus: AutopilotStatus = {
 
 vi.mock("../lib/api", () => ({
   fetchAutopilotStatus: vi.fn(async () => mockStatus),
+  fetchBasisRadar: vi.fn(async () => ({
+    pairs: [],
+    snapshots_count: 0,
+    recent_snapshots: [],
+    last_collected_at: null,
+    note_ru: "",
+  })),
   pauseAutopilot: vi.fn(async () => ({ ...mockStatus, autopilot_paused: true })),
   resumeAutopilot: vi.fn(async () => ({ ...mockStatus, autopilot_paused: false })),
   deploySandboxFortsPreset: vi.fn(async () => ({
