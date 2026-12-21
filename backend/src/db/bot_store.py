@@ -302,6 +302,7 @@ class AutopilotRiskConfigRecord(BotBase):
     cash_overlay_target_pct: Mapped[Decimal] = mapped_column(
         ExactDecimal, nullable=False, default=Decimal("80.00")
     )
+    allocation_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="equal")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -403,6 +404,9 @@ _STAGE_11_2_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("broker_stop_order_id", "VARCHAR(64)"),
         ("execution_venue", "VARCHAR(32)"),
         ("slippage_bps", "VARCHAR(40)"),
+    ],
+    "autopilot_risk_config": [
+        ("allocation_mode", "VARCHAR(16) NOT NULL DEFAULT 'equal'"),
     ],
 }
 

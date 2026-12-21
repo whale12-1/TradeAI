@@ -32,6 +32,7 @@ from src.bots.layers import (
     DrawdownThrottle,
     ExitPolicy,
     RankedCandidate,
+    compute_edge_to_cost_ratio,
     is_at_or_after_eod_msk,
 )
 from src.bots.strategies import (
@@ -1518,6 +1519,9 @@ class PortfolioReplayConfig(DecimalModel):
     exit_policy: ExitPolicy | None = None
     dd_throttle_pct: Decimal | None = None
     dd_throttle_mult: Decimal = Decimal("0.50")
+    # Stage 17F causal Edge-to-Cost entry filter (optional)
+    min_atr_to_cost_ratio: Decimal | None = None
+    expected_holding_days: int = Field(default=8, ge=1, le=60)
 
     @field_validator(
         "initial_capital_rub",
@@ -1526,6 +1530,7 @@ class PortfolioReplayConfig(DecimalModel):
         "max_cluster_risk_pct",
         "dd_throttle_pct",
         "dd_throttle_mult",
+        "min_atr_to_cost_ratio",
         "tp_atr_mult",
         "sl_atr_mult",
         "commission_pct",
@@ -1617,6 +1622,7 @@ class PortfolioReplayResult(DecimalModel):
     dd_throttle_triggers: int = 0
     unfilled_limit_orders: int = 0
     ml_filtered_signals_count: int = 0
+    blocked_by_edge_to_cost: int = 0
     active_days: int = 0
     overlap_days: int = 0
     concurrent_overlap_pct: Decimal = ZERO
@@ -1695,6 +1701,7 @@ def run_portfolio_replay(
     dd_throttle_triggers = 0
     unfilled_limit_orders = 0
     ml_filtered_signals_count = 0
+    blocked_by_edge_to_cost = 0
     total_roll_costs_rub = ZERO
     total_roll_count = 0
     roll_costs_by_ticker: dict[str, Decimal] = {t: ZERO for t in active_tickers}
@@ -1788,8 +1795,10 @@ def run_portfolio_replay(
             final_leg_pnl = q2(dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult)
             cash = q2(cash + final_leg_pnl - exit_comm - net_funding)
         elif pos.direction == "LONG":
+            final_leg_pnl = ZERO
             cash = q2(cash + exit_notional - exit_comm - net_funding)
         else:
+            final_leg_pnl = ZERO
             cash = q2(cash - exit_notional - exit_comm - net_funding)
         total_comm = q2(pos.entry_comm + exit_comm)
         exit_slip_cost = q2(abs(exit_ref - exit_fill) * pos.unit_mult)
@@ -1797,9 +1806,7 @@ def run_portfolio_replay(
         total_costs = q2(total_comm + total_slip + net_funding)
         entry_notional = q2(pos.entry_price * pos.unit_mult)
         if is_futures:
-            price_pnl = q2(
-                pos.realized_roll_pnl + dir_sign * (exit_fill - pos.entry_price) * pos.unit_mult
-            )
+            price_pnl = q2(pos.realized_roll_pnl + final_leg_pnl)
         else:
             price_pnl = q2(dir_sign * (exit_notional - entry_notional))
         pnl_net = q2(price_pnl - total_comm - net_funding)
@@ -2516,6 +2523,45 @@ def run_portfolio_replay(
                     )
                     if blocked is not None:
                         continue
+                if config.min_atr_to_cost_ratio is not None and config.min_atr_to_cost_ratio > ZERO:
+                    spec_chk = specs[ticker]
+                    if ctx.atr is None or ctx.atr <= ZERO or ctx.bar.close <= ZERO:
+                        blocked_by_edge_to_cost += 1
+                        continue
+                    _r_o, _r_h, _r_l, r_close_chk = _raw_bar_ohlc(ticker, ctx)
+                    raw_atr_chk = ctx.atr / _raw_scale(ticker, ctx)
+                    if spec_chk.fee_model == "fixed_rub_per_contract":
+                        notional_chk = r_close_chk * spec_chk.unit_multiplier
+                        rt_comm_bps = (
+                            (_TWO * spec_chk.fixed_rub_per_contract / notional_chk) * _TEN_THOUSAND
+                            if notional_chk > ZERO
+                            else ZERO
+                        )
+                    else:
+                        rt_comm_bps = _TWO * spec_chk.commission_pct * HUNDRED
+                    rt_slip_bps = _TWO * slip_series[ticker][idx] * _TEN_THOUSAND
+                    daily_fund_bps = max(
+                        ZERO, spec_chk.effective_funding_bps_per_day(signal.direction)
+                    )
+                    if (
+                        spec_chk.asset_class not in ("forts_futures", "neo_perp")
+                        and signal.direction == "SHORT"
+                    ):
+                        daily_fund_bps = daily_fund_bps + max(
+                            ZERO, spec_chk.short_borrow_bps_per_day
+                        )
+                    hold_days = config.expected_holding_days if allow_overnight else 0
+                    edge_ratio = compute_edge_to_cost_ratio(
+                        atr=raw_atr_chk,
+                        close_price=r_close_chk,
+                        round_trip_commission_bps=rt_comm_bps,
+                        round_trip_slippage_bps=rt_slip_bps,
+                        daily_funding_bps=daily_fund_bps,
+                        expected_holding_days=hold_days,
+                    )
+                    if edge_ratio is None or edge_ratio < config.min_atr_to_cost_ratio:
+                        blocked_by_edge_to_cost += 1
+                        continue
                 eff_mult = signal.risk_multiplier if signal.risk_multiplier > ZERO else ZERO
                 if eff_mult <= ZERO:
                     continue
@@ -2624,6 +2670,7 @@ def run_portfolio_replay(
         dd_throttle_triggers=dd_throttle_triggers,
         unfilled_limit_orders=unfilled_limit_orders,
         ml_filtered_signals_count=ml_filtered_signals_count,
+        blocked_by_edge_to_cost=blocked_by_edge_to_cost,
         active_days=active_days,
         overlap_days=overlap_days,
         concurrent_overlap_pct=concurrent_overlap_pct,

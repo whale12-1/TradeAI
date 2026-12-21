@@ -75,6 +75,35 @@ def is_at_or_after_eod_msk(ts: datetime, eod_flat_time_msk: str) -> bool:
     return (msk.hour * 60 + msk.minute) >= parse_hhmm_minutes(eod_flat_time_msk)
 
 
+def compute_edge_to_cost_ratio(
+    *,
+    atr: Decimal,
+    close_price: Decimal,
+    round_trip_commission_bps: Decimal,
+    round_trip_slippage_bps: Decimal,
+    daily_funding_bps: Decimal = ZERO,
+    expected_holding_days: int = 8,
+) -> Decimal | None:
+    """Return strictly causal ``ATR_bps / total_round_trip_cost_bps`` (pure Decimal).
+
+    Only positive (debit/paid) funding is included conservatively; carry credits
+    never reduce estimated friction. Returns ``None`` when ATR or price is invalid.
+    """
+    if atr <= ZERO or close_price <= ZERO:
+        return None
+    ten_k = Decimal("10000")
+    atr_bps = (atr / close_price) * ten_k
+    expected_fund_bps = max(ZERO, daily_funding_bps) * Decimal(max(0, expected_holding_days))
+    total_cost_bps = (
+        max(ZERO, round_trip_commission_bps)
+        + max(ZERO, round_trip_slippage_bps)
+        + expected_fund_bps
+    )
+    if total_cost_bps <= ZERO:
+        return None
+    return q4(atr_bps / total_cost_bps)
+
+
 # ---------------------------------------------------------------------------
 # Layer 1 — Causal Higher-Timeframe (MTF) Projection
 # ---------------------------------------------------------------------------

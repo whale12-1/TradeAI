@@ -21,6 +21,167 @@ _SQRT_252 = Decimal("252").sqrt()
 _DAYS_365 = Decimal("365")
 _DEFAULT_CBR_KEY_RATE_PCT = Decimal("14.00")
 CapitalBudgetClass = Literal["margin_futures", "spot_cash"]
+AllocationMode = Literal["equal", "risk_parity"]
+
+
+class RiskParityConfig(DecimalModel):
+    """Stage 17F configuration for causal :class:`StrategyRiskParityAllocator`."""
+
+    vol_lookback: int = Field(default=60, ge=10, le=252)
+    min_observations: int = Field(default=20, ge=5, le=252)
+    min_weight: Decimal = Decimal("0.05")
+    max_weight: Decimal = Decimal("0.45")
+    # Daily return volatility floor (0.0012/day ≈ 1.9% annualized) so ultra-quiet
+    # legs receive a healthy higher weight without blowing up leverage.
+    vol_floor: Decimal = Decimal("0.0012")
+
+
+class StrategyRiskParityAllocator:
+    """Strictly causal inverse-volatility allocator across strategy daily P&L streams.
+
+    * **Lag-1 prefix-invariance:** weights applied to day ``t`` use ONLY closed daily
+      returns strictly prior to day ``t`` (indices ``0..t-1``). Future observations
+      never influence past weights.
+    * **Bounded simplex:** iteratively clamps weights to ``[min_weight, max_weight]``
+      (adjusted for feasibility when ``K * max_weight < 1`` or ``K * min_weight > 1``)
+      and renormalizes so weights always sum to ``1.0000``.
+    """
+
+    def __init__(self, config: RiskParityConfig | None = None) -> None:
+        self.config = config or RiskParityConfig()
+
+    def compute_weights(
+        self,
+        trailing_returns_by_strategy: Mapping[str, Sequence[Decimal]],
+    ) -> dict[str, Decimal]:
+        """Compute bounded inverse-vol weights strictly from trailing closed returns."""
+        sids = list(trailing_returns_by_strategy.keys())
+        k = len(sids)
+        if k == 0:
+            return {}
+        if k == 1:
+            return {sids[0]: q4(_ONE)}
+
+        cfg = self.config
+        equal_w = _ONE / Decimal(k)
+        eff_min = min(cfg.min_weight, equal_w)
+        eff_max = max(cfg.max_weight, equal_w)
+        min_obs = min(cfg.min_observations, cfg.vol_lookback)
+
+        vols: dict[str, Decimal | None] = {}
+        observed_vols: list[Decimal] = []
+        for sid in sids:
+            seq = trailing_returns_by_strategy[sid]
+            window = seq[-cfg.vol_lookback :] if len(seq) > cfg.vol_lookback else seq
+            if len(window) >= min_obs:
+                std = _sample_std(window)
+                if std > ZERO:
+                    clamped_std = max(std, cfg.vol_floor)
+                    vols[sid] = clamped_std
+                    observed_vols.append(clamped_std)
+                else:
+                    # Zero-variance observed leg sits at the volatility floor.
+                    vols[sid] = cfg.vol_floor
+                    observed_vols.append(cfg.vol_floor)
+            else:
+                vols[sid] = None
+
+        if not observed_vols:
+            return self._finalize_simplex({sid: equal_w for sid in sids})
+
+        # Unwarmed legs inherit the median observed volatility (conservative neutral weight).
+        sorted_obs = sorted(observed_vols)
+        mid = len(sorted_obs) // 2
+        fallback_vol = (
+            sorted_obs[mid]
+            if len(sorted_obs) % 2 == 1
+            else (sorted_obs[mid - 1] + sorted_obs[mid]) / Decimal("2")
+        )
+        inv_vols: dict[str, Decimal] = {}
+        for sid in sids:
+            obs_v = vols[sid]
+            v = obs_v if obs_v is not None else fallback_vol
+            inv_vols[sid] = _ONE / max(v, cfg.vol_floor)
+
+        # Iterative water-filling projection onto {sum w == 1, eff_min <= w <= eff_max}.
+        weights: dict[str, Decimal] = {}
+        free = set(sids)
+        remaining_mass = _ONE
+        for _ in range(k + 2):
+            if not free:
+                break
+            total_inv = sum((inv_vols[s] for s in free), ZERO)
+            if total_inv <= ZERO:
+                share = remaining_mass / Decimal(len(free))
+                for s in free:
+                    weights[s] = share
+                break
+            tentative = {s: remaining_mass * (inv_vols[s] / total_inv) for s in free}
+            clamped_any = False
+            for s in list(free):
+                if tentative[s] > eff_max:
+                    weights[s] = eff_max
+                    remaining_mass -= eff_max
+                    free.remove(s)
+                    clamped_any = True
+                elif tentative[s] < eff_min:
+                    weights[s] = eff_min
+                    remaining_mass -= eff_min
+                    free.remove(s)
+                    clamped_any = True
+            if not clamped_any:
+                for s in free:
+                    weights[s] = tentative[s]
+                free.clear()
+                break
+        for s in free:
+            weights[s] = eff_min
+
+        return self._finalize_simplex(weights)
+
+    def compute_weight_series(
+        self,
+        strategy_daily_pnl: Mapping[str, Mapping[str, Decimal]],
+        *,
+        initial_capital_rub: Decimal,
+        dates: Sequence[str] | None = None,
+    ) -> dict[str, dict[str, Decimal]]:
+        """Return ``{date: {strategy_id: weight}}`` computed strictly causally (lag 1)."""
+        all_dates = (
+            list(dates)
+            if dates is not None
+            else sorted({d for series in strategy_daily_pnl.values() for d in series})
+        )
+        sids = list(strategy_daily_pnl.keys())
+        history: dict[str, list[Decimal]] = {sid: [] for sid in sids}
+        schedule: dict[str, dict[str, Decimal]] = {}
+        denom = initial_capital_rub if initial_capital_rub > ZERO else _ONE
+        for d in all_dates:
+            schedule[d] = self.compute_weights(history)
+            for sid in sids:
+                pnl = strategy_daily_pnl[sid].get(d, ZERO)
+                history[sid].append(pnl / denom)
+        return schedule
+
+    @staticmethod
+    def _finalize_simplex(weights: Mapping[str, Decimal]) -> dict[str, Decimal]:
+        sids = list(weights.keys())
+        if not sids:
+            return {}
+        total = sum(weights.values(), ZERO)
+        if total <= ZERO:
+            eq = q4(_ONE / Decimal(len(sids)))
+            out = {s: eq for s in sids}
+            diff = _ONE - sum(out.values(), ZERO)
+            out[sids[0]] = q4(out[sids[0]] + diff)
+            return out
+        quantized = {s: q4(weights[s] / total) for s in sids}
+        diff = _ONE - sum(quantized.values(), ZERO)
+        if diff != ZERO:
+            # Assign rounding residual to the largest-weight leg to preserve bounds.
+            anchor = max(sids, key=lambda s: (quantized[s], s))
+            quantized[anchor] = q4(quantized[anchor] + diff)
+        return quantized
 
 
 class VolTargetConfig(DecimalModel):
@@ -61,6 +222,8 @@ class VolTargetPortfolioResult(DecimalModel):
     avg_scale_factor: Decimal
     effective_overlay_share: Decimal = ZERO
     capital_class_breakdown: dict[str, str] = Field(default_factory=dict)
+    allocation_mode: AllocationMode = "equal"
+    avg_strategy_weights: dict[str, Decimal] = Field(default_factory=dict)
     equity_curve_dates: list[str] = Field(default_factory=list)
     equity_curve_rub: list[Decimal] = Field(default_factory=list)
     equity_curve_overlay_rub: list[Decimal] = Field(default_factory=list)
@@ -142,6 +305,8 @@ class PortfolioVolTargeter:
         strategy_capital_class: Mapping[str, CapitalBudgetClass] | None = None,
         cash_overlay_daily_returns: Mapping[str, Decimal] | None = None,
         use_vol_targeting: bool = True,
+        allocation_mode: AllocationMode = "equal",
+        risk_parity_allocator: StrategyRiskParityAllocator | None = None,
     ) -> VolTargetPortfolioResult:
         """Combine multiple strategy daily P&L maps into a single portfolio report.
 
@@ -187,7 +352,6 @@ class PortfolioVolTargeter:
         }
 
         cfg = self.config
-        # Compute honest effective Cash-Overlay share per CapitalBudget class.
         resolved_classes: dict[str, CapitalBudgetClass] = {
             sid: (
                 strategy_capital_class[sid]
@@ -196,24 +360,15 @@ class PortfolioVolTargeter:
             )
             for sid in strategy_daily_pnl
         }
-        total_abs_w = sum((abs(w) for w in weights.values()), ZERO)
-        if total_abs_w > ZERO:
-            margin_share = (
-                sum(
-                    (
-                        abs(weights[sid])
-                        for sid in strategy_daily_pnl
-                        if resolved_classes[sid] == "margin_futures"
-                    ),
-                    ZERO,
-                )
-                / total_abs_w
+        sids = list(strategy_daily_pnl.keys())
+        rp_schedule: dict[str, dict[str, Decimal]] | None = None
+        if allocation_mode == "risk_parity":
+            rp_alloc = risk_parity_allocator or StrategyRiskParityAllocator()
+            rp_schedule = rp_alloc.compute_weight_series(
+                strategy_daily_pnl,
+                initial_capital_rub=initial_capital_rub,
+                dates=all_dates,
             )
-        else:
-            margin_share = ZERO
-        effective_overlay_share = q4(
-            max(ZERO, min(cfg.cash_overlay_share, cfg.cash_overlay_share * margin_share))
-        )
 
         target_daily_vol = (cfg.target_annual_vol_pct / HUNDRED) / _SQRT_252
         equity = q2(initial_capital_rub)
@@ -226,14 +381,37 @@ class PortfolioVolTargeter:
         curve: list[Decimal] = []
         curve_overlay: list[Decimal] = []
         scales_used: list[Decimal] = []
+        weight_sums: dict[str, Decimal] = {sid: ZERO for sid in sids}
+        overlay_share_sum = ZERO
 
         for d in all_dates:
+            day_weights = rp_schedule[d] if rp_schedule is not None else weights
+            for sid in sids:
+                weight_sums[sid] += day_weights[sid]
+
+            day_total_abs_w = sum((abs(w) for w in day_weights.values()), ZERO)
+            if day_total_abs_w > ZERO:
+                day_margin_share = (
+                    sum(
+                        (
+                            abs(day_weights[sid])
+                            for sid in sids
+                            if resolved_classes[sid] == "margin_futures"
+                        ),
+                        ZERO,
+                    )
+                    / day_total_abs_w
+                )
+            else:
+                day_margin_share = ZERO
+            day_overlay_share = max(
+                ZERO, min(cfg.cash_overlay_share, cfg.cash_overlay_share * day_margin_share)
+            )
+            overlay_share_sum += day_overlay_share
+
             raw_day_pnl = q2(
                 sum(
-                    (
-                        strategy_daily_pnl[sid].get(d, ZERO) * weights[sid]
-                        for sid in strategy_daily_pnl
-                    ),
+                    (strategy_daily_pnl[sid].get(d, ZERO) * day_weights[sid] for sid in sids),
                     ZERO,
                 )
             )
@@ -266,13 +444,17 @@ class PortfolioVolTargeter:
                 else ZERO
             )
             overlay_gain = (
-                q2(equity_overlay * effective_overlay_share * mmf_ret)
-                if effective_overlay_share > ZERO
+                q2(equity_overlay * day_overlay_share * mmf_ret)
+                if day_overlay_share > ZERO
                 else ZERO
             )
             overlay_income_total = q2(overlay_income_total + overlay_gain)
             equity_overlay = q2(equity_overlay + day_pnl + overlay_gain)
             curve_overlay.append(equity_overlay)
+
+        n_days_dec = Decimal(max(1, len(all_dates)))
+        effective_overlay_share = q4(overlay_share_sum / n_days_dec)
+        avg_strategy_weights = {sid: q4(weight_sums[sid] / n_days_dec) for sid in sids}
 
         net_pnl = q2(sum(scaled_daily_pnls, ZERO))
         acct_ok = equity == q2(initial_capital_rub + net_pnl)
@@ -320,6 +502,8 @@ class PortfolioVolTargeter:
             avg_scale_factor=avg_scale,
             effective_overlay_share=effective_overlay_share,
             capital_class_breakdown={sid: resolved_classes[sid] for sid in strategy_daily_pnl},
+            allocation_mode=allocation_mode,
+            avg_strategy_weights=avg_strategy_weights,
             equity_curve_dates=all_dates,
             equity_curve_rub=curve,
             equity_curve_overlay_rub=curve_overlay,
