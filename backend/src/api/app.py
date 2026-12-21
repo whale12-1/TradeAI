@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -361,11 +362,36 @@ def create_app(
         tp_raw = signal_payload.get("take_profit")
         order_type = "LIMIT" if (exec_mode == "limit_pullback" and entry_raw) else "MARKET"
 
+        from src.bots.runner import compute_one_r_lots
+        from src.domain.instruments import get_instrument_spec
+
+        ticker_sym = str(signal_payload["ticker"]).upper()
+        spec = get_instrument_spec(ticker_sym)
+        equity_rub = Decimal("1000000.00")
+        with contextlib.suppress(Exception):
+            port = await hub.active_broker.get_portfolio()
+            eq = getattr(port, "equity", None)
+            if eq is not None and eq > Decimal("0"):
+                equity_rub = eq
+        risk_pct = Decimal(str(signal_payload.get("risk_pct") or "1.00"))
+        ml_mult = Decimal(str(signal_payload.get("ml_size_mult") or "1"))
+        ref_entry = Decimal(str(entry_raw)) if entry_raw else Decimal("0")
+        ref_sl = Decimal(str(sl_raw)) if sl_raw else Decimal("0")
+        sized_lots = compute_one_r_lots(
+            equity_rub=equity_rub,
+            risk_pct=risk_pct,
+            entry_price=ref_entry,
+            stop_loss=ref_sl,
+            spec=spec,
+            ml_size_mult=ml_mult,
+            min_lots=1,
+        )
+
         draft_payload: dict[str, Any] = {
-            "ticker": signal_payload["ticker"],
+            "ticker": ticker_sym,
             "side": side.value,
             "order_type": order_type,
-            "lots": 1,
+            "lots": sized_lots,
             "entry_price": entry_raw,
             "stop_loss": sl_raw,
             "take_profit": tp_raw,
@@ -381,6 +407,7 @@ def create_app(
         executed = await order_service.approve_diff(draft.id)
         broker_order_id = executed.execution.order_id if executed.execution else None
         exec_price = executed.execution.price if executed.execution else None
+        is_limit_pending = order_type == "LIMIT" and exec_price is None
         slippage_bps: str | None = None
         if exec_price is not None and entry_raw:
             try:
@@ -396,16 +423,13 @@ def create_app(
 
         broker_stop_order_id: str | None = None
         execution_venue = "LOCAL_TERMINAL"
-        if active_mode == BrokerMode.TINVEST_SANDBOX and sl_raw:
+        if active_mode == BrokerMode.TINVEST_SANDBOX and sl_raw and not is_limit_pending:
             from src.brokers.base import StopOrderRequest
-            from src.domain.instruments import get_instrument_spec
 
             broker = hub.active_broker
             post_stop = getattr(broker, "post_stop_order", None)
             if callable(post_stop):
                 try:
-                    ticker = str(signal_payload["ticker"]).upper()
-                    spec = get_instrument_spec(ticker)
                     stop_px = Decimal(str(sl_raw))
                     # Protective tick offset: 2 price steps worse than trigger price
                     offset = spec.price_step * Decimal("2")
@@ -414,9 +438,9 @@ def create_app(
                     )
                     stop_res = await post_stop(
                         StopOrderRequest(
-                            ticker=ticker,
+                            ticker=ticker_sym,
                             side=OrderSide.SELL if is_long else OrderSide.BUY,
-                            lots=executed.lots or 1,
+                            lots=executed.lots or sized_lots,
                             stop_order_type="STOP_LIMIT",
                             stop_price=stop_px,
                             price=limit_px,
@@ -434,10 +458,15 @@ def create_app(
 
         return {
             "status": (
-                "SANDBOX_SUBMITTED"
-                if active_mode == BrokerMode.TINVEST_SANDBOX
-                else "PAPER_SUBMITTED"
+                "LIMIT_PENDING"
+                if is_limit_pending
+                else (
+                    "SANDBOX_SUBMITTED"
+                    if active_mode == BrokerMode.TINVEST_SANDBOX
+                    else "PAPER_SUBMITTED"
+                )
             ),
+            "lots": executed.lots or sized_lots,
             "order_diff_id": executed.id,
             "broker_order_id": broker_order_id,
             "broker_stop_order_id": broker_stop_order_id,
@@ -450,6 +479,7 @@ def create_app(
         market_store=resolved_store,
         kill_switch_provider=hub.is_trading_halted,
         broker_mode_provider=lambda: hub.active_mode,
+        broker_adapter_provider=lambda: hub.active_broker,
         news_radar=news_radar,
         ml_score_provider=_diagnostic_ml_score_provider,
         ml_gate_blocking=False,

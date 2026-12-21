@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any, Literal, cast
 
 from pydantic import Field, field_validator
@@ -23,7 +23,7 @@ from src.bots.evaluator import (
     StrategyReplayResult,
     evaluate_strategy_pair,
 )
-from src.bots.layers import ExitPolicy
+from src.bots.layers import ExitPolicy, is_at_or_after_eod_msk
 from src.bots.search import (
     BotSearchRequest,
     CandidateParams,
@@ -46,6 +46,7 @@ from src.bots.strategies import (
     list_bot_strategies,
     session_allowed,
 )
+from src.brokers.base import OrderRequest, StopOrderRequest
 from src.brokers.tinvest import PendingExitRetryQueue
 from src.db.bot_store import (
     BotCandidateRecord,
@@ -59,8 +60,8 @@ from src.db.bot_store import (
     BotTrialRecord,
 )
 from src.db.sqlite import utc_now
-from src.domain.instruments import get_instrument_spec
-from src.domain.models import ZERO, BrokerMode, DecimalModel, Timeframe, q2, q4
+from src.domain.instruments import InstrumentSpec, get_instrument_spec
+from src.domain.models import ZERO, BrokerMode, DecimalModel, OrderSide, Timeframe, q2, q4
 from src.domain.risk_engine import parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
 
@@ -294,6 +295,51 @@ class BotReplayRequest(DecimalModel):
         return clean
 
 
+def compute_one_r_lots(
+    equity_rub: Decimal,
+    risk_pct: Decimal,
+    entry_price: Decimal,
+    stop_loss: Decimal,
+    spec: InstrumentSpec,
+    *,
+    ml_size_mult: Decimal = Decimal("1"),
+    min_lots: int = 1,
+) -> int:
+    """Compute exact ``Decimal`` 1R position size in lots (``ROUND_FLOOR``).
+
+    Single source of truth shared by ``runner.py`` and ``app.py`` matching
+    ``evaluator.py`` sizing via ``spec.unit_multiplier`` (``lot_size * point_value``).
+    For bond specs quoted in ``%`` of par, ``step_price / price_step`` converts
+    percentage-point moves directly into RUB per bond.
+    """
+    if equity_rub <= ZERO or risk_pct <= ZERO or entry_price <= ZERO:
+        return min_lots
+    sl_dist = abs(entry_price - stop_loss)
+    if sl_dist <= ZERO:
+        return min_lots
+    unit_mult = spec.unit_multiplier
+    if unit_mult <= ZERO:
+        return min_lots
+    risk_per_lot = sl_dist * unit_mult
+    if risk_per_lot <= ZERO:
+        return min_lots
+    risk_budget = equity_rub * (risk_pct / Decimal("100")) * max(ZERO, ml_size_mult)
+    raw_lots = int((risk_budget / risk_per_lot).to_integral_value(rounding=ROUND_FLOOR))
+    # Ensure notional/margin sanity when capital is available.
+    if spec.initial_margin_rub is not None and spec.initial_margin_rub > ZERO:
+        max_margin_lots = int(
+            (equity_rub * Decimal("0.80") / spec.initial_margin_rub).to_integral_value(
+                rounding=ROUND_FLOOR
+            )
+        )
+        raw_lots = min(raw_lots, max_margin_lots)
+    return (
+        max(min_lots, raw_lots)
+        if raw_lots >= min_lots
+        else (0 if ml_size_mult <= ZERO else min_lots)
+    )
+
+
 def _fmt_dec(value: Decimal | None) -> str | None:
     return format(value, "f") if value is not None else None
 
@@ -389,6 +435,7 @@ class BotRunnerService:
         regime_provider: Callable[[str], dict[str, str] | None] | None = None,
         signal_callback: Callable[[dict[str, Any]], None] | None = None,
         paper_order_handler: Callable[[dict[str, Any]], Any] | None = None,
+        broker_adapter_provider: Callable[[], Any] | None = None,
         drift_guard: DriftGuardConfig | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -402,6 +449,7 @@ class BotRunnerService:
         self._regime_provider = regime_provider
         self._signal_callback = signal_callback
         self._paper_order_handler = paper_order_handler
+        self._broker_adapter_provider = broker_adapter_provider
         self._drift_guard = drift_guard or DriftGuardConfig(
             cost_dominated_pct=self._gate_config.cost_dominated_pct
         )
@@ -413,6 +461,7 @@ class BotRunnerService:
         self._last_cycle_at: datetime | None = None
         self._cycles_count: int = 0
         self._last_bot_errors: dict[str, str] = {}
+        self._last_reconcile_status: str = "IDLE"
         self._exit_retry_queue: PendingExitRetryQueue = PendingExitRetryQueue()
         self._ml_daily_cache: dict[tuple[str, str, str, str], Any] = {}
         self._ensure_seeded()
@@ -1244,6 +1293,7 @@ class BotRunnerService:
         row: BotStateRecord,
         cfg: BotConfigRecord | None,
         last_signal: BotLiveSignalRecord | None = None,
+        telemetry: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         tickers = self._parse_config_tickers(cfg)
         open_pos: dict[str, Any] | None = None
@@ -1320,6 +1370,12 @@ class BotRunnerService:
             "last_signal": (
                 self._signal_record_to_payload(last_signal) if last_signal is not None else None
             ),
+            "signals_total": int(telemetry["signals_total"]) if telemetry else 0,
+            "orders_filled": int(telemetry["orders_filled"]) if telemetry else 0,
+            "fill_rate_pct": telemetry.get("fill_rate_pct") if telemetry else None,
+            "avg_slippage_bps": telemetry.get("avg_slippage_bps") if telemetry else None,
+            "server_stop_active": bool(cfg is not None and cfg.broker_stop_order_id),
+            "last_reconcile_status": self._last_reconcile_status,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         }
 
@@ -1362,9 +1418,47 @@ class BotRunnerService:
             for sig in recent_signals:
                 last_sig_by_bot.setdefault(sig.bot_id, sig)
 
+            all_signals = (
+                session.execute(
+                    select(BotLiveSignalRecord).where(
+                        BotLiveSignalRecord.bot_id.in_(tuple(autopilot_ids))
+                    )
+                )
+                .scalars()
+                .all()
+                if autopilot_ids
+                else []
+            )
+            telemetry_by_bot: dict[str, dict[str, Any]] = {}
+            _filled_statuses = frozenset(
+                {"PAPER_SUBMITTED", "SANDBOX_SUBMITTED", "FILLED", "PARTIAL_TP"}
+            )
+            for bid in autopilot_ids:
+                sigs = [s for s in all_signals if s.bot_id == bid]
+                total = len(sigs)
+                filled = sum(1 for s in sigs if s.execution_status in _filled_statuses)
+                fill_rate: str | None = (
+                    format(q2((Decimal(filled) / Decimal(total)) * Decimal("100")), "f")
+                    if total > 0
+                    else None
+                )
+                slips = [s.slippage_bps for s in sigs if s.slippage_bps is not None]
+                avg_slip: str | None = (
+                    format(q2(sum(slips, ZERO) / Decimal(len(slips))), "f") if slips else None
+                )
+                telemetry_by_bot[bid] = {
+                    "signals_total": total,
+                    "orders_filled": filled,
+                    "fill_rate_pct": fill_rate,
+                    "avg_slippage_bps": avg_slip,
+                }
+
             bots_payload = [
                 self._serialize_autopilot_bot(
-                    states[bid], configs.get(bid), last_sig_by_bot.get(bid)
+                    states[bid],
+                    configs.get(bid),
+                    last_sig_by_bot.get(bid),
+                    telemetry=telemetry_by_bot.get(bid),
                 )
                 for bid in autopilot_ids
             ]
@@ -1390,6 +1484,7 @@ class BotRunnerService:
             "active_bots_count": active_bots_count,
             "sandbox_auto_bots_count": sandbox_auto_bots_count,
             "pending_exit_retries": self._exit_retry_queue.list_pending(),
+            "last_reconcile_status": self._last_reconcile_status,
             "bots": bots_payload,
             "recent_events": [self._signal_record_to_payload(s) for s in recent_signals[:20]],
         }
@@ -1652,6 +1747,48 @@ class BotRunnerService:
         self._last_bot_errors.pop(bot_id, None)
         return {"deleted": True, "bot_id": bot_id}
 
+    def _upsert_preset_bot(self, spec: AutopilotBotCreateRequest) -> tuple[dict[str, Any], bool]:
+        """Create or idempotently update preset layer params without resetting open positions."""
+        bot_id = spec.bot_id or ""
+        with self._session_factory() as session:
+            existing_state = session.get(BotStateRecord, bot_id)
+            existing_cfg = session.get(BotConfigRecord, bot_id)
+            if existing_state is not None and existing_cfg is not None:
+                now = utc_now()
+                existing_cfg.strategy_id = spec.strategy_id
+                existing_cfg.timeframe = spec.timeframe.value
+                existing_cfg.tickers_json = json.dumps(spec.tickers, ensure_ascii=False)
+                existing_cfg.ticker = spec.tickers[0]
+                existing_cfg.execution_mode = spec.execution_mode
+                existing_cfg.risk_pct = q2(spec.risk_pct)
+                existing_cfg.tp_atr_mult = spec.tp_atr_mult
+                existing_cfg.sl_atr_mult = spec.sl_atr_mult
+                existing_cfg.time_exit_bars = spec.time_exit_bars
+                existing_cfg.ml_mode = spec.ml_mode
+                existing_cfg.exit_policy_json = (
+                    spec.exit_policy.model_dump_json(exclude_none=True)
+                    if spec.exit_policy is not None
+                    else "{}"
+                )
+                existing_cfg.max_cluster_risk_pct = (
+                    q2(spec.max_cluster_risk_pct) if spec.max_cluster_risk_pct is not None else None
+                )
+                existing_cfg.dd_throttle_pct = (
+                    q2(spec.dd_throttle_pct) if spec.dd_throttle_pct is not None else None
+                )
+                existing_cfg.force_eod_flat = bool(
+                    spec.force_eod_flat
+                    or (spec.exit_policy is not None and spec.exit_policy.force_eod_flat)
+                )
+                existing_cfg.is_autopilot = True
+                existing_cfg.updated_at = now
+                existing_state.name_ru = spec.name_ru or existing_state.name_ru
+                existing_state.updated_at = now
+                # Preserve open_position_json and broker_stop_order_id untouched!
+                session.commit()
+                return self._serialize_autopilot_bot(existing_state, existing_cfg), False
+        return self.create_autopilot_bot(spec), True
+
     def deploy_sandbox_forts_preset(self) -> dict[str, Any]:
         """Idempotently deploy the verified 1D FORTS fleet without duplicates.
 
@@ -1699,6 +1836,18 @@ class BotRunnerService:
                 mode=target_active_mode,
             ),
             AutopilotBotCreateRequest(
+                bot_id="forts_1d_adaptive_swing",
+                name_ru="FORTS 1D Adaptive Multi-Layer Swing",
+                strategy_id="adaptive_multi_layer_swing",
+                timeframe=Timeframe.D1,
+                tickers=forts_basket,
+                execution_mode="limit_pullback",
+                risk_pct=Decimal("0.75"),
+                ml_mode="off",
+                max_cluster_risk_pct=Decimal("1.25"),
+                mode=target_active_mode,
+            ),
+            AutopilotBotCreateRequest(
                 bot_id="forts_1d_orchestrator",
                 name_ru="FORTS 1D Composite Regime Orchestrator",
                 strategy_id="composite_regime_orchestrator",
@@ -1714,22 +1863,53 @@ class BotRunnerService:
         deployed: list[dict[str, Any]] = []
         created_count = 0
         for spec in preset_specs:
-            with self._session_factory() as session:
-                existed = session.get(BotStateRecord, spec.bot_id or "") is not None
-            if existed:
-                with self._session_factory() as session:
-                    existing_state = session.get(BotStateRecord, spec.bot_id or "")
-                    existing_cfg = session.get(BotConfigRecord, spec.bot_id or "")
-                    if existing_state is not None:
-                        deployed.append(self._serialize_autopilot_bot(existing_state, existing_cfg))
-                continue
-            deployed.append(self.create_autopilot_bot(spec))
-            created_count += 1
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
         return {
             "preset": "sandbox-forts-1d",
             "created_count": created_count,
             "total_bots": len(deployed),
             "bots": deployed,
+        }
+
+    def deploy_sandbox_bonds_preset(self) -> dict[str, Any]:
+        """Idempotently deploy the liquid OFZ-PD ``bond_carry_rotation`` bot in safe SHADOW mode.
+
+        Long-only over verified TQOB OFZ-PD issues plus ``RGBIF``. Defaults strictly to
+        ``SHADOW`` until operator verifies Walk-Forward OOS promotion.
+        """
+        bonds_basket = [
+            "SU26238RMFS4",
+            "SU26243RMFS4",
+            "SU26244RMFS2",
+            "SU26246RMFS7",
+            "SU26247RMFS5",
+            "SU26248RMFS3",
+            "RGBIF",
+        ]
+        spec = AutopilotBotCreateRequest(
+            bot_id="bonds_1d_carry_rotation",
+            name_ru="ОФЗ 1D Carry + Rotation",
+            strategy_id="bond_carry_rotation",
+            timeframe=Timeframe.D1,
+            tickers=bonds_basket,
+            execution_mode="limit_pullback",
+            risk_pct=Decimal("0.75"),
+            tp_atr_mult=Decimal("4.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=40,
+            ml_mode="off",
+            max_cluster_risk_pct=Decimal("2.50"),
+            mode="SHADOW",
+        )
+        bot_payload, created = self._upsert_preset_bot(spec)
+        return {
+            "preset": "sandbox-bonds",
+            "created_count": 1 if created else 0,
+            "total_bots": 1,
+            "bots": [bot_payload],
         }
 
     def deploy_sandbox_neo_intraday_preset(self) -> dict[str, Any]:
@@ -1775,17 +1955,10 @@ class BotRunnerService:
         deployed: list[dict[str, Any]] = []
         created_count = 0
         for spec in preset_specs:
-            with self._session_factory() as session:
-                existed = session.get(BotStateRecord, spec.bot_id or "") is not None
-            if existed:
-                with self._session_factory() as session:
-                    existing_state = session.get(BotStateRecord, spec.bot_id or "")
-                    existing_cfg = session.get(BotConfigRecord, spec.bot_id or "")
-                    if existing_state is not None:
-                        deployed.append(self._serialize_autopilot_bot(existing_state, existing_cfg))
-                continue
-            deployed.append(self.create_autopilot_bot(spec))
-            created_count += 1
+            bot_payload, created = self._upsert_preset_bot(spec)
+            deployed.append(bot_payload)
+            if created:
+                created_count += 1
         return {
             "preset": "sandbox-neo-intraday",
             "created_count": created_count,
@@ -2446,11 +2619,535 @@ class BotRunnerService:
         if self._live_task is not None and not self._live_task.done():
             return
         self._started_at = utc_now()
+        with contextlib.suppress(Exception):
+            await self.reconcile_positions_on_boot()
         self._stop_event = asyncio.Event()
         self._live_task = asyncio.create_task(
             self._live_loop(max(0.5, poll_interval_sec)),
             name="bot-runner-live-scanner",
         )
+
+    def _get_broker_adapter(self) -> Any | None:
+        if self._broker_adapter_provider is None:
+            return None
+        try:
+            return self._broker_adapter_provider()
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def reconcile_positions_on_boot(self) -> dict[str, Any]:
+        """Reconcile SQLite ``open_position_json`` and ``broker_stop_order_id`` on boot.
+
+        Never re-submits orders. Clears phantom positions closed while offline and
+        logs a ``BOOT_RECONCILE_CLOSED`` drift event for operator visibility.
+        """
+        broker = self._get_broker_adapter()
+        if broker is None:
+            self._last_reconcile_status = "SKIPPED_NO_BROKER"
+            return {"status": self._last_reconcile_status, "cleared": 0}
+        try:
+            portfolio = await broker.get_portfolio()
+            open_pos_by_ticker = {
+                str(p.ticker).upper(): p for p in getattr(portfolio, "positions", []) if p.lots > 0
+            }
+            active_stop_ids: set[str] = set()
+            get_stops = getattr(broker, "get_stop_orders", None)
+            if callable(get_stops):
+                stops = await get_stops()
+                active_stop_ids = {
+                    str(s.stop_order_id) for s in stops if getattr(s, "stop_order_id", None)
+                }
+        except Exception as exc:  # noqa: BLE001
+            self._last_reconcile_status = "ERROR"
+            logger.warning("BotRunner boot reconciliation failed: %s", exc)
+            return {"status": "ERROR", "error": str(exc), "cleared": 0}
+
+        now = utc_now()
+        cleared = 0
+        stops_cleared = 0
+        with self._session_factory() as session:
+            cfgs = session.execute(select(BotConfigRecord)).scalars().all()
+            for cfg in cfgs:
+                changed = False
+                pos_data: dict[str, Any] | None = None
+                if cfg.open_position_json:
+                    try:
+                        loaded = json.loads(cfg.open_position_json)
+                        if isinstance(loaded, dict):
+                            pos_data = loaded
+                    except ValueError:
+                        pos_data = None
+                if pos_data is not None and pos_data.get("status") != "PENDING_LIMIT":
+                    ticker = str(pos_data.get("ticker") or "").upper()
+                    if ticker and ticker not in open_pos_by_ticker:
+                        cfg.open_position_json = None
+                        cfg.broker_stop_order_id = None
+                        cfg.updated_at = now
+                        changed = True
+                        cleared += 1
+                        self._log_drift_event(
+                            session,
+                            bot_id=cfg.bot_id,
+                            event_type="BOOT_RECONCILE_CLOSED",
+                            severity="INFO",
+                            action="CLEARED_STALE_POSITION",
+                            previous_mode=None,
+                            new_mode=None,
+                            reason_ru=(
+                                f"Boot reconciliation: позиция {ticker} отсутствует у брокера "
+                                "(закрыта по стопу/вручную во время простоя) — состояние очищено."
+                            ),
+                            metrics={"ticker": ticker},
+                            now=now,
+                        )
+                if (
+                    cfg.broker_stop_order_id
+                    and not changed
+                    and cfg.broker_stop_order_id not in active_stop_ids
+                ):
+                    stale_stop = cfg.broker_stop_order_id
+                    cfg.broker_stop_order_id = None
+                    if pos_data is not None:
+                        pos_data["broker_stop_order_id"] = None
+                        cfg.open_position_json = json.dumps(pos_data, ensure_ascii=False)
+                    cfg.updated_at = now
+                    stops_cleared += 1
+                    self._log_drift_event(
+                        session,
+                        bot_id=cfg.bot_id,
+                        event_type="BOOT_RECONCILE_STOP_MISSING",
+                        severity="WARN",
+                        action="CLEARED_STALE_STOP",
+                        previous_mode=None,
+                        new_mode=None,
+                        reason_ru=(
+                            f"Boot reconciliation: серверный стоп {stale_stop} не найден у брокера."
+                        ),
+                        metrics={"broker_stop_order_id": stale_stop},
+                        now=now,
+                    )
+            session.commit()
+        self._last_reconcile_status = "OK"
+        return {"status": "OK", "cleared": cleared, "stops_cleared": stops_cleared}
+
+    async def _replace_server_stop_safely(
+        self,
+        *,
+        bot_id: str,
+        ticker: str,
+        is_long: bool,
+        lots: int,
+        new_stop_price: Decimal,
+        old_stop_order_id: str | None,
+    ) -> str | None:
+        """Replace a ``BROKER_SERVER`` stop without leaving the position unprotected.
+
+        Invariant: ALWAYS place the new stop FIRST, confirm success, and ONLY THEN
+        cancel the old stop order. Returns the new ``stop_order_id`` on success, or
+        ``old_stop_order_id`` unchanged if placement fails.
+        """
+        broker = self._get_broker_adapter()
+        if broker is None or lots <= 0:
+            return old_stop_order_id
+        post_stop = getattr(broker, "post_stop_order", None)
+        if not callable(post_stop):
+            return old_stop_order_id
+        spec = get_instrument_spec(ticker)
+        stop_px = self._quantize_for_ticker(ticker, new_stop_price)
+        offset = spec.price_step * Decimal("2")
+        limit_px = max(spec.price_step, stop_px - offset) if is_long else (stop_px + offset)
+        try:
+            stop_res = await post_stop(
+                StopOrderRequest(
+                    ticker=ticker,
+                    side=OrderSide.SELL if is_long else OrderSide.BUY,
+                    lots=lots,
+                    stop_order_type="STOP_LIMIT",
+                    stop_price=stop_px,
+                    price=limit_px,
+                    client_order_id=f"botstop:{bot_id}:{uuid.uuid4().hex[:8]}",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Safe stop replacement aborted for %s/%s (keeping old stop %s): %s",
+                bot_id,
+                ticker,
+                old_stop_order_id,
+                exc,
+            )
+            return old_stop_order_id
+        new_stop_id = getattr(stop_res, "stop_order_id", None)
+        if not new_stop_id:
+            return old_stop_order_id
+        if old_stop_order_id and old_stop_order_id != new_stop_id:
+            cancel_stop = getattr(broker, "cancel_stop_order", None)
+            if callable(cancel_stop):
+                try:
+                    await cancel_stop(old_stop_order_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Failed to cancel old stop %s after placing %s: %s",
+                        old_stop_order_id,
+                        new_stop_id,
+                        exc,
+                    )
+        return str(new_stop_id)
+
+    async def _submit_reduce_only_close(
+        self,
+        *,
+        bot_id: str,
+        ticker: str,
+        is_long: bool,
+        lots: int,
+        reason: str,
+    ) -> bool:
+        """Close ``lots`` on the active sandbox/paper broker strictly reduce-only."""
+        if self._is_live_broker_mode() or self._is_readonly_broker_mode():
+            return False
+        broker = self._get_broker_adapter()
+        if broker is None or lots <= 0:
+            return False
+        place_order = getattr(broker, "place_order", None)
+        if not callable(place_order):
+            return False
+        try:
+            await place_order(
+                OrderRequest(
+                    ticker=ticker,
+                    side=OrderSide.SELL if is_long else OrderSide.BUY,
+                    order_type="MARKET",
+                    lots=lots,
+                    client_order_id=f"botexit:{bot_id}:{uuid.uuid4().hex[:8]}",
+                    reduce_only=True,
+                )
+            )
+            logger.info("Bot %s closed %d lots of %s (%s)", bot_id, lots, ticker, reason)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Reduce-only exit failed for %s/%s: %s", bot_id, ticker, exc)
+            return False
+
+    async def _manage_pending_limit_live(
+        self,
+        *,
+        bot_id: str,
+        cfg_row: BotConfigRecord,
+        pos_data: dict[str, Any],
+        last_ctx: BarContext,
+        effective_now: datetime,
+    ) -> bool:
+        """Track a working ``limit_pullback`` order; return True while still pending."""
+        broker = self._get_broker_adapter()
+        ticker = str(pos_data.get("ticker") or "").upper()
+        broker_order_id = pos_data.get("broker_order_id")
+        ttl_bars = int(pos_data.get("ttl_bars") or 1)
+        bars_waited = int(pos_data.get("bars_waited") or 0)
+        last_bar_ts = pos_data.get("last_bar_ts")
+        cur_bar_ts = last_ctx.ts.isoformat()
+        if last_bar_ts != cur_bar_ts:
+            bars_waited += 1
+            pos_data["bars_waited"] = bars_waited
+            pos_data["last_bar_ts"] = cur_bar_ts
+
+        # Check if the broker already filled the position.
+        if broker is not None:
+            try:
+                portfolio = await broker.get_portfolio()
+                pos_obj = next(
+                    (
+                        p
+                        for p in getattr(portfolio, "positions", [])
+                        if str(p.ticker).upper() == ticker and p.lots > 0
+                    ),
+                    None,
+                )
+                if pos_obj is not None:
+                    is_long = str(pos_data.get("direction") or "LONG") == "LONG"
+                    sl_raw = pos_data.get("stop_loss")
+                    new_stop_id: str | None = pos_data.get("broker_stop_order_id")
+                    if sl_raw and not new_stop_id:
+                        new_stop_id = await self._replace_server_stop_safely(
+                            bot_id=bot_id,
+                            ticker=ticker,
+                            is_long=is_long,
+                            lots=int(pos_obj.lots),
+                            new_stop_price=Decimal(str(sl_raw)),
+                            old_stop_order_id=None,
+                        )
+                    pos_data["status"] = "OPEN"
+                    pos_data["lots"] = int(pos_obj.lots)
+                    pos_data["bars_held"] = 0
+                    pos_data["partial_tp_taken"] = False
+                    pos_data["broker_stop_order_id"] = new_stop_id
+                    pos_data["high_watermark"] = pos_data.get("entry_price")
+                    pos_data["low_watermark"] = pos_data.get("entry_price")
+                    with self._session_factory() as session:
+                        cfg_upd = session.get(BotConfigRecord, bot_id)
+                        if cfg_upd is not None:
+                            cfg_upd.broker_stop_order_id = new_stop_id
+                            cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
+                            cfg_upd.updated_at = effective_now
+                            session.commit()
+                    return False
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Pending limit fill check failed for %s: %s", bot_id, exc)
+
+        # Cancel if TTL expired.
+        if bars_waited >= ttl_bars:
+            if broker is not None and broker_order_id:
+                cancel_fn = getattr(broker, "cancel_order", None)
+                if callable(cancel_fn):
+                    with contextlib.suppress(Exception):
+                        await cancel_fn(str(broker_order_id))
+            with self._session_factory() as session:
+                cfg_upd = session.get(BotConfigRecord, bot_id)
+                if cfg_upd is not None:
+                    cfg_upd.open_position_json = None
+                    cfg_upd.broker_stop_order_id = None
+                    cfg_upd.updated_at = effective_now
+                    self._log_drift_event(
+                        session,
+                        bot_id=bot_id,
+                        event_type="LIMIT_TTL_CANCELLED",
+                        severity="INFO",
+                        action="CANCELLED",
+                        previous_mode=None,
+                        new_mode=None,
+                        reason_ru=(
+                            f"limit_pullback заявка {broker_order_id or ticker} отменена "
+                            f"по TTL ({bars_waited}/{ttl_bars} баров)."
+                        ),
+                        metrics={"ticker": ticker, "bars_waited": bars_waited},
+                        now=effective_now,
+                    )
+                    session.commit()
+            return False
+
+        with self._session_factory() as session:
+            cfg_upd = session.get(BotConfigRecord, bot_id)
+            if cfg_upd is not None:
+                cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
+                cfg_upd.updated_at = effective_now
+                session.commit()
+        return True
+
+    async def _manage_open_position_live(
+        self,
+        *,
+        bot_id: str,
+        cfg_row: BotConfigRecord,
+        pos_data: dict[str, Any],
+        last_ctx: BarContext,
+        effective_now: datetime,
+    ) -> None:
+        """Apply live ``ExitPolicy`` rules to an open bot position on each closed bar/cycle."""
+        if self._is_live_broker_mode() or self._is_readonly_broker_mode():
+            return
+        ticker = str(pos_data.get("ticker") or "").upper()
+        if not ticker or ticker != last_ctx.ticker.upper():
+            return
+        policy = ExitPolicy()
+        if cfg_row.exit_policy_json and cfg_row.exit_policy_json.strip() not in ("", "{}"):
+            with contextlib.suppress(ValueError):
+                policy = ExitPolicy.model_validate_json(cfg_row.exit_policy_json)
+        if cfg_row.force_eod_flat and not policy.force_eod_flat:
+            policy = policy.model_copy(update={"force_eod_flat": True})
+        if not policy.has_any_active():
+            return
+
+        is_long = str(pos_data.get("direction") or "LONG") == "LONG"
+        entry_px = Decimal(str(pos_data.get("entry_price") or "0"))
+        cur_sl = Decimal(str(pos_data.get("stop_loss") or "0"))
+        open_lots = max(1, int(pos_data.get("lots") or 1))
+        risk_per_unit = Decimal(str(pos_data.get("risk_per_unit") or "0"))
+        if risk_per_unit <= ZERO and entry_px > ZERO and cur_sl > ZERO:
+            risk_per_unit = abs(entry_px - cur_sl)
+            pos_data["risk_per_unit"] = _fmt_dec(risk_per_unit)
+        if entry_px <= ZERO or risk_per_unit <= ZERO:
+            return
+
+        cur_close = last_ctx.bar.close
+        prev_high = Decimal(str(pos_data.get("high_watermark") or entry_px))
+        prev_low = Decimal(str(pos_data.get("low_watermark") or entry_px))
+        high_wm = max(prev_high, last_ctx.bar.high)
+        low_wm = min(prev_low, last_ctx.bar.low)
+        pos_data["high_watermark"] = _fmt_dec(high_wm)
+        pos_data["low_watermark"] = _fmt_dec(low_wm)
+
+        cur_bar_ts = last_ctx.ts.isoformat()
+        bars_held = int(pos_data.get("bars_held") or 0)
+        if pos_data.get("last_bar_ts") != cur_bar_ts:
+            bars_held += 1
+            pos_data["bars_held"] = bars_held
+            pos_data["last_bar_ts"] = cur_bar_ts
+
+        # 1. EOD Flat check (uses real MSK timestamp)
+        if policy.force_eod_flat and is_at_or_after_eod_msk(
+            effective_now, policy.eod_flat_time_msk
+        ):
+            closed = await self._submit_reduce_only_close(
+                bot_id=bot_id,
+                ticker=ticker,
+                is_long=is_long,
+                lots=open_lots,
+                reason="EOD_FLAT",
+            )
+            if closed:
+                old_stop = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
+                broker = self._get_broker_adapter()
+                if old_stop and broker is not None:
+                    cancel_stop = getattr(broker, "cancel_stop_order", None)
+                    if callable(cancel_stop):
+                        with contextlib.suppress(Exception):
+                            await cancel_stop(str(old_stop))
+                with self._session_factory() as session:
+                    cfg_upd = session.get(BotConfigRecord, bot_id)
+                    if cfg_upd is not None:
+                        cfg_upd.open_position_json = None
+                        cfg_upd.broker_stop_order_id = None
+                        cfg_upd.updated_at = effective_now
+                        session.commit()
+            return
+
+        # 2. Stagnation exit
+        unrealized_r = (
+            ((cur_close - entry_px) / risk_per_unit)
+            if is_long
+            else ((entry_px - cur_close) / risk_per_unit)
+        )
+        if (
+            policy.stagnation_bars is not None
+            and bars_held >= policy.stagnation_bars
+            and unrealized_r < policy.stagnation_min_r
+        ):
+            closed = await self._submit_reduce_only_close(
+                bot_id=bot_id,
+                ticker=ticker,
+                is_long=is_long,
+                lots=open_lots,
+                reason="STAGNATION",
+            )
+            if closed:
+                old_stop = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
+                broker = self._get_broker_adapter()
+                if old_stop and broker is not None:
+                    cancel_stop = getattr(broker, "cancel_stop_order", None)
+                    if callable(cancel_stop):
+                        with contextlib.suppress(Exception):
+                            await cancel_stop(str(old_stop))
+                with self._session_factory() as session:
+                    cfg_upd = session.get(BotConfigRecord, bot_id)
+                    if cfg_upd is not None:
+                        cfg_upd.open_position_json = None
+                        cfg_upd.broker_stop_order_id = None
+                        cfg_upd.updated_at = effective_now
+                        session.commit()
+            return
+
+        # 3. Partial TP (only when open_lots >= 2 and not yet taken)
+        old_stop_id = cfg_row.broker_stop_order_id or pos_data.get("broker_stop_order_id")
+        new_stop_id = old_stop_id
+        changed = False
+        if (
+            policy.partial_tp_r is not None
+            and not bool(pos_data.get("partial_tp_taken", False))
+            and open_lots >= 2
+        ):
+            fav_px = high_wm if is_long else low_wm
+            fav_r = (
+                ((fav_px - entry_px) / risk_per_unit)
+                if is_long
+                else ((entry_px - fav_px) / risk_per_unit)
+            )
+            if fav_r >= policy.partial_tp_r:
+                close_lots = int(
+                    (Decimal(open_lots) * policy.partial_tp_fraction).to_integral_value(
+                        rounding=ROUND_FLOOR
+                    )
+                )
+                close_lots = max(1, min(open_lots - 1, close_lots))
+                if await self._submit_reduce_only_close(
+                    bot_id=bot_id,
+                    ticker=ticker,
+                    is_long=is_long,
+                    lots=close_lots,
+                    reason="PARTIAL_TP",
+                ):
+                    open_lots -= close_lots
+                    pos_data["lots"] = open_lots
+                    pos_data["partial_tp_taken"] = True
+                    changed = True
+                    if cur_sl > ZERO:
+                        new_stop_id = await self._replace_server_stop_safely(
+                            bot_id=bot_id,
+                            ticker=ticker,
+                            is_long=is_long,
+                            lots=open_lots,
+                            new_stop_price=cur_sl,
+                            old_stop_order_id=str(old_stop_id) if old_stop_id else None,
+                        )
+                        old_stop_id = new_stop_id
+
+        # 4. Breakeven + Chandelier trailing stop ratchet (strictly toward profit)
+        target_sl = cur_sl
+        fav_px = high_wm if is_long else low_wm
+        fav_r = (
+            ((fav_px - entry_px) / risk_per_unit)
+            if is_long
+            else ((entry_px - fav_px) / risk_per_unit)
+        )
+        if policy.breakeven_r is not None and fav_r >= policy.breakeven_r:
+            fee_buf = policy.breakeven_fee_buffer_bps / Decimal("10000")
+            be_px = (
+                entry_px * (Decimal("1") + fee_buf)
+                if is_long
+                else entry_px * (Decimal("1") - fee_buf)
+            )
+            be_px = self._quantize_for_ticker(ticker, be_px)
+            if (is_long and be_px > target_sl) or (
+                not is_long and (target_sl <= ZERO or be_px < target_sl)
+            ):
+                target_sl = be_px
+        if (
+            policy.chandelier_atr_mult is not None
+            and last_ctx.atr is not None
+            and last_ctx.atr > ZERO
+        ):
+            cand_sl = (
+                high_wm - policy.chandelier_atr_mult * last_ctx.atr
+                if is_long
+                else low_wm + policy.chandelier_atr_mult * last_ctx.atr
+            )
+            cand_sl = self._quantize_for_ticker(ticker, max(Decimal("0.0001"), cand_sl))
+            if (is_long and cand_sl > target_sl) or (
+                not is_long and (target_sl <= ZERO or cand_sl < target_sl)
+            ):
+                target_sl = cand_sl
+
+        if target_sl != cur_sl and target_sl > ZERO:
+            new_stop_id = await self._replace_server_stop_safely(
+                bot_id=bot_id,
+                ticker=ticker,
+                is_long=is_long,
+                lots=open_lots,
+                new_stop_price=target_sl,
+                old_stop_order_id=str(old_stop_id) if old_stop_id else None,
+            )
+            if new_stop_id != old_stop_id or self._get_broker_adapter() is None:
+                pos_data["stop_loss"] = _fmt_dec(target_sl)
+                pos_data["broker_stop_order_id"] = new_stop_id
+                changed = True
+
+        if changed or prev_high != high_wm or prev_low != low_wm:
+            with self._session_factory() as session:
+                cfg_upd = session.get(BotConfigRecord, bot_id)
+                if cfg_upd is not None:
+                    cfg_upd.broker_stop_order_id = new_stop_id
+                    cfg_upd.open_position_json = json.dumps(pos_data, ensure_ascii=False)
+                    cfg_upd.updated_at = effective_now
+                    session.commit()
 
     async def stop(self) -> None:
         """Stop the background live scanner loop cleanly."""
@@ -2689,6 +3386,35 @@ class BotRunnerService:
 
             contexts = build_bar_contexts(eval_candles)
             last_ctx = contexts[-1]
+
+            # Manage existing pending limit orders or open positions BEFORE new entries.
+            if cfg_row is not None and mode == "PAPER":
+                raw_pos_json = cfg_row.open_position_json
+                if raw_pos_json:
+                    pos_obj: dict[str, Any] | None = None
+                    with contextlib.suppress(ValueError):
+                        loaded = json.loads(raw_pos_json)
+                        if isinstance(loaded, dict):
+                            pos_obj = loaded
+                    if pos_obj is not None and str(pos_obj.get("ticker") or "").upper() == ticker:
+                        if pos_obj.get("status") == "PENDING_LIMIT":
+                            await self._manage_pending_limit_live(
+                                bot_id=bot_id,
+                                cfg_row=cfg_row,
+                                pos_data=pos_obj,
+                                last_ctx=last_ctx,
+                                effective_now=effective_now,
+                            )
+                            continue
+                        await self._manage_open_position_live(
+                            bot_id=bot_id,
+                            cfg_row=cfg_row,
+                            pos_data=pos_obj,
+                            last_ctx=last_ctx,
+                            effective_now=effective_now,
+                        )
+                        continue
+
             if not session_allowed(sess_filter, last_ctx.session):
                 continue
 
@@ -2766,6 +3492,7 @@ class BotRunnerService:
                     pass
 
             execution_status = "SHADOW_LOGGED"
+            submitted_lots = 1
             order_diff_id: str | None = None
             broker_order_id: str | None = None
             broker_stop_order_id: str | None = None
@@ -2812,6 +3539,7 @@ class BotRunnerService:
                             handler_res = await handler_res
                         if isinstance(handler_res, dict):
                             execution_status = str(handler_res.get("status") or "PAPER_SUBMITTED")
+                            submitted_lots = int(handler_res.get("lots") or 1)
                             order_diff_id = handler_res.get("order_diff_id")
                             broker_order_id = handler_res.get("broker_order_id")
                             broker_stop_order_id = handler_res.get("broker_stop_order_id")
@@ -2857,17 +3585,39 @@ class BotRunnerService:
             )
             with self._session_factory() as session:
                 session.add(rec)
-                if broker_stop_order_id is not None:
+                if broker_stop_order_id is not None or execution_status in (
+                    "PAPER_SUBMITTED",
+                    "SANDBOX_SUBMITTED",
+                    "LIMIT_PENDING",
+                ):
                     cfg_upd = session.get(BotConfigRecord, bot_id)
                     if cfg_upd is not None:
-                        cfg_upd.broker_stop_order_id = broker_stop_order_id
+                        is_pending_limit = execution_status == "LIMIT_PENDING" or (
+                            (cfg_row.execution_mode if cfg_row is not None else "")
+                            == "limit_pullback"
+                            and broker_stop_order_id is None
+                            and broker_order_id is not None
+                        )
+                        if broker_stop_order_id is not None:
+                            cfg_upd.broker_stop_order_id = broker_stop_order_id
+                        risk_unit = abs(entry_px - stop_loss)
                         cfg_upd.open_position_json = json.dumps(
                             {
+                                "status": "PENDING_LIMIT" if is_pending_limit else "OPEN",
                                 "ticker": ticker,
                                 "direction": signal.direction,
                                 "entry_price": _fmt_dec(entry_px),
                                 "stop_loss": _fmt_dec(stop_loss),
                                 "take_profit": _fmt_dec(take_profit),
+                                "risk_per_unit": _fmt_dec(risk_unit),
+                                "lots": submitted_lots,
+                                "bars_held": 0,
+                                "bars_waited": 0,
+                                "ttl_bars": 2,
+                                "partial_tp_taken": False,
+                                "high_watermark": _fmt_dec(entry_px),
+                                "low_watermark": _fmt_dec(entry_px),
+                                "last_bar_ts": bar_ts_iso,
                                 "broker_order_id": broker_order_id,
                                 "broker_stop_order_id": broker_stop_order_id,
                                 "execution_venue": execution_venue,

@@ -294,4 +294,15 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
+    @router.post("/bots/presets/sandbox-bonds")
+    async def deploy_sandbox_bonds_preset() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            return dict(bot_runner.deploy_sandbox_bonds_preset())
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
     return router
