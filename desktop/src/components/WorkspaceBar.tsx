@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  Bot,
   Landmark,
   LayoutDashboard,
   LineChart,
@@ -64,6 +65,7 @@ const VIEW_TYPE_MODULE_MAP: Record<string, string | null> = {
   market_table: "market_table",
   bonds: "bonds_yield",
   analytics: "ml_xray",
+  autopilot: null,
 };
 
 const VIEW_TYPE_OPTIONS: Array<{ value: WorkspaceViewType; label: string }> = [
@@ -71,6 +73,7 @@ const VIEW_TYPE_OPTIONS: Array<{ value: WorkspaceViewType; label: string }> = [
   { value: "quik_table", label: "Таблица торгов (QUIK)" },
   { value: "bonds", label: "Облигации (ОФЗ / ВДО)" },
   { value: "analytics", label: "Анализ и ML (X-Ray)" },
+  { value: "autopilot", label: "Автопилот (фоновые боты)" },
 ];
 
 function renderViewIcon(viewType: WorkspaceViewType, active: boolean) {
@@ -80,6 +83,7 @@ function renderViewIcon(viewType: WorkspaceViewType, active: boolean) {
   }
   if (viewType === "bonds") return <Landmark className={cls} strokeWidth={1.5} />;
   if (viewType === "analytics") return <LineChart className={cls} strokeWidth={1.5} />;
+  if (viewType === "autopilot") return <Bot className={cls} strokeWidth={1.5} />;
   return <LayoutDashboard className={cls} strokeWidth={1.5} />;
 }
 

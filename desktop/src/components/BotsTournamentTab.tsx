@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import {
   adoptBotCandidate,
+  createAutopilotBot,
   fetchBotsAnalytics,
   fetchBotsTournament,
   fetchBotTrades,
@@ -2513,6 +2514,40 @@ export function BotsTournamentTab({
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               ) : null}
                               {adopted ? "Применён" : "Применить в SHADOW"}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`bot-candidate-autopilot-${candidate.candidate_id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void createAutopilotBot({
+                                  strategy_id: candidate.params.strategy_id,
+                                  timeframe: candidate.timeframe as "1d" | "4h" | "1h" | "15m",
+                                  tickers: [candidate.ticker],
+                                  execution_mode: "limit_pullback",
+                                  risk_pct: "0.75",
+                                  ml_mode: "off",
+                                  mode: "SHADOW",
+                                })
+                                  .then(() => {
+                                    onJournalEvent?.(
+                                      "ok",
+                                      `Кандидат ${candidate.params.strategy_id} (${candidate.ticker}) отправлен в Автопилот (SHADOW)`,
+                                    );
+                                  })
+                                  .catch((err) => {
+                                    setSearchError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Не удалось отправить кандидата в Автопилот",
+                                    );
+                                  });
+                              }}
+                              disabled={rejected || killSwitchActive}
+                              className="ml-1 shrink-0 whitespace-nowrap px-1.5 h-[22px] rounded-md border border-transparent hover:bg-white/[0.08] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[10px] font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                              title="Отправить кандидата в фоновый Автопилот (SHADOW)"
+                            >
+                              В Автопилот
                             </button>
                           </td>
                         </tr>

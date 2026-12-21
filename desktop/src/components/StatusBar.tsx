@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import {
   Blocks,
+  Bot,
   Cpu,
   Keyboard,
   RefreshCw,
@@ -52,6 +53,9 @@ export interface StatusBarProps {
   onOpenModelHub?: () => void;
   onOpenConnectModal?: () => void;
   onOpenSettings?: () => void;
+  autopilotActiveCount?: number;
+  autopilotPaused?: boolean;
+  onOpenAutopilot?: () => void;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -140,6 +144,9 @@ export function StatusBar({
   onOpenModelHub,
   onOpenConnectModal,
   onOpenSettings,
+  autopilotActiveCount = 0,
+  autopilotPaused = false,
+  onOpenAutopilot,
 }: StatusBarProps) {
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -350,8 +357,34 @@ export function StatusBar({
         )}
       </div>
 
-      {/* Right: Modules, Hotkeys, Local LLM/RAM, Settings */}
+      {/* Right: Autopilot, Modules, Hotkeys, Local LLM/RAM, Settings */}
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenAutopilot && (
+          <button
+            type="button"
+            onClick={onOpenAutopilot}
+            data-testid="statusbar-autopilot-btn"
+            title={
+              autopilotPaused
+                ? `Автопилот на паузе (${autopilotActiveCount} ботов) — нажмите для открытия`
+                : `Автопилот: ${autopilotActiveCount} активных — нажмите для открытия`
+            }
+            className="h-5 px-1.5 rounded border border-transparent hover:bg-white/[0.06] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+          >
+            <Bot className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+            <span
+              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                autopilotPaused
+                  ? "bg-[#F59E0B]"
+                  : autopilotActiveCount > 0
+                    ? "bg-[#22C55E]"
+                    : "bg-[#71717A]"
+              }`}
+            />
+            <span className="font-num">Автопилот: {autopilotActiveCount} акт.</span>
+          </button>
+        )}
+
         {(onOpenExtensionsHub || activeModulesCount !== undefined || activeProfile) && (
           <button
             type="button"

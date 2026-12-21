@@ -1674,7 +1674,7 @@ export interface RetentionUpdateResponse {
   updated_at: string;
 }
 
-export type WorkspaceViewType = "trading" | "quik_table" | "bonds" | "analytics" | string;
+export type WorkspaceViewType = "trading" | "quik_table" | "bonds" | "analytics" | "autopilot" | string;
 
 export interface WorkspaceLayout {
   sidebar_open?: boolean;
@@ -2996,5 +2996,124 @@ export interface ReplayFinishReport {
   trades: ReplayPostTradeItem[];
   facts: Record<string, unknown>;
   coach_markdown: string;
+}
+
+// ---------------------------------------------------------------- Stage 16C Autopilot
+
+export type AutopilotMlMode = "off" | "meta_gate" | "meta_sizing";
+export type AutopilotExecutionMode = "market_open" | "limit_pullback";
+
+export interface AutopilotSignalEvent {
+  id: string;
+  dedup_key: string;
+  bot_id: string;
+  strategy_id: string;
+  ticker: string;
+  timeframe: string;
+  bar_ts: string;
+  direction: "LONG" | "SHORT" | string;
+  entry_price: string;
+  stop_loss: string;
+  take_profit: string;
+  atr: string | null;
+  mode: string;
+  reason: string;
+  ml_score: string | null;
+  regime_id: string | null;
+  regime_label_ru: string | null;
+  execution_status: string;
+  order_diff_id: string | null;
+  broker_order_id?: string | null;
+  broker_stop_order_id?: string | null;
+  execution_venue?: string | null;
+  slippage_bps?: string | null;
+  created_at: string;
+}
+
+export interface AutopilotBot {
+  bot_id: string;
+  strategy_id: string;
+  name_ru: string;
+  mode: string;
+  timeframe: string;
+  tickers: string[];
+  execution_mode: AutopilotExecutionMode | string;
+  risk_pct: string;
+  tp_atr_mult: string;
+  sl_atr_mult: string;
+  time_exit_bars: number;
+  session_filter: string;
+  ml_mode: AutopilotMlMode | string;
+  ml_min_prob: string;
+  is_autopilot: boolean;
+  daily_pnl_rub: string;
+  daily_stop_limit_rub: string;
+  broker_stop_order_id: string | null;
+  open_position: Record<string, unknown> | null;
+  last_error: string | null;
+  last_signal: AutopilotSignalEvent | null;
+  updated_at: string | null;
+}
+
+export interface PendingExitRetryItem {
+  client_order_id: string;
+  ticker: string;
+  side: string;
+  lots: number;
+  bot_id: string | null;
+  reason: string;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  last_error: string | null;
+  status: string;
+}
+
+export interface AutopilotStatus {
+  autopilot_paused: boolean;
+  running: boolean;
+  broker_mode: BrokerMode;
+  live_blocked: boolean;
+  kill_switch_active: boolean;
+  started_at: string | null;
+  last_cycle_at: string | null;
+  uptime_sec: number;
+  cycles_count: number;
+  active_bots_count: number;
+  sandbox_auto_bots_count: number;
+  pending_exit_retries: PendingExitRetryItem[];
+  bots: AutopilotBot[];
+  recent_events: AutopilotSignalEvent[];
+}
+
+export interface CreateAutopilotBotPayload {
+  bot_id?: string;
+  name_ru?: string;
+  strategy_id: string;
+  timeframe: Timeframe;
+  tickers: string[];
+  execution_mode: AutopilotExecutionMode;
+  risk_pct: string;
+  ml_mode: AutopilotMlMode;
+  ml_min_prob?: string;
+  mode: "SHADOW" | "PAPER" | "PAUSED";
+  daily_stop_limit_rub?: string;
+}
+
+export interface UpdateAutopilotBotPayload {
+  mode?: "SHADOW" | "PAPER" | "PAUSED" | "STOPPED";
+  tickers?: string[];
+  execution_mode?: AutopilotExecutionMode;
+  risk_pct?: string;
+  ml_mode?: AutopilotMlMode;
+  ml_min_prob?: string;
+  reason?: string;
+}
+
+export interface DeploySandboxFortsPresetResponse {
+  preset: string;
+  created_count: number;
+  total_bots: number;
+  bots: AutopilotBot[];
 }
 

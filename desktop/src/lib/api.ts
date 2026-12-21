@@ -1598,3 +1598,68 @@ export async function downloadAuditExport(
   }
   return filename;
 }
+
+// ---------------------------------------------------------------- Stage 16C Autopilot
+
+import type {
+  AutopilotBot,
+  AutopilotStatus,
+  CreateAutopilotBotPayload,
+  DeploySandboxFortsPresetResponse,
+  UpdateAutopilotBotPayload,
+} from "../types/api";
+
+export async function fetchAutopilotStatus(): Promise<AutopilotStatus> {
+  return requestJson<AutopilotStatus>("/api/v1/autopilot/status");
+}
+
+export async function pauseAutopilot(reason?: string): Promise<AutopilotStatus> {
+  return requestJson<AutopilotStatus>("/api/v1/autopilot/pause", {
+    method: "POST",
+    body: JSON.stringify({ reason: reason ?? null }),
+  });
+}
+
+export async function resumeAutopilot(reason?: string): Promise<AutopilotStatus> {
+  return requestJson<AutopilotStatus>("/api/v1/autopilot/resume", {
+    method: "POST",
+    body: JSON.stringify({ reason: reason ?? null }),
+  });
+}
+
+export async function createAutopilotBot(
+  payload: CreateAutopilotBotPayload,
+): Promise<AutopilotBot> {
+  return requestJson<AutopilotBot>("/api/v1/autopilot/bots", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAutopilotBot(
+  botId: string,
+  payload: UpdateAutopilotBotPayload,
+): Promise<AutopilotBot> {
+  return requestJson<AutopilotBot>(
+    `/api/v1/autopilot/bots/${encodeURIComponent(botId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function deleteAutopilotBot(
+  botId: string,
+): Promise<{ deleted: boolean; bot_id: string }> {
+  return requestJson<{ deleted: boolean; bot_id: string }>(
+    `/api/v1/autopilot/bots/${encodeURIComponent(botId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function deploySandboxFortsPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-forts", {
+    method: "POST",
+  });
+}

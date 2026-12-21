@@ -19,6 +19,7 @@ import {
   fetchActiveOrders,
   fetchAlertEvents,
   fetchAlerts,
+  fetchAutopilotStatus,
   fetchBootstrap,
   fetchBotSignals,
   fetchBrokerStatus,
@@ -73,6 +74,7 @@ import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
+import { AutopilotView } from "./components/AutopilotView";
 import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
@@ -96,6 +98,7 @@ import type {
   ActiveOrder,
   AlertEventView,
   AlertView,
+  AutopilotStatus,
   AttachmentMeta,
   BacktestTrade,
   BotLiveSignal,
@@ -192,6 +195,17 @@ const DEFAULT_WORKSPACES: UserWorkspace[] = [
     created_at: "",
     updated_at: "",
   },
+  {
+    id: "ws_autopilot",
+    name: "Автопилот",
+    description: "Фоновый рантайм ботов (PAPER / SANDBOX AUTO)",
+    view_type: "autopilot",
+    layout: {},
+    is_default: true,
+    sort_order: 4,
+    created_at: "",
+    updated_at: "",
+  },
 ];
 
 const WORKSPACE_VIEW_MODULE_MAP: Record<string, string | null> = {
@@ -200,6 +214,7 @@ const WORKSPACE_VIEW_MODULE_MAP: Record<string, string | null> = {
   market_table: "market_table",
   bonds: "bonds_yield",
   analytics: "ml_xray",
+  autopilot: null,
 };
 
 function isWorkspaceModuleEnabled(
@@ -339,6 +354,7 @@ export function App() {
   const [modulesStatus, setModulesStatus] = useState<ModulesStatusResponse | null>(null);
   const [workspaces, setWorkspaces] = useState<UserWorkspace[]>(DEFAULT_WORKSPACES);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState("ws_trading");
+  const [autopilotStatus, setAutopilotStatus] = useState<AutopilotStatus | null>(null);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [extensionsInitialTab, setExtensionsInitialTab] = useState<ExtensionsTab>("modules");
   const [conditionalModalOpen, setConditionalModalOpen] = useState(false);
@@ -1726,6 +1742,39 @@ export function App() {
     [workspaces, activeWorkspaceId],
   );
 
+  // Ensure the built-in Autopilot workspace tab is always available even for older DBs.
+  useEffect(() => {
+    setWorkspaces((prev) => {
+      if (prev.some((ws) => ws.view_type === "autopilot" || ws.id === "ws_autopilot")) {
+        return prev;
+      }
+      return [...prev, DEFAULT_WORKSPACES.find((w) => w.id === "ws_autopilot")!];
+    });
+  }, []);
+
+  // Poll Autopilot summary softly for the StatusBar indicator.
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => {
+      fetchAutopilotStatus()
+        .then((next) => {
+          if (!cancelled) setAutopilotStatus(next);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const handleOpenAutopilot = useCallback(() => {
+    const existing = workspaces.find((ws) => ws.view_type === "autopilot" || ws.id === "ws_autopilot");
+    setActiveWorkspaceId(existing?.id ?? "ws_autopilot");
+  }, [workspaces]);
+
   // Gracefully fall back to ws_trading if active workspace's required module gets disabled
   useEffect(() => {
     if (!isWorkspaceModuleEnabled(activeWorkspace, enabledModules)) {
@@ -2400,6 +2449,13 @@ export function App() {
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <BondsScreenerView onAskCopilot={handleAskCopilotScreenerPrompt} />
             </div>
+          ) : centerViewType === "autopilot" ? (
+            <AutopilotView
+              brokerMode={activeBrokerMode}
+              killSwitchActive={tradingHalted}
+              onStatusChange={setAutopilotStatus}
+              onEvent={(kind, msg) => pushEvent(kind, msg)}
+            />
           ) : (
             <>
               {multiChartEnabled ? (
@@ -2589,6 +2645,9 @@ export function App() {
         mlStatus={mlStatus}
         onOpenModelHub={() => setModelHubOpen(true)}
         onOpenConnectModal={() => setModalOpen(true)}
+        autopilotActiveCount={autopilotStatus?.active_bots_count ?? 0}
+        autopilotPaused={autopilotStatus?.autopilot_paused ?? false}
+        onOpenAutopilot={handleOpenAutopilot}
       />
 
       <NewsShockBanner
