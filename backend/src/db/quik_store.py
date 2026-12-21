@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Engine, Integer, String, Text, inspect, text
+from sqlalchemy import DateTime, Engine, Index, Integer, String, Text, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.db.sqlite import ExactDecimal, utc_now
@@ -74,9 +74,10 @@ class ConditionalOrderRecord(QuikBase):
 
 
 class AlertRecord(QuikBase):
-    """Persisted price or indicator alert rule (Stage 13A)."""
+    """Persisted price or indicator alert rule (Stage 13A / Stage 19B)."""
 
     __tablename__ = "price_alerts"
+    __table_args__ = (Index("ix_price_alerts_status_ticker", "status", "ticker"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -87,6 +88,7 @@ class AlertRecord(QuikBase):
     cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     trigger_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    triggered_value: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     last_triggered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -165,7 +167,25 @@ def _ensure_conditional_columns(engine: Engine) -> None:
                 conn.execute(text(stmt))
 
 
+def _ensure_alert_columns(engine: Engine) -> None:
+    """Idempotently add Stage 19B columns and index to existing ``price_alerts`` tables."""
+    inspector = inspect(engine)
+    if "price_alerts" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("price_alerts")}
+    stmts: list[str] = []
+    if "triggered_value" not in existing:
+        stmts.append("ALTER TABLE price_alerts ADD COLUMN triggered_value TEXT")
+    stmts.append(
+        "CREATE INDEX IF NOT EXISTS ix_price_alerts_status_ticker ON price_alerts (status, ticker)"
+    )
+    with engine.begin() as conn:
+        for stmt in stmts:
+            conn.execute(text(stmt))
+
+
 def init_quik_db(engine: Engine) -> None:
-    """Create all Stage 8 QUIK, Stage 13A alert, and Stage 14A reconciliation tables."""
+    """Create all Stage 8 QUIK, Stage 13A/19B alert, and Stage 14A reconciliation tables."""
     QuikBase.metadata.create_all(engine)
     _ensure_conditional_columns(engine)
+    _ensure_alert_columns(engine)

@@ -53,6 +53,7 @@ def _record_to_view(row: AlertRecord) -> AlertView:
         cooldown_sec=int(row.cooldown_sec),
         note=row.note,
         trigger_count=int(row.trigger_count),
+        triggered_value=row.triggered_value,
         last_triggered_at=_ensure_utc(row.last_triggered_at) if row.last_triggered_at else None,
         created_at=_ensure_utc(row.created_at),
         updated_at=_ensure_utc(row.updated_at),
@@ -109,12 +110,14 @@ class AlertService:
         *,
         market_store: Any | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
+        iv_provider: Callable[[str], Decimal | None] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._market_hub = market_hub
         self._market_store = market_store
         self._event_callback = event_callback
+        self._iv_provider = iv_provider
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(tz=UTC))
         self._last_prices: dict[str, Decimal] = {}
         self._task: asyncio.Task[None] | None = None
@@ -159,9 +162,13 @@ class AlertService:
 
     def create_alert(self, req: AlertCreateRequest) -> AlertView:
         """Validate and persist a new ACTIVE alert rule."""
-        if req.rule_type in ("price_above", "price_below", "rvol_above") and (
-            req.threshold is None or req.threshold <= ZERO
-        ):
+        if req.rule_type in (
+            "price_above",
+            "price_below",
+            "change_pct_above",
+            "iv_above",
+            "rvol_above",
+        ) and (req.threshold is None or req.threshold <= ZERO):
             raise ValueError("Для этого типа алерта требуется положительный порог threshold.")
         now = _ensure_utc(self._clock())
         alert_id = f"alrt-{uuid.uuid4().hex[:12]}"
@@ -275,22 +282,33 @@ class AlertService:
         self,
         prices: dict[str, Decimal],
         *,
+        changes_pct: dict[str, Decimal] | None = None,
+        iv_map: dict[str, Decimal] | None = None,
         indicators: dict[str, tuple[Decimal | None, Decimal | None]] | None = None,
         now_utc: datetime | None = None,
     ) -> list[AlertEventView]:
-        """Evaluate all ACTIVE alerts against ``prices`` and optional precomputed indicators."""
+        """Evaluate ACTIVE alerts against prices, change %, IV map, and indicators."""
         effective_now = _ensure_utc(now_utc) if now_utc is not None else _ensure_utc(self._clock())
         norm_prices = {k.upper(): v for k, v in prices.items() if v is not None and v > ZERO}
-        if not norm_prices:
+        norm_changes = (
+            {k.upper(): v for k, v in changes_pct.items() if v is not None} if changes_pct else {}
+        )
+        norm_iv = (
+            {k.upper(): v for k, v in iv_map.items() if v is not None and v > ZERO}
+            if iv_map
+            else {}
+        )
+        if not norm_prices and not norm_changes and not norm_iv:
             return []
 
+        candidate_tickers = sorted(set(norm_prices) | set(norm_changes) | set(norm_iv))
         emitted: list[AlertEventView] = []
         with self._session_factory() as session:
             active_rows = (
                 session.execute(
                     select(AlertRecord).where(
                         AlertRecord.status == "ACTIVE",
-                        AlertRecord.ticker.in_(list(norm_prices.keys())),
+                        AlertRecord.ticker.in_(candidate_tickers),
                     )
                 )
                 .scalars()
@@ -300,8 +318,11 @@ class AlertService:
             for row in active_rows:
                 sym = row.ticker.upper()
                 cur_price = norm_prices.get(sym)
-                if cur_price is None:
-                    continue
+                cur_change = norm_changes.get(sym)
+                cur_iv = norm_iv.get(sym)
+                if cur_iv is None and row.rule_type == "iv_above" and self._iv_provider is not None:
+                    with contextlib.suppress(Exception):
+                        cur_iv = self._iv_provider(sym)
                 prev_price = self._last_prices.get(sym)
 
                 # Enforce cooldown for repeatable alerts.
@@ -330,6 +351,8 @@ class AlertService:
                     ticker=sym,
                     last_price=cur_price,
                     prev_price=prev_price,
+                    change_pct=cur_change,
+                    atm_iv_pct=cur_iv,
                     vwap=vwap,
                     rvol=rvol,
                 )
@@ -349,6 +372,7 @@ class AlertService:
                 )
                 session.add(ev_record)
                 row.trigger_count = int(row.trigger_count) + 1
+                row.triggered_value = trigger_value
                 row.last_triggered_at = effective_now
                 row.updated_at = effective_now
                 if row.mode == "one_shot":
@@ -398,4 +422,16 @@ class AlertService:
             for q in quotes
             if q.last_price is not None and q.last_price > ZERO
         }
-        return self.evaluate_prices(prices)
+        changes_pct = {
+            q.ticker.upper(): q.change_pct
+            for q in quotes
+            if getattr(q, "change_pct", None) is not None
+        }
+        iv_map: dict[str, Decimal] = {}
+        if self._iv_provider is not None:
+            for sym in active_tickers:
+                with contextlib.suppress(Exception):
+                    val = self._iv_provider(sym.upper())
+                    if val is not None and val > ZERO:
+                        iv_map[sym.upper()] = val
+        return self.evaluate_prices(prices, changes_pct=changes_pct, iv_map=iv_map)

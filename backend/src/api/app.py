@@ -25,9 +25,11 @@ from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.alerts import create_alerts_router
 from src.api.routers.backtest import create_backtest_router
+from src.api.routers.bonds import create_bonds_router
 from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.bots import create_bots_router
 from src.api.routers.copilot import create_copilot_router
+from src.api.routers.dom import create_dom_router
 from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.market import create_market_router
@@ -65,10 +67,12 @@ from src.options.iv_collector import OptionsIvCollector
 from src.plugins.manager import PluginManager
 from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
+from src.services.bonds_analytics import BondsAnalyticsService
 from src.services.bootstrap import BootstrapService
 from src.services.conditional_orders import ConditionalOrderService
 from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
+from src.services.journal_unified import UnifiedJournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
 from src.services.orders import OrderDiffService
@@ -294,6 +298,12 @@ def create_app(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
     )
+    bonds_analytics_service = BondsAnalyticsService(
+        bonds_service,
+        moex_base_url=cfg.moex_base_url,
+        allow_live_fetch=allow_live_moex,
+    )
+    unified_journal_service = UnifiedJournalService(session_factory)
     wide_feed = WideMarketFeed(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
@@ -309,11 +319,29 @@ def create_app(
     )
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
+
+    def _options_iv_provider(symbol: str) -> Decimal | None:
+        sym = symbol.upper().strip()
+        try:
+            radar = options_iv_collector.get_iv_radar()
+            rows = radar.get("items") if isinstance(radar, dict) else []
+            for row in rows or []:
+                if str(row.get("underlying") or "").upper() == sym:
+                    val = row.get("atm_iv_pct")
+                    if val is not None:
+                        dec = Decimal(str(val))
+                        if dec > Decimal("0"):
+                            return dec
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
     alert_service = AlertService(
         session_factory=session_factory,
         market_hub=hub,
         market_store=resolved_store,
         event_callback=hub.push_alert_event,
+        iv_provider=_options_iv_provider,
     )
     reconciliation_service = ReconciliationService(
         session_factory=session_factory,
@@ -739,6 +767,7 @@ def create_app(
             await news_radar.stop()
             await hardware_service.stop()
             options_chain_service.close()
+            bonds_analytics_service.close()
             await hub.aclose()
             model_hub.shutdown()
             await resolved_moex.aclose()
@@ -766,6 +795,8 @@ def create_app(
     application.state.module_registry = module_registry
     application.state.storage_manager = storage_manager
     application.state.bonds_service = bonds_service
+    application.state.bonds_analytics_service = bonds_analytics_service
+    application.state.unified_journal_service = unified_journal_service
     application.state.screener_service = screener_service
     application.state.conditional_service = conditional_service
     application.state.alert_service = alert_service
@@ -785,6 +816,14 @@ def create_app(
     )
     application.include_router(create_market_router(hub, resolved_store, wide_feed=wide_feed))
     application.include_router(create_risk_orders_router(order_service))
+    application.include_router(
+        create_dom_router(
+            order_service,
+            hub,
+            market_store=resolved_store,
+            session_factory=session_factory,
+        )
+    )
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
     application.include_router(
@@ -807,10 +846,22 @@ def create_app(
     )
     application.include_router(create_xray_router(xray_service, post_trade_service))
     application.include_router(create_news_router(news_radar, recorder))
-    application.include_router(create_journal_dataset_router(journal_service, dataset_builder))
-    application.include_router(create_modules_router(module_registry, storage_manager))
     application.include_router(
-        create_quik_router(screener_service, bonds_service, conditional_service)
+        create_journal_dataset_router(
+            journal_service,
+            dataset_builder,
+            unified_journal_service=unified_journal_service,
+        )
+    )
+    application.include_router(create_modules_router(module_registry, storage_manager))
+    application.include_router(create_bonds_router(bonds_analytics_service))
+    application.include_router(
+        create_quik_router(
+            screener_service,
+            bonds_service,
+            conditional_service,
+            bonds_analytics_service=bonds_analytics_service,
+        )
     )
     application.include_router(create_alerts_router(alert_service))
     application.include_router(create_plugins_router(plugin_manager))

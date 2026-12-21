@@ -99,6 +99,7 @@ class BondCalculateRequest(BaseModel):
     secid: str = Field(min_length=1, max_length=64)
     lots: int = Field(ge=1)
     commission_pct: str | None = None
+    price_pct: str | None = None
 
 
 class ConditionalOrderDraftRequest(BaseModel):
@@ -123,6 +124,7 @@ def create_quik_router(
     screener_service: Any,
     bonds_service: Any,
     conditional_service: Any,
+    bonds_analytics_service: Any = None,
 ) -> APIRouter:
     """Create APIRouter under /api/v1 exposing QUIK screener, bonds, and conditional orders."""
     router = APIRouter(prefix="/api/v1")
@@ -282,9 +284,15 @@ def create_quik_router(
                 sort_by=sort_by,
                 sort_dir=sort_dir,
             )
+            if bonds_analytics_service is not None and callable(
+                getattr(bonds_analytics_service, "enrich_bonds_with_gspread", None)
+            ):
+                serialized = bonds_analytics_service.enrich_bonds_with_gspread(items)
+            else:
+                serialized = [b.model_dump(mode="json") for b in items]
             return {
-                "bonds": [b.model_dump(mode="json") for b in items],
-                "count": len(items),
+                "bonds": serialized,
+                "count": len(serialized),
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
@@ -295,9 +303,15 @@ def create_quik_router(
             raise HTTPException(status_code=503, detail="Модуль облигаций недоступен.")
         try:
             items = await bonds_service.refresh_bonds()
+            if bonds_analytics_service is not None and callable(
+                getattr(bonds_analytics_service, "enrich_bonds_with_gspread", None)
+            ):
+                serialized = bonds_analytics_service.enrich_bonds_with_gspread(items)
+            else:
+                serialized = [b.model_dump(mode="json") for b in items]
             return {
-                "bonds": [b.model_dump(mode="json") for b in items],
-                "count": len(items),
+                "bonds": serialized,
+                "count": len(serialized),
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
@@ -307,12 +321,35 @@ def create_quik_router(
         if bonds_service is None:
             raise HTTPException(status_code=503, detail="Модуль облигаций недоступен.")
         comm_pct = _parse_decimal(body.commission_pct, "commission_pct")
+        price_override = _parse_decimal(body.price_pct, "price_pct")
         try:
-            calc = bonds_service.calculate_purchase(
-                body.secid,
-                body.lots,
-                commission_pct=(comm_pct if comm_pct is not None else DEFAULT_BOND_COMMISSION_PCT),
-            )
+            eff_comm = comm_pct if comm_pct is not None else DEFAULT_BOND_COMMISSION_PCT
+            if bonds_analytics_service is not None and callable(
+                getattr(bonds_analytics_service, "calculate_analytics", None)
+            ):
+                get_bond = getattr(bonds_service, "get_bond", None)
+                bond_obj = get_bond(body.secid) if callable(get_bond) else None
+                if bond_obj is None:
+                    matches = [
+                        b
+                        for b in bonds_service.list_bonds()
+                        if b.secid.upper() == body.secid.upper()
+                    ]
+                    if not matches:
+                        raise KeyError(f"Облигация {body.secid} не найдена.")
+                    bond_obj = matches[0]
+                calc = bonds_analytics_service.calculate_analytics(
+                    bond_obj,
+                    body.lots,
+                    commission_pct=eff_comm,
+                    price_pct_override=price_override,
+                )
+            else:
+                calc = bonds_service.calculate_purchase(
+                    body.secid,
+                    body.lots,
+                    commission_pct=eff_comm,
+                )
             return dict(calc.model_dump(mode="json"))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
