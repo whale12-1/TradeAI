@@ -1607,6 +1607,7 @@ import type {
   CreateAutopilotBotPayload,
   DeploySandboxFortsPresetResponse,
   UpdateAutopilotBotPayload,
+  UpdateAutopilotPortfolioRiskPayload,
 } from "../types/api";
 
 export async function fetchAutopilotStatus(): Promise<AutopilotStatus> {
@@ -1675,6 +1676,27 @@ export async function deploySandboxNeoIntradayPreset(): Promise<DeploySandboxFor
 
 export async function deploySandboxBondsPreset(): Promise<DeploySandboxFortsPresetResponse> {
   return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-bonds", {
+    method: "POST",
+  });
+}
+
+export async function updateAutopilotPortfolioRisk(
+  payload: UpdateAutopilotPortfolioRiskPayload,
+): Promise<AutopilotStatus> {
+  return requestJson<AutopilotStatus>("/api/v1/autopilot/portfolio-risk", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deploySandboxEquitiesPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-equities", {
+    method: "POST",
+  });
+}
+
+export async function deploySandboxPairsPreset(): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>("/api/v1/bots/presets/sandbox-pairs", {
     method: "POST",
   });
 }

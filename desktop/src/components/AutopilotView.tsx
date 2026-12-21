@@ -16,12 +16,15 @@ import {
   createAutopilotBot,
   deleteAutopilotBot,
   deploySandboxBondsPreset,
+  deploySandboxEquitiesPreset,
   deploySandboxFortsPreset,
   deploySandboxNeoIntradayPreset,
+  deploySandboxPairsPreset,
   fetchAutopilotStatus,
   pauseAutopilot,
   resumeAutopilot,
   updateAutopilotBot,
+  updateAutopilotPortfolioRisk,
 } from "../lib/api";
 import { formatPrice, formatTimeShort } from "../lib/format";
 import type {
@@ -35,6 +38,10 @@ import type {
 import { Badge, Button, type BadgeVariant } from "./ui";
 
 const STRATEGY_OPTIONS = [
+  { id: "forts_carry_trend", label: "FORTS Carry-Trend (асимметр.)" },
+  { id: "pairs_zscore_reversion", label: "Парный Z-Score (стат-арб)" },
+  { id: "tqbr_cross_sectional_momentum", label: "TQBR Кросс-секционный моментум (1D)" },
+  { id: "tqbr_ibs_mean_reversion", label: "TQBR IBS Выкуп паники (1D)" },
   { id: "bond_carry_rotation", label: "Ротация ОФЗ (Carry + Trend)" },
   { id: "passive_pullback_reversion", label: "Пассивный откат (Limit Pullback)" },
   { id: "adaptive_multi_layer_swing", label: "Adaptive Multi-Layer Swing (1D)" },
@@ -178,6 +185,83 @@ export function AutopilotView({
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось развернуть пресет ОФЗ");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetVolTarget = async (volPct: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const enabled = volPct !== "0";
+      const next = await updateAutopilotPortfolioRisk({
+        vol_target_enabled: enabled,
+        target_annual_vol_pct: volPct,
+      });
+      setStatus(next);
+      onStatusChange?.(next);
+      onEvent?.(
+        "info",
+        enabled ? `Vol-Targeting включён (${volPct}% годовых)` : "Vol-Targeting выключен",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось обновить Vol-Targeting");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleCashOverlay = async () => {
+    const current = status?.portfolio_risk?.cash_overlay_enabled ?? false;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await updateAutopilotPortfolioRisk({
+        cash_overlay_enabled: !current,
+      });
+      setStatus(next);
+      onStatusChange?.(next);
+      onEvent?.(
+        "info",
+        !current ? "Cash-Overlay (LQDT 80%) включён" : "Cash-Overlay (LQDT 80%) выключен",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось обновить Cash-Overlay");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployEquitiesPreset = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxEquitiesPreset();
+      onEvent?.(
+        "ok",
+        `Пресет Акции TQBR + Carry-Trend развёрнут (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось развернуть пресет Акции TQBR");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployPairsPreset = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxPairsPreset();
+      onEvent?.(
+        "ok",
+        `Пресет Пары развёрнут (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось развернуть пресет Пары");
     } finally {
       setBusy(false);
     }
@@ -409,6 +493,112 @@ export function AutopilotView({
           {error}
         </div>
       )}
+
+      {/* Stage 17C: Compact Portfolio Risk & Vol-Targeting Bar */}
+      <div
+        data-testid="autopilot-portfolio-risk-bar"
+        className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="text-[var(--text-muted)] whitespace-nowrap">Vol-Target:</span>
+          <div className="inline-flex items-center rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5">
+            {(
+              [
+                { value: "0", label: "Выкл" },
+                { value: "10", label: "10%" },
+                { value: "12", label: "12%" },
+                { value: "15", label: "15%" },
+              ] as const
+            ).map((opt) => {
+              const pr = status?.portfolio_risk;
+              const activeVal = pr?.vol_target_enabled
+                ? String(Math.round(Number(pr.target_annual_vol_pct)))
+                : "0";
+              const isSelected = activeVal === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`vol-target-btn-${opt.value}`}
+                  disabled={busy}
+                  onClick={() => void handleSetVolTarget(opt.value)}
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium font-num transition-colors ${
+                    isSelected
+                      ? "bg-[#3B82F6]/20 text-[#93C5FD]"
+                      : "text-[var(--text-secondary)] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span
+            data-testid="vol-target-scale-badge"
+            className="text-[var(--text-secondary)] font-num whitespace-nowrap"
+          >
+            Scale:{" "}
+            <strong className="text-[var(--text-primary)]">
+              {status?.portfolio_risk?.current_vol_scale
+                ? `${formatPrice(status.portfolio_risk.current_vol_scale)}×`
+                : "1,00×"}
+            </strong>
+          </span>
+
+          <span className="text-[var(--text-secondary)] font-num whitespace-nowrap">
+            Heat:{" "}
+            <strong className="text-[var(--text-primary)]">
+              {status?.portfolio_risk
+                ? `${formatPrice(status.portfolio_risk.current_heat_pct)}% / ${formatPrice(status.portfolio_risk.max_portfolio_heat_pct)}%`
+                : "—"}
+            </strong>
+          </span>
+
+          <button
+            type="button"
+            data-testid="cash-overlay-toggle-btn"
+            disabled={busy || isLiveBlocked}
+            onClick={() => void handleToggleCashOverlay()}
+            title={
+              isLiveBlocked
+                ? "Заблокировано в tinvest_live"
+                : "Парковать до 80% свободного кэша в LQDT (20% буфер под ГО)"
+            }
+            className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+              status?.portfolio_risk?.cash_overlay_enabled
+                ? "border-[#22C55E]/40 bg-[#22C55E]/12 text-[#86EFAC]"
+                : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:bg-white/[0.06]"
+            } disabled:opacity-50`}
+          >
+            Cash-Overlay (LQDT 80%)
+            {status?.portfolio_risk?.cash_overlay_enabled ? " • ВКЛ" : ""}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="autopilot-deploy-equities-preset-btn"
+            onClick={() => void handleDeployEquitiesPreset()}
+            disabled={busy}
+            title="Развернуть пресет Акции TQBR + FORTS Carry-Trend"
+          >
+            <span>Акции TQBR</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="autopilot-deploy-pairs-preset-btn"
+            onClick={() => void handleDeployPairsPreset()}
+            disabled={busy}
+            title="Развернуть пресет Пары (SBER/SBERP PROMOTED, остальные SHADOW)"
+          >
+            <span>Пары</span>
+          </Button>
+        </div>
+      </div>
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

@@ -3091,6 +3091,34 @@ export interface PendingExitRetryItem {
   status: string;
 }
 
+export interface AutopilotPortfolioRisk {
+  vol_target_enabled: boolean;
+  target_annual_vol_pct: string;
+  max_vol_scale: string;
+  max_portfolio_heat_pct: string;
+  current_vol_scale: string;
+  current_heat_pct: string;
+  cash_overlay_enabled: boolean;
+  cash_overlay_ticker: string;
+  cash_overlay_target_pct: string;
+  cash_overlay_blocked_live: boolean;
+  equity_rub: string;
+  idle_cash_rub: string;
+  min_margin_buffer_rub: string;
+  current_lqdt_rub: string;
+  target_lqdt_rub: string;
+  rebalance_delta_rub: string;
+  estimated_carry_annual_pct: string;
+}
+
+export interface UpdateAutopilotPortfolioRiskPayload {
+  vol_target_enabled?: boolean;
+  target_annual_vol_pct?: string;
+  cash_overlay_enabled?: boolean;
+  cash_overlay_ticker?: string;
+  cash_overlay_target_pct?: string;
+}
+
 export interface AutopilotStatus {
   autopilot_paused: boolean;
   running: boolean;
@@ -3105,6 +3133,7 @@ export interface AutopilotStatus {
   sandbox_auto_bots_count: number;
   pending_exit_retries: PendingExitRetryItem[];
   last_reconcile_status?: string | null;
+  portfolio_risk?: AutopilotPortfolioRisk;
   bots: AutopilotBot[];
   recent_events: AutopilotSignalEvent[];
 }
