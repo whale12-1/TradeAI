@@ -1,6 +1,6 @@
 import { AlertTriangle, BrainCircuit, CheckCircle2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchPreTradeCoach } from "../../lib/api";
+import { fetchPreTradeCoach } from "../../lib/aiAdvisorApi";
 import type { PreTradeCoachRequest, PreTradeCoachResponse } from "../../types/aiAdvisor";
 import { Badge } from "../ui";
 

@@ -10,10 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchDailyBrief: vi.fn(),
 }));
 
-vi.mock("../lib/api", async () => ({
-  ...(await vi.importActual<typeof import("../lib/api")>("../lib/api")),
-  ...apiMocks,
-}));
+vi.mock("../lib/aiAdvisorApi", () => apiMocks);
 
 describe("Stage 19C Native AI UI", () => {
   beforeEach(() => {

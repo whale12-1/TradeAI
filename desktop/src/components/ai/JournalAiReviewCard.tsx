@@ -1,6 +1,6 @@
 import { BrainCircuit, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { fetchStage19cJournalReview } from "../../lib/api";
+import { fetchStage19cJournalReview } from "../../lib/aiAdvisorApi";
 import { formatPercent, formatRub } from "../../lib/format";
 import type { Stage19cJournalReviewResponse } from "../../types/aiAdvisor";
 import { Badge, Button } from "../ui";

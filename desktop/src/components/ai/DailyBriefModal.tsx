@@ -1,6 +1,6 @@
 import { BrainCircuit, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchDailyBrief } from "../../lib/api";
+import { fetchDailyBrief } from "../../lib/aiAdvisorApi";
 import { formatRub } from "../../lib/format";
 import type { DailyBriefResponse } from "../../types/aiAdvisor";
 import { Badge, Button } from "../ui";

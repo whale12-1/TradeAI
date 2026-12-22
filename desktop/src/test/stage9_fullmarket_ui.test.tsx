@@ -305,12 +305,15 @@ describe("Stage 9 — Full MOEX Spotlight, Sidebar Wide Search & Screener Pagina
 
     // Paginate forward
     fireEvent.click(screen.getByTestId("screener-next-page"));
-    await screen.findByTestId("screener-row-P1");
-    expect(apiMocks.fetchQuikScreener).toHaveBeenLastCalledWith(
-      expect.objectContaining({ limit: 50, offset: 50 }),
-      expect.any(AbortSignal),
+    await waitFor(() =>
+      expect(apiMocks.fetchQuikScreener).toHaveBeenLastCalledWith(
+        expect.objectContaining({ limit: 50, offset: 50 }),
+        expect.any(AbortSignal),
+      ),
     );
-    expect(screen.getByTestId("screener-pagination")).toHaveTextContent("Показано 51–62 из 62");
+    await waitFor(() =>
+      expect(screen.getByTestId("screener-pagination")).toHaveTextContent("Показано 51–62 из 62"),
+    );
 
     // Paginate back
     fireEvent.click(screen.getByTestId("screener-prev-page"));

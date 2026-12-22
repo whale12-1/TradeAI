@@ -180,8 +180,12 @@ export function MarketScreenerView({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-      setOffset(0);
+      const nextSearch = searchInput.trim();
+      setDebouncedSearch((previous) => {
+        if (previous === nextSearch) return previous;
+        setOffset(0);
+        return nextSearch;
+      });
     }, 150);
     return () => window.clearTimeout(timer);
   }, [searchInput]);

@@ -116,12 +116,6 @@ import type {
   ZoneAnalysisRequest,
   ZoneAnalysisResponse,
 } from "../types/api";
-import type {
-  DailyBriefResponse,
-  PreTradeCoachRequest,
-  PreTradeCoachResponse,
-  Stage19cJournalReviewResponse,
-} from "../types/aiAdvisor";
 
 interface TauriBackendStatus {
   managed: boolean;
@@ -549,32 +543,6 @@ export async function sendCopilotChat(payload: CopilotChatRequest): Promise<Copi
   });
 }
 
-export async function fetchPreTradeCoach(
-  payload: PreTradeCoachRequest,
-  signal?: AbortSignal,
-): Promise<PreTradeCoachResponse> {
-  return requestJson<PreTradeCoachResponse>("/api/v1/ai/pre-trade-coach", {
-    method: "POST",
-    body: JSON.stringify(payload),
-    signal,
-  });
-}
-
-export async function fetchStage19cJournalReview(
-  source: "ALL" | "MANUAL" | "AUTOPILOT",
-  days: number,
-  signal?: AbortSignal,
-): Promise<Stage19cJournalReviewResponse> {
-  return requestJson<Stage19cJournalReviewResponse>("/api/v1/ai/journal-review", {
-    method: "POST",
-    body: JSON.stringify({ source, days }),
-    signal,
-  });
-}
-
-export async function fetchDailyBrief(signal?: AbortSignal): Promise<DailyBriefResponse> {
-  return requestJson<DailyBriefResponse>("/api/v1/ai/daily-brief", { signal });
-}
 
 export async function fetchCopilotHistory(limit = 100): Promise<CopilotMessageView[]> {
   return requestJson<CopilotMessageView[]>(
