@@ -7,6 +7,7 @@ import {
   previewOptionStrategyRiskApi,
 } from "../../lib/api";
 import { formatPrice } from "../../lib/format";
+import type { WorkspaceAiSelection } from "../../lib/aiContext";
 import type {
   OptionChainResponse,
   OptionLeg,
@@ -32,7 +33,11 @@ const UNDERLYING_TABS: Array<{ code: string; label: string }> = [
   { code: "SBER", label: "SBER" },
 ];
 
-export function OptionsView() {
+export interface OptionsViewProps {
+  onAiSelectionChange?: (selection: WorkspaceAiSelection | null) => void;
+}
+
+export function OptionsView({ onAiSelectionChange }: OptionsViewProps = {}) {
   const [underlying, setUnderlying] = useState<string>("Si");
   const [selectedExpiry, setSelectedExpiry] = useState<string | null>(null);
   const [chain, setChain] = useState<OptionChainResponse | null>(null);
@@ -228,6 +233,21 @@ export function OptionsView() {
       : chain?.source_status === "stale_cache"
         ? "warning"
         : "neutral";
+
+  useEffect(() => {
+    onAiSelectionChange?.({
+      kind: "options",
+      underlying,
+      expiry_date: chain?.expiry_date ?? null,
+      atm_iv_pct: chain?.atm_iv_pct ?? null,
+      skew_25d_pct: chain?.skew_25d_pct ?? null,
+      legs_count: legs.length + (underlyingLeg ? 1 : 0),
+      net_delta: analysis?.net_delta ?? null,
+      net_theta: analysis?.net_theta ?? null,
+      max_loss_rub: analysis?.max_loss_rub ?? null,
+    });
+    return () => onAiSelectionChange?.(null);
+  }, [analysis, chain, legs.length, onAiSelectionChange, underlying, underlyingLeg]);
 
   return (
     <div

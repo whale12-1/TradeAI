@@ -70,7 +70,7 @@ import {
   type HotkeyBindings,
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
-import { useWorkspaceAiContext } from "./lib/aiContext";
+import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
 import { AlertsPopover } from "./components/command/AlertsPopover";
 import { TradeJournalPanel } from "./components/journal/TradeJournalPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
@@ -374,6 +374,7 @@ export function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState("ws_trading");
   const [autopilotFallbackOpen, setAutopilotFallbackOpen] = useState(false);
   const [autopilotStatus, setAutopilotStatus] = useState<AutopilotStatus | null>(null);
+  const [workspaceAiSelection, setWorkspaceAiSelection] = useState<WorkspaceAiSelection | null>(null);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [extensionsInitialTab, setExtensionsInitialTab] = useState<ExtensionsTab>("modules");
   const [conditionalModalOpen, setConditionalModalOpen] = useState(false);
@@ -382,6 +383,17 @@ export function App() {
   const [pluginOverlays, setPluginOverlays] = useState<PluginOverlay[]>([]);
   const [showPluginOverlays, setShowPluginOverlays] = useState(true);
   const [pluginOverlaysVersion, setPluginOverlaysVersion] = useState(0);
+
+  const workspaceAiContext = useWorkspaceAiContext(
+    unifiedJournalOpen
+      ? "journal"
+      : autopilotFallbackOpen
+        ? "autopilot"
+        : (workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.view_type ?? "trading"),
+    activeTicker,
+    undefined,
+    workspaceAiSelection,
+  );
 
   // Stage 15A state — Bar Replay Simulator & Modular Preset Switcher
   const [replayOpen, setReplayOpen] = useState(false);
@@ -1428,6 +1440,12 @@ export function App() {
           screenshot_base64: pendingAttachment?.base64 ?? null,
           attachment_meta: pendingAttachment?.meta ?? null,
           chart_context: effectiveContext,
+          workspace_context: {
+            workspace: workspaceAiContext.workspace,
+            active_ticker: workspaceAiContext.activeTicker,
+            summary_line: workspaceAiContext.summaryLine,
+            selection: workspaceAiContext.selection ?? null,
+          },
         });
         setPendingAttachment(null);
         setCopilotMessages((prev) => [
@@ -1458,7 +1476,7 @@ export function App() {
         setCopilotLoading(false);
       }
     },
-    [activeTicker, chartContext, pendingAttachment, pushEvent, timeframe],
+    [activeTicker, chartContext, pendingAttachment, pushEvent, timeframe, workspaceAiContext],
   );
 
   const handleAnalyzeSelection = useCallback(
@@ -2424,11 +2442,6 @@ export function App() {
     </div>
   );
 
-  const workspaceAiContext = useWorkspaceAiContext(
-    unifiedJournalOpen ? "journal" : centerViewType,
-    activeTicker,
-  );
-
   return (
     <div
       className="h-screen w-screen overflow-hidden flex flex-col bg-[#09090B] text-[var(--text-primary)]"
@@ -2559,7 +2572,10 @@ export function App() {
             </div>
           ) : centerViewType === "bonds" ? (
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              <BondsScreenerView onAskCopilot={handleAskCopilotScreenerPrompt} />
+              <BondsScreenerView
+                onAskCopilot={handleAskCopilotScreenerPrompt}
+                onAiSelectionChange={setWorkspaceAiSelection}
+              />
             </div>
           ) : centerViewType === "autopilot" ? (
             <AutopilotView
@@ -2567,9 +2583,10 @@ export function App() {
               killSwitchActive={tradingHalted}
               onStatusChange={setAutopilotStatus}
               onEvent={(kind, msg) => pushEvent(kind, msg)}
+              onAiSelectionChange={setWorkspaceAiSelection}
             />
           ) : centerViewType === "options" ? (
-            <OptionsView />
+            <OptionsView onAiSelectionChange={setWorkspaceAiSelection} />
           ) : (
             <>
               {multiChartEnabled ? (

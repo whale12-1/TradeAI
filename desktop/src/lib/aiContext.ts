@@ -16,7 +16,37 @@ export interface WorkspaceAiContext {
   activeTicker: string;
   summaryLine: string;
   quickPrompts: [string, string, string];
+  selection?: WorkspaceAiSelection | null;
 }
+
+export type WorkspaceAiSelection =
+  | {
+      kind: "bond";
+      secid: string;
+      short_name: string;
+      ytm_pct: string;
+      g_spread_bps: number;
+      duration_years: string;
+    }
+  | {
+      kind: "options";
+      underlying: string;
+      expiry_date: string | null;
+      atm_iv_pct: string | null;
+      skew_25d_pct: string | null;
+      legs_count: number;
+      net_delta: string | null;
+      net_theta: string | null;
+      max_loss_rub: string | null;
+    }
+  | {
+      kind: "forward_test";
+      active_trading_days: number;
+      target_days: number;
+      fill_rate_pct: string | null;
+      avg_slippage_bps: string | null;
+      e2c_filtered_count: number;
+    };
 
 const WORKSPACE_QUICK_PROMPTS: Record<AiWorkspaceKind, (ticker: string) => [string, string, string]> = {
   trading: (ticker) => [
@@ -70,6 +100,7 @@ export interface BuildWorkspaceAiContextInput {
   workspace: string;
   activeTicker: string;
   summaryLine?: string | null;
+  selection?: WorkspaceAiSelection | null;
 }
 
 export function normalizeAiWorkspaceKind(raw: string): AiWorkspaceKind {
@@ -102,6 +133,7 @@ export function buildWorkspaceAiContext(input: BuildWorkspaceAiContextInput): Wo
     activeTicker: ticker,
     summaryLine,
     quickPrompts: WORKSPACE_QUICK_PROMPTS[workspace](ticker),
+    selection: input.selection ?? null,
   };
 }
 
@@ -109,9 +141,10 @@ export function useWorkspaceAiContext(
   workspace: string,
   activeTicker: string,
   summaryLine?: string | null,
+  selection?: WorkspaceAiSelection | null,
 ): WorkspaceAiContext {
   return useMemo(
-    () => buildWorkspaceAiContext({ workspace, activeTicker, summaryLine }),
-    [workspace, activeTicker, summaryLine],
+    () => buildWorkspaceAiContext({ workspace, activeTicker, summaryLine, selection }),
+    [workspace, activeTicker, summaryLine, selection],
   );
 }

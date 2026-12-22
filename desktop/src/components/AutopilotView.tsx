@@ -31,6 +31,7 @@ import {
   updateAutopilotPortfolioRisk,
 } from "../lib/api";
 import { formatPrice, formatTimeShort } from "../lib/format";
+import type { WorkspaceAiSelection } from "../lib/aiContext";
 import type {
   AutopilotBasisRadarResponse,
   AutopilotBot,
@@ -74,6 +75,7 @@ export interface AutopilotViewProps {
   killSwitchActive: boolean;
   onStatusChange?: (status: AutopilotStatus) => void;
   onEvent?: (kind: "ok" | "warn" | "info", message: string) => void;
+  onAiSelectionChange?: (selection: WorkspaceAiSelection | null) => void;
 }
 
 function formatUptime(sec: number): string {
@@ -90,6 +92,7 @@ export function AutopilotView({
   killSwitchActive,
   onStatusChange,
   onEvent,
+  onAiSelectionChange,
 }: AutopilotViewProps) {
   const [status, setStatus] = useState<AutopilotStatus | null>(null);
   const [basisRadar, setBasisRadar] = useState<AutopilotBasisRadarResponse | null>(null);
@@ -98,6 +101,23 @@ export function AutopilotView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+
+  useEffect(() => {
+    const forward = status?.forward_test;
+    onAiSelectionChange?.(
+      forward
+        ? {
+            kind: "forward_test",
+            active_trading_days: forward.active_trading_days,
+            target_days: forward.target_days,
+            fill_rate_pct: forward.fill_rate_pct,
+            avg_slippage_bps: forward.avg_slippage_bps,
+            e2c_filtered_count: forward.e2c_filtered_count,
+          }
+        : null,
+    );
+    return () => onAiSelectionChange?.(null);
+  }, [onAiSelectionChange, status?.forward_test]);
 
   // Form state for hot-adding a bot
   const [strategyId, setStrategyId] = useState("volatility_squeeze");

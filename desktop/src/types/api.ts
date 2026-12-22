@@ -208,6 +208,12 @@ export interface CopilotChatRequest {
   screenshot_base64?: string | null;
   attachment_meta?: AttachmentMeta | null;
   chart_context?: ChartContext | null;
+  workspace_context?: {
+    workspace: string;
+    active_ticker: string;
+    summary_line: string;
+    selection?: Record<string, string | number | null> | null;
+  } | null;
 }
 
 export interface CopilotChatResponse {

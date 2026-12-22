@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { calculateBondPurchase, fetchBonds, fetchBondsGCurve, refreshBonds } from "../lib/api";
 import { formatPercent, formatRub, toChartNumber } from "../lib/format";
+import type { WorkspaceAiSelection } from "../lib/aiContext";
 import type {
   BondPurchaseCalc,
   BondSnapshot,
@@ -21,6 +22,7 @@ import { Badge, Button, Input, SegmentedControl, type BadgeVariant } from "./ui"
 
 export interface BondsScreenerViewProps {
   onAskCopilot: (prompt: string) => void;
+  onAiSelectionChange?: (selection: WorkspaceAiSelection | null) => void;
 }
 
 type BondTypeFilter = "all" | BondType;
@@ -72,7 +74,7 @@ function formatSpreadBps(bps: number | null | undefined): string {
   return "0\u00A0б.п.";
 }
 
-export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX.Element {
+export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsScreenerViewProps): JSX.Element {
   const [bonds, setBonds] = useState<BondSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -211,6 +213,23 @@ export function BondsScreenerView({ onAskCopilot }: BondsScreenerViewProps): JSX
     () => bonds.find((b) => b.secid === selectedSecid) ?? null,
     [bonds, selectedSecid],
   );
+
+  useEffect(() => {
+    const point = gcurve?.bonds.find((item) => item.secid === selectedBond?.secid);
+    onAiSelectionChange?.(
+      selectedBond && point
+        ? {
+            kind: "bond",
+            secid: selectedBond.secid,
+            short_name: selectedBond.short_name,
+            ytm_pct: selectedBond.ytm_pct,
+            g_spread_bps: point.g_spread_bps,
+            duration_years: selectedBond.duration_years,
+          }
+        : null,
+    );
+    return () => onAiSelectionChange?.(null);
+  }, [gcurve?.bonds, onAiSelectionChange, selectedBond]);
 
   useEffect(() => {
     if (selectedBond) {
