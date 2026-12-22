@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Bell, X } from "lucide-react";
 import {
   ApiError,
@@ -72,31 +72,13 @@ import {
 import { playAlertChime } from "./lib/sound";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
 import { AlertsPopover } from "./components/command/AlertsPopover";
-import { TradeJournalPanel } from "./components/journal/TradeJournalPanel";
-import { HotkeysModal } from "./components/HotkeysModal";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
-import { AutopilotView } from "./components/AutopilotView";
-import { DailyBriefModal } from "./components/ai/DailyBriefModal";
-import { OptionsView } from "./components/options/OptionsView";
-import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
-import { MultiChartView } from "./components/MultiChartView";
-import {
-  CopilotPanel,
-  type CopilotPendingAttachment,
-} from "./components/CopilotPanel";
-import { ConnectBrokerModal } from "./components/ConnectBrokerModal";
-import { ModelHubModal } from "./components/ModelHubModal";
-import { CommandPalette } from "./components/CommandPalette";
-import { ExtensionsHubModal } from "./components/ExtensionsHubModal";
-import { MarketScreenerView } from "./components/MarketScreenerView";
-import { BondsScreenerView } from "./components/BondsScreenerView";
-import { ConditionalOrdersModal } from "./components/ConditionalOrdersModal";
-import { NewsShockBanner } from "./components/NewsShockBanner";
+import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
 import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/linkSync";
 import type {
@@ -152,6 +134,65 @@ import type {
   WsMessage,
   ZoneAnalysisResponse,
 } from "./types/api";
+
+const AutopilotView = lazy(() =>
+  import("./components/AutopilotView").then((module) => ({ default: module.AutopilotView })),
+);
+const BondsScreenerView = lazy(() =>
+  import("./components/BondsScreenerView").then((module) => ({ default: module.BondsScreenerView })),
+);
+const DailyBriefModal = lazy(() =>
+  import("./components/ai/DailyBriefModal").then((module) => ({ default: module.DailyBriefModal })),
+);
+const ExtensionsHubModal = lazy(() =>
+  import("./components/ExtensionsHubModal").then((module) => ({ default: module.ExtensionsHubModal })),
+);
+const MarketScreenerView = lazy(() =>
+  import("./components/MarketScreenerView").then((module) => ({ default: module.MarketScreenerView })),
+);
+const OptionsView = lazy(() =>
+  import("./components/options/OptionsView").then((module) => ({ default: module.OptionsView })),
+);
+const TradeJournalPanel = lazy(() =>
+  import("./components/journal/TradeJournalPanel").then((module) => ({ default: module.TradeJournalPanel })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+);
+const ConditionalOrdersModal = lazy(() =>
+  import("./components/ConditionalOrdersModal").then((module) => ({ default: module.ConditionalOrdersModal })),
+);
+const CopilotPanel = lazy(() =>
+  import("./components/CopilotPanel").then((module) => ({ default: module.CopilotPanel })),
+);
+const HotkeysModal = lazy(() =>
+  import("./components/HotkeysModal").then((module) => ({ default: module.HotkeysModal })),
+);
+const ModelHubModal = lazy(() =>
+  import("./components/ModelHubModal").then((module) => ({ default: module.ModelHubModal })),
+);
+const MultiChartView = lazy(() =>
+  import("./components/MultiChartView").then((module) => ({ default: module.MultiChartView })),
+);
+const ConnectBrokerModal = lazy(() =>
+  import("./components/ConnectBrokerModal").then((module) => ({ default: module.ConnectBrokerModal })),
+);
+const NewsShockBanner = lazy(() =>
+  import("./components/NewsShockBanner").then((module) => ({ default: module.NewsShockBanner })),
+);
+const BarReplayBar = lazy(() =>
+  import("./components/BarReplayBar").then((module) => ({ default: module.BarReplayBar })),
+);
+
+function WorkspaceLoadingFallback() {
+  return (
+    <div className="flex-1 min-h-0 grid place-items-center bg-[var(--color-bg)] text-xs text-[var(--text-muted)]">
+      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2">
+        Загрузка рабочего пространства…
+      </span>
+    </div>
+  );
+}
 
 const DEFAULT_TICKER = "SBER";
 
@@ -2366,19 +2407,21 @@ export function App() {
   const chartNode = (
     <div className="flex-1 min-h-0 flex flex-col min-w-0">
       {replayOpen && (
-        <BarReplayBar
-          ticker={activeTicker}
-          initialTimeframe={timeframe}
-          session={replaySession}
-          report={replayReport}
-          onSessionChange={setReplaySession}
-          onReportChange={setReplayReport}
-          onClose={() => {
-            setReplayOpen(false);
-            setReplaySession(null);
-            setReplayReport(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <BarReplayBar
+            ticker={activeTicker}
+            initialTimeframe={timeframe}
+            session={replaySession}
+            report={replayReport}
+            onSessionChange={setReplaySession}
+            onReportChange={setReplayReport}
+            onClose={() => {
+              setReplayOpen(false);
+              setReplaySession(null);
+              setReplayReport(null);
+            }}
+          />
+        </Suspense>
       )}
       <CandleChart
         ticker={replaySession ? replaySession.ticker : activeTicker}
@@ -2577,52 +2620,61 @@ export function App() {
         )}
 
         <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
-          {centerViewType === "quik_table" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              <MarketScreenerView
-                activeTicker={activeTicker}
-                onSelectTicker={(nextTicker) => {
-                  setActiveTicker(nextTicker);
-                }}
-                onOpenConditionalOrder={(ticker) => handleOpenConditionalOrder(ticker)}
-                onAskCopilot={handleAskCopilotScreenerPrompt}
-              />
-            </div>
-          ) : centerViewType === "bonds" ? (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              <BondsScreenerView
-                onAskCopilot={handleAskCopilotScreenerPrompt}
-                onAiSelectionChange={setWorkspaceAiSelection}
-              />
-            </div>
-          ) : centerViewType === "autopilot" ? (
-            <AutopilotView
-              brokerMode={activeBrokerMode}
-              killSwitchActive={tradingHalted}
-              onStatusChange={setAutopilotStatus}
-              onEvent={(kind, msg) => pushEvent(kind, msg)}
-              onAiSelectionChange={setWorkspaceAiSelection}
-            />
-          ) : centerViewType === "options" ? (
-            <OptionsView onAiSelectionChange={setWorkspaceAiSelection} />
+          {centerViewType === "quik_table" ||
+          centerViewType === "bonds" ||
+          centerViewType === "autopilot" ||
+          centerViewType === "options" ? (
+            <Suspense fallback={<WorkspaceLoadingFallback />}>
+              {centerViewType === "quik_table" ? (
+                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                  <MarketScreenerView
+                    activeTicker={activeTicker}
+                    onSelectTicker={(nextTicker) => {
+                      setActiveTicker(nextTicker);
+                    }}
+                    onOpenConditionalOrder={(ticker) => handleOpenConditionalOrder(ticker)}
+                    onAskCopilot={handleAskCopilotScreenerPrompt}
+                  />
+                </div>
+              ) : centerViewType === "bonds" ? (
+                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                  <BondsScreenerView
+                    onAskCopilot={handleAskCopilotScreenerPrompt}
+                    onAiSelectionChange={setWorkspaceAiSelection}
+                  />
+                </div>
+              ) : centerViewType === "autopilot" ? (
+                <AutopilotView
+                  brokerMode={activeBrokerMode}
+                  killSwitchActive={tradingHalted}
+                  onStatusChange={setAutopilotStatus}
+                  onEvent={(kind, msg) => pushEvent(kind, msg)}
+                  onAiSelectionChange={setWorkspaceAiSelection}
+                />
+              ) : (
+                <OptionsView onAiSelectionChange={setWorkspaceAiSelection} />
+              )}
+            </Suspense>
           ) : (
             <>
               {multiChartEnabled ? (
-                <MultiChartView
-                  ticker={activeTicker}
-                  timeframe={timeframe}
-                  companionTicker={companionTicker}
-                  linkGroup={companionLinkGroup}
-                  onChangeLinkGroup={setCompanionLinkGroup}
-                  onChangeCompanionTicker={(sym) => {
-                    setCompanionTicker(sym);
-                    if (companionLinkGroup !== "none" && chartLinkGroup === companionLinkGroup) {
-                      setActiveTicker(sym);
-                    }
-                  }}
-                  onSelectTicker={(sym) => handleSelectTickerLinked(sym, companionLinkGroup)}
-                  mainChart={chartNode}
-                />
+                <Suspense fallback={<WorkspaceLoadingFallback />}>
+                  <MultiChartView
+                    ticker={activeTicker}
+                    timeframe={timeframe}
+                    companionTicker={companionTicker}
+                    linkGroup={companionLinkGroup}
+                    onChangeLinkGroup={setCompanionLinkGroup}
+                    onChangeCompanionTicker={(sym) => {
+                      setCompanionTicker(sym);
+                      if (companionLinkGroup !== "none" && chartLinkGroup === companionLinkGroup) {
+                        setActiveTicker(sym);
+                      }
+                    }}
+                    onSelectTicker={(sym) => handleSelectTickerLinked(sym, companionLinkGroup)}
+                    mainChart={chartNode}
+                  />
+                </Suspense>
               ) : (
                 chartNode
               )}
@@ -2738,36 +2790,38 @@ export function App() {
               className="h-full shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0 [&>aside]:h-full"
               style={{ width: layout.copilotWidth }}
             >
-              <CopilotPanel
-                open={copilotOpen}
-                activeTicker={activeTicker}
-                timeframe={timeframe}
-                hardware={hardware}
-                mlStatus={mlStatus}
-                inputRef={copilotInputRef}
-                onClose={() => setCopilotOpen(false)}
-                tickers={quotes}
-                messages={copilotMessages}
-                loading={copilotLoading}
-                tradingHalted={tradingHalted}
-                modelHubStatus={modelHubStatus}
-                pendingAttachment={pendingAttachment}
-                onClearAttachment={() => setPendingAttachment(null)}
-                onAttachScreenshot={setPendingAttachment}
-                onSendMessage={handleSendCopilotMessage}
-                onClearHistory={handleClearCopilotHistory}
-                onOpenModelHub={() => setModelHubOpen(true)}
-                onShowDiffOnChart={handleShowDiffOnChart}
-                onApproveDiff={handleApproveOrderDiff}
-                onRejectDiff={handleRejectOrderDiff}
-                diffBusyId={diffBusyId}
-                chartContext={chartContext}
-                onClearSelection={() => setChartSelection(null)}
-                onShowAnnotations={handleShowAnnotations}
-                activeToolsCount={modulesStatus?.active_copilot_tools_count}
-                totalToolsCount={modulesStatus?.total_copilot_tools_count}
-                workspaceAiContext={workspaceAiContext}
-              />
+              <Suspense fallback={<WorkspaceLoadingFallback />}>
+                <CopilotPanel
+                    open={copilotOpen}
+                    activeTicker={activeTicker}
+                    timeframe={timeframe}
+                    hardware={hardware}
+                    mlStatus={mlStatus}
+                    inputRef={copilotInputRef}
+                    onClose={() => setCopilotOpen(false)}
+                    tickers={quotes}
+                    messages={copilotMessages}
+                    loading={copilotLoading}
+                    tradingHalted={tradingHalted}
+                    modelHubStatus={modelHubStatus}
+                    pendingAttachment={pendingAttachment}
+                    onClearAttachment={() => setPendingAttachment(null)}
+                    onAttachScreenshot={setPendingAttachment}
+                    onSendMessage={handleSendCopilotMessage}
+                    onClearHistory={handleClearCopilotHistory}
+                    onOpenModelHub={() => setModelHubOpen(true)}
+                    onShowDiffOnChart={handleShowDiffOnChart}
+                    onApproveDiff={handleApproveOrderDiff}
+                    onRejectDiff={handleRejectOrderDiff}
+                    diffBusyId={diffBusyId}
+                    chartContext={chartContext}
+                    onClearSelection={() => setChartSelection(null)}
+                    onShowAnnotations={handleShowAnnotations}
+                    activeToolsCount={modulesStatus?.active_copilot_tools_count}
+                    totalToolsCount={modulesStatus?.total_copilot_tools_count}
+                    workspaceAiContext={workspaceAiContext}
+                />
+              </Suspense>
             </div>
           </>
         )}
@@ -2820,105 +2874,137 @@ export function App() {
         brokerError={brokerError}
       />
 
-      <NewsShockBanner
-        events={newsShocks}
-        onDismiss={(id) => setNewsShocks((prev) => prev.filter((item) => item.id !== id))}
-      />
+      {newsShocks.length > 0 && (
+        <Suspense fallback={null}>
+          <NewsShockBanner
+            events={newsShocks}
+            onDismiss={(id) => setNewsShocks((prev) => prev.filter((item) => item.id !== id))}
+          />
+        </Suspense>
+      )}
 
-      <ConnectBrokerModal
-        open={modalOpen}
-        brokerStatus={brokerStatus}
-        onClose={() => setModalOpen(false)}
-        onConnect={handleConnectBroker}
-        onSwitchMode={handleSwitchMode}
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <ConnectBrokerModal
+            open
+            brokerStatus={brokerStatus}
+            onClose={() => setModalOpen(false)}
+            onConnect={handleConnectBroker}
+            onSwitchMode={handleSwitchMode}
+          />
+        </Suspense>
+      )}
 
-      <ModelHubModal
-        open={modelHubOpen}
-        onClose={() => setModelHubOpen(false)}
-        hardware={hardware}
-        onStatusChange={setModelHubStatus}
-      />
+      {modelHubOpen && (
+        <Suspense fallback={null}>
+        <ModelHubModal
+          open={modelHubOpen}
+          onClose={() => setModelHubOpen(false)}
+          hardware={hardware}
+          onStatusChange={setModelHubStatus}
+        />
+        </Suspense>
+      )}
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        quotes={quotes}
-        activeTicker={activeTicker}
-        activeTimeframe={timeframe}
-        showVwap={showVwap}
-        showOrb={showOrb}
-        tradingHalted={tradingHalted}
-        brokerMode={activeBrokerMode}
-        onSelectTicker={setActiveTicker}
-        onSelectInstrument={handleSelectWideInstrument}
-        universeCounts={universeCounts}
-        onSelectTimeframe={setTimeframe}
-        onToggleVwap={() => setShowVwap((v) => !v)}
-        onToggleOrb={() => setShowOrb((v) => !v)}
-        onRefreshMoex={() => void handleRefreshMarket()}
-        onOpenModelHub={() => setModelHubOpen(true)}
-        onCancelAllOrders={() => void handleCancelAllOrders()}
-        onFlattenPosition={() => void handleFlattenPosition(activeTicker)}
-        onReversePosition={() => void handleReversePosition(activeTicker)}
-        onExportLora={() => void handleExportLora()}
-        onToggleKillSwitch={() => void handleToggleKillSwitch()}
-        onResetPaper={() => void handleResetPaper()}
-        profiles={modulesStatus?.profiles ?? []}
-        workspaces={workspaces}
-        activeProfileId={modulesStatus?.active_profile ?? null}
-        activeWorkspaceId={activeWorkspace.id}
-        onApplyProfile={(profileId) => void handleApplyProfile(profileId)}
-        onSelectWorkspace={setActiveWorkspaceId}
-        onOpenExtensionsHub={handleOpenExtensionsHub}
-        onOpenJournal={() => setUnifiedJournalOpen(true)}
-        onCreateAlert={() => setAlertsPopoverOpen(true)}
-        onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
-        onOpenHotkeys={() => setHotkeysModalOpen(true)}
-        onOpenDailyBrief={() => setDailyBriefOpen(true)}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          quotes={quotes}
+          activeTicker={activeTicker}
+          activeTimeframe={timeframe}
+          showVwap={showVwap}
+          showOrb={showOrb}
+          tradingHalted={tradingHalted}
+          brokerMode={activeBrokerMode}
+          onSelectTicker={setActiveTicker}
+          onSelectInstrument={handleSelectWideInstrument}
+          universeCounts={universeCounts}
+          onSelectTimeframe={setTimeframe}
+          onToggleVwap={() => setShowVwap((v) => !v)}
+          onToggleOrb={() => setShowOrb((v) => !v)}
+          onRefreshMoex={() => void handleRefreshMarket()}
+          onOpenModelHub={() => setModelHubOpen(true)}
+          onCancelAllOrders={() => void handleCancelAllOrders()}
+          onFlattenPosition={() => void handleFlattenPosition(activeTicker)}
+          onReversePosition={() => void handleReversePosition(activeTicker)}
+          onExportLora={() => void handleExportLora()}
+          onToggleKillSwitch={() => void handleToggleKillSwitch()}
+          onResetPaper={() => void handleResetPaper()}
+          profiles={modulesStatus?.profiles ?? []}
+          workspaces={workspaces}
+          activeProfileId={modulesStatus?.active_profile ?? null}
+          activeWorkspaceId={activeWorkspace.id}
+          onApplyProfile={(profileId) => void handleApplyProfile(profileId)}
+          onSelectWorkspace={setActiveWorkspaceId}
+          onOpenExtensionsHub={handleOpenExtensionsHub}
+          onOpenJournal={() => setUnifiedJournalOpen(true)}
+          onCreateAlert={() => setAlertsPopoverOpen(true)}
+          onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
+          onOpenHotkeys={() => setHotkeysModalOpen(true)}
+          onOpenDailyBrief={() => setDailyBriefOpen(true)}
+        />
+        </Suspense>
+      )}
 
-      <DailyBriefModal open={dailyBriefOpen} onClose={() => setDailyBriefOpen(false)} />
+      {dailyBriefOpen && (
+        <Suspense fallback={null}>
+          <DailyBriefModal open onClose={() => setDailyBriefOpen(false)} />
+        </Suspense>
+      )}
 
-      <TradeJournalPanel
-        open={unifiedJournalOpen}
-        onClose={() => setUnifiedJournalOpen(false)}
-        onJournalEvent={pushEvent}
-      />
+      {unifiedJournalOpen && (
+        <Suspense fallback={null}>
+          <TradeJournalPanel open onClose={() => setUnifiedJournalOpen(false)} onJournalEvent={pushEvent} />
+        </Suspense>
+      )}
 
-      <ExtensionsHubModal
-        open={extensionsModalOpen}
-        initialTab={extensionsInitialTab}
-        modulesStatus={modulesStatus}
-        activeTicker={activeTicker}
-        onClose={() => setExtensionsModalOpen(false)}
-        onModulesChanged={(next) => {
-          setModulesStatus(next);
-          setPluginOverlaysVersion((v) => v + 1);
-        }}
-        onPluginsChanged={() => setPluginOverlaysVersion((v) => v + 1)}
-      />
+      {extensionsModalOpen && (
+        <Suspense fallback={null}>
+          <ExtensionsHubModal
+            open
+            initialTab={extensionsInitialTab}
+            modulesStatus={modulesStatus}
+            activeTicker={activeTicker}
+            onClose={() => setExtensionsModalOpen(false)}
+            onModulesChanged={(next) => {
+              setModulesStatus(next);
+              setPluginOverlaysVersion((v) => v + 1);
+            }}
+            onPluginsChanged={() => setPluginOverlaysVersion((v) => v + 1)}
+          />
+        </Suspense>
+      )}
 
-      <ConditionalOrdersModal
-        open={conditionalModalOpen}
-        initialTicker={conditionalModalTicker}
-        referencePrice={conditionalReferencePrice}
-        tradingHalted={tradingHalted}
-        brokerMode={activeBrokerMode}
-        onClose={() => setConditionalModalOpen(false)}
-        onChanged={() => setConditionalOrdersRefreshKey((k) => k + 1)}
-      />
+      {conditionalModalOpen && (
+        <Suspense fallback={null}>
+        <ConditionalOrdersModal
+          open={conditionalModalOpen}
+          initialTicker={conditionalModalTicker}
+          referencePrice={conditionalReferencePrice}
+          tradingHalted={tradingHalted}
+          brokerMode={activeBrokerMode}
+          onClose={() => setConditionalModalOpen(false)}
+          onChanged={() => setConditionalOrdersRefreshKey((k) => k + 1)}
+        />
+        </Suspense>
+      )}
 
-      <HotkeysModal
-        open={hotkeysModalOpen}
-        bindings={hotkeyBindings}
-        onSave={(next) => {
-          setHotkeyBindings(next);
-          saveHotkeyBindings(next);
-          pushEvent("ok", "Горячие клавиши сохранены");
-        }}
-        onClose={() => setHotkeysModalOpen(false)}
-      />
+      {hotkeysModalOpen && (
+        <Suspense fallback={null}>
+        <HotkeysModal
+          open={hotkeysModalOpen}
+          bindings={hotkeyBindings}
+          onSave={(next) => {
+            setHotkeyBindings(next);
+            saveHotkeyBindings(next);
+            pushEvent("ok", "Горячие клавиши сохранены");
+          }}
+          onClose={() => setHotkeysModalOpen(false)}
+        />
+        </Suspense>
+      )}
 
       {alertToasts.length > 0 && (
         <div
