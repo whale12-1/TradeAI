@@ -248,12 +248,15 @@ class AlertService:
         *,
         ticker: str | None = None,
         limit: int = 50,
+        since: datetime | None = None,
     ) -> list[AlertEventView]:
         """Return triggered alert history newest first."""
         clamped = min(max(int(limit), 1), 500)
         stmt = select(AlertEventRecord)
         if ticker and ticker.strip():
             stmt = stmt.where(AlertEventRecord.ticker == ticker.upper().strip())
+        if since is not None:
+            stmt = stmt.where(AlertEventRecord.triggered_at >= _ensure_utc(since))
         stmt = stmt.order_by(
             AlertEventRecord.triggered_at.desc(), AlertEventRecord.id.desc()
         ).limit(clamped)

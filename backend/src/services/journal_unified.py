@@ -189,6 +189,8 @@ class UnifiedJournalService:
         ticker: str | None = None,
         tag: str | None = None,
         limit: int = 200,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> UnifiedJournalResponse:
         """Return filtered unified manual & autopilot trades plus Decimal KPI summary."""
         clamped = min(max(int(limit), 1), 1000)
@@ -198,11 +200,16 @@ class UnifiedJournalService:
 
         items: list[UnifiedJournalTrade] = []
         with self._session_factory() as session:
+            trades_stmt = select(PaperTrade)
+            if since is not None:
+                trades_stmt = trades_stmt.where(PaperTrade.executed_at >= _ensure_utc(since))
+            if until is not None:
+                trades_stmt = trades_stmt.where(PaperTrade.executed_at < _ensure_utc(until))
             trades = (
                 session.execute(
-                    select(PaperTrade)
-                    .order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc())
-                    .limit(clamped)
+                    trades_stmt.order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc()).limit(
+                        clamped
+                    )
                 )
                 .scalars()
                 .all()
@@ -303,16 +310,18 @@ class UnifiedJournalService:
                 row.id: row.name_ru
                 for row in session.execute(select(BotStateRecord)).scalars().all()
             }
+            drift_stmt = select(BotDriftEventRecord).where(
+                BotDriftEventRecord.event_type.in_(
+                    ("POSITION_CLOSED", "EXIT_EXECUTED", "TP_FILLED", "SL_FILLED")
+                )
+            )
+            if since is not None:
+                drift_stmt = drift_stmt.where(BotDriftEventRecord.created_at >= _ensure_utc(since))
+            if until is not None:
+                drift_stmt = drift_stmt.where(BotDriftEventRecord.created_at < _ensure_utc(until))
             drift_rows = (
                 session.execute(
-                    select(BotDriftEventRecord)
-                    .where(
-                        BotDriftEventRecord.event_type.in_(
-                            ("POSITION_CLOSED", "EXIT_EXECUTED", "TP_FILLED", "SL_FILLED")
-                        )
-                    )
-                    .order_by(BotDriftEventRecord.created_at.desc())
-                    .limit(clamped)
+                    drift_stmt.order_by(BotDriftEventRecord.created_at.desc()).limit(clamped)
                 )
                 .scalars()
                 .all()

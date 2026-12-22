@@ -23,6 +23,7 @@ from src.ai.dataset import LoRADatasetBuilder
 from src.ai.llm_client import chat_once, has_inference_target
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
+from src.api.routers.ai import create_ai_router
 from src.api.routers.alerts import create_alerts_router
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bonds import create_bonds_router
@@ -65,6 +66,7 @@ from src.ml.meta_model import PersonalMetaModel
 from src.options.chain_service import OptionsChainService
 from src.options.iv_collector import OptionsIvCollector
 from src.plugins.manager import PluginManager
+from src.services.ai_advisor import AiAdvisor
 from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bonds_analytics import BondsAnalyticsService
@@ -702,6 +704,17 @@ def create_app(
         bonds_service=bonds_service,
         alert_service=alert_service,
     )
+    ai_advisor = AiAdvisor(
+        market_store=resolved_store,
+        hub=hub,
+        bot_runner=bot_runner,
+        journal_service=unified_journal_service,
+        options_iv_collector=options_iv_collector,
+        bonds_analytics_service=bonds_analytics_service,
+        alert_service=alert_service,
+        hardware_service=hardware_service,
+        model_hub=model_hub,
+    )
     journal_service = JournalService(
         session_factory=session_factory,
         model_hub=model_hub,
@@ -810,6 +823,7 @@ def create_app(
     application.state.post_trade_service = post_trade_service
     application.state.options_chain_service = options_chain_service
     application.state.options_iv_collector = options_iv_collector
+    application.state.ai_advisor = ai_advisor
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -826,6 +840,7 @@ def create_app(
     )
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
+    application.include_router(create_ai_router(ai_advisor))
     application.include_router(
         create_ml_router(
             ml_service,
