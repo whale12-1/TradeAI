@@ -1,0 +1,43 @@
+# TradeCursor Agent Rules
+
+## Stack
+- Desktop: Tauri v2, React, Vite, TypeScript strict.
+- Backend: FastAPI, Python 3.12, `uv`.
+- Storage: SQLite plus DuckDB/Parquet market data.
+- Secrets: Windows DPAPI through `keyring`; in-memory keyring only in tests.
+
+## Hard invariants
+- Keep all financial math out of JS/TS. Compute money, prices, quantities, P&L,
+  fees, risk, sizing, indicators, and rounding with Python `Decimal` only.
+- Preserve the AI-to-Money wall: AI/bots/plugins may propose DRAFTs only.
+- `tinvest_live` has no automatic orders and no DOM Pro `1-Click` execution.
+- Portable Alpha is frozen. Do not edit `backend/src/bots/runner.py` or
+  `backend/src/bots/evaluator.py` unless the user explicitly requests it.
+- Strict TLS only: `verify=False` occurrences must remain zero.
+- Never add `except Exception: pass`; handle, log safely, or re-raise.
+- Never read, print, or commit `backend/.env`, tokens, credentials, or secrets.
+
+## Desktop UI
+- Use the Obsidian IDE UI Kit: `tokens.css` and `components/ui/` primitives.
+- Preserve `tabular-nums`; legacy `slate/teal/cyan/sky` colors remain zero.
+- Prefer a flat IDE layout; avoid nested floating `box-in-box` cards.
+- Async effects use `AbortController` and abort/cleanup on unmount.
+- Keep `CandleChart` and the startup shell responsive and synchronous.
+
+## Git and quality
+- UTF-8 without BOM unless a product export explicitly requires BOM.
+- Make local atomic commits named `<scope>: <imperative>`; never `git push`.
+- Do not commit generated data, DBs, Parquet, screenshots, envs, or build caches.
+- Backend gates (`cd backend`):
+  - `uv run ruff check .`
+  - `uv run ruff format --check .`
+  - `uv run mypy src tests`
+  - `uv run pytest -q --tb=short`
+- Desktop gates (`cd desktop`):
+  - `npm run typecheck`
+  - `npm run lint`
+  - `npm test`
+  - `npm run build`
+  - `cargo check --manifest-path src-tauri/Cargo.toml`
+  - `cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all`
+- Read `GEMINI.md` for full architecture invariants and the stage journal.

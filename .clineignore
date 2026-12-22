@@ -1,0 +1,15 @@
+data/
+**/*.parquet
+**/*.db
+**/*.db-*
+desktop/src-tauri/target/
+desktop/node_modules/
+desktop/dist/
+backend/.venv/
+**/__pycache__/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+**/*.png
+**/*.jpg
+backend/.env
