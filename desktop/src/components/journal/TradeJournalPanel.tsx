@@ -8,6 +8,7 @@ import {
 import { formatPercent, formatPrice, formatRub, formatSignedRub, formatTimeShort } from "../../lib/format";
 import type { UnifiedJournalResponse, UnifiedJournalTrade } from "../../types/api";
 import { Badge, Button, Input, SegmentedControl } from "../ui";
+import { JournalAiReviewCard } from "../ai/JournalAiReviewCard";
 
 export interface TradeJournalPanelProps {
   open: boolean;
@@ -155,6 +156,10 @@ export function TradeJournalPanel({
               <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
+        </div>
+
+        <div className="px-4 pt-3 shrink-0">
+          <JournalAiReviewCard />
         </div>
 
         {/* Summary KPI Strip */}

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { formatPercent, formatPrice, formatRub, formatTimeShort, toChartNumber } from "../lib/format";
 import type { OrderDiffStatus, OrderDiffView, RiskCheckSeverity } from "../types/api";
+import { PreTradeCoachBanner } from "./ai/PreTradeCoachBanner";
 
 export interface OrderDiffCardProps {
   diff: OrderDiffView;
@@ -240,6 +241,19 @@ export function OrderDiffCard({
       </div>
 
       <div className="p-2.5 space-y-2">
+        {diff.status === "DRAFT" && (
+          <PreTradeCoachBanner
+            request={{
+              ticker: diff.ticker,
+              side: diff.side,
+              quantity: String(diff.quantity),
+              entry_price: diff.entry_price,
+              stop_price: diff.stop_loss,
+              take_profit: diff.take_profit,
+              workspace: "trading",
+            }}
+          />
+        )}
         {/* Fresh News Shock Notice (muted inline strip) */}
         {resolvedNewsShock && (
           <div

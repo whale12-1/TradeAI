@@ -94,6 +94,7 @@ export interface TopBarProps {
   copilotAllowed?: boolean;
   showWindowControls?: boolean;
   alertsSlot?: React.ReactNode;
+  dailyBriefSlot?: React.ReactNode;
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -130,6 +131,7 @@ export function TopBar({
   copilotAllowed = true,
   showWindowControls,
   alertsSlot,
+  dailyBriefSlot,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -364,6 +366,7 @@ export function TopBar({
           )}
 
           {alertsSlot}
+          {dailyBriefSlot}
 
           {onDetachWindow && <TearOffControls onDetach={onDetachWindow} />}
 

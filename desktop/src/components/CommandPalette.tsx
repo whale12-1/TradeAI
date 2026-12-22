@@ -67,6 +67,7 @@ interface CommandPaletteProps {
   onCreateAlert?: () => void;
   onToggleCopilot?: () => void;
   onOpenHotkeys?: () => void;
+  onOpenDailyBrief?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -224,6 +225,7 @@ export function CommandPalette({
   onCreateAlert,
   onToggleCopilot,
   onOpenHotkeys,
+  onOpenDailyBrief,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -332,6 +334,19 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenDailyBrief
+        ? [
+            {
+              id: "action-daily-brief",
+              group: "actions" as const,
+              label: "Утренний AI-бриф",
+              sublabel: "Терминал, автопилот, IV, basis, ОФЗ и алерты",
+              hint: "Alt+B",
+              keywords: "brief бриф ai утро аналитика",
+              execute: onOpenDailyBrief,
+            },
+          ]
+        : []),
       ...(onOpenJournal
         ? [
             {
@@ -560,6 +575,7 @@ export function CommandPalette({
     onCreateAlert,
     onToggleCopilot,
     onOpenHotkeys,
+    onOpenDailyBrief,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

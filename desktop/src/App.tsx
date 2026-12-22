@@ -78,6 +78,7 @@ import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { AutopilotView } from "./components/AutopilotView";
+import { DailyBriefModal } from "./components/ai/DailyBriefModal";
 import { OptionsView } from "./components/options/OptionsView";
 import { BarReplayBar } from "./components/BarReplayBar";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -375,6 +376,7 @@ export function App() {
   const [autopilotFallbackOpen, setAutopilotFallbackOpen] = useState(false);
   const [autopilotStatus, setAutopilotStatus] = useState<AutopilotStatus | null>(null);
   const [workspaceAiSelection, setWorkspaceAiSelection] = useState<WorkspaceAiSelection | null>(null);
+  const [dailyBriefOpen, setDailyBriefOpen] = useState(false);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [extensionsInitialTab, setExtensionsInitialTab] = useState<ExtensionsTab>("modules");
   const [conditionalModalOpen, setConditionalModalOpen] = useState(false);
@@ -2292,6 +2294,11 @@ export function App() {
           setCopilotOpen((prev) => !prev);
           return;
         }
+        if (keyLower === "b") {
+          e.preventDefault();
+          setDailyBriefOpen(true);
+          return;
+        }
       }
       if (e.shiftKey && e.key === "Escape") {
         e.preventDefault();
@@ -2482,6 +2489,17 @@ export function App() {
             onRefresh={refreshAlertsData}
             onJournalEvent={pushEvent}
           />
+        }
+        dailyBriefSlot={
+          <button
+            type="button"
+            data-testid="open-daily-brief"
+            title="Утренний AI-бриф (Alt+B)"
+            onClick={() => setDailyBriefOpen(true)}
+            className="h-7 px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)]"
+          >
+            AI Бриф
+          </button>
         }
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
@@ -2857,7 +2875,10 @@ export function App() {
         onCreateAlert={() => setAlertsPopoverOpen(true)}
         onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
         onOpenHotkeys={() => setHotkeysModalOpen(true)}
+        onOpenDailyBrief={() => setDailyBriefOpen(true)}
       />
+
+      <DailyBriefModal open={dailyBriefOpen} onClose={() => setDailyBriefOpen(false)} />
 
       <TradeJournalPanel
         open={unifiedJournalOpen}
