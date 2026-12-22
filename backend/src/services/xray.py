@@ -300,7 +300,11 @@ class XrayService:
             )
         return [_record_to_trade(r) for r in rows]
 
-    def _load_demo_price_anchors(self) -> tuple[list[date], dict[str, list[tuple[date, Decimal]]]]:
+    def _load_demo_price_anchors(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> tuple[list[date], dict[str, list[tuple[date, Decimal]]]]:
         """Load real MOEX daily dates & closes from DuckDB for realistic demo trade anchoring."""
         anchors: dict[str, list[tuple[date, Decimal]]] = {}
         common_dates: set[date] | None = None
@@ -317,7 +321,10 @@ class XrayService:
             return sorted(common_dates)[-90:], anchors
 
         # Isolated test fallback when DuckDB parquet directory is empty.
-        today = datetime.now(tz=MSK_TZ).date()
+        effective_now = (
+            now_utc.astimezone(MSK_TZ) if now_utc is not None else datetime.now(tz=MSK_TZ)
+        )
+        today = effective_now.date()
         synth_dates: list[date] = []
         cursor = today - timedelta(days=1)
         while len(synth_dates) < 60:
@@ -337,11 +344,16 @@ class XrayService:
 
         return synth_dates, anchors
 
-    def import_demo_trades(self, count: int = 180) -> dict[str, Any]:
+    def import_demo_trades(
+        self,
+        count: int = 180,
+        *,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
         """Generate a deterministic, realistic MOEX trade history anchored to DuckDB prices."""
         target_count = min(max(int(count), 40), 500)
         rng = random.Random(20260419)
-        trading_days, anchors = self._load_demo_price_anchors()
+        trading_days, anchors = self._load_demo_price_anchors(now_utc=now_utc)
         price_lookup: dict[tuple[str, date], Decimal] = {
             (ticker, d): px for ticker, series in anchors.items() for d, px in series
         }

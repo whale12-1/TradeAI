@@ -9,6 +9,7 @@ import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
 import { OrderTicketPanel } from "./OrderTicketPanel";
+import { OrderDiffCard } from "./OrderDiffCard";
 import { TradeJournalView } from "./TradeJournalView";
 import {
   cancelAllConditionalOrders,
@@ -539,6 +540,16 @@ export function BottomPanel({
       return cmp !== null && cmp >= 0;
     });
   }, [tape, tapeMinNotional]);
+  const latestDomDraft = useMemo(
+    () =>
+      orderDiffs.find(
+        (diff) =>
+          diff.status === "DRAFT" &&
+          diff.source === "dom_pro" &&
+          diff.ticker.toUpperCase() === ticker.toUpperCase(),
+      ) ?? null,
+    [orderDiffs, ticker],
+  );
 
   useEffect(() => {
     if (!conditionalOrdersEnabled && ordersSubTab === "conditional") {
@@ -1249,21 +1260,38 @@ export function BottomPanel({
           )}
 
           {domProOpen ? (
-            <DomProPanel
-              ticker={ticker}
-              orderbook={orderbook}
-              brokerMode={brokerMode}
-              tradingHalted={tradingHalted}
-              position={activePosition}
-              activeOrders={activeOrders}
-              conditionalOrders={conditionalOrders}
-              onOrderDiffCreated={onOrderDiffCreated}
-              onOrderbookPriceClick={onOrderbookPriceClick}
-              onCancelOrder={onCancelOrder}
-              onFlattenPosition={onFlattenPosition}
-              onCancelAllOrders={onCancelAllOrders}
-              onJournalEvent={onJournalEvent}
-            />
+            <div className="flex-1 min-h-0 flex overflow-hidden">
+              <DomProPanel
+                ticker={ticker}
+                orderbook={orderbook}
+                brokerMode={brokerMode}
+                tradingHalted={tradingHalted}
+                position={activePosition}
+                activeOrders={activeOrders}
+                conditionalOrders={conditionalOrders}
+                onOrderDiffCreated={onOrderDiffCreated}
+                onOrderbookPriceClick={onOrderbookPriceClick}
+                onCancelOrder={onCancelOrder}
+                onFlattenPosition={onFlattenPosition}
+                onCancelAllOrders={onCancelAllOrders}
+                onJournalEvent={onJournalEvent}
+              />
+              {latestDomDraft && onApproveOrderDiff && onRejectOrderDiff && (
+                <aside
+                  data-testid="dom-pro-order-preview"
+                  className="w-[330px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-y-auto p-2"
+                >
+                  <OrderDiffCard
+                    diff={latestDomDraft}
+                    tradingHalted={tradingHalted}
+                    busy={diffBusyId === latestDomDraft.id}
+                    onShowOnChart={onSelectOrderDiff}
+                    onApprove={onApproveOrderDiff}
+                    onReject={onRejectOrderDiff}
+                  />
+                </aside>
+              )}
+            </div>
           ) : (
           <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] divide-x divide-[var(--border-subtle)] overflow-hidden">
           {/* Left: Flat Bid/Ask Orderbook */}

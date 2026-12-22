@@ -170,7 +170,7 @@ pub fn bgra_to_rgb_downscaled(
     let mut rgb = Vec::with_capacity((dst_w as usize) * (dst_h as usize) * 3);
 
     if dst_w == src_w && dst_h == src_h {
-        for px in bgra[..expected_len].chunks_exact(4) {
+        for px in bgra[..expected_len].as_chunks::<4>().0 {
             rgb.push(px[2]); // R
             rgb.push(px[1]); // G
             rgb.push(px[0]); // B

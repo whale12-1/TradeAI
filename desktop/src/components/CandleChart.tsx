@@ -1117,11 +1117,6 @@ export function CandleChart({
       aiAnnotationLinesRef.current = [];
       orbLinesRef.current = [];
       pluginLinesRef.current = [];
-      try {
-        chart.remove();
-      } catch {
-        // Ignore duplicate disposal
-      }
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
@@ -1130,6 +1125,13 @@ export function CandleChart({
       vwapSeriesRef.current = null;
       vwapUpperSeriesRef.current = null;
       vwapLowerSeriesRef.current = null;
+      requestAnimationFrame(() => {
+        try {
+          chart.remove();
+        } catch {
+          // Ignore duplicate disposal
+        }
+      });
     };
   }, []);
 

@@ -190,7 +190,10 @@ def test_meta_model_min_trades_guard(tmp_path: Path) -> None:
 
 def test_demo_xray_leaks_whatif_and_meta_model_pipeline(tmp_path: Path) -> None:
     service, session_factory, meta_model = _make_service(tmp_path)
-    summary = service.import_demo_trades(count=180)
+    summary = service.import_demo_trades(
+        count=180,
+        now_utc=datetime(2026, 4, 20, 9, 0, tzinfo=UTC),
+    )
 
     assert summary["has_trades"] is True
     assert summary["total_trades"] == 180
