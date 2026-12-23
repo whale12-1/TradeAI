@@ -136,6 +136,7 @@ export interface BottomPanelProps {
   onToggleAlertSound?: () => void;
   onRefreshAlerts?: () => Promise<void> | void;
   onReplaceOrder?: (order: ActiveOrder) => void;
+  onOpenCalendar?: () => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -374,6 +375,7 @@ export function BottomPanel({
   onToggleAlertSound,
   onRefreshAlerts,
   onReplaceOrder,
+  onOpenCalendar,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
@@ -1235,6 +1237,7 @@ export function BottomPanel({
                   <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
                 </Button>
               )}
+              {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
 
               {brokerError && (
                 <span

@@ -4,12 +4,15 @@ import type { ActiveOrder } from "../types/api";
 
 const replaceMock = vi.fn();
 const chartMocks = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
+const calendarMock = vi.hoisted(() => vi.fn());
 vi.mock("../lib/orderReplaceApi", () => ({ replaceActiveOrder: (...args: unknown[]) => replaceMock(...args) }));
 vi.mock("../lib/chartApi", async () => ({ listChartAnnotations: chartMocks.list, listIndicatorPresets: chartMocks.presets, createChartAnnotation: chartMocks.create, deleteChartAnnotation: chartMocks.remove, patchChartAnnotation: chartMocks.patch, createIndicatorPreset: chartMocks.createPreset, deleteIndicatorPreset: chartMocks.deletePreset }));
+vi.mock("../lib/calendarApi", () => ({ fetchCalendarEvents: (...args: unknown[]) => calendarMock(...args) }));
 
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
 import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
 import { __resetWindowLinkingForTests, publishLinkedTicker, subscribeLinkedTicker } from "../lib/windowLinking";
+import { PortfolioCalendarModal } from "../components/calendar/PortfolioCalendarModal";
 
 const order: ActiveOrder = {
   id: "ord-1", ticker: "SBER", ticker_name: "Сбер", side: "buy", order_type: "LIMIT",
@@ -76,5 +79,14 @@ describe("Stage 20C window linking", () => {
     const offBlue = subscribeLinkedTicker("blue", blue); const offRed = subscribeLinkedTicker("red", red);
     publishLinkedTicker("blue", "sber");
     expect(blue).toHaveBeenCalledWith("SBER"); expect(red).not.toHaveBeenCalled(); offBlue(); offRed();
+  });
+});
+
+describe("Stage 20C portfolio calendar", () => {
+  it("renders portfolio badges, nulls and partial data issues", async () => {
+    calendarMock.mockResolvedValue({ events: [{ event_date: "2027-01-10", ticker: "SBER", event_type: "DIVIDEND", title: "Дивиденд", source: "MOEX", in_portfolio: true, amount_per_unit_rub: null, estimated_payout_rub: "100", net_payout_rub: null }], data_issues: [{ source: "options", code: "UNAVAILABLE", ticker: null, message: "Источник недоступен" }] });
+    render(<PortfolioCalendarModal onClose={vi.fn()} onSelectTicker={vi.fn()} />);
+    expect(await screen.findByText("Дивиденд")).toBeInTheDocument(); expect(screen.getByText("В портфеле")).toBeInTheDocument(); expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2); expect(screen.getByTestId("calendar-data-issues")).toHaveTextContent("Источник недоступен");
+    const signal = calendarMock.mock.calls[0]?.[1] as AbortSignal; expect(signal).toBeInstanceOf(AbortSignal);
   });
 });

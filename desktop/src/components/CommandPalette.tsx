@@ -69,6 +69,7 @@ interface CommandPaletteProps {
   onOpenHotkeys?: () => void;
   onOpenDailyBrief?: () => void;
   onOpenAccountMargin?: () => void;
+  onOpenCalendar?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -228,6 +229,7 @@ export function CommandPalette({
   onOpenHotkeys,
   onOpenDailyBrief,
   onOpenAccountMargin,
+  onOpenCalendar,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -336,6 +338,7 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+    ...(onOpenCalendar ? [{ id: "action-calendar", group: "actions" as const, label: "Календарь событий", sublabel: "Купоны, дивиденды, погашения и экспирации", hint: "Alt+C", keywords: "календарь события купоны дивиденды", execute: onOpenCalendar }] : []),
       ...(onOpenAccountMargin ? [{ id: "action-account-margin", group: "actions" as const, label: "Счета и маржа (Ограничения)", sublabel: "Мультисчета, НПР, УДС, ГО и блокировки", keywords: "счета аккаунты маржа ограничения нпр удс го", execute: onOpenAccountMargin }] : []),
       ...(onOpenDailyBrief
         ? [
@@ -580,6 +583,7 @@ export function CommandPalette({
     onOpenHotkeys,
     onOpenDailyBrief,
     onOpenAccountMargin,
+    onOpenCalendar,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

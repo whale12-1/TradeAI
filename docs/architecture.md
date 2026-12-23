@@ -1,5 +1,11 @@
 # TradeCursor — Architecture & ADRs
 
+## Stage 20C — chart workflow and calendar
+
+- FastAPI owns guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.
+- Desktop only formats server values and sends user intent. Replace, chart tools, MultiChart and portfolio calendar are lazy/secondary surfaces; no indicator or financial arithmetic is introduced in TypeScript.
+- Window linking has one source of truth in `desktop/src/lib/windowLinking.ts` with `none/blue/green/amber/red`, local delivery, `BroadcastChannel`, storage fallback, validation and loop prevention.
+
 ## 1. High-Level 4-Layer Architecture
 
 ```mermaid

@@ -993,21 +993,19 @@ describe("Stage 10 — MultiChartView", () => {
 
     expect(screen.getByTestId("multichart-view")).toBeInTheDocument();
     expect(screen.getByTestId("main-chart-node")).toBeInTheDocument();
-    expect(screen.getByTestId("multichart-grid")).toHaveAttribute("data-split", "false");
-    expect(screen.queryByTestId("multichart-companion")).not.toBeInTheDocument();
+    expect(screen.getByTestId("multichart-grid")).toHaveAttribute("data-layout", "1x2");
+    expect(screen.getByTestId("multichart-companion")).toBeInTheDocument();
 
     const select = screen.getByTestId("multichart-companion-select");
     expect(select).toHaveValue("IMOEXF");
     const optionValues = Array.from(select.querySelectorAll("option")).map((o) => o.value);
     expect(optionValues).toEqual(["IMOEXF", "CNY"]);
 
-    fireEvent.click(screen.getByTestId("multichart-toggle"));
     await waitFor(() =>
       expect(apiMocks.fetchCandles).toHaveBeenCalledWith("IMOEXF", "1h", 240),
     );
-    await waitFor(() => expect(screen.getByTestId("multichart-companion")).toBeInTheDocument());
-    expect(screen.getByTestId("multichart-grid")).toHaveAttribute("data-split", "true");
-    expect(screen.getByTestId("multichart-toggle")).toHaveTextContent("1 график");
+    fireEvent.click(screen.getByTestId("multichart-layout-2x2"));
+    expect(screen.getByTestId("multichart-grid")).toHaveAttribute("data-layout", "2x2");
     expect(
       screen.getAllByTestId("chart-ticker").map((node) => node.textContent),
     ).toContain("IMOEXF");

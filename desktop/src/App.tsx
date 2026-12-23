@@ -194,6 +194,7 @@ const BarReplayBar = lazy(() =>
 const OrderReplaceModal = lazy(() =>
   import("./components/orders/OrderReplaceModal").then((module) => ({ default: module.OrderReplaceModal })),
 );
+const PortfolioCalendarModal = lazy(() => import("./components/calendar/PortfolioCalendarModal").then((m) => ({ default: m.PortfolioCalendarModal })));
 
 function WorkspaceLoadingFallback() {
   return (
@@ -328,6 +329,7 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [accountMarginOpen, setAccountMarginOpen] = useState(false);
   const [replaceOrder, setReplaceOrder] = useState<ActiveOrder | null>(null);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
   const [events, setEvents] = useState<SessionEvent[]>([]);
@@ -2354,6 +2356,11 @@ export function App() {
           setDailyBriefOpen(true);
           return;
         }
+        if (keyLower === "c") {
+          e.preventDefault();
+          setCalendarOpen(true);
+          return;
+        }
       }
       if (e.shiftKey && e.key === "Escape") {
         e.preventDefault();
@@ -2765,6 +2772,7 @@ export function App() {
                   onChangeDomLinkGroup={setDomLinkGroup}
                   onRefreshOrders={refreshTradingData}
                   onReplaceOrder={setReplaceOrder}
+                  onOpenCalendar={() => setCalendarOpen(true)}
                   onFlattenPosition={handleFlattenPosition}
                   onReversePosition={handleReversePosition}
                   onOrderDiffCreated={handleManualDiffCreated}
@@ -2970,6 +2978,7 @@ export function App() {
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
           onOpenAccountMargin={() => setAccountMarginOpen(true)}
+          onOpenCalendar={() => setCalendarOpen(true)}
         />
         </Suspense>
       )}
@@ -2984,6 +2993,7 @@ export function App() {
           <OrderReplaceModal order={replaceOrder} brokerMode={activeBrokerMode} onClose={() => setReplaceOrder(null)} onReplaced={refreshTradingData} />
         </Suspense>
       )}
+      {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { setActiveTicker(ticker); setCalendarOpen(false); }} /></Suspense>}
 
       {dailyBriefOpen && (
         <Suspense fallback={null}>

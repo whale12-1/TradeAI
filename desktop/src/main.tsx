@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
 import "@fontsource/jetbrains-mono/400.css";
@@ -6,8 +6,11 @@ import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
 import "./index.css";
 import { App } from "./App";
-import { DetachedWindow } from "./components/DetachedWindow";
 import { parseDetachParams } from "./lib/tearoff";
+
+const DetachedWindow = lazy(() =>
+  import("./components/DetachedWindow").then((module) => ({ default: module.DetachedWindow })),
+);
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
@@ -17,5 +20,13 @@ if (!rootEl) {
 const detachParams = parseDetachParams(window.location.search);
 
 createRoot(rootEl).render(
-  <StrictMode>{detachParams ? <DetachedWindow params={detachParams} /> : <App />}</StrictMode>,
+  <StrictMode>
+    {detachParams ? (
+      <Suspense fallback={null}>
+        <DetachedWindow params={detachParams} />
+      </Suspense>
+    ) : (
+      <App />
+    )}
+  </StrictMode>,
 );

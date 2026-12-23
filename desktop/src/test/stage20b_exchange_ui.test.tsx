@@ -112,7 +112,7 @@ describe("Stage 20B exchange UI", () => {
     expect(screen.getByTestId("risk-check-badge-DISCRETE_AUCTION")).toHaveTextContent("Дискретный аукцион");
   });
 
-  it("adds OI columns, DA badge and explicitly sorts only the current page", async () => {
+  it("adds OI columns, DA badge and requests server-side OI sorting", async () => {
     render(<MarketScreenerView activeTicker="SiH7" onSelectTicker={vi.fn()} onOpenConditionalOrder={vi.fn()} onAskCopilot={vi.fn()} />);
     await screen.findByTestId("screener-row-SiH7");
     fireEvent.click(screen.getByTestId("screener-columns-btn"));
@@ -120,9 +120,13 @@ describe("Stage 20B exchange UI", () => {
     fireEvent.click(screen.getByTestId("screener-col-toggle-open_interest_delta"));
     fireEvent.click(screen.getByTestId("screener-th-open_interest"));
     await waitFor(() => expect(apiMocks.fetchQuikScreener).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("screener-local-sort-note")).toHaveTextContent("текущей странице");
+    expect(apiMocks.fetchQuikScreener).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort_by: "open_interest", sort_dir: "desc" }),
+      expect.any(AbortSignal),
+    );
+    expect(screen.queryByTestId("screener-local-sort-note")).not.toBeInTheDocument();
     const rows = screen.getAllByRole("row").slice(1);
-    expect(rows[0]).toHaveTextContent("20");
+    expect(rows[0]).toHaveTextContent("10");
     expect(screen.getByTestId("screener-row-SiH7")).toHaveTextContent("ДА");
   });
 });

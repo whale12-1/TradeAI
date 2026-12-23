@@ -1,5 +1,10 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
+## Stage 20C — chart workflow and calendar
+
+- Backend contracts own guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.
+- Desktop adds lazy Replace/calendar/chart-tool surfaces, persistent drawings without TS financial math, multi-chart layouts, and one color-linking transport for main/detached windows while preserving the `< 500 kB` startup budget.
+
 TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergonomics) for the Russian equity market (MOEX) and T-Investments (T-Bank).
 
 ## Tech Stack (Locked)

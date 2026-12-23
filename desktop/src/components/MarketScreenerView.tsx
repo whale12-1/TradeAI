@@ -319,18 +319,7 @@ export function MarketScreenerView({
     }
   };
 
-  const displayedRows = useMemo(() => {
-    if (sortBy !== "open_interest" && sortBy !== "open_interest_delta") return rows;
-    const next = [...rows];
-    next.sort((a, b) => {
-      const av = a[sortBy];
-      const bv = b[sortBy];
-      if (av === null || av === undefined) return bv === null || bv === undefined ? 0 : 1;
-      if (bv === null || bv === undefined) return -1;
-      return sortDir === "asc" ? av - bv : bv - av;
-    });
-    return next;
-  }, [rows, sortBy, sortDir]);
+  const displayedRows = rows;
 
   const renderSortIcon = (colKey: string) => {
     if (sortBy !== colKey) {
@@ -618,7 +607,6 @@ export function MarketScreenerView({
       </div>
 
       {/* Table Body */}
-      {(sortBy === "open_interest" || sortBy === "open_interest_delta") && <div data-testid="screener-local-sort-note" className="px-3 py-1 border-b border-[var(--border-subtle)] text-[10px] text-[#F59E0B]">Сортировка ОИ применяется к текущей странице.</div>}
       <div className="flex-1 min-h-0 overflow-auto">
         {error && (
           <div className="m-3 px-3 py-2 rounded-md border border-red-500/25 bg-red-500/10 text-[12px] text-red-300 flex items-center justify-between gap-2">
