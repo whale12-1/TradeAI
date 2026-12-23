@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import type { ChartAnnotationView } from "../lib/chartApi";
+import { patchChartAnnotation, type ChartAnnotationView } from "../lib/chartApi";
 import type { ChartAnalyticsState } from "./chart/ChartToolsLayer";
 import { Bell, Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Shield, Sparkles, X } from "lucide-react";
 import {
@@ -122,7 +122,8 @@ interface CandleChartProps {
     shock_level?: string;
     tickers?: string[];
   }) => void;
-  onReplaceOrder?: (order: ActiveOrder) => void;
+  onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
+  brokerMode?: import("../types/api").BrokerMode;
 }
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
@@ -446,6 +447,11 @@ function snapCanvasPriceToStep(rawPrice: number, priceStep?: string | null): str
   return formatCanvasPriceByStep(Math.max(snapped, 0.0001), priceStep);
 }
 
+function formatDragPrice(rawPrice: number, reference: string): string {
+  const fraction = reference.includes(".") ? reference.split(".")[1]?.length ?? 0 : reference.includes(",") ? reference.split(",")[1]?.length ?? 0 : 0;
+  return rawPrice.toFixed(Math.min(8, fraction));
+}
+
 type RiskDragKey = "entry" | "sl" | "tp";
 
 export function CandleChart({
@@ -496,6 +502,7 @@ export function CandleChart({
   onToggleReplay,
   onAskCopilotNews,
   onReplaceOrder,
+  brokerMode = "paper",
 }: CandleChartProps) {
   const priceStepRef = useRef<string | null>(priceStep);
   useEffect(() => {
@@ -554,6 +561,9 @@ export function CandleChart({
   const [persistedAnnotations, setPersistedAnnotations] = useState<ChartAnnotationView[]>([]);
   const [presetMissing] = useState<string[]>([]);
   const [chartAnalytics, setChartAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
+  const [lineDrag, setLineDrag] = useState<{ kind: "order" | "annotation"; id: string; price: string; y: number } | null>(null);
+  const lineDragRef = useRef(lineDrag);
+  lineDragRef.current = lineDrag;
   const [rulerActive, setRulerActive] = useState(false);
   const [rulerPoints, setRulerPoints] = useState<Array<{ time: number; price: string }>>([]);
   const rulerResult = rulerPoints.length === 2 ? { start: rulerPoints[0]!, end: rulerPoints[1]! } : null;
@@ -676,6 +686,7 @@ export function CandleChart({
   );
   pendingRangeAnchorRef.current = pendingRangeAnchor;
   const zoneCaptureActive = drawMode === "select_range" || shiftHeld;
+  const lineDragActive = lineDrag !== null;
   const normalizedCandlesRef = useRef<IndexedCandle[]>(normalizedCandles);
   normalizedCandlesRef.current = normalizedCandles;
   const userLevelsRef = useRef<UserChartLevel[]>(userLevels);
@@ -690,6 +701,28 @@ export function CandleChart({
   timeframeRef.current = timeframe;
   const selectionRef = useRef<ChartSelection | null>(selection);
   selectionRef.current = selection;
+
+  const startLineDrag = (kind: "order" | "annotation", id: string, referencePrice: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || e.shiftKey) return;
+    e.preventDefault(); e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    setLineDrag({ kind, id, price: referencePrice, y: e.clientY });
+  };
+  const moveLineDrag = (referencePrice: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    const active = lineDragRef.current; const series = candleSeriesRef.current; const wrap = canvasWrapRef.current;
+    if (!active || !series || !wrap) return;
+    const raw = series.coordinateToPrice(e.clientY - wrap.getBoundingClientRect().top);
+    if (raw === null || !Number.isFinite(raw) || raw <= 0) return;
+    setLineDrag({ ...active, price: formatDragPrice(Number(raw), referencePrice), y: e.clientY });
+  };
+  const finishLineDrag = async (e: React.PointerEvent<HTMLButtonElement>) => {
+    const active = lineDragRef.current; if (!active) return;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    setLineDrag(null);
+    if (active.kind === "order") { const order = activeOrders?.find((item) => item.id === active.id); if (order) onReplaceOrder?.(order, active.price); return; }
+    const item = persistedAnnotations.find((annotation) => annotation.id === active.id && !annotation.locked); if (!item) return;
+    try { const updated = await patchChartAnnotation(item.id, { price: active.price }); setPersistedAnnotations((current) => current.map((annotation) => annotation.id === updated.id ? updated : annotation)); } catch { /* keep server value */ }
+  };
 
   const computeOverlayRect = useRef<() => void>(() => {});
   computeOverlayRect.current = () => {
@@ -914,9 +947,9 @@ export function CandleChart({
       return;
     }
     chart.applyOptions({
-      handleScroll: { pressedMouseMove: !zoneCaptureActive },
+      handleScroll: { pressedMouseMove: !zoneCaptureActive && !lineDragActive },
     });
-  }, [zoneCaptureActive]);
+  }, [zoneCaptureActive, lineDragActive]);
 
   // Recompute translucent zone overlay & news marker coordinates when inputs change
   useEffect(() => {
@@ -2979,6 +3012,19 @@ export function CandleChart({
             ))}
           </div>
         )}
+
+        {brokerMode !== "tinvest_readonly" && !replayMode && (activeOrders ?? []).filter((order) => order.ticker.toUpperCase() === ticker.toUpperCase() && order.status === "ACTIVE" && order.order_type === "LIMIT").map((order) => {
+          const price = lineDrag?.kind === "order" && lineDrag.id === order.id ? lineDrag.price : order.limit_price;
+          const coordinate = candleSeriesRef.current?.priceToCoordinate(toChartNumber(price) ?? 0);
+          if (coordinate === null || coordinate === undefined) return null;
+          return <button key={`drag-${order.id}`} type="button" data-testid={`order-drag-${order.id}`} aria-label={`Перетащить заявку ${order.id}`} style={{ top: Math.max(0, Number(coordinate) - 8) }} className="absolute left-1/2 z-20 h-4 w-24 -translate-x-1/2 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px] font-num tabular-nums" onPointerDown={(e) => startLineDrag("order", order.id, order.limit_price, e)} onPointerMove={(e) => moveLineDrag(order.limit_price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>{price.replace(".", ",")}</button>;
+        })}
+        {persistedAnnotations.filter((item) => item.type === "horizontal_level" && !item.locked).map((item) => {
+          const price = lineDrag?.kind === "annotation" && lineDrag.id === item.id ? lineDrag.price : item.price;
+          const coordinate = candleSeriesRef.current?.priceToCoordinate(toChartNumber(price) ?? 0);
+          if (coordinate === null || coordinate === undefined) return null;
+          return <button key={`annotation-drag-${item.id}`} type="button" data-testid={`annotation-drag-${item.id}`} aria-label={`Перетащить уровень ${item.id}`} style={{ top: Math.max(0, Number(coordinate) - 7) }} className="absolute left-2 z-20 h-4 w-5 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px]" onPointerDown={(e) => startLineDrag("annotation", item.id, item.price, e)} onPointerMove={(e) => moveLineDrag(item.price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>↕</button>;
+        })}
 
         {(chartToolsOpen || chartAnalytics.indicators || chartAnalytics.vpvr || chartAnalytics.compare) && <Suspense fallback={null}><ChartToolsLayer ticker={ticker} timeframe={timeframe} controlsOpen={chartToolsOpen} onClose={() => setChartToolsOpen(false)} onAnnotations={setPersistedAnnotations} onAnalytics={setChartAnalytics} /></Suspense>}
         {presetMissing.length > 0 && <div data-testid="preset-missing-series" className="absolute bottom-8 left-2 z-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">Нет серверных данных: {presetMissing.join(", ")}</div>}

@@ -8,6 +8,8 @@ vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndica
 vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
 
 import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
+import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
+import type { ActiveOrder } from "../types/api";
 
 describe("Stage 21A chart analytics", () => {
   beforeEach(() => {
@@ -23,5 +25,13 @@ describe("Stage 21A chart analytics", () => {
     expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("CVD_UNAVAILABLE");
     fireEvent.click(screen.getByTestId("vpvr-toggle")); await waitFor(() => expect(screen.getByText("Нет объёма")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("compare-toggle")); await waitFor(() => expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("NO_COMMON_BARS"));
+  });
+});
+
+describe("Stage 21A drag replace handoff", () => {
+  it("prefills Replace without submitting it", () => {
+    const order: ActiveOrder = { id: "o1", ticker: "SBER", ticker_name: "Сбер", side: "buy", order_type: "LIMIT", lots: 1, quantity: 10, lot_size: 10, limit_price: "300.10", reserved_cash_rub: "0", reserved_shares: 0, status: "ACTIVE", created_at: "x", updated_at: "x", filled_at: null, cancelled_at: null, diff_id: null };
+    render(<OrderReplaceModal order={order} brokerMode="paper" initialPrice="301.25" onClose={vi.fn()} onReplaced={vi.fn()} />);
+    expect(screen.getByTestId("replace-price")).toHaveValue("301.25");
   });
 });

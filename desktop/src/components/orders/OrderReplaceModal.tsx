@@ -10,10 +10,11 @@ interface Props {
   brokerMode: BrokerMode;
   onClose: () => void;
   onReplaced: () => Promise<void> | void;
+  initialPrice?: string;
 }
 
-export function OrderReplaceModal({ order, brokerMode, onClose, onReplaced }: Props) {
-  const [price, setPrice] = useState(order.limit_price);
+export function OrderReplaceModal({ order, brokerMode, onClose, onReplaced, initialPrice }: Props) {
+  const [price, setPrice] = useState(initialPrice ?? order.limit_price);
   const [quantity, setQuantity] = useState(String(order.quantity));
   const [liveConfirmed, setLiveConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -331,6 +331,7 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [accountMarginOpen, setAccountMarginOpen] = useState(false);
   const [replaceOrder, setReplaceOrder] = useState<ActiveOrder | null>(null);
+  const [replaceInitialPrice, setReplaceInitialPrice] = useState<string | undefined>();
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
@@ -2481,7 +2482,8 @@ export function App() {
         regime={replaySession ? replaySession.regime : (regimesMap[activeTicker] ?? null)}
         positions={replaySession ? replaySession.positions : portfolio?.positions}
         activeOrders={replaySession ? replaySession.active_orders : activeOrders}
-        onReplaceOrder={replaySession ? undefined : setReplaceOrder}
+        onReplaceOrder={replaySession ? undefined : (order, price) => { setReplaceInitialPrice(price); setReplaceOrder(order); }}
+        brokerMode={activeBrokerMode}
         conditionalOrders={replaySession ? [] : conditionalOrdersOverlay}
         onRiskOrderCreated={(diff) => {
           setActiveOrderDiff(diff);
@@ -2992,7 +2994,7 @@ export function App() {
       )}
       {replaceOrder && (
         <Suspense fallback={null}>
-          <OrderReplaceModal order={replaceOrder} brokerMode={activeBrokerMode} onClose={() => setReplaceOrder(null)} onReplaced={refreshTradingData} />
+          <OrderReplaceModal order={replaceOrder} brokerMode={activeBrokerMode} initialPrice={replaceInitialPrice} onClose={() => { setReplaceOrder(null); setReplaceInitialPrice(undefined); }} onReplaced={refreshTradingData} />
         </Suspense>
       )}
       {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { setActiveTicker(ticker); setCalendarOpen(false); }} /></Suspense>}
