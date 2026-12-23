@@ -109,7 +109,16 @@ def _make_tinvest_transport(
                         {
                             "id": "prod-acc-1",
                             "name": "Основной счёт",
+                            "type": "ACCOUNT_TYPE_TINKOFF",
                             "status": "ACCOUNT_STATUS_OPEN",
+                            "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS",
+                        },
+                        {
+                            "id": "prod-acc-iis",
+                            "name": "ИИС",
+                            "type": "ACCOUNT_TYPE_TINKOFF_IIS",
+                            "status": "ACCOUNT_STATUS_OPEN",
+                            "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
                         }
                     ]
                 },
@@ -188,6 +197,15 @@ def _make_tinvest_transport(
 
         if url.endswith("SandboxService/GetSandboxOrders"):
             return httpx.Response(200, json={"orders": [{"orderId": "ord-1"}]})
+
+        if url.endswith("OrdersService/GetOrders"):
+            return httpx.Response(200, json={"orders": []})
+
+        if url.endswith("StopOrdersService/GetStopOrders"):
+            return httpx.Response(200, json={"stopOrders": []})
+
+        if url.endswith("UsersService/GetMarginAttributes"):
+            return httpx.Response(400, json={"message": "Margin is not enabled"})
 
         if url.endswith("SandboxService/CancelSandboxOrder"):
             return httpx.Response(200, json={"time": "2026-12-19T14:00:00Z"})
@@ -327,6 +345,13 @@ async def test_tinvest_detect_and_readonly_blocks_orders() -> None:
     assert orderbook.bids[0].total_rub == Decimal("43785.00")  # 291.90 * 15 lots * 10 shares
     assert orderbook.spread_abs == Decimal("0.20")
 
+    accounts = await ro_adapter.get_accounts()
+    assert [item.account_id for item in accounts] == ["prod-acc-1", "prod-acc-iis"]
+    assert accounts[1].account_type == "IIS"
+    selected = await ro_adapter.select_account("prod-acc-iis")
+    assert selected.is_active is True
+    assert ro_adapter.account_id == "prod-acc-iis"
+
 
 def test_api_auth_rest_and_broker_connect(tmp_path: Path) -> None:
     session_token = "local-session-secret-xyz"
@@ -391,6 +416,21 @@ def test_api_auth_rest_and_broker_connect(tmp_path: Path) -> None:
         assert conn_body["mode"] == "tinvest_readonly"
         assert FAKE_PROD_TOKEN not in json.dumps(conn_body)
         assert vault.get_token(vault_key_for_mode(BrokerMode.TINVEST_READONLY)) == FAKE_PROD_TOKEN
+
+        accounts = client.get("/api/v1/broker/accounts", headers=headers)
+        assert accounts.status_code == 200
+        assert {row["account_id"] for row in accounts.json()} == {
+            "prod-acc-1",
+            "prod-acc-iis",
+        }
+
+        selected = client.post(
+            "/api/v1/broker/accounts/select",
+            headers=headers,
+            json={"account_id": "prod-acc-iis"},
+        )
+        assert selected.status_code == 200
+        assert selected.json()["account_id"] == "prod-acc-iis"
 
         # Confirm SQLite broker_profiles never stores the raw token.
         engine = create_sqlite_engine(settings.resolved_sqlite_path)

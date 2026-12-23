@@ -298,6 +298,7 @@ class OrderDiffRecord(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -655,10 +656,14 @@ def _migrate_existing_tables(engine: Engine) -> None:
         diff_migrations: tuple[tuple[str, str], ...] = (
             ("order_type", "VARCHAR(16) NOT NULL DEFAULT 'MARKET'"),
             ("limit_price", "VARCHAR(40)"),
+            ("account_id", "VARCHAR(128)"),
         )
         for col_name, col_def in diff_migrations:
             if col_name not in diff_cols:
                 conn.execute(text(f"ALTER TABLE order_diffs ADD COLUMN {col_name} {col_def}"))
+        conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_order_diffs_account_id ON order_diffs (account_id)")
+        )
 
 
 def init_sqlite_db(engine: Engine) -> None:

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import (
+    BrokerAccount,
     BrokerAdapter,
     BrokerAuthError,
     BrokerConnectionInfo,
@@ -840,6 +841,53 @@ class MarketHub:
             if profile is None:
                 return None, None
             return profile.account_id, profile.label
+
+    async def get_accounts(self) -> list[BrokerAccount]:
+        return await self.active_broker.get_accounts()
+
+    def build_tinvest_adapter_for_account(
+        self, mode: BrokerMode, account_id: str | None = None
+    ) -> TInvestAdapter:
+        token = self._vault.get_token(vault_key_for_mode(mode))
+        if not token:
+            raise BrokerAuthError("Для текущего режима не найден токен Т-Инвестиций.")
+        _profile_id, profile_label = self._get_profile_account(mode)
+        return TInvestAdapter(
+            mode=mode,
+            token=token,
+            account_id=account_id,
+            account_name=profile_label,
+            sandbox_url=self._settings.tinvest_sandbox_url,
+            prod_url=self._settings.tinvest_prod_url,
+            transport=self._tinvest_transport,
+            fat_finger_max_deviation_pct=self._settings.fat_finger_max_deviation_pct,
+            fat_finger_max_order_rub=self._settings.fat_finger_max_order_rub,
+            live_spec_ttl_sec=self._settings.live_spec_ttl_sec,
+            audit_callback=self._record_risk_audit,
+        )
+
+    def commit_selected_account(self, adapter: TInvestAdapter, selected: BrokerAccount) -> None:
+        now = utc_now()
+        with self._session_factory() as session:
+            profile = session.execute(
+                select(BrokerProfile).where(BrokerProfile.mode == adapter.mode.value)
+            ).scalar_one()
+            previous = profile.account_id
+            profile.account_id = selected.account_id
+            profile.label = selected.name
+            profile.updated_at = now
+            if adapter.mode == BrokerMode.TINVEST_LIVE and previous != selected.account_id:
+                session.add(
+                    RiskAuditEvent(
+                        event_type="live_account_selected",
+                        reason=f"Активный live-счёт переключён на {selected.account_id}.",
+                        previous_value=previous,
+                        created_at=now,
+                    )
+                )
+            session.commit()
+        self._tinvest_adapters[adapter.mode] = adapter
+        self._tinvest_streams.pop(adapter.mode, None)
 
     def get_market_stats(self) -> dict[str, object]:
         return self._market_store.get_stats()

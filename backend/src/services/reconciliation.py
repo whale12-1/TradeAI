@@ -45,6 +45,7 @@ class ReconciliationReport(DecimalModel):
 
     id: str
     broker_mode: BrokerMode
+    account_id: str | None = None
     trigger: str
     status: ReconciliationStatusValue
     discrepancies_count: int = 0
@@ -77,7 +78,7 @@ class ReconciliationService:
         self._hub = market_hub
         self._conditional_service = conditional_service
         self._last_report: ReconciliationReport | None = None
-        self._last_positions_by_mode: dict[str, dict[str, tuple[int, str]]] = {}
+        self._last_positions_by_account: dict[str, dict[str, tuple[int, str]]] = {}
         self._load_last_report_from_db()
 
     def _load_last_report_from_db(self) -> None:
@@ -97,9 +98,9 @@ class ReconciliationService:
                 raw_disc = json.loads(row.discrepancies_json or "[]")
                 raw_actions = json.loads(row.synced_actions_json or "[]")
                 raw_pos = json.loads(row.positions_snapshot_json or "[]")
-                mode_key = row.broker_mode
-                if isinstance(raw_pos, list) and raw_pos:
-                    self._last_positions_by_mode[mode_key] = {
+                account_key = f"{row.broker_mode}:{row.account_id or ''}"
+                if row.account_id and isinstance(raw_pos, list) and raw_pos:
+                    self._last_positions_by_account[account_key] = {
                         str(p.get("ticker", "")).upper(): (
                             int(p.get("lots", 0)),
                             str(p.get("avg_price", "0")),
@@ -110,6 +111,7 @@ class ReconciliationService:
                 self._last_report = ReconciliationReport(
                     id=row.id,
                     broker_mode=BrokerMode(row.broker_mode),
+                    account_id=row.account_id,
                     trigger=row.trigger,
                     status=row.status,  # type: ignore[arg-type]
                     discrepancies_count=int(row.discrepancies_count),
@@ -131,6 +133,7 @@ class ReconciliationService:
                 "discrepancies_count": 0,
                 "trigger": None,
                 "broker_mode": self._hub.active_mode.value,
+                "account_id": getattr(self._hub.active_broker, "account_id", None),
                 "discrepancies": [],
                 "synced_actions": [],
                 "error_message": None,
@@ -141,6 +144,7 @@ class ReconciliationService:
             "discrepancies_count": rep.discrepancies_count,
             "trigger": rep.trigger,
             "broker_mode": rep.broker_mode.value,
+            "account_id": rep.account_id,
             "discrepancies": [d.model_dump(mode="json") for d in rep.discrepancies],
             "synced_actions": list(rep.synced_actions),
             "error_message": rep.error_message,
@@ -162,6 +166,7 @@ class ReconciliationService:
                 {
                     "id": r.id,
                     "broker_mode": r.broker_mode,
+                    "account_id": r.account_id,
                     "trigger": r.trigger,
                     "status": r.status,
                     "discrepancies_count": int(r.discrepancies_count),
@@ -173,7 +178,9 @@ class ReconciliationService:
                 for r in rows
             ]
 
-    def _collect_local_known_order_ids(self, mode: BrokerMode) -> dict[str, tuple[str, str]]:
+    def _collect_local_known_order_ids(
+        self, mode: BrokerMode, account_id: str | None
+    ) -> dict[str, tuple[str, str]]:
         """Return ``{order_id: (ticker, status)}`` from recent executed OrderDiffs."""
         known: dict[str, tuple[str, str]] = {}
         with self._session_factory() as session:
@@ -182,6 +189,7 @@ class ReconciliationService:
                     select(OrderDiffRecord)
                     .where(
                         OrderDiffRecord.broker_mode == mode.value,
+                        OrderDiffRecord.account_id == account_id,
                         OrderDiffRecord.status == "APPROVED_EXECUTED",
                         OrderDiffRecord.execution_json.is_not(None),
                     )
@@ -205,6 +213,7 @@ class ReconciliationService:
     def _collect_local_active_server_stops(
         self,
         mode: BrokerMode,
+        account_id: str | None,
     ) -> list[tuple[str, str, str]]:
         """Return ``[(local_id, broker_stop_order_id, ticker)]`` for active broker stops."""
         with self._session_factory() as session:
@@ -212,6 +221,7 @@ class ReconciliationService:
                 session.execute(
                     select(ConditionalOrderRecord).where(
                         ConditionalOrderRecord.broker_mode == mode.value,
+                        ConditionalOrderRecord.account_id == account_id,
                         ConditionalOrderRecord.execution_venue == "BROKER_SERVER",
                         ConditionalOrderRecord.status == "ACTIVE",
                     )
@@ -229,14 +239,19 @@ class ReconciliationService:
         trigger: str = "manual",
         local_positions_override: dict[str, tuple[int, str]] | None = None,
         local_active_order_ids_override: dict[str, str] | None = None,
+        mode_override: BrokerMode | None = None,
+        broker_override: Any | None = None,
+        account_id_override: str | None = None,
     ) -> ReconciliationReport:
         """Run a full reconciliation pass against the active broker.
 
         Never re-submits any order. Safely syncs stale local ``BROKER_SERVER`` stop rows.
         """
         now = utc_now()
-        mode = self._hub.active_mode
-        broker = self._hub.active_broker
+        mode = mode_override or self._hub.active_mode
+        broker = broker_override or self._hub.active_broker
+        account_id = account_id_override or getattr(broker, "account_id", None)
+        account_key = f"{mode.value}:{account_id or ''}"
         report_id = f"rec-{uuid.uuid4().hex[:12]}"
         discrepancies: list[ReconciliationDiscrepancy] = []
         synced_actions: list[str] = []
@@ -274,7 +289,7 @@ class ReconciliationService:
 
             if mode != BrokerMode.PAPER:
                 # 1) Active broker orders vs local known order IDs.
-                local_known = self._collect_local_known_order_ids(mode)
+                local_known = self._collect_local_known_order_ids(mode, account_id)
                 broker_order_ids = {o.id for o in broker_orders}
                 if local_active_order_ids_override is not None:
                     for oid, sym in local_active_order_ids_override.items():
@@ -343,7 +358,7 @@ class ReconciliationService:
 
                 # 2) Server-side stop orders reconciliation.
                 broker_stop_ids = {s.id for s in broker_stops}
-                local_stops = self._collect_local_active_server_stops(mode)
+                local_stops = self._collect_local_active_server_stops(mode, account_id)
                 local_stop_broker_ids = {bsid for _lid, bsid, _sym in local_stops if bsid}
 
                 for local_id, broker_stop_id, sym in local_stops:
@@ -397,7 +412,7 @@ class ReconciliationService:
                 baseline_pos = (
                     local_positions_override
                     if local_positions_override is not None
-                    else self._last_positions_by_mode.get(mode.value)
+                    else self._last_positions_by_account.get(account_key)
                 )
                 if baseline_pos is not None:
                     all_tickers = sorted(set(baseline_pos.keys()) | set(broker_pos_map.keys()))
@@ -423,7 +438,8 @@ class ReconciliationService:
                                 f"Локальный снимок позиции {sym} обновлён до {brk_desc}."
                             )
 
-            self._last_positions_by_mode[mode.value] = broker_pos_map
+            if account_id:
+                self._last_positions_by_account[account_key] = broker_pos_map
             status = "DRIFT_DETECTED" if discrepancies else "OK"
 
         except (BrokerError, BrokerAuthError, Exception) as exc:  # noqa: BLE001
@@ -439,6 +455,7 @@ class ReconciliationService:
         report = ReconciliationReport(
             id=report_id,
             broker_mode=mode,
+            account_id=account_id,
             trigger=trigger,
             status=status,
             discrepancies_count=len(discrepancies),
@@ -453,6 +470,7 @@ class ReconciliationService:
                 ReconciliationReportRecord(
                     id=report.id,
                     broker_mode=report.broker_mode.value,
+                    account_id=report.account_id,
                     trigger=report.trigger,
                     status=report.status,
                     discrepancies_count=report.discrepancies_count,

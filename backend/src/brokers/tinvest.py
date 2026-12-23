@@ -18,6 +18,9 @@ from typing import Any, Literal
 import httpx
 
 from src.brokers.base import (
+    AccountAccessLevel,
+    AccountStatus,
+    BrokerAccount,
     BrokerAuthError,
     BrokerConnectionInfo,
     BrokerError,
@@ -524,6 +527,95 @@ class TInvestAdapter:
     @property
     def account_name(self) -> str | None:
         return self._account_name
+
+    @staticmethod
+    def _parse_account(raw: dict[str, Any], active_id: str | None) -> BrokerAccount | None:
+        account_id = str(raw.get("id") or "").strip()
+        if not account_id:
+            return None
+        raw_type = str(raw.get("type") or "").upper()
+        account_type: Literal["BROKER", "IIS", "SANDBOX", "PAPER", "OTHER"]
+        if "IIS" in raw_type:
+            account_type = "IIS"
+        elif "BROKER" in raw_type:
+            account_type = "BROKER"
+        else:
+            account_type = "OTHER"
+        raw_status = str(raw.get("status") or "").upper()
+        status: AccountStatus = (
+            "OPEN"
+            if raw_status.endswith("OPEN")
+            else "CLOSED"
+            if raw_status.endswith("CLOSED")
+            else "NEW"
+            if raw_status.endswith("NEW")
+            else "UNKNOWN"
+        )
+        raw_access = str(raw.get("accessLevel") or "").upper()
+        access: AccountAccessLevel = (
+            "FULL_ACCESS"
+            if raw_access.endswith("FULL_ACCESS")
+            else "READ_ONLY"
+            if raw_access.endswith("READ_ONLY")
+            else "NO_ACCESS"
+            if raw_access.endswith("NO_ACCESS")
+            else "UNKNOWN"
+        )
+        opened_at: datetime | None = None
+        raw_opened = raw.get("openedDate")
+        if isinstance(raw_opened, str) and raw_opened.strip():
+            try:
+                opened_at = datetime.fromisoformat(raw_opened.replace("Z", "+00:00"))
+            except ValueError:
+                opened_at = None
+        return BrokerAccount(
+            account_id=account_id,
+            name=str(raw.get("name") or account_id),
+            account_type=account_type,
+            status=status,
+            access_level=access,
+            is_active=account_id == active_id,
+            opened_at=opened_at,
+        )
+
+    async def get_accounts(self) -> list[BrokerAccount]:
+        endpoint = (
+            "SandboxService/GetSandboxAccounts"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "UsersService/GetAccounts"
+        )
+        data = await self._post_json(endpoint, {})
+        raw_accounts = data.get("accounts")
+        rows = raw_accounts if isinstance(raw_accounts, list) else []
+        result: list[BrokerAccount] = []
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            parsed = self._parse_account(raw, self._account_id)
+            if parsed is not None:
+                if self._mode == BrokerMode.TINVEST_SANDBOX:
+                    parsed.account_type = "SANDBOX"
+                    parsed.status = "OPEN" if parsed.status == "UNKNOWN" else parsed.status
+                    parsed.access_level = "FULL_ACCESS"
+                result.append(parsed)
+        return result
+
+    async def select_account(self, account_id: str) -> BrokerAccount:
+        requested = account_id.strip()
+        if not requested:
+            raise BrokerError("account_id не должен быть пустым.")
+        accounts = await self.get_accounts()
+        selected = next((item for item in accounts if item.account_id == requested), None)
+        if selected is None:
+            raise BrokerError("Выбранный счёт отсутствует в текущем контуре Т-Инвестиций.")
+        if selected.status != "OPEN":
+            raise BrokerError("Выбранный счёт не открыт и не может стать активным.")
+        if selected.access_level == "NO_ACCESS":
+            raise BrokerError("Для выбранного счёта отсутствуют права доступа.")
+        self._account_id = selected.account_id
+        self._account_name = selected.name
+        selected.is_active = True
+        return selected
 
     @property
     def base_url(self) -> str:

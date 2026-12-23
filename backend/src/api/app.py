@@ -29,6 +29,7 @@ from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bonds import create_bonds_router
 from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.bots import create_bots_router
+from src.api.routers.broker import create_broker_router
 from src.api.routers.copilot import create_copilot_router
 from src.api.routers.dom import create_dom_router
 from src.api.routers.intraday import create_intraday_router
@@ -829,6 +830,7 @@ def create_app(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
     )
     application.include_router(create_market_router(hub, resolved_store, wide_feed=wide_feed))
+    application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(
         create_dom_router(

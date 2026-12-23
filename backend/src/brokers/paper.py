@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, cast
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.brokers.base import BrokerError, OrderRequest, OrderResult
+from src.brokers.base import (
+    BrokerAccount,
+    BrokerError,
+    OrderRequest,
+    OrderResult,
+)
 from src.db.sqlite import (
     PaperAccount,
     PaperActiveOrder,
@@ -205,6 +210,22 @@ class PaperBrokerAdapter:
     @property
     def account_id(self) -> str:
         return self._account_id
+
+    async def get_accounts(self) -> list[BrokerAccount]:
+        return [
+            BrokerAccount(
+                account_id=self._account_id,
+                name=DEFAULT_PAPER_ACCOUNT_NAME,
+                account_type="PAPER",
+                status="OPEN",
+                access_level="FULL_ACCESS",
+                is_active=True,
+            )
+        ]
+
+    async def select_account(self, account_id: str) -> BrokerAccount:
+        # Paper has one isolated local account; selection is deliberately idempotent.
+        return (await self.get_accounts())[0]
 
     @property
     def pending_order_count(self) -> int:

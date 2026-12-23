@@ -318,6 +318,7 @@ class ConditionalOrderService:
         warning_reason = " ".join(warnings) if warnings else None
 
         now = utc_now()
+        account_id = getattr(self._hub.active_broker, "account_id", None)
         records: list[ConditionalOrderRecord] = []
 
         if order_type in (
@@ -343,6 +344,7 @@ class ConditionalOrderService:
                 ConditionalOrderRecord(
                     id=f"cnd-{uuid.uuid4().hex[:12]}",
                     broker_mode=mode.value,
+                    account_id=account_id,
                     ticker=symbol,
                     ticker_name=ticker_name,
                     side=side.value,
@@ -377,6 +379,7 @@ class ConditionalOrderService:
                 ConditionalOrderRecord(
                     id=f"cnd-{uuid.uuid4().hex[:12]}",
                     broker_mode=mode.value,
+                    account_id=account_id,
                     ticker=symbol,
                     ticker_name=ticker_name,
                     side=side.value,
@@ -430,6 +433,7 @@ class ConditionalOrderService:
                 ConditionalOrderRecord(
                     id=tp_id,
                     broker_mode=mode.value,
+                    account_id=account_id,
                     ticker=symbol,
                     ticker_name=ticker_name,
                     side=side.value,
@@ -458,6 +462,7 @@ class ConditionalOrderService:
                 ConditionalOrderRecord(
                     id=sl_id,
                     broker_mode=mode.value,
+                    account_id=account_id,
                     ticker=symbol,
                     ticker_name=ticker_name,
                     side=side.value,

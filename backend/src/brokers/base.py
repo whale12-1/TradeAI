@@ -48,6 +48,23 @@ class BrokerConnectionInfo(DecimalModel):
     message: str | None = None
 
 
+AccountType = Literal["BROKER", "IIS", "SANDBOX", "PAPER", "OTHER"]
+AccountStatus = Literal["OPEN", "CLOSED", "NEW", "UNKNOWN"]
+AccountAccessLevel = Literal["FULL_ACCESS", "READ_ONLY", "NO_ACCESS", "UNKNOWN"]
+
+
+class BrokerAccount(DecimalModel):
+    """Safe broker account metadata exposed by the unified adapter contract."""
+
+    account_id: str
+    name: str
+    account_type: AccountType = "OTHER"
+    status: AccountStatus = "UNKNOWN"
+    access_level: AccountAccessLevel = "UNKNOWN"
+    is_active: bool = False
+    opened_at: datetime | None = None
+
+
 class OrderRequest(DecimalModel):
     """Validated order placement request passed to broker adapters."""
 
@@ -131,6 +148,10 @@ class BrokerAdapter(Protocol):
 
     @property
     def mode(self) -> BrokerMode: ...
+
+    async def get_accounts(self) -> list[BrokerAccount]: ...
+
+    async def select_account(self, account_id: str) -> BrokerAccount: ...
 
     async def get_portfolio(self) -> PortfolioSummary: ...
 

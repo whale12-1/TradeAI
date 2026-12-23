@@ -22,6 +22,7 @@ class ConditionalOrderRecord(QuikBase):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     ticker_name: Mapped[str] = mapped_column(String(160), nullable=False)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -132,6 +133,7 @@ class ReconciliationReportRecord(QuikBase):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     broker_mode: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    account_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     trigger: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
     discrepancies_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -161,6 +163,12 @@ def _ensure_conditional_columns(engine: Engine) -> None:
         )
     if "broker_stop_order_id" not in existing:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN broker_stop_order_id VARCHAR(64)")
+    if "account_id" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN account_id VARCHAR(128)")
+    stmts.append(
+        "CREATE INDEX IF NOT EXISTS ix_conditional_orders_account_id "
+        "ON conditional_orders (account_id)"
+    )
     if stmts:
         with engine.begin() as conn:
             for stmt in stmts:
@@ -189,3 +197,17 @@ def init_quik_db(engine: Engine) -> None:
     QuikBase.metadata.create_all(engine)
     _ensure_conditional_columns(engine)
     _ensure_alert_columns(engine)
+    inspector = inspect(engine)
+    if "reconciliation_reports" in inspector.get_table_names():
+        existing = {col["name"] for col in inspector.get_columns("reconciliation_reports")}
+        with engine.begin() as conn:
+            if "account_id" not in existing:
+                conn.execute(
+                    text("ALTER TABLE reconciliation_reports ADD COLUMN account_id VARCHAR(128)")
+                )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_reconciliation_reports_account_id "
+                    "ON reconciliation_reports (account_id)"
+                )
+            )

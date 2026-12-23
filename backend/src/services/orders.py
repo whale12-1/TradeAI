@@ -1009,6 +1009,7 @@ class OrderDiffService:
         record = OrderDiffRecord(
             id=diff_id,
             broker_mode=self._hub.active_mode.value,
+            account_id=getattr(self._hub.active_broker, "account_id", None),
             source=(parsed.source or "manual").strip() or "manual",
             ticker=evaluation.ticker,
             side=evaluation.side.value,
