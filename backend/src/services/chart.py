@@ -12,14 +12,16 @@ from pydantic import Field, field_validator, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.db.market_store import MarketStore
 from src.db.sqlite import ChartAnnotationRecord, IndicatorPresetRecord, utc_now
-from src.domain.models import DecimalModel
+from src.domain.chart_indicators import atr, bollinger, ema, macd, rsi, vwap
+from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe
 from src.domain.risk_engine import parse_strict_decimal
 
 ShapeType = Literal["horizontal_level", "trendline", "ray", "price_zone"]
 StyleToken = Literal["solid", "dashed", "dotted"]
 ColorToken = Literal["accent", "positive", "negative", "warning", "muted"]
-IndicatorKind = Literal["EMA", "VWAP", "ATR", "BB", "RSI"]
+IndicatorKind = Literal["EMA", "VWAP", "ATR", "BB", "RSI", "MACD", "CVD", "OI"]
 
 
 class ChartNotFoundError(Exception):
@@ -112,6 +114,72 @@ class IndicatorPresetView(IndicatorPresetInput):
     updated_at: datetime
 
 
+class IndicatorComputeRequest(DecimalModel):
+    ticker: str
+    timeframe: Timeframe
+    from_ts: datetime | None = None
+    to_ts: datetime | None = None
+    indicators: list[IndicatorSpec] | None = None
+    preset_id: str | None = None
+
+
+class ChartDataIssue(DecimalModel):
+    code: str
+    series_id: str | None = None
+
+
+class IndicatorPoint(DecimalModel):
+    ts: datetime
+    values: dict[str, Decimal | None]
+
+
+class IndicatorSeries(DecimalModel):
+    id: str
+    kind: IndicatorKind
+    pane: Literal["overlay", "subpane"]
+    points: list[IndicatorPoint]
+
+
+class IndicatorComputeResponse(DecimalModel):
+    ticker: str
+    timeframe: Timeframe
+    series: list[IndicatorSeries]
+    data_issues: list[ChartDataIssue]
+
+
+class VpvrBin(DecimalModel):
+    price_low: Decimal
+    price_high: Decimal
+    price_mid: Decimal
+    volume: Decimal
+    buy_volume_est: Decimal
+    sell_volume_est: Decimal
+    share_pct: Decimal
+
+
+class VpvrResponse(DecimalModel):
+    bins: list[VpvrBin]
+    poc_price: Decimal | None = None
+    vah_price: Decimal | None = None
+    val_price: Decimal | None = None
+    total_volume: Decimal = ZERO
+    data_issues: list[ChartDataIssue] = Field(default_factory=list)
+
+
+class ComparePoint(DecimalModel):
+    ts: datetime
+    value: Decimal | None
+
+
+class CompareResponse(DecimalModel):
+    ticker: str
+    benchmark: str
+    timeframe: Timeframe
+    mode: Literal["normalized_pct", "ratio"]
+    points: list[ComparePoint]
+    data_issues: list[ChartDataIssue]
+
+
 DEFAULT_PRESETS = (
     ("default-ema", "Базовый EMA 20/50/200", [{"kind": "EMA", "params": {"periods": "20,50,200"}}]),
     (
@@ -136,10 +204,15 @@ def _utc(value: datetime) -> datetime:
 
 class ChartService:
     def __init__(
-        self, session_factory: sessionmaker[Session], *, max_annotations: int = 100
+        self,
+        session_factory: sessionmaker[Session],
+        market_store: MarketStore | None = None,
+        *,
+        max_annotations: int = 100,
     ) -> None:
         self._session_factory = session_factory
         self._max_annotations = max_annotations
+        self._market_store = market_store
         self._seed_defaults()
 
     def _seed_defaults(self) -> None:
@@ -330,3 +403,228 @@ class ChartService:
             session.delete(row)
             session.commit()
             return True
+
+    def _candles(
+        self, ticker: str, timeframe: Timeframe, from_ts: datetime | None, to_ts: datetime | None
+    ) -> list[Candle]:
+        if self._market_store is None:
+            return []
+        rows = self._market_store.get_candles(ticker, timeframe, limit=2000, end=to_ts)
+        return [row for row in rows if from_ts is None or _utc(row.ts) >= _utc(from_ts)]
+
+    def compute_indicators(self, body: IndicatorComputeRequest) -> IndicatorComputeResponse:
+        if body.from_ts and body.to_ts and _utc(body.from_ts) > _utc(body.to_ts):
+            raise ValueError("from_ts должен быть не позже to_ts.")
+        specs = body.indicators
+        if body.preset_id:
+            preset = next((item for item in self.list_presets() if item.id == body.preset_id), None)
+            if preset is None:
+                raise ChartNotFoundError(body.preset_id)
+            specs = preset.indicators
+        if not specs or (body.preset_id and body.indicators):
+            raise ValueError("Укажите indicators или preset_id.")
+        all_rows = (
+            self._market_store.get_candles(body.ticker, body.timeframe, limit=2000, end=body.to_ts)
+            if self._market_store
+            else []
+        )
+        closes = [row.close for row in all_rows]
+        series: list[IndicatorSeries] = []
+        issues: list[ChartDataIssue] = []
+
+        def points(values: list[dict[str, Decimal | None]]) -> list[IndicatorPoint]:
+            return [
+                IndicatorPoint(ts=row.ts, values=value)
+                for row, value in zip(all_rows, values, strict=True)
+                if body.from_ts is None or _utc(row.ts) >= _utc(body.from_ts)
+            ]
+
+        for index, spec in enumerate(specs):
+            sid = f"{spec.kind.lower()}-{index}"
+            params = spec.params
+            if spec.kind == "EMA":
+                raw_periods = str(params.get("periods", params.get("period", 20)))
+                for period in [int(item.strip()) for item in raw_periods.split(",")]:
+                    if not 1 <= period <= 2000:
+                        raise ValueError("EMA period должен быть в диапазоне 1..2000.")
+                    scalar_values = ema(closes, period)
+                    series.append(
+                        IndicatorSeries(
+                            id=f"ema-{period}",
+                            kind="EMA",
+                            pane="overlay",
+                            points=points([{"value": value} for value in scalar_values]),
+                        )
+                    )
+            elif spec.kind == "BB":
+                period = int(params.get("period", 20))
+                deviation = Decimal(str(params.get("stddev", "2")))
+                band_values = bollinger(closes, period, deviation)
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind="BB",
+                        pane="overlay",
+                        points=points(
+                            [{"upper": a, "middle": b, "lower": c} for a, b, c in band_values]
+                        ),
+                    )
+                )
+            elif spec.kind == "VWAP":
+                scalar_values = vwap(all_rows)
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind="VWAP",
+                        pane="overlay",
+                        points=points([{"value": value} for value in scalar_values]),
+                    )
+                )
+            elif spec.kind == "RSI":
+                scalar_values = rsi(closes, int(params.get("period", 14)))
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind="RSI",
+                        pane="subpane",
+                        points=points([{"value": value} for value in scalar_values]),
+                    )
+                )
+            elif spec.kind == "ATR":
+                scalar_values = atr(all_rows, int(params.get("period", 14)))
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind="ATR",
+                        pane="subpane",
+                        points=points([{"value": value} for value in scalar_values]),
+                    )
+                )
+            elif spec.kind == "MACD":
+                fast, slow, signal = (
+                    int(params.get("fast", 12)),
+                    int(params.get("slow", 26)),
+                    int(params.get("signal", 9)),
+                )
+                if not 1 <= fast < slow <= 2000 or not 1 <= signal <= 2000:
+                    raise ValueError("MACD требует 1 <= fast < slow <= 2000 и signal 1..2000.")
+                macd_values = macd(closes, fast, slow, signal)
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind="MACD",
+                        pane="subpane",
+                        points=points(
+                            [{"macd": a, "signal": b, "histogram": c} for a, b, c in macd_values]
+                        ),
+                    )
+                )
+            else:
+                issues.append(ChartDataIssue(code=f"{spec.kind}_UNAVAILABLE", series_id=sid))
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="subpane",
+                        points=points([{"value": None} for _ in all_rows]),
+                    )
+                )
+        return IndicatorComputeResponse(
+            ticker=body.ticker.upper(), timeframe=body.timeframe, series=series, data_issues=issues
+        )
+
+    def compare(
+        self,
+        ticker: str,
+        benchmark: str,
+        timeframe: Timeframe,
+        mode: Literal["normalized_pct", "ratio"],
+    ) -> CompareResponse:
+        left = {row.ts: row.close for row in self._candles(ticker, timeframe, None, None)}
+        right = {row.ts: row.close for row in self._candles(benchmark, timeframe, None, None)}
+        common = sorted(left.keys() & right.keys())
+        ratios = [left[ts] / right[ts] if right[ts] != ZERO else None for ts in common]
+        first = next((value for value in ratios if value is not None and value != ZERO), None)
+        values = (
+            ratios
+            if mode == "ratio"
+            else [
+                (value / first - Decimal("1")) * HUNDRED if value is not None and first else None
+                for value in ratios
+            ]
+        )
+        issues = [] if common else [ChartDataIssue(code="NO_COMMON_BARS")]
+        return CompareResponse(
+            ticker=ticker.upper(),
+            benchmark=benchmark.upper(),
+            timeframe=timeframe,
+            mode=mode,
+            points=[
+                ComparePoint(ts=ts, value=value) for ts, value in zip(common, values, strict=True)
+            ],
+            data_issues=issues,
+        )
+
+    def vpvr(
+        self,
+        ticker: str,
+        timeframe: Timeframe,
+        from_ts: datetime | None,
+        to_ts: datetime | None,
+        bins: int,
+    ) -> VpvrResponse:
+        rows = self._candles(ticker, timeframe, from_ts, to_ts)
+        total = sum((row.volume for row in rows), ZERO)
+        if not rows or total <= ZERO:
+            return VpvrResponse(
+                bins=[],
+                total_volume=max(total, ZERO),
+                data_issues=[ChartDataIssue(code="NO_VOLUME")],
+            )
+        low, high = min(row.low for row in rows), max(row.high for row in rows)
+        width = (high - low) / Decimal(bins) if high > low else Decimal("1")
+        volumes = [ZERO] * bins
+        buys = [ZERO] * bins
+        for row in rows:
+            idx = min(int((row.close - low) / width), bins - 1)
+            volumes[idx] += row.volume
+            span = row.high - row.low
+            buy_share = (row.close - row.low) / span if span > ZERO else Decimal("0.5")
+            buys[idx] += row.volume * buy_share
+        poc = min((idx for idx, value in enumerate(volumes) if value == max(volumes)))
+        selected = {poc}
+        covered = volumes[poc]
+        lo = hi = poc
+        while covered / total < Decimal("0.70") and (lo > 0 or hi < bins - 1):
+            lower = volumes[lo - 1] if lo > 0 else Decimal("-1")
+            upper = volumes[hi + 1] if hi < bins - 1 else Decimal("-1")
+            if lower >= upper:
+                lo -= 1
+                selected.add(lo)
+                covered += volumes[lo]
+            else:
+                hi += 1
+                selected.add(hi)
+                covered += volumes[hi]
+        result = []
+        for idx in range(bins):
+            pl = low + width * Decimal(idx)
+            ph = pl + width
+            result.append(
+                VpvrBin(
+                    price_low=pl,
+                    price_high=ph,
+                    price_mid=(pl + ph) / Decimal("2"),
+                    volume=volumes[idx],
+                    buy_volume_est=buys[idx],
+                    sell_volume_est=volumes[idx] - buys[idx],
+                    share_pct=volumes[idx] / total * HUNDRED,
+                )
+            )
+        return VpvrResponse(
+            bins=result,
+            poc_price=result[poc].price_mid,
+            val_price=result[min(selected)].price_low,
+            vah_price=result[max(selected)].price_high,
+            total_volume=total,
+        )

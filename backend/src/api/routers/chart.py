@@ -1,7 +1,11 @@
 """REST CRUD for chart annotations and indicator presets."""
 
+from datetime import datetime
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from src.domain.models import Timeframe
 from src.services.chart import (
     ChartAnnotationInput,
     ChartAnnotationPatch,
@@ -9,9 +13,13 @@ from src.services.chart import (
     ChartConflictError,
     ChartNotFoundError,
     ChartService,
+    CompareResponse,
+    IndicatorComputeRequest,
+    IndicatorComputeResponse,
     IndicatorPresetInput,
     IndicatorPresetPatch,
     IndicatorPresetView,
+    VpvrResponse,
 )
 
 
@@ -71,5 +79,33 @@ def create_chart_router(service: ChartService) -> APIRouter:
         except ChartConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return Response(status_code=204)
+
+    @router.post("/indicators/compute", response_model=IndicatorComputeResponse)
+    async def compute_indicators(body: IndicatorComputeRequest) -> IndicatorComputeResponse:
+        try:
+            return service.compute_indicators(body)
+        except ChartNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @router.get("/vpvr", response_model=VpvrResponse)
+    async def get_vpvr(
+        ticker: str,
+        timeframe: Timeframe,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        bins: Annotated[int, Query(ge=12, le=48)] = 24,
+    ) -> VpvrResponse:
+        return service.vpvr(ticker, timeframe, from_ts, to_ts, bins)
+
+    @router.get("/compare", response_model=CompareResponse)
+    async def compare(
+        ticker: str,
+        benchmark: str,
+        timeframe: Timeframe,
+        mode: Literal["normalized_pct", "ratio"] = "normalized_pct",
+    ) -> CompareResponse:
+        return service.compare(ticker, benchmark, timeframe, mode)
 
     return router

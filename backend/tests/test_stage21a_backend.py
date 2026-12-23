@@ -7,8 +7,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from src.db.market_store import MarketStore
+from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
+from src.domain.chart_indicators import ema, macd, rsi
 from src.domain.microstructure import build_price_clusters, enrich_tape_prints
 from src.domain.models import Candle, TapePrint, Timeframe
+from src.services.chart import ChartService, IndicatorComputeRequest, IndicatorSpec
 
 
 def _candle(ticker: str, timeframe: Timeframe, ts: datetime, value: str, volume: str) -> Candle:
@@ -117,3 +120,52 @@ def test_large_prints_and_clusters_are_decimal_and_deterministic() -> None:
     assert response.clusters[0].is_poc is True
     assert response.clusters[1].delta_lots == -3
     assert response.clusters[1].imbalance_side == "SELL"
+
+
+def test_chart_indicators_are_prefix_invariant() -> None:
+    values = [Decimal(index) for index in range(1, 80)]
+    for size in range(30, len(values) + 1):
+        assert ema(values, 20)[:size] == ema(values[:size], 20)
+        assert rsi(values, 14)[:size] == rsi(values[:size], 14)
+        assert macd(values, 12, 26, 9)[:size] == macd(values[:size], 12, 26, 9)
+
+
+def test_chart_service_defaults_vpvr_compare_and_missing_market_series(tmp_path: Path) -> None:
+    engine = create_sqlite_engine(tmp_path / "chart21.db")
+    init_sqlite_db(engine)
+    store = MarketStore(tmp_path / "market21")
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for ticker, offset in (("SBER", 100), ("IMOEX", 200)):
+        store.upsert_candles(
+            Timeframe.D1,
+            [
+                _candle(ticker, Timeframe.D1, start + timedelta(days=i), str(offset + i), "100")
+                for i in range(220)
+            ],
+        )
+    service = ChartService(make_session_factory(engine), store)
+    for preset_id in ("default-ema", "default-vwap-atr", "default-bb-rsi"):
+        response = service.compute_indicators(
+            IndicatorComputeRequest(ticker="SBER", timeframe=Timeframe.D1, preset_id=preset_id)
+        )
+        assert response.series
+    unavailable = service.compute_indicators(
+        IndicatorComputeRequest(
+            ticker="SBER",
+            timeframe=Timeframe.D1,
+            indicators=[IndicatorSpec(kind="CVD"), IndicatorSpec(kind="OI")],
+        )
+    )
+    assert {issue.code for issue in unavailable.data_issues} == {
+        "CVD_UNAVAILABLE",
+        "OI_UNAVAILABLE",
+    }
+    assert all(
+        point.values["value"] is None for item in unavailable.series for point in item.points
+    )
+    vpvr = service.vpvr("SBER", Timeframe.D1, None, None, 24)
+    assert len(vpvr.bins) == 24
+    assert sum((item.volume for item in vpvr.bins), Decimal("0")) == vpvr.total_volume
+    compared = service.compare("SBER", "IMOEX", Timeframe.D1, "normalized_pct")
+    assert len(compared.points) == 220
+    assert compared.points[0].value == Decimal("0")

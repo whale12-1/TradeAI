@@ -301,7 +301,7 @@ def create_app(
         meta_model=meta_model,
         news_radar=news_radar,
     )
-    chart_service = ChartService(session_factory)
+    chart_service = ChartService(session_factory, resolved_store)
     bonds_service = BondsService(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
