@@ -16,6 +16,7 @@ from src.brokers.base import (
     BrokerError,
     OrderRequest,
     OrderResult,
+    ReplaceOrderResult,
 )
 from src.db.sqlite import (
     PaperAccount,
@@ -956,6 +957,73 @@ class PaperBrokerAdapter:
             session.commit()
             session.refresh(row)
             return self._active_order_to_model(row)
+
+    async def replace_order(
+        self,
+        order_id: str,
+        *,
+        new_price: Decimal,
+        new_quantity: int,
+        idempotency_key: str,
+    ) -> ReplaceOrderResult | None:
+        """Atomically replace price/quantity without releasing the old reservation first."""
+        _ = idempotency_key
+        if new_price <= ZERO or new_quantity <= 0:
+            raise BrokerError("Цена и количество заявки должны быть больше нуля.")
+        now = utc_now()
+        with self._session_factory() as session:
+            row = session.execute(
+                select(PaperActiveOrder).where(
+                    PaperActiveOrder.id == order_id,
+                    PaperActiveOrder.account_id == self._account_id,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            if row.status != "ACTIVE" or row.order_type != "LIMIT":
+                raise BrokerError(f"Заявка {order_id} не является активной LIMIT-заявкой.")
+            if new_quantity % row.lot_size != 0:
+                raise BrokerError("Количество должно быть кратно размеру лота.")
+            spec = get_instrument_spec(row.ticker)
+            snapped = _quantize_price(new_price, spec.price_step)
+            if snapped != new_price:
+                raise BrokerError("Цена должна соответствовать шагу цены инструмента.")
+            new_lots = new_quantity // row.lot_size
+            account = session.get(PaperAccount, self._account_id)
+            if account is None:
+                raise BrokerError("Виртуальный счёт Paper не найден.")
+            if row.side == OrderSide.BUY.value:
+                new_notional = q2(snapped * Decimal(new_quantity) * spec.point_value)
+                new_reserved = q2(new_notional + spec.leg_commission_rub(new_notional, new_lots))
+                delta = q2(new_reserved - row.reserved_cash_rub)
+                if delta > account.cash_rub:
+                    raise BrokerError("Недостаточно свободных средств для изменения заявки.")
+                account.cash_rub = q2(account.cash_rub - delta)
+                row.reserved_cash_rub = new_reserved
+            else:
+                position = session.execute(
+                    select(PaperPosition).where(
+                        PaperPosition.account_id == self._account_id,
+                        PaperPosition.ticker == row.ticker,
+                    )
+                ).scalar_one_or_none()
+                held = position.quantity if position is not None else 0
+                other_reserved = (
+                    self._reserved_sell_shares(session, row.ticker) - row.reserved_shares
+                )
+                if new_quantity > max(0, held - other_reserved):
+                    raise BrokerError("Недостаточно свободных бумаг для изменения заявки.")
+                row.reserved_shares = new_quantity
+            row.limit_price = snapped
+            row.quantity = new_quantity
+            row.lots = new_lots
+            row.updated_at = now
+            account.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return ReplaceOrderResult(
+                previous_order_id=order_id, order=self._active_order_to_model(row)
+            )
 
     async def cancel_all_orders(self) -> int:
         now = utc_now()

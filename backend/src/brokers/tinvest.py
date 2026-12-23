@@ -29,6 +29,7 @@ from src.brokers.base import (
     OrderRequest,
     OrderResult,
     ReadOnlyBrokerError,
+    ReplaceOrderResult,
     StopOrderKind,
     StopOrderRequest,
     StopOrderResult,
@@ -1787,6 +1788,58 @@ class TInvestAdapter:
             updated_at=now,
             cancelled_at=now,
         )
+
+    async def replace_order(
+        self,
+        order_id: str,
+        *,
+        new_price: Decimal,
+        new_quantity: int,
+        idempotency_key: str,
+    ) -> ReplaceOrderResult | None:
+        """Replace an active LIMIT order using the broker's atomic ReplaceOrder method."""
+        self._assert_writable()
+        clean_id = order_id.strip()
+        clean_key = idempotency_key.strip()
+        if not clean_id or not clean_key or new_price <= ZERO or new_quantity <= 0:
+            raise BrokerError("Некорректные параметры изменения заявки.")
+        active = next(
+            (item for item in await self.get_active_orders() if item.id == clean_id),
+            None,
+        )
+        if active is None:
+            return None
+        if active.order_type != "LIMIT" or new_quantity % active.lot_size != 0:
+            raise BrokerError("Можно изменять только LIMIT-заявку с количеством, кратным лоту.")
+        account_id, _ = await self._ensure_account()
+        broker_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"tradecursor:replace:{clean_key}"))
+        payload = {
+            "accountId": account_id,
+            "orderId": clean_id,
+            "idempotencyKey": broker_key,
+            "quantity": str(new_quantity // active.lot_size),
+            "price": _decimal_to_quotation(new_price),
+            "priceType": "PRICE_TYPE_CURRENCY",
+        }
+        endpoint = (
+            "SandboxService/ReplaceSandboxOrder"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OrdersService/ReplaceOrder"
+        )
+        response = await self._post_json(endpoint, payload, mutating=True)
+        new_id = str(response.get("orderId") or clean_id)
+        price = parse_quotation(response.get("initialSecurityPrice")) or new_price
+        now = datetime.now(tz=UTC)
+        replacement = active.model_copy(
+            update={
+                "id": new_id,
+                "lots": new_quantity // active.lot_size,
+                "quantity": new_quantity,
+                "limit_price": q2(price),
+                "updated_at": now,
+            }
+        )
+        return ReplaceOrderResult(previous_order_id=clean_id, order=replacement)
 
     async def get_stop_orders(self) -> list[BrokerStopOrder]:
         """Fetch active server-side stop orders via StopOrdersService/GetStopOrders."""

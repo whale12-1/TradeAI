@@ -13,7 +13,7 @@ from typing import Any, Literal, Protocol, cast
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.brokers.base import OrderRequest, OrderResult
+from src.brokers.base import OrderRequest, OrderResult, ReadOnlyBrokerError, ReplaceOrderResult
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
@@ -1568,6 +1568,109 @@ class OrderDiffService:
             )
         )
         return updated
+
+    async def replace_order(
+        self,
+        order_id: str,
+        *,
+        new_price: Decimal | None,
+        new_quantity: int | None,
+        idempotency_key: str | None,
+        confirm_live: bool,
+        now_utc: datetime | None = None,
+    ) -> ReplaceOrderResult | None:
+        """Risk-check and atomically replace an active LIMIT order in the active account."""
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
+        mode = self._hub.active_mode
+        if mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает изменение заявок.")
+        limits = self.get_risk_settings()
+        if limits.trading_halted or self._hub.is_trading_halted():
+            raise OrderDiffConflictError("Kill Switch активен — изменение заявки заблокировано.")
+        if new_price is not None and new_price <= ZERO:
+            raise ValueError("new_price должен быть больше нуля.")
+        if new_quantity is not None and (isinstance(new_quantity, bool) or new_quantity <= 0):
+            raise ValueError("new_quantity должен быть положительным целым числом.")
+        if mode == BrokerMode.TINVEST_LIVE and (not confirm_live or not idempotency_key):
+            self._record_risk_audit(
+                "order_replace_live_blocked",
+                "Live Replace требует confirm_live=true и idempotency_key.",
+                previous_value=order_id,
+                created_at=effective_now,
+            )
+            raise OrderDiffConflictError("LIVE_CONFIRMATION_REQUIRED")
+        active = await self._hub.active_broker.get_active_orders()
+        target = next((item for item in active if item.id == order_id), None)
+        if target is None:
+            return None
+        if target.order_type != "LIMIT":
+            raise OrderDiffConflictError("Изменять можно только активную LIMIT-заявку.")
+        price = new_price if new_price is not None else target.limit_price
+        quantity = new_quantity if new_quantity is not None else target.quantity
+        if quantity % target.lot_size != 0:
+            raise ValueError("new_quantity должен быть кратен lot_size.")
+        from src.domain.instruments import get_instrument_spec
+
+        spec = get_instrument_spec(target.ticker)
+        price_steps = price / spec.price_step
+        if price_steps != price_steps.to_integral_value():
+            raise ValueError("new_price должен соответствовать шагу цены.")
+        portfolio = await self._hub.get_portfolio()
+        if target.side == OrderSide.BUY and target.reserved_cash_rub > ZERO:
+            portfolio.cash_rub = q2(portfolio.cash_rub + target.reserved_cash_rub)
+        with self._session_factory() as session:
+            trades_today = self._count_trades_today_msk(session, effective_now)
+        evaluation = evaluate_order_diff(
+            OrderDiffRequest(
+                ticker=target.ticker,
+                side=target.side,
+                order_type="LIMIT",
+                limit_price=price,
+                entry_price=price,
+                lots=quantity // target.lot_size,
+                source="manual_replace",
+            ),
+            portfolio,
+            limits,
+            resolved_entry_price=price,
+            now_utc=effective_now,
+            trades_today_count=trades_today,
+        )
+        checks, verdict, _exchange = self._apply_exchange_checks(
+            evaluation, list(evaluation.checks)
+        )
+        if verdict == "BLOCK":
+            message = "; ".join(check.message for check in checks if check.severity == "BLOCK")
+            self._record_risk_audit(
+                "order_replace_blocked", message, previous_value=order_id, created_at=effective_now
+            )
+            raise OrderDiffConflictError(message)
+        key = idempotency_key or f"paper:{order_id}:{format(price, 'f')}:{quantity}"
+        account_id = getattr(self._hub.active_broker, "account_id", None)
+        if mode == BrokerMode.TINVEST_LIVE:
+            self._record_risk_audit(
+                "order_replace_live_intent",
+                (
+                    f"manual_replace {mode.value}/{account_id}: {order_id} -> "
+                    f"{format(price, 'f')} x {quantity}"
+                ),
+                previous_value=key,
+                created_at=effective_now,
+            )
+        result = await self._hub.active_broker.replace_order(
+            order_id,
+            new_price=price,
+            new_quantity=quantity,
+            idempotency_key=key,
+        )
+        if result is not None:
+            self._record_risk_audit(
+                "order_replaced",
+                f"{mode.value}/{account_id}: {order_id} -> {result.order.id}",
+                previous_value=key,
+                created_at=effective_now,
+            )
+        return result
 
     def list_risk_audit(
         self,

@@ -95,6 +95,13 @@ class OrderResult(DecimalModel):
     executed_at: datetime
 
 
+class ReplaceOrderResult(DecimalModel):
+    """Result of atomically replacing one active LIMIT order."""
+
+    previous_order_id: str
+    order: ActiveOrder
+
+
 StopOrderKind = Literal["STOP_LIMIT", "STOP_LOSS", "TAKE_PROFIT"]
 
 
@@ -163,6 +170,15 @@ class BrokerAdapter(Protocol):
     async def get_active_orders(self) -> list[ActiveOrder]: ...
 
     async def cancel_order(self, order_id: str) -> ActiveOrder | None: ...
+
+    async def replace_order(
+        self,
+        order_id: str,
+        *,
+        new_price: Decimal,
+        new_quantity: int,
+        idempotency_key: str,
+    ) -> ReplaceOrderResult | None: ...
 
     async def cancel_all_orders(self) -> int: ...
 

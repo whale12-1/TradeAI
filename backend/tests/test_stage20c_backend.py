@@ -1,0 +1,67 @@
+"""Stage 20C backend contracts: replace, screener sort, chart storage, and calendar."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from src.brokers.base import BrokerError, OrderRequest
+from src.brokers.paper import PaperBrokerAdapter
+from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
+from src.domain.models import OrderSide
+
+
+def _paper(tmp_path: Path) -> PaperBrokerAdapter:
+    engine = create_sqlite_engine(tmp_path / "stage20c.db")
+    init_sqlite_db(engine)
+    return PaperBrokerAdapter(make_session_factory(engine), market_store=None)
+
+
+@pytest.mark.asyncio
+async def test_paper_replace_recalculates_reserve_atomically(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+    before = await paper.get_portfolio()
+    placed = await paper.place_order(
+        OrderRequest(
+            ticker="SBER",
+            side=OrderSide.BUY,
+            lots=1,
+            order_type="LIMIT",
+            limit_price=Decimal("250.00"),
+            client_order_id="stage20c-place",
+        )
+    )
+    active_before = (await paper.get_active_orders())[0]
+    cash_after_place = (await paper.get_portfolio()).cash_rub
+
+    replaced = await paper.replace_order(
+        placed.order_id,
+        new_price=Decimal("251.00"),
+        new_quantity=20,
+        idempotency_key="stage20c-replace",
+    )
+    assert replaced is not None
+    assert replaced.previous_order_id == placed.order_id
+    assert replaced.order.quantity == 20
+    assert replaced.order.lots == 2
+    assert replaced.order.limit_price == Decimal("251.00")
+    assert replaced.order.reserved_cash_rub > active_before.reserved_cash_rub
+    cash_after_replace = (await paper.get_portfolio()).cash_rub
+    assert cash_after_replace == cash_after_place - (
+        replaced.order.reserved_cash_rub - active_before.reserved_cash_rub
+    )
+
+    with pytest.raises(BrokerError):
+        await paper.replace_order(
+            placed.order_id,
+            new_price=Decimal("999999.00"),
+            new_quantity=20,
+            idempotency_key="stage20c-reject",
+        )
+    unchanged = (await paper.get_active_orders())[0]
+    assert unchanged.limit_price == Decimal("251.00")
+    assert unchanged.quantity == 20
+    assert (await paper.get_portfolio()).cash_rub == cash_after_replace
+    assert before.cash_rub > cash_after_replace

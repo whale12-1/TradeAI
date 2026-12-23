@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, field_validator
 
-from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError
+from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError, ReplaceOrderResult
 from src.core.logging import redact_secrets
 from src.domain.models import ActiveOrder, DecimalModel, TapePrint
 from src.domain.risk_engine import (
@@ -72,6 +72,28 @@ class MoveOrderPriceRequest(DecimalModel):
     @classmethod
     def _validate_new_price(cls, value: Any) -> Decimal | None:
         return parse_strict_decimal(value, field_name="new_price")
+
+
+class ReplaceOrderRequest(DecimalModel):
+    new_price: Decimal | None = None
+    new_quantity: int | None = None
+    idempotency_key: str | None = None
+    confirm_live: bool = False
+
+    @field_validator("new_price", mode="before")
+    @classmethod
+    def _price(cls, value: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name="new_price")
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip()
+        if not 1 <= len(clean) <= 64:
+            raise ValueError("idempotency_key должен содержать 1..64 символа.")
+        return clean
 
 
 def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
@@ -276,6 +298,32 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         if moved is None:
             raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
         return moved
+
+    @router.post("/api/v1/orders/{order_id}/replace", response_model=ReplaceOrderResult)
+    async def replace_order(order_id: str, body: ReplaceOrderRequest) -> ReplaceOrderResult:
+        if body.new_price is None and body.new_quantity is None:
+            raise HTTPException(status_code=422, detail="Укажите new_price и/или new_quantity.")
+        try:
+            replaced = await order_service.replace_order(
+                order_id,
+                new_price=body.new_price,
+                new_quantity=body.new_quantity,
+                idempotency_key=body.idempotency_key,
+                confirm_live=body.confirm_live,
+            )
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+        if replaced is None:
+            raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
+        return replaced
 
     @router.get("/api/v1/risk/audit")
     async def list_risk_audit(
