@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { ChartAnnotationView } from "../lib/chartApi";
 import { Bell, Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Shield, Sparkles, X } from "lucide-react";
 import {
   ColorType,
@@ -15,6 +16,8 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { createOrderDiff, previewRiskSize } from "../lib/api";
+
+const ChartToolsLayer = lazy(() => import("./chart/ChartToolsLayer").then((m) => ({ default: m.ChartToolsLayer })));
 import {
   decimalSign,
   formatCanvasPriceByStep,
@@ -516,6 +519,7 @@ export function CandleChart({
   const positionLinesRef = useRef<IPriceLine[]>([]);
   const activeOrdersLinesRef = useRef<IPriceLine[]>([]);
   const condOrdersLinesRef = useRef<IPriceLine[]>([]);
+  const persistedAnnotationLinesRef = useRef<IPriceLine[]>([]);
   const riskFirstLinesRef = useRef<IPriceLine[]>([]);
 
   // Stage 13A — Draggable Risk-First Entry / SL / TP overlay
@@ -543,6 +547,12 @@ export function CandleChart({
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
   const [internalShowVwap, setInternalShowVwap] = useState(true);
+  const [chartToolsOpen, setChartToolsOpen] = useState(false);
+  const [persistedAnnotations, setPersistedAnnotations] = useState<ChartAnnotationView[]>([]);
+  const [presetMissing, setPresetMissing] = useState<string[]>([]);
+  const [rulerActive, setRulerActive] = useState(false);
+  const [rulerPoints, setRulerPoints] = useState<Array<{ time: number; price: string }>>([]);
+  const rulerResult = rulerPoints.length === 2 ? { start: rulerPoints[0]!, end: rulerPoints[1]! } : null;
   const [internalShowOrb, setInternalShowOrb] = useState(true);
   const [internalShowNews, setInternalShowNews] = useState(true);
   const [layersOpen, setLayersOpen] = useState(false);
@@ -1764,6 +1774,22 @@ export function CandleChart({
     };
   }, [ticker, positions, activeOrders, conditionalOrders]);
 
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    for (const line of persistedAnnotationLinesRef.current) { try { series.removePriceLine(line); } catch { /* disposed */ } }
+    persistedAnnotationLinesRef.current = [];
+    const colors = { accent: "#A78BFA", positive: "#22C55E", negative: "#EF4444", warning: "#F59E0B", muted: "#71717A" } as const;
+    const styles = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted } as const;
+    for (const item of persistedAnnotations) {
+      const start = toChartNumber(item.price);
+      if (start !== undefined) persistedAnnotationLinesRef.current.push(series.createPriceLine({ price: start, color: colors[item.color], lineWidth: 1, lineStyle: styles[item.style], axisLabelVisible: true, title: item.label || item.type }));
+      const end = toChartNumber(item.price_end);
+      if (end !== undefined) persistedAnnotationLinesRef.current.push(series.createPriceLine({ price: end, color: colors[item.color], lineWidth: 1, lineStyle: styles[item.style], axisLabelVisible: true, title: item.type === "price_zone" ? "Граница зоны" : item.type }));
+    }
+    return () => { for (const line of persistedAnnotationLinesRef.current) { try { series.removePriceLine(line); } catch { /* disposed */ } } persistedAnnotationLinesRef.current = []; };
+  }, [persistedAnnotations, ticker, timeframe]);
+
   // Reset Risk-First preview handles when ticker changes
   useEffect(() => {
     setRiskPrices(null);
@@ -2508,6 +2534,9 @@ export function CandleChart({
             <span aria-hidden="true">Зона</span>
           </button>
 
+          <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => !v); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
+          <button type="button" data-testid="chart-tools-btn" aria-expanded={chartToolsOpen} onClick={() => setChartToolsOpen((v) => !v)} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">Рисовалка</button>
+
           {/* Layers Popover */}
           <div className="relative shrink-0" ref={layersRef}>
             <button
@@ -2910,6 +2939,11 @@ export function CandleChart({
             ))}
           </div>
         )}
+
+        {chartToolsOpen && <Suspense fallback={null}><ChartToolsLayer ticker={ticker} timeframe={timeframe} onClose={() => setChartToolsOpen(false)} onAnnotations={setPersistedAnnotations} onPreset={(available, missing) => { setShowEma20(available.ema20); setShowEma50(available.ema50); if (available.vwap !== effectiveShowVwap) handleToggleVwap(); setPresetMissing(missing); }} /></Suspense>}
+        {presetMissing.length > 0 && <div data-testid="preset-missing-series" className="absolute bottom-8 left-2 z-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">Нет серверных данных: {presetMissing.join(", ")}</div>}
+        {rulerActive && <button type="button" data-testid="chart-ruler-overlay" className="absolute inset-0 z-10 cursor-crosshair bg-transparent" onClick={() => { const indexed = normalizedCandles[rulerPoints.length === 0 ? 0 : normalizedCandles.length - 1]; if (!indexed) return; const next = [...rulerPoints, { time: Number(indexed.time) * 1000, price: indexed.candle.close }].slice(-2); setRulerPoints(next); }} aria-label="Поставить точку линейки" />}
+        {rulerResult && <div data-testid="chart-ruler-result" className="absolute left-2 top-2 z-30 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-num tabular-nums">2 точки · {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.start.time))} — {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.end.time))} · {formatPrice(rulerResult.start.price)} → {formatPrice(rulerResult.end.price)}</div>}
 
         {/* Draggable Risk-First Entry / SL / TP handles */}
         {riskFirstOpen && riskPrices && (

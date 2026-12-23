@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveOrder } from "../types/api";
 
 const replaceMock = vi.fn();
+const chartMocks = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
 vi.mock("../lib/orderReplaceApi", () => ({ replaceActiveOrder: (...args: unknown[]) => replaceMock(...args) }));
+vi.mock("../lib/chartApi", async () => ({ listChartAnnotations: chartMocks.list, listIndicatorPresets: chartMocks.presets, createChartAnnotation: chartMocks.create, deleteChartAnnotation: chartMocks.remove, patchChartAnnotation: chartMocks.patch, createIndicatorPreset: chartMocks.createPreset, deleteIndicatorPreset: chartMocks.deletePreset }));
 
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
+import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
 
 const order: ActiveOrder = {
   id: "ord-1", ticker: "SBER", ticker_name: "Сбер", side: "buy", order_type: "LIMIT",
@@ -46,5 +49,22 @@ describe("Stage 20C order Replace", () => {
     fireEvent.click(screen.getByTestId("replace-submit"));
     expect(await screen.findByText(/Не повторяйте запрос вслепую/)).toBeInTheDocument();
     expect(replaceMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Stage 20C chart tools", () => {
+  it("loads, creates and deletes annotations and applies available preset rows", async () => {
+    chartMocks.list.mockResolvedValue([{ id: "a1", ticker: "SBER", timeframe: "5m", type: "horizontal_level", price: "300", price_end: null, ts_start: null, ts_end: null, label: "Уровень", style: "solid", color: "accent", locked: false, created_at: "x", updated_at: "x" }]);
+    chartMocks.presets.mockResolvedValue([{ id: "p1", name: "EMA + VWAP", indicators: [{ kind: "EMA", params: { periods: "20,50,200" } }, { kind: "VWAP", params: {} }], is_default: true, created_at: "x", updated_at: "x" }]);
+    chartMocks.create.mockResolvedValue({ id: "a2", ticker: "SBER", timeframe: null, type: "horizontal_level", price: "310", price_end: null, ts_start: null, ts_end: null, label: null, style: "solid", color: "accent", locked: false, created_at: "x", updated_at: "x" });
+    chartMocks.remove.mockResolvedValue(undefined);
+    const onPreset = vi.fn();
+    render(<div className="relative"><ChartToolsLayer ticker="SBER" timeframe="5m" onClose={vi.fn()} onAnnotations={vi.fn()} onPreset={onPreset} /></div>);
+    expect(await screen.findByText(/Уровень/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Цена уровня"), { target: { value: "310" } }); fireEvent.click(screen.getByTestId("annotation-create"));
+    await waitFor(() => expect(chartMocks.create).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("annotation-delete-a1")); await waitFor(() => expect(chartMocks.remove).toHaveBeenCalledWith("a1"));
+    fireEvent.change(screen.getByLabelText("Пресет индикаторов"), { target: { value: "p1" } });
+    expect(onPreset).toHaveBeenCalledWith({ ema20: true, ema50: true, vwap: true }, ["EMA 200"]);
   });
 });
