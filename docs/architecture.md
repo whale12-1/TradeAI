@@ -90,7 +90,7 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 - **Decision:** Compute prices, averages, commissions, P&L, and EMA in Python `Decimal` and serialize cleanly as JSON strings/numbers without JS arithmetic. UI formats `null → —`, preserves `0`, applies `tabular-nums`, and uses Russian comma decimals.
 - **Rationale:** Eliminates IEEE-754 rounding bugs in financial figures and enforces consistent Russian terminal ergonomics.
 
-## 4. Roadmap (Stages 1–20A)
+## 4. Roadmap (Stages 1–20B)
 
 | Stage | Scope | Status |
 |---|---|---|
@@ -112,5 +112,13 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 | **Stage 19B** | QUIK Pro ergonomics: DOM Pro preview/guarded execution, OFZ G-Curve and bond calculator, unified journal, alerts, command palette, hotkeys, and workspace AI context. | **Done** |
 | **Stage 19C** | Native read-only AI advisory surfaces: Pre-Trade Coach, journal comparison, Daily Brief, bounded context, and no execution controls. | **Done** |
 | **Stage 20A** | Agent-rule/context hygiene, secondary-screen bundle code-splitting, clean Clippy/mypy gates, and live Stage 19B/19C visual acceptance at `1280×720` and `1440×900`. | **Done** |
+| **Stage 20B** | Exact broker-account/margin contracts, Push/REST/Paper transport status, MOEX/FORTS price limits and discrete-auction risk checks; lazy Desktop account/margin UI, StatusBar telemetry, DOM planки, exact `PRICE_LIMIT_BREACH` / `DISCRETE_AUCTION` labels, and page-local `ОИ / Δ ОИ` sorting. | **Done** |
+
+### Stage 20B UI boundary
+- Financial and margin values remain backend `Decimal` strings; Desktop only performs locale formatting (`null → —`, zero preserved, Russian decimal comma, tabular numerals).
+- Account switching is explicit and confirmed in `tinvest_live`; successful switching triggers portfolio, position/order, broker, and margin refresh without automatic order submission.
+- Transport polling belongs exclusively to the `24px` StatusBar, pauses while `document.hidden`, and aborts on cleanup. The `40px` TopBar reuses its existing equity area and adds no standalone panel button.
+- Exchange-spec requests are ticker-scoped and abort stale responses. Price-limit highlighting is informational; RiskEngine remains authoritative through `PRICE_LIMIT_BREACH` (`BLOCK`) and `DISCRETE_AUCTION` (`WARN`).
+- The server does not sort screener pages by open interest; Desktop labels `ОИ / Δ ОИ` sorting as current-page-only rather than implying global ordering.
 
 
