@@ -13,7 +13,15 @@ from typing import Any, Literal, Protocol, cast
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.brokers.base import OrderRequest, OrderResult, ReadOnlyBrokerError, ReplaceOrderResult
+from src.brokers.base import (
+    OrderRequest,
+    OrderResult,
+    PositionActionLeg,
+    PositionActionResult,
+    ReadOnlyBrokerError,
+    ReplaceOrderResult,
+    StopOrderRequest,
+)
 from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
@@ -1843,6 +1851,298 @@ class OrderDiffService:
             now_utc=now_utc,
         )
         return await self.approve_diff(draft.id, now_utc=now_utc)
+
+    def _guard_manual_position_action(
+        self,
+        *,
+        confirm_live: bool,
+        idempotency_key: str | None,
+        now_utc: datetime,
+    ) -> tuple[BrokerMode, str | None, str]:
+        mode = self._hub.active_mode
+        if mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает изменение позиции.")
+        limits = self.get_risk_settings()
+        if limits.trading_halted or self._hub.is_trading_halted():
+            raise OrderDiffConflictError("Kill Switch активен или недоступен.")
+        key = (idempotency_key or "").strip()
+        if mode == BrokerMode.TINVEST_LIVE and (not confirm_live or not key):
+            self._record_risk_audit(
+                "manual_position_action_blocked",
+                "source=manual_position_action LIVE_CONFIRMATION_REQUIRED",
+                previous_value=key or None,
+                created_at=now_utc,
+            )
+            raise OrderDiffConflictError("LIVE_CONFIRMATION_REQUIRED")
+        account_id = getattr(self._hub.active_broker, "account_id", None)
+        return mode, account_id, key or f"manual:{uuid.uuid4().hex}"
+
+    async def close_position_action(
+        self,
+        ticker: str,
+        *,
+        lots: int | None,
+        order_type: OrderType,
+        limit_price: Decimal | None,
+        idempotency_key: str | None,
+        confirm_live: bool,
+        now_utc: datetime | None = None,
+    ) -> PositionActionResult:
+        now = _ensure_utc(now_utc) if now_utc else utc_now()
+        mode, account_id, key = self._guard_manual_position_action(
+            confirm_live=confirm_live, idempotency_key=idempotency_key, now_utc=now
+        )
+        symbol = ticker.upper().strip()
+        portfolio = await self._hub.active_broker.get_portfolio()
+        position = next((p for p in portfolio.positions if p.ticker.upper() == symbol), None)
+        if position is None or position.quantity == 0:
+            raise OrderDiffConflictError(f"Нет открытой позиции по {symbol}.")
+        available_lots = abs(position.quantity) // max(position.lot_size, 1)
+        close_lots = available_lots if lots is None else lots
+        if isinstance(close_lots, bool) or close_lots <= 0 or close_lots > available_lots:
+            raise ValueError(f"lots должен быть в диапазоне 1..{available_lots}.")
+        if order_type == "LIMIT" and (limit_price is None or limit_price <= ZERO):
+            raise ValueError("Для LIMIT обязательна положительная limit_price.")
+        if order_type == "MARKET" and limit_price is not None:
+            raise ValueError("limit_price допустима только для LIMIT.")
+        from src.domain.instruments import get_instrument_spec
+
+        spec = get_instrument_spec(symbol)
+        if (
+            limit_price is not None
+            and limit_price / spec.price_step != (limit_price / spec.price_step).to_integral_value()
+        ):
+            raise ValueError("limit_price должна соответствовать price_step.")
+        side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+        result = await self._hub.active_broker.place_order(
+            OrderRequest(
+                ticker=symbol,
+                side=side,
+                lots=close_lots,
+                order_type=order_type,
+                limit_price=limit_price,
+                price=position.last_price or position.avg_price,
+                client_order_id=f"{key}:close",
+                reduce_only=True,
+                reference_price=position.last_price or position.avg_price,
+            )
+        )
+        refreshed = await self._hub.active_broker.get_portfolio()
+        remaining = next((p for p in refreshed.positions if p.ticker.upper() == symbol), None)
+        remaining_lots = abs(remaining.quantity) // max(remaining.lot_size, 1) if remaining else 0
+        status = "CLOSED" if remaining_lots == available_lots - close_lots else "PENDING"
+        self._record_risk_audit(
+            "manual_position_action",
+            f"source=manual_position_action close {mode.value}/{account_id} {symbol} {status}",
+            previous_value=key,
+            created_at=now,
+        )
+        return PositionActionResult(
+            action_id=key,
+            action="CLOSE",
+            ticker=symbol,
+            mode=mode,
+            account_id=account_id,
+            status=status,
+            legs=[
+                PositionActionLeg(
+                    role="CLOSE",
+                    order_id=result.order_id,
+                    requested_lots=close_lots,
+                    filled_lots=(close_lots if status == "CLOSED" else None),
+                    status=result.status,
+                )
+            ],
+            remaining_position_lots=remaining_lots,
+        )
+
+    async def reverse_position_action(
+        self,
+        ticker: str,
+        *,
+        target_lots: int | None,
+        idempotency_key: str | None,
+        confirm_live: bool,
+        now_utc: datetime | None = None,
+    ) -> PositionActionResult:
+        now = _ensure_utc(now_utc) if now_utc else utc_now()
+        mode, account_id, key = self._guard_manual_position_action(
+            confirm_live=confirm_live, idempotency_key=idempotency_key, now_utc=now
+        )
+        symbol = ticker.upper().strip()
+        portfolio = await self._hub.active_broker.get_portfolio()
+        position = next((p for p in portfolio.positions if p.ticker.upper() == symbol), None)
+        if position is None or position.quantity == 0:
+            raise OrderDiffConflictError(f"Нет открытой позиции по {symbol}.")
+        current_lots = abs(position.quantity) // max(position.lot_size, 1)
+        open_lots = current_lots if target_lots is None else target_lots
+        if isinstance(open_lots, bool) or open_lots <= 0:
+            raise ValueError("target_lots должен быть положительным целым числом.")
+        opening_side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+        meta = DEFAULT_TICKER_META.get(symbol)
+        if opening_side == OrderSide.SELL and not (meta and meta.short_allowed):
+            raise OrderDiffConflictError("SHORT_NOT_ALLOWED")
+        close = await self.close_position_action(
+            symbol,
+            lots=None,
+            order_type="MARKET",
+            limit_price=None,
+            idempotency_key=f"{key}:reverse",
+            confirm_live=confirm_live,
+            now_utc=now,
+        )
+        if close.remaining_position_lots != 0:
+            return close.model_copy(update={"action": "REVERSE", "status": "CLOSE_PARTIAL"})
+        try:
+            opened = await self._hub.active_broker.place_order(
+                OrderRequest(
+                    ticker=symbol,
+                    side=opening_side,
+                    lots=open_lots,
+                    order_type="MARKET",
+                    client_order_id=f"{key}:open",
+                    reference_price=position.last_price or position.avg_price,
+                )
+            )
+        except Exception as exc:
+            self._record_risk_audit(
+                "manual_position_action",
+                f"source=manual_position_action reverse second leg rejected: {exc}",
+                previous_value=key,
+                created_at=now,
+            )
+            return PositionActionResult(
+                action_id=key,
+                action="REVERSE",
+                ticker=symbol,
+                mode=mode,
+                account_id=account_id,
+                status="CLOSED_OPEN_REJECTED",
+                legs=close.legs
+                + [
+                    PositionActionLeg(
+                        role="OPEN",
+                        requested_lots=open_lots,
+                        status="REJECTED",
+                        reason_code="OPEN_REJECTED",
+                    )
+                ],
+                remaining_position_lots=0,
+                reason_code="OPEN_REJECTED",
+            )
+        return PositionActionResult(
+            action_id=key,
+            action="REVERSE",
+            ticker=symbol,
+            mode=mode,
+            account_id=account_id,
+            status="REVERSED" if opened.status == "FILLED" else "PENDING",
+            legs=close.legs
+            + [
+                PositionActionLeg(
+                    role="OPEN",
+                    order_id=opened.order_id,
+                    requested_lots=open_lots,
+                    filled_lots=open_lots if opened.status == "FILLED" else None,
+                    status=opened.status,
+                )
+            ],
+            remaining_position_lots=open_lots if opened.status == "FILLED" else None,
+        )
+
+    async def bracket_position_action(
+        self,
+        ticker: str,
+        *,
+        stop_loss_price: Decimal | None,
+        take_profit_price: Decimal | None,
+        execution_venue: Literal["BROKER_SERVER", "LOCAL_TERMINAL"],
+        idempotency_key: str | None,
+        confirm_live: bool,
+        now_utc: datetime | None = None,
+    ) -> PositionActionResult:
+        now = _ensure_utc(now_utc) if now_utc else utc_now()
+        mode, account_id, key = self._guard_manual_position_action(
+            confirm_live=confirm_live, idempotency_key=idempotency_key, now_utc=now
+        )
+        if stop_loss_price is None and take_profit_price is None:
+            raise ValueError("Укажите stop_loss_price и/или take_profit_price.")
+        if mode == BrokerMode.TINVEST_LIVE and execution_venue == "LOCAL_TERMINAL":
+            raise OrderDiffConflictError("LOCAL_TERMINAL запрещён в tinvest_live.")
+        if (
+            stop_loss_price is not None
+            and take_profit_price is not None
+            and execution_venue == "BROKER_SERVER"
+        ):
+            raise OrderDiffConflictError("BROKER_SERVER_OCO_UNSUPPORTED")
+        portfolio = await self._hub.active_broker.get_portfolio()
+        symbol = ticker.upper().strip()
+        position = next((p for p in portfolio.positions if p.ticker.upper() == symbol), None)
+        if position is None or position.quantity == 0:
+            raise OrderDiffConflictError(f"Нет открытой позиции по {symbol}.")
+        ref = position.last_price or position.avg_price
+        is_long = position.quantity > 0
+        if stop_loss_price is not None and not (
+            (stop_loss_price < ref) if is_long else (stop_loss_price > ref)
+        ):
+            raise ValueError("stop_loss_price находится с неверной стороны ref_price.")
+        if take_profit_price is not None and not (
+            (take_profit_price > ref) if is_long else (take_profit_price < ref)
+        ):
+            raise ValueError("take_profit_price находится с неверной стороны ref_price.")
+        from src.domain.instruments import get_instrument_spec
+
+        spec = get_instrument_spec(symbol)
+        for price in (stop_loss_price, take_profit_price):
+            if price is not None and (
+                price <= ZERO
+                or price / spec.price_step != (price / spec.price_step).to_integral_value()
+            ):
+                raise ValueError("Защитная цена должна быть положительной и кратной price_step.")
+        if execution_venue != "BROKER_SERVER":
+            raise OrderDiffConflictError("LOCAL_TERMINAL_BRACKET_UNSUPPORTED")
+        post_stop = getattr(self._hub.active_broker, "post_stop_order", None)
+        if not callable(post_stop):
+            raise OrderDiffConflictError("BROKER_SERVER_UNSUPPORTED")
+        price = stop_loss_price if stop_loss_price is not None else take_profit_price
+        role: Literal["STOP_LOSS", "TAKE_PROFIT"] = (
+            "STOP_LOSS" if stop_loss_price is not None else "TAKE_PROFIT"
+        )
+        lots = abs(position.quantity) // max(position.lot_size, 1)
+        side = OrderSide.SELL if is_long else OrderSide.BUY
+        result = await post_stop(
+            StopOrderRequest(
+                ticker=symbol,
+                side=side,
+                lots=lots,
+                stop_order_type=role,
+                stop_price=cast(Decimal, price),
+                client_order_id=f"{key}:{role.lower()}",
+            )
+        )
+        self._record_risk_audit(
+            "manual_position_action",
+            f"source=manual_position_action bracket {mode.value}/{account_id} {symbol}",
+            previous_value=key,
+            created_at=now,
+        )
+        return PositionActionResult(
+            action_id=key,
+            action="BRACKET",
+            ticker=symbol,
+            mode=mode,
+            account_id=account_id,
+            status="BRACKET_ACTIVE",
+            legs=[
+                PositionActionLeg(
+                    role=role,
+                    order_id=result.stop_order_id,
+                    requested_lots=lots,
+                    status=result.status,
+                )
+            ],
+            remaining_position_lots=lots,
+        )
 
     async def get_tape(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
         """Return recent anonymized trade prints (Time & Sales) for ``ticker``."""

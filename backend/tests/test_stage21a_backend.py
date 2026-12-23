@@ -6,12 +6,19 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
+from src.core.config import Settings
+from src.core.vault import InMemoryVault
 from src.db.market_store import MarketStore
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.chart_indicators import ema, macd, rsi
 from src.domain.microstructure import build_price_clusters, enrich_tape_prints
 from src.domain.models import Candle, TapePrint, Timeframe
+from src.market_data.moex import MoexIssClient
 from src.services.chart import ChartService, IndicatorComputeRequest, IndicatorSpec
+from src.services.market_hub import MarketHub
+from src.services.orders import OrderDiffConflictError, OrderDiffService
 
 
 def _candle(ticker: str, timeframe: Timeframe, ts: datetime, value: str, volume: str) -> Candle:
@@ -169,3 +176,38 @@ def test_chart_service_defaults_vpvr_compare_and_missing_market_series(tmp_path:
     compared = service.compare("SBER", "IMOEX", Timeframe.D1, "normalized_pct")
     assert len(compared.points) == 220
     assert compared.points[0].value == Decimal("0")
+
+
+@pytest.mark.asyncio
+async def test_manual_position_close_and_reverse_short_guard(tmp_path: Path) -> None:
+    engine = create_sqlite_engine(tmp_path / "positions21.db")
+    init_sqlite_db(engine)
+    factory = make_session_factory(engine)
+    settings = Settings(data_dir=tmp_path / "data21")
+    hub = MarketHub(
+        settings=settings,
+        session_factory=factory,
+        market_store=MarketStore(tmp_path / "market-positions"),
+        moex_client=MoexIssClient(timeout=1.0),
+        vault=InMemoryVault(),
+        allow_live_moex=False,
+    )
+    service = OrderDiffService(hub, factory)
+    before = await hub.active_broker.get_portfolio()
+    position = next(item for item in before.positions if item.ticker == "SBER")
+    with pytest.raises(OrderDiffConflictError, match="SHORT_NOT_ALLOWED"):
+        await service.reverse_position_action(
+            "SBER", target_lots=1, idempotency_key="reverse-guard", confirm_live=False
+        )
+    result = await service.close_position_action(
+        "SBER",
+        lots=1,
+        order_type="MARKET",
+        limit_price=None,
+        idempotency_key="close-one",
+        confirm_live=False,
+        now_utc=datetime(2026, 12, 23, 12, tzinfo=UTC),
+    )
+    assert result.status == "CLOSED"
+    assert result.remaining_position_lots == position.lots - 1
+    assert result.legs[0].filled_lots == 1

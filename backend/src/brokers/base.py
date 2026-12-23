@@ -102,6 +102,27 @@ class ReplaceOrderResult(DecimalModel):
     order: ActiveOrder
 
 
+class PositionActionLeg(DecimalModel):
+    role: Literal["CLOSE", "OPEN", "STOP_LOSS", "TAKE_PROFIT"]
+    order_id: str | None = None
+    requested_lots: int
+    filled_lots: int | None = None
+    status: str
+    reason_code: str | None = None
+
+
+class PositionActionResult(DecimalModel):
+    action_id: str
+    action: Literal["CLOSE", "REVERSE", "BRACKET"]
+    ticker: str
+    mode: BrokerMode
+    account_id: str | None = None
+    status: str
+    legs: list[PositionActionLeg]
+    remaining_position_lots: int | None = None
+    reason_code: str | None = None
+
+
 StopOrderKind = Literal["STOP_LIMIT", "STOP_LOSS", "TAKE_PROFIT"]
 
 

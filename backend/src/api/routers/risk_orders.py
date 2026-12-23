@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -9,7 +10,13 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, field_validator
 
-from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError, ReplaceOrderResult
+from src.brokers.base import (
+    BrokerAuthError,
+    BrokerError,
+    PositionActionResult,
+    ReadOnlyBrokerError,
+    ReplaceOrderResult,
+)
 from src.core.logging import redact_secrets
 from src.domain.microstructure import ClusterResponse
 from src.domain.models import ActiveOrder, DecimalModel
@@ -95,6 +102,42 @@ class ReplaceOrderRequest(DecimalModel):
         if not 1 <= len(clean) <= 64:
             raise ValueError("idempotency_key должен содержать 1..64 символа.")
         return clean
+
+
+class PositionActionBase(DecimalModel):
+    idempotency_key: str | None = None
+    confirm_live: bool = False
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _key(cls, value: str | None) -> str | None:
+        return ReplaceOrderRequest._key(value)
+
+
+class ClosePositionRequest(PositionActionBase):
+    lots: int | None = None
+    order_type: Literal["MARKET", "LIMIT"] = "MARKET"
+    limit_price: Decimal | None = None
+
+    @field_validator("limit_price", mode="before")
+    @classmethod
+    def _price(cls, value: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name="limit_price")
+
+
+class ReversePositionRequest(PositionActionBase):
+    target_lots: int | None = None
+
+
+class BracketPositionRequest(PositionActionBase):
+    stop_loss_price: Decimal | None = None
+    take_profit_price: Decimal | None = None
+    execution_venue: Literal["BROKER_SERVER", "LOCAL_TERMINAL"]
+
+    @field_validator("stop_loss_price", "take_profit_price", mode="before")
+    @classmethod
+    def _prices(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
 
 
 def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
@@ -325,6 +368,59 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         if replaced is None:
             raise HTTPException(status_code=404, detail=f"Активная заявка {order_id} не найдена.")
         return replaced
+
+    async def _position_action(call: Awaitable[PositionActionResult]) -> PositionActionResult:
+        try:
+            return await call
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except OrderDiffConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/positions/{ticker}/close", response_model=PositionActionResult)
+    async def close_position(ticker: str, body: ClosePositionRequest) -> PositionActionResult:
+        return await _position_action(
+            order_service.close_position_action(
+                ticker,
+                lots=body.lots,
+                order_type=body.order_type,
+                limit_price=body.limit_price,
+                idempotency_key=body.idempotency_key,
+                confirm_live=body.confirm_live,
+            )
+        )
+
+    @router.post("/api/v1/positions/{ticker}/reverse", response_model=PositionActionResult)
+    async def reverse_position_action(
+        ticker: str, body: ReversePositionRequest
+    ) -> PositionActionResult:
+        return await _position_action(
+            order_service.reverse_position_action(
+                ticker,
+                target_lots=body.target_lots,
+                idempotency_key=body.idempotency_key,
+                confirm_live=body.confirm_live,
+            )
+        )
+
+    @router.post("/api/v1/positions/{ticker}/bracket", response_model=PositionActionResult)
+    async def bracket_position(ticker: str, body: BracketPositionRequest) -> PositionActionResult:
+        return await _position_action(
+            order_service.bracket_position_action(
+                ticker,
+                stop_loss_price=body.stop_loss_price,
+                take_profit_price=body.take_profit_price,
+                execution_venue=body.execution_venue,
+                idempotency_key=body.idempotency_key,
+                confirm_live=body.confirm_live,
+            )
+        )
 
     @router.get("/api/v1/risk/audit")
     async def list_risk_audit(
