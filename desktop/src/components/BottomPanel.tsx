@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Plus, ScrollText, Settings, Shield, XCircle } from "lucide-react";
 import { Button, IconButton } from "./ui";
 import { AccountXrayTab } from "./AccountXrayTab";
 import { AlertsPanel } from "./AlertsPanel";
 import { DomProPanel } from "./dom/DomProPanel";
-import { BacktestLabTab } from "./BacktestLabTab";
+const BacktestLabTab = lazy(() => import("./BacktestLabTab").then((module) => ({ default: module.BacktestLabTab })));
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
@@ -1916,12 +1916,12 @@ export function BottomPanel({
       )}
 
       {tab === "backtest" && (
-        <BacktestLabTab
+        <Suspense fallback={<div className="p-3 text-[11px] text-[var(--text-muted)]">Загрузка бэктеста…</div>}><BacktestLabTab
           ticker={ticker}
           marketStats={marketStats}
           onShowBacktestTrades={onShowBacktestTrades}
           showingBacktestTrades={showingBacktestTrades}
-        />
+        /></Suspense>
       )}
 
       {tab === "xray" && (

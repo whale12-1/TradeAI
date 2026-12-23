@@ -4,15 +4,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const analytics = vi.hoisted(() => ({ compute: vi.fn(), vpvr: vi.fn(), compare: vi.fn() }));
 const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
 const positions = vi.hoisted(() => ({ close: vi.fn(), reverse: vi.fn(), bracket: vi.fn() }));
+const market = vi.hoisted(() => ({ clusters: vi.fn(), prints: vi.fn() }));
 vi.mock("../lib/chartAnalyticsApi", () => ({ computeIndicators: analytics.compute, fetchVpvr: analytics.vpvr, fetchChartCompare: analytics.compare }));
 vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
 vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
 vi.mock("../lib/positionActionsApi", () => ({ closePosition: positions.close, reversePositionAction: positions.reverse, bracketPosition: positions.bracket }));
+vi.mock("../lib/marketClustersApi", () => ({ fetchMarketClusters: market.clusters, fetchLargePrints: market.prints }));
 
 import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
 import type { ActiveOrder } from "../types/api";
 import { PositionActionModal } from "../components/orders/PositionActionModal";
+import { DomClustersPrintsPanel } from "../components/dom/DomClustersPrintsPanel";
 
 describe("Stage 21A chart analytics", () => {
   beforeEach(() => {
@@ -28,6 +31,20 @@ describe("Stage 21A chart analytics", () => {
     expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("CVD_UNAVAILABLE");
     fireEvent.click(screen.getByTestId("vpvr-toggle")); await waitFor(() => expect(screen.getByText("Нет объёма")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("compare-toggle")); await waitFor(() => expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("NO_COMMON_BARS"));
+  });
+});
+
+describe("Stage 21A clusters and prints", () => {
+  beforeEach(() => vi.clearAllMocks());
+  it("renders POC, cold state and large prints with filters", async () => {
+    market.clusters.mockResolvedValue({ ticker: "SBER", clusters: [{ price_bucket: "300", buy_lots: 10, sell_lots: 4, delta_lots: 6, total_notional_rub: "4200", trades_count: 2, imbalance_side: "BUY", is_poc: true }], data_issues: [] });
+    const { rerender } = render(<DomClustersPrintsPanel ticker="SBER" view="clusters" />); expect(await screen.findByText("POC")).toBeInTheDocument();
+    market.prints.mockResolvedValue([{ ts: "2026-12-23T12:00:00Z", price: "300", lots: 100, side: "BUY", notional_rub: "30000", is_large_print: true }]); rerender(<DomClustersPrintsPanel ticker="SBER" view="prints" />); expect(await screen.findByTestId("large-print")).toHaveTextContent("BUY"); fireEvent.change(screen.getByLabelText("Сторона принта"), { target: { value: "SELL" } }); await waitFor(() => expect(market.prints).toHaveBeenLastCalledWith("SBER", { side: "SELL" }, expect.any(AbortSignal)));
+  });
+  it("shows TAPE_COLD and aborts stale requests", async () => {
+    let signal: AbortSignal | undefined; market.clusters.mockImplementation((_ticker: string, value: AbortSignal) => { signal = value; return new Promise(() => undefined); });
+    const { unmount } = render(<DomClustersPrintsPanel ticker="SBER" view="clusters" />); unmount(); expect(signal?.aborted).toBe(true);
+    market.clusters.mockResolvedValue({ ticker: "SBER", clusters: [], data_issues: [{ code: "TAPE_COLD" }] }); render(<DomClustersPrintsPanel ticker="SBER" view="clusters" />); expect(await screen.findByTestId("clusters-empty-state")).toHaveTextContent("Лента ещё не прогрета");
   });
 });
 

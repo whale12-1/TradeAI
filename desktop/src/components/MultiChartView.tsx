@@ -59,8 +59,7 @@ export function MultiChartView({
       setCompanionLoading(true);
       setCompanionError(null);
       try {
-        const controller = new AbortController();
-        const res = await fetchCandles(symbol, cellTimeframes.companion ?? timeframe, 240, controller.signal);
+        const res = await fetchCandles(symbol, cellTimeframes[`companion:${symbol}`] ?? timeframe, 240);
         setCompanionCandles(res ?? []);
       } catch (err) {
         setCompanionCandles([]);
@@ -71,7 +70,7 @@ export function MultiChartView({
         setCompanionLoading(false);
       }
     },
-    [timeframe, cellTimeframes.companion],
+    [timeframe, cellTimeframes],
   );
 
   useEffect(() => {
@@ -172,11 +171,11 @@ export function MultiChartView({
             <CandleChart
               ticker={companion}
               quote={null}
-              timeframe={cellTimeframes.companion ?? timeframe}
+              timeframe={cellTimeframes[`companion:${companion}`] ?? timeframe}
               candles={companionCandles}
               loading={companionLoading}
               error={companionError}
-              onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, companion: next }))}
+              onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, [`companion:${companion}`]: next }))}
             />
           </div>
         )}

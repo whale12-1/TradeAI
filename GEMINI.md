@@ -1,5 +1,11 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
+## Stage 21A — server analytics and guarded execution UI
+
+- Backend 21A-1 owns Decimal chart indicators, VPVR/compare analytics, large-print/cluster classification, and guarded position actions.
+- Desktop 21A-2 renders those server values without financial math, keeps analytics/position/DOM extensions lazy, and requires explicit confirmation for every money-changing action.
+- Chart price-line drag is preview-only: order drag opens Replace confirmation; unlocked annotation drag sends one persisted PATCH.
+
 ## Stage 20C — chart workflow and calendar
 
 - Backend contracts own guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { ShieldAlert, ShieldCheck, X, Zap } from "lucide-react";
 import { domClickOrder, domPreviewBracket } from "../../lib/api";
 import { formatPrice, formatRub, formatSignedRub } from "../../lib/format";
@@ -17,6 +17,7 @@ import type {
   Position,
 } from "../../types/api";
 import { Badge, Button, Input } from "../ui";
+const DomClustersPrintsPanel = lazy(() => import("./DomClustersPrintsPanel").then((module) => ({ default: module.DomClustersPrintsPanel })));
 
 export interface DomProPanelProps {
   ticker: string;
@@ -92,6 +93,7 @@ export function DomProPanel({
   const [hoverPreview, setHoverPreview] = useState<DomBracketPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exchangeSpec, setExchangeSpec] = useState<ExchangeSpecView | null>(null);
+  const [domView, setDomView] = useState<"book" | "clusters" | "prints">("book");
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -336,6 +338,7 @@ export function DomProPanel({
       {/* DOM Pro Quick Controls Bar */}
       <div className="shrink-0 px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded border border-[var(--border-subtle)]">{(["book", "clusters", "prints"] as const).map((value) => <button key={value} type="button" data-testid={`dom-view-${value}`} onClick={() => setDomView(value)} className={`h-5 px-2 text-[10px] ${domView === value ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}>{value === "book" ? "Стакан" : value === "clusters" ? "Кластеры" : "Принты"}</button>)}</div>
           {position && position.quantity !== 0 && onPositionAction && <Button data-testid="dom-position-actions" size="xs" variant="secondary" onClick={() => onPositionAction(position)}>Позиция · действия</Button>}
           {/* Volume presets: 1R, 1, 5, 10, 25 + custom */}
           <div
@@ -537,6 +540,8 @@ export function DomProPanel({
           )}
         </div>
       </div>
+      {domView !== "book" && <Suspense fallback={<div className="p-2 text-[11px] text-[var(--text-muted)]">Загрузка…</div>}><DomClustersPrintsPanel ticker={ticker} view={domView} /></Suspense>}
+      {domView === "book" && <>
 
       {/* Position + Spread + Hover Risk/RR Strip */}
       {exchangeSpec && !exchangeSpec.market_data_stale && (exchangeSpec.price_limit_down !== null || exchangeSpec.price_limit_up !== null || exchangeSpec.is_discrete_auction) && <div className="shrink-0 h-6 px-2.5 border-b border-[var(--border-subtle)] flex items-center gap-2 text-[10px] bg-[var(--bg-surface)]"><span data-testid="dom-price-limits" className="font-num tabular-nums text-[var(--text-secondary)]">Планки: {formatPrice(exchangeSpec.price_limit_down)} — {formatPrice(exchangeSpec.price_limit_up)}</span>{exchangeSpec.is_discrete_auction === true && <Badge variant="warning" data-testid="dom-discrete-auction">Дискретный аукцион</Badge>}</div>}
@@ -669,6 +674,7 @@ export function DomProPanel({
           </div>
         </div>
       </div>
+      </>}
     </div>
   );
 }

@@ -125,6 +125,12 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 - Account switching is explicit and confirmed in `tinvest_live`; successful switching triggers portfolio, position/order, broker, and margin refresh without automatic order submission.
 - Transport polling belongs exclusively to the `24px` StatusBar, pauses while `document.hidden`, and aborts on cleanup. The `40px` TopBar reuses its existing equity area and adds no standalone panel button.
 - Exchange-spec requests are ticker-scoped and abort stale responses. Price-limit highlighting is informational; RiskEngine remains authoritative through `PRICE_LIMIT_BREACH` (`BLOCK`) and `DISCRETE_AUCTION` (`WARN`).
-- The server does not sort screener pages by open interest; Desktop labels `ОИ / Δ ОИ` sorting as current-page-only rather than implying global ordering.
+- Since Stage 20C-1/20C-2, the server sorts Open Interest and Δ Open Interest before pagination; Desktop does not emulate global OI sorting.
+
+### Stage 21A boundary
+- Stage 21A-1 provides Decimal-string indicators, VPVR, benchmark comparison, extended tape, price clusters, and guarded close/reverse/bracket contracts.
+- Stage 21A-2 is Desktop-only: server rows are rendered as overlays/sub-panes, `null` remains a gap/`—`, and all new API modules live behind conditional lazy UI surfaces.
+- Dragging an active LIMIT line never submits on pointer-up; it only opens Replace with a formatted candidate. Unlocked horizontal annotations persist through one PATCH.
+- Position actions are explicit, idempotent and mode-aware. `tinvest_readonly` is disabled; `tinvest_live` requires confirmation and forbids local-terminal protection.
 
 
