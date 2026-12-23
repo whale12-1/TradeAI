@@ -9,7 +9,7 @@ export interface DetachParams {
   link: LinkGroup;
 }
 
-const LINK_GROUPS: readonly LinkGroup[] = ["none", "blue", "green", "amber"];
+const LINK_GROUPS: readonly LinkGroup[] = ["none", "blue", "green", "amber", "red"];
 const TICKER_RE = /^[A-Z0-9][A-Z0-9_.-]{0,15}$/;
 
 /** Parse ``?detach=chart&ticker=SBER&link=blue``; returns ``null`` for a normal main window. */

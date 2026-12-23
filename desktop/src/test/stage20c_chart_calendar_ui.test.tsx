@@ -9,6 +9,7 @@ vi.mock("../lib/chartApi", async () => ({ listChartAnnotations: chartMocks.list,
 
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
 import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
+import { __resetWindowLinkingForTests, publishLinkedTicker, subscribeLinkedTicker } from "../lib/windowLinking";
 
 const order: ActiveOrder = {
   id: "ord-1", ticker: "SBER", ticker_name: "Сбер", side: "buy", order_type: "LIMIT",
@@ -66,5 +67,14 @@ describe("Stage 20C chart tools", () => {
     fireEvent.click(screen.getByTestId("annotation-delete-a1")); await waitFor(() => expect(chartMocks.remove).toHaveBeenCalledWith("a1"));
     fireEvent.change(screen.getByLabelText("Пресет индикаторов"), { target: { value: "p1" } });
     expect(onPreset).toHaveBeenCalledWith({ ema20: true, ema50: true, vwap: true }, ["EMA 200"]);
+  });
+});
+
+describe("Stage 20C window linking", () => {
+  it("syncs the same color locally and isolates other colors", () => {
+    __resetWindowLinkingForTests(); const blue = vi.fn(); const red = vi.fn();
+    const offBlue = subscribeLinkedTicker("blue", blue); const offRed = subscribeLinkedTicker("red", red);
+    publishLinkedTicker("blue", "sber");
+    expect(blue).toHaveBeenCalledWith("SBER"); expect(red).not.toHaveBeenCalled(); offBlue(); offRed();
   });
 });

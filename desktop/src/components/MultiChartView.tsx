@@ -6,6 +6,8 @@ import type { Candle, LinkGroup, Timeframe } from "../types/api";
 import { CandleChart } from "./CandleChart";
 
 const DEFAULT_COMPANION_TICKERS: readonly string[] = ["IMOEXF", "CNY"];
+type MultiLayout = "1x2" | "1+2" | "2x2";
+const LAYOUT_KEY = "tradecursor_multichart_layout_v1";
 
 export interface MultiChartViewProps {
   ticker: string;
@@ -35,7 +37,9 @@ export function MultiChartView({
   linkGroup = "none",
   onChangeLinkGroup,
 }: MultiChartViewProps) {
-  const [split, setSplit] = useState(false);
+  const [layout, setLayout] = useState<MultiLayout>(() => {
+    try { const value = window.localStorage.getItem(LAYOUT_KEY); return value === "1x2" || value === "1+2" || value === "2x2" ? value : "1x2"; } catch { return "1x2"; }
+  });
   const [companion, setCompanion] = useState(companionTicker);
   const [companionCandles, setCompanionCandles] = useState<Candle[]>([]);
   const [companionLoading, setCompanionLoading] = useState(false);
@@ -68,11 +72,10 @@ export function MultiChartView({
   );
 
   useEffect(() => {
-    if (!split) {
-      return;
-    }
     void loadCompanion(companion);
-  }, [companion, loadCompanion, split]);
+  }, [companion, loadCompanion]);
+
+  useEffect(() => { try { window.localStorage.setItem(LAYOUT_KEY, layout); } catch { /* unavailable */ } }, [layout]);
 
   const handleCompanionChange = (next: string) => {
     setCompanion(next);
@@ -129,34 +132,21 @@ export function MultiChartView({
               </option>
             ))}
           </select>
-          <button
-            type="button"
-            data-testid="multichart-toggle"
-            aria-pressed={split}
-            onClick={() => setSplit((value) => !value)}
-            className={`h-5 px-2 rounded-md border border-transparent text-[10.5px] font-medium cursor-pointer transition-colors ${
-              split
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
-            }`}
-            title="Показать второй график-поводырь рядом с рабочим тикером"
-          >
-            {split ? "1 график" : "2 графика"}
-          </button>
+          {(["1x2", "1+2", "2x2"] as MultiLayout[]).map((value) => <button key={value} type="button" data-testid={`multichart-layout-${value}`} onClick={() => setLayout(value)} className={`h-5 px-2 text-[10px] ${layout === value ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>{value === "1x2" ? "1×2" : value}</button>)}
         </div>
       </div>
 
       <div
         className={
-          split ? "flex-1 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)]" : "flex-1 min-h-0 flex"
+          layout === "2x2" ? "flex-1 min-h-0 grid grid-cols-2 grid-rows-2" : layout === "1+2" ? "flex-1 min-h-0 grid grid-cols-2 grid-rows-2 [&>*:first-child]:row-span-2" : "flex-1 min-h-0 grid grid-cols-2 divide-x divide-[var(--border-subtle)]"
         }
         data-testid="multichart-grid"
-        data-split={split ? "true" : "false"}
+        data-layout={layout}
       >
         <div className="min-w-0 min-h-0 flex flex-col overflow-hidden">
           {mainChart}
         </div>
-        {split && (
+        {(
           <div
             className="min-w-0 min-h-0 flex flex-col overflow-hidden"
             data-testid="multichart-companion"
@@ -186,6 +176,8 @@ export function MultiChartView({
             />
           </div>
         )}
+        {(layout === "1+2" || layout === "2x2") && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="CNY" quote={null} timeframe="1h" candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={() => undefined}/></div>}
+        {layout === "2x2" && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="SBER" quote={null} timeframe="1d" candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={() => undefined}/></div>}
       </div>
     </div>
   );

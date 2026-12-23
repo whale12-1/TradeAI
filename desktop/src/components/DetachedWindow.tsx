@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { buildMarketWsUrl, fetchCandles } from "../lib/api";
 import { formatPrice, formatRub } from "../lib/format";
-import { publishLinkedTicker, subscribeLinkedTicker } from "../lib/linkSync";
+import { publishLinkedTicker, subscribeLinkedTicker } from "../lib/windowLinking";
 import type { DetachParams } from "../lib/tearoff";
 import type {
   Candle,
@@ -19,6 +19,7 @@ const LINK_DOT: Record<LinkGroup, string> = {
   blue: "bg-[#3B82F6]/[0.12]",
   green: "bg-emerald-400",
   amber: "bg-amber-400",
+  red: "bg-red-400",
 };
 
 interface DetachedWindowProps {

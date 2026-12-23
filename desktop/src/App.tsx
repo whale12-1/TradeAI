@@ -79,7 +79,7 @@ import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
 import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
-import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/linkSync";
+import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
 import type {
   ActiveOrder,
   AlertEventView,

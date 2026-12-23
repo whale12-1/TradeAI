@@ -10,6 +10,7 @@ export * from "./autopilot";
 export * from "./options";
 export * from "./brokerAccount";
 export * from "./exchange";
+export type { LinkGroup } from "../lib/windowLinking";
 
 import type {
   AssetClass,
@@ -1435,7 +1436,6 @@ export interface AlertEventView {
  * Stage 13B — Color Linking & Risk Audit Export
  * ========================================================================== */
 
-export type LinkGroup = "none" | "blue" | "green" | "amber";
 
 export interface RiskAuditEventView {
   id: number;

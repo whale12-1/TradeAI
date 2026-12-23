@@ -1,0 +1,3 @@
+import { LINK_GROUPS, type LinkGroup } from "../../lib/windowLinking";
+const tone: Record<LinkGroup, string> = { none: "bg-[var(--text-muted)]", blue: "bg-blue-500", green: "bg-emerald-500", amber: "bg-amber-500", red: "bg-red-500" };
+export function LinkGroupPicker({ value, onChange, testId }: { value: LinkGroup; onChange: (value: LinkGroup) => void; testId?: string }) { return <select aria-label="Цветовая группа" data-testid={testId} value={value} onChange={(e) => onChange(e.target.value as LinkGroup)} className={`h-5 w-7 rounded-full border border-[var(--border-subtle)] text-transparent ${tone[value]}`} title={`Связка: ${value}`}>{LINK_GROUPS.map((g) => <option key={g} value={g} className="bg-[var(--bg-surface)] text-[var(--text-primary)]">{g}</option>)}</select>; }

@@ -34,7 +34,7 @@ import {
   __resetLinkSyncForTests,
   publishLinkedTicker,
   subscribeLinkedTicker,
-} from "../lib/linkSync";
+} from "../lib/windowLinking";
 import { buildDetachQuery, openDetachedWindow, parseDetachParams } from "../lib/tearoff";
 
 function makeCondOrder(overrides: Partial<ConditionalOrderView>): ConditionalOrderView {
@@ -435,21 +435,21 @@ describe("Stage 14B — DOM venue badges, pre-trade veto, news shocks, post-trad
 
       window.dispatchEvent(
         new StorageEvent("storage", {
-          key: "tradecursor_link_sync",
-          newValue: JSON.stringify({ sender: "other-win", group: "blue", ticker: "LKOH", nonce: 1 }),
+          key: "tradecursor_window_linking",
+          newValue: JSON.stringify({ id: "other-1", sender: "other-win", group: "blue", ticker: "LKOH" }),
         }),
       );
       // Different color group should be ignored.
       window.dispatchEvent(
         new StorageEvent("storage", {
-          key: "tradecursor_link_sync",
-          newValue: JSON.stringify({ sender: "other-win", group: "green", ticker: "VTBR", nonce: 2 }),
+          key: "tradecursor_window_linking",
+          newValue: JSON.stringify({ id: "other-2", sender: "other-win", group: "green", ticker: "VTBR" }),
         }),
       );
       expect(received).toEqual(["LKOH"]);
 
       publishLinkedTicker("blue", "ydex");
-      const stored = JSON.parse(mockStorage.getItem("tradecursor_link_sync") ?? "{}");
+      const stored = JSON.parse(mockStorage.getItem("tradecursor_window_linking") ?? "{}");
       expect(stored.group).toBe("blue");
       expect(stored.ticker).toBe("YDEX");
 
