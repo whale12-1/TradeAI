@@ -11,7 +11,8 @@ from pydantic import BaseModel, field_validator
 
 from src.brokers.base import BrokerAuthError, BrokerError, ReadOnlyBrokerError, ReplaceOrderResult
 from src.core.logging import redact_secrets
-from src.domain.models import ActiveOrder, DecimalModel, TapePrint
+from src.domain.microstructure import ClusterResponse
+from src.domain.models import ActiveOrder, DecimalModel
 from src.domain.risk_engine import (
     OrderDiffRequest,
     OrderDiffView,
@@ -350,16 +351,47 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
-    @router.get("/api/v1/market/{ticker}/tape", response_model=list[TapePrint])
+    @router.get("/api/v1/market/{ticker}/tape", response_model=None)
     async def get_market_tape(
         ticker: str,
         limit: Annotated[int, Query(ge=1, le=100)] = 30,
-    ) -> list[TapePrint]:
+        min_notional_rub: Annotated[str | None, Query()] = None,
+        min_lots: Annotated[int | None, Query(ge=1)] = None,
+        side: Annotated[Literal["BUY", "SELL"] | None, Query()] = None,
+        include_large_print: Annotated[bool, Query()] = False,
+    ) -> list[Any]:
         try:
-            return await order_service.get_tape(ticker, limit=limit)
+            extended = (
+                min_notional_rub is not None
+                or min_lots is not None
+                or side is not None
+                or include_large_print
+            )
+            if not extended:
+                return await order_service.get_tape(ticker, limit=limit)
+            min_notional = (
+                parse_strict_decimal(min_notional_rub, field_name="min_notional_rub")
+                if min_notional_rub is not None
+                else None
+            )
+            if min_notional is not None and min_notional < 0:
+                raise ValueError("min_notional_rub не может быть отрицательным.")
+            return await order_service.get_tape_analytics(
+                ticker,
+                limit=limit,
+                min_notional_rub=min_notional,
+                min_lots=min_lots,
+                side=side,
+            )
         except BrokerAuthError as exc:
             raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
         except BrokerError as exc:
             raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/api/v1/market/{ticker}/clusters", response_model=ClusterResponse)
+    async def get_market_clusters(ticker: str) -> ClusterResponse:
+        return await order_service.get_clusters(ticker)
 
     return router

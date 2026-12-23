@@ -19,6 +19,7 @@ from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
 from src.domain.correlation import average_true_range, candle_correlation
 from src.domain.exchange_spec import build_exchange_spec
+from src.domain.microstructure import ClusterResponse, TapePrintAnalytics
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -1846,3 +1847,23 @@ class OrderDiffService:
     async def get_tape(self, ticker: str, *, limit: int = 30) -> list[TapePrint]:
         """Return recent anonymized trade prints (Time & Sales) for ``ticker``."""
         return await self._hub.get_tape(ticker, limit=limit)
+
+    async def get_tape_analytics(
+        self,
+        ticker: str,
+        *,
+        limit: int,
+        min_notional_rub: Decimal | None,
+        min_lots: int | None,
+        side: Literal["BUY", "SELL"] | None,
+    ) -> list[TapePrintAnalytics]:
+        return await self._hub.get_tape_analytics(
+            ticker,
+            limit=limit,
+            min_notional_rub=min_notional_rub,
+            min_lots=min_lots,
+            side=side,
+        )
+
+    async def get_clusters(self, ticker: str) -> ClusterResponse:
+        return await self._hub.get_clusters(ticker)

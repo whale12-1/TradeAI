@@ -7,7 +7,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from src.db.market_store import MarketStore
-from src.domain.models import Candle, Timeframe
+from src.domain.microstructure import build_price_clusters, enrich_tape_prints
+from src.domain.models import Candle, TapePrint, Timeframe
 
 
 def _candle(ticker: str, timeframe: Timeframe, ts: datetime, value: str, volume: str) -> Candle:
@@ -71,3 +72,48 @@ def test_market_store_4h_resampling_contract_is_unchanged(tmp_path: Path) -> Non
     ]
     assert bars[0].volume == Decimal("6.0000")
     assert bars[1].volume == Decimal("9.0000")
+
+
+def test_large_prints_and_clusters_are_decimal_and_deterministic() -> None:
+    ts = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
+    tape = [
+        TapePrint(ts=ts, price=Decimal("100.01"), lots=1, side="BUY", notional_rub=Decimal("100")),
+        TapePrint(
+            ts=ts + timedelta(seconds=1),
+            price=Decimal("100.02"),
+            lots=2,
+            side="SELL",
+            notional_rub=Decimal("200"),
+        ),
+        TapePrint(
+            ts=ts + timedelta(seconds=2),
+            price=Decimal("100.01"),
+            lots=10,
+            side="BUY",
+            notional_rub=Decimal("1000000"),
+        ),
+        TapePrint(
+            ts=ts + timedelta(seconds=3),
+            price=Decimal("100.02"),
+            lots=1,
+            side="SELL",
+            notional_rub=Decimal("100"),
+        ),
+        TapePrint(
+            ts=ts + timedelta(seconds=4),
+            price=Decimal("100.01"),
+            lots=1,
+            side="BUY",
+            notional_rub=Decimal("100"),
+        ),
+    ]
+    enriched = enrich_tape_prints(tape)
+    assert [item.is_large_print for item in enriched] == [False, False, True, False, False]
+    response = build_price_clusters("SBER", tape, price_step=Decimal("0.01"))
+    assert len(response.clusters) == 2
+    assert response.clusters[0].price_bucket == Decimal("100.01")
+    assert response.clusters[0].delta_lots == 12
+    assert response.clusters[0].imbalance_side == "BUY"
+    assert response.clusters[0].is_poc is True
+    assert response.clusters[1].delta_lots == -3
+    assert response.clusters[1].imbalance_side == "SELL"

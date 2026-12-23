@@ -40,8 +40,16 @@ from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
 from src.db.market_store import MarketStore
 from src.db.sqlite import BrokerProfile, RiskAuditEvent, RiskSetting, utc_now
+from src.domain.instruments import get_instrument_spec
 from src.domain.margin_limits import MarginLimitsView
-from src.domain.microstructure import MicrostructureSnapshot, analyze_microstructure
+from src.domain.microstructure import (
+    ClusterResponse,
+    MicrostructureSnapshot,
+    TapePrintAnalytics,
+    analyze_microstructure,
+    build_price_clusters,
+    enrich_tape_prints,
+)
 from src.domain.models import (
     ZERO,
     ActiveOrder,
@@ -85,6 +93,7 @@ _TEN_THOUSAND = Decimal("10000")
 _LIVE_QUOTE_TTL_SEC = 15.0
 _STALE_FEED_THRESHOLD_SEC = 30.0
 _TAPE_MAX_LEN = 30
+_SESSION_TAPE_MAX_LEN = 2_000
 _MAX_TICKER_CACHE_SIZE = 256
 
 
@@ -418,6 +427,8 @@ class MarketHub:
         self._quote_source: str = "market_closed"
         self._last_paper_orderbooks: dict[str, Orderbook] = {}
         self._last_paper_tapes: dict[str, list[TapePrint]] = {}
+        self._session_tapes: dict[str, deque[TapePrint]] = {}
+        self._session_tape_dates: dict[str, str] = {}
         self._last_live_fetch_monotonic: float = 0.0
         self._stale_threshold_sec: float = _STALE_FEED_THRESHOLD_SEC
         self._tick_seq: int = 0
@@ -717,6 +728,7 @@ class MarketHub:
         if self._active_mode != BrokerMode.PAPER:
             prints = await self.stream_provider.fetch_tape(symbol, limit=clamped)
             if prints:
+                self._record_session_tape(symbol, prints)
                 return prints
         session = self.get_session_status()
         if not session.is_open and not self._simulator_enabled:
@@ -724,7 +736,55 @@ class MarketHub:
             return list(self._last_paper_tapes.get(symbol, []))[:clamped]
         prints = await self._paper_stream.fetch_tape(symbol, limit=clamped)
         _bounded_set(self._last_paper_tapes, symbol, list(prints))
+        self._record_session_tape(symbol, prints)
         return prints
+
+    def _record_session_tape(self, symbol: str, prints: list[TapePrint]) -> None:
+        session_date = (self._clock() + timedelta(hours=3)).date().isoformat()
+        if self._session_tape_dates.get(symbol) != session_date:
+            _bounded_set(self._session_tapes, symbol, deque(maxlen=_SESSION_TAPE_MAX_LEN))
+            _bounded_set(self._session_tape_dates, symbol, session_date)
+        buf = self._session_tapes[symbol]
+        existing = {(item.ts, item.price, item.lots, item.side) for item in buf}
+        for item in sorted(prints, key=lambda row: row.ts):
+            key = (item.ts, item.price, item.lots, item.side)
+            if key not in existing:
+                buf.append(item)
+                existing.add(key)
+
+    async def get_tape_analytics(
+        self,
+        ticker: str,
+        *,
+        limit: int,
+        min_notional_rub: Decimal | None = None,
+        min_lots: int | None = None,
+        side: Literal["BUY", "SELL"] | None = None,
+    ) -> list[TapePrintAnalytics]:
+        symbol = ticker.upper().strip()
+        await self.get_tape(symbol, limit=max(limit, _TAPE_MAX_LEN))
+        raw = list(reversed(self._session_tapes.get(symbol, deque())))
+        enriched = enrich_tape_prints(raw)
+        filtered = [
+            item
+            for item in enriched
+            if (min_notional_rub is None or item.notional_rub >= min_notional_rub)
+            and (min_lots is None or item.lots >= min_lots)
+            and (side is None or item.side == side)
+        ]
+        return filtered[:limit]
+
+    async def get_clusters(self, ticker: str) -> ClusterResponse:
+        symbol = ticker.upper().strip()
+        session = self.get_session_status()
+        if not session.is_open and not self._simulator_enabled:
+            return ClusterResponse(ticker=symbol, data_issues=["MARKET_CLOSED"])
+        await self.get_tape(symbol, limit=_TAPE_MAX_LEN)
+        tape = list(self._session_tapes.get(symbol, deque()))
+        if not tape:
+            return ClusterResponse(ticker=symbol, data_issues=["TAPE_COLD"])
+        spec = get_instrument_spec(symbol)
+        return build_price_clusters(symbol, tape, price_step=spec.price_step)
 
     async def get_active_orders(self) -> list[ActiveOrder]:
         """Return active resting LIMIT orders from the currently active broker."""

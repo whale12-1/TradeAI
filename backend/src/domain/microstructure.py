@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Literal
 
 from pydantic import Field
@@ -46,6 +46,27 @@ class MicrostructureSnapshot(DecimalModel):
     updated_at: datetime
 
 
+class TapePrintAnalytics(TapePrint):
+    is_large_print: bool
+
+
+class PriceCluster(DecimalModel):
+    price_bucket: Decimal
+    buy_lots: int
+    sell_lots: int
+    delta_lots: int
+    total_notional_rub: Decimal
+    trades_count: int
+    imbalance_side: Literal["BUY", "SELL"] | None = None
+    is_poc: bool = False
+
+
+class ClusterResponse(DecimalModel):
+    ticker: str
+    clusters: list[PriceCluster] = Field(default_factory=list)
+    data_issues: list[str] = Field(default_factory=list)
+
+
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
@@ -61,6 +82,90 @@ def _decimal_median(values: list[Decimal]) -> Decimal | None:
     if n % 2 == 1:
         return ordered[mid]
     return (ordered[mid - 1] + ordered[mid]) / _TWO
+
+
+def enrich_tape_prints(
+    tape: list[TapePrint],
+    *,
+    absolute_threshold_rub: Decimal = Decimal("1000000"),
+    median_multiple: Decimal = Decimal("5"),
+    min_median_sample: int = 5,
+) -> list[TapePrintAnalytics]:
+    """Flag large prints using exact Decimal notional and the unfiltered-buffer median."""
+    median = _decimal_median([item.notional_rub for item in tape if item.notional_rub >= ZERO])
+    relative_threshold = (
+        median * median_multiple if median is not None and len(tape) >= min_median_sample else None
+    )
+    return [
+        TapePrintAnalytics(
+            **item.model_dump(),
+            is_large_print=(
+                item.notional_rub >= absolute_threshold_rub
+                or (relative_threshold is not None and item.notional_rub >= relative_threshold)
+            ),
+        )
+        for item in tape
+    ]
+
+
+def build_price_clusters(
+    ticker: str,
+    tape: list[TapePrint],
+    *,
+    price_step: Decimal,
+    imbalance_multiple: Decimal = Decimal("3"),
+) -> ClusterResponse:
+    """Aggregate a confirmed session tape into deterministic price-step buckets."""
+    if price_step <= ZERO:
+        return ClusterResponse(ticker=ticker.upper(), data_issues=["INSTRUMENT_SPEC_UNAVAILABLE"])
+    buckets: dict[Decimal, dict[str, int | Decimal]] = {}
+    for item in tape:
+        if item.lots <= 0 or item.price <= ZERO:
+            continue
+        bucket = (item.price / price_step).to_integral_value(rounding=ROUND_FLOOR) * price_step
+        row = buckets.setdefault(
+            bucket,
+            {"buy_lots": 0, "sell_lots": 0, "notional": ZERO, "trades": 0},
+        )
+        key = "buy_lots" if item.side == "BUY" else "sell_lots"
+        row[key] = int(row[key]) + item.lots
+        row["notional"] = Decimal(row["notional"]) + item.notional_rub
+        row["trades"] = int(row["trades"]) + 1
+    if not buckets:
+        return ClusterResponse(ticker=ticker.upper(), data_issues=["TAPE_COLD"])
+    max_lots = max(int(row["buy_lots"]) + int(row["sell_lots"]) for row in buckets.values())
+    poc_price = min(
+        price
+        for price, row in buckets.items()
+        if int(row["buy_lots"]) + int(row["sell_lots"]) == max_lots
+    )
+    clusters: list[PriceCluster] = []
+    for price in sorted(buckets):
+        row = buckets[price]
+        buy_lots = int(row["buy_lots"])
+        sell_lots = int(row["sell_lots"])
+        imbalance: Literal["BUY", "SELL"] | None = None
+        if buy_lots > 0 and sell_lots == 0:
+            imbalance = "BUY"
+        elif sell_lots > 0 and buy_lots == 0:
+            imbalance = "SELL"
+        elif sell_lots > 0 and Decimal(buy_lots) >= Decimal(sell_lots) * imbalance_multiple:
+            imbalance = "BUY"
+        elif buy_lots > 0 and Decimal(sell_lots) >= Decimal(buy_lots) * imbalance_multiple:
+            imbalance = "SELL"
+        clusters.append(
+            PriceCluster(
+                price_bucket=price,
+                buy_lots=buy_lots,
+                sell_lots=sell_lots,
+                delta_lots=buy_lots - sell_lots,
+                total_notional_rub=q2(Decimal(row["notional"])),
+                trades_count=int(row["trades"]),
+                imbalance_side=imbalance,
+                is_poc=price == poc_price,
+            )
+        )
+    return ClusterResponse(ticker=ticker.upper(), clusters=clusters)
 
 
 def analyze_microstructure(
