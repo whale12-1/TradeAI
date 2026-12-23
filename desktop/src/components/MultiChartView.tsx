@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Columns2 } from "lucide-react";
 import { fetchCandles } from "../lib/api";
 import { formatPrice } from "../lib/format";
-import type { Candle, LinkGroup, Timeframe } from "../types/api";
+import { isTimeframe, type Candle, type LinkGroup, type Timeframe } from "../types/api";
 import { CandleChart } from "./CandleChart";
 
 const DEFAULT_COMPANION_TICKERS: readonly string[] = ["IMOEXF", "CNY"];
 type MultiLayout = "1x2" | "1+2" | "2x2";
 const LAYOUT_KEY = "tradecursor_multichart_layout_v1";
+const CELL_TF_KEY = "tradecursor_multichart_timeframes_v1";
 
 export interface MultiChartViewProps {
   ticker: string;
@@ -41,6 +42,7 @@ export function MultiChartView({
     try { const value = window.localStorage.getItem(LAYOUT_KEY); return value === "1x2" || value === "1+2" || value === "2x2" ? value : "1x2"; } catch { return "1x2"; }
   });
   const [companion, setCompanion] = useState(companionTicker);
+  const [cellTimeframes, setCellTimeframes] = useState<Record<string, Timeframe>>(() => { try { const parsed = JSON.parse(window.localStorage.getItem(CELL_TF_KEY) ?? "{}"); return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, Timeframe] => isTimeframe(entry[1]))); } catch { return {}; } });
   const [companionCandles, setCompanionCandles] = useState<Candle[]>([]);
   const [companionLoading, setCompanionLoading] = useState(false);
   const [companionError, setCompanionError] = useState<string | null>(null);
@@ -57,7 +59,8 @@ export function MultiChartView({
       setCompanionLoading(true);
       setCompanionError(null);
       try {
-        const res = await fetchCandles(symbol, timeframe, 240);
+        const controller = new AbortController();
+        const res = await fetchCandles(symbol, cellTimeframes.companion ?? timeframe, 240, controller.signal);
         setCompanionCandles(res ?? []);
       } catch (err) {
         setCompanionCandles([]);
@@ -68,7 +71,7 @@ export function MultiChartView({
         setCompanionLoading(false);
       }
     },
-    [timeframe],
+    [timeframe, cellTimeframes.companion],
   );
 
   useEffect(() => {
@@ -76,6 +79,7 @@ export function MultiChartView({
   }, [companion, loadCompanion]);
 
   useEffect(() => { try { window.localStorage.setItem(LAYOUT_KEY, layout); } catch { /* unavailable */ } }, [layout]);
+  useEffect(() => { try { window.localStorage.setItem(CELL_TF_KEY, JSON.stringify(cellTimeframes)); } catch { /* unavailable */ } }, [cellTimeframes]);
 
   const handleCompanionChange = (next: string) => {
     setCompanion(next);
@@ -168,16 +172,16 @@ export function MultiChartView({
             <CandleChart
               ticker={companion}
               quote={null}
-              timeframe={timeframe}
+              timeframe={cellTimeframes.companion ?? timeframe}
               candles={companionCandles}
               loading={companionLoading}
               error={companionError}
-              onChangeTimeframe={() => undefined}
+              onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, companion: next }))}
             />
           </div>
         )}
-        {(layout === "1+2" || layout === "2x2") && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="CNY" quote={null} timeframe="1h" candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={() => undefined}/></div>}
-        {layout === "2x2" && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="SBER" quote={null} timeframe="1d" candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={() => undefined}/></div>}
+        {(layout === "1+2" || layout === "2x2") && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="CNY" quote={null} timeframe={cellTimeframes.third ?? "1h"} candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, third: next }))}/></div>}
+        {layout === "2x2" && <div className="min-h-0 min-w-0 border-l border-t border-[var(--border-subtle)]"><CandleChart ticker="SBER" quote={null} timeframe={cellTimeframes.fourth ?? "1d"} candles={companionCandles} loading={companionLoading} error={companionError} onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, fourth: next }))}/></div>}
       </div>
     </div>
   );

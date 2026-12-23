@@ -80,7 +80,9 @@ import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
 import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
-import type {
+import {
+  isTimeframe,
+  type
   ActiveOrder,
   AlertEventView,
   AlertView,
@@ -2261,8 +2263,8 @@ export function App() {
         saved = {};
       }
     }
-    if (typeof saved.timeframe === "string") {
-      setTimeframe(saved.timeframe as Timeframe);
+    if (isTimeframe(saved.timeframe)) {
+      setTimeframe(saved.timeframe);
     }
     if (typeof saved.companionTicker === "string" && saved.companionTicker.trim()) {
       setCompanionTicker(saved.companionTicker.trim().toUpperCase());

@@ -1,0 +1,27 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const analytics = vi.hoisted(() => ({ compute: vi.fn(), vpvr: vi.fn(), compare: vi.fn() }));
+const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
+vi.mock("../lib/chartAnalyticsApi", () => ({ computeIndicators: analytics.compute, fetchVpvr: analytics.vpvr, fetchChartCompare: analytics.compare }));
+vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
+vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
+
+import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
+
+describe("Stage 21A chart analytics", () => {
+  beforeEach(() => {
+    vi.clearAllMocks(); chart.list.mockResolvedValue([]); chart.presets.mockResolvedValue([{ id: "default-bb-rsi", name: "BB + RSI", indicators: [{ kind: "BB", params: {} }, { kind: "RSI", params: {} }], is_default: true }]);
+  });
+  it("renders server panes, data issues, VPVR and compare empty state", async () => {
+    analytics.compute.mockResolvedValue({ ticker: "SBER", timeframe: "4h", series: [{ id: "rsi", kind: "RSI", pane: "rsi", points: [{ ts: "2026-12-23T12:00:00Z", values: { value: "0" } }] }], data_issues: [{ code: "CVD_UNAVAILABLE" }, { code: "OI_UNAVAILABLE" }] });
+    analytics.vpvr.mockResolvedValue({ bins: [], poc_price: null, vah_price: null, val_price: null, total_volume: "0", data_issues: [{ code: "NO_VOLUME" }] });
+    analytics.compare.mockResolvedValue({ ticker: "SBER", benchmark: "IMOEX", timeframe: "4h", mode: "normalized_pct", points: [], data_issues: [{ code: "NO_COMMON_BARS" }] });
+    render(<div className="relative"><ChartToolsLayer ticker="SBER" timeframe="4h" controlsOpen onClose={vi.fn()} onAnnotations={vi.fn()} onAnalytics={vi.fn()} /></div>);
+    fireEvent.change(await screen.findByLabelText("Пресет индикаторов"), { target: { value: "default-bb-rsi" } });
+    expect(await screen.findByTestId("indicator-subpanes")).toHaveTextContent("RSI");
+    expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("CVD_UNAVAILABLE");
+    fireEvent.click(screen.getByTestId("vpvr-toggle")); await waitFor(() => expect(screen.getByText("Нет объёма")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("compare-toggle")); await waitFor(() => expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("NO_COMMON_BARS"));
+  });
+});

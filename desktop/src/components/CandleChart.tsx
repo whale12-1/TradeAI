@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ChartAnnotationView } from "../lib/chartApi";
+import type { ChartAnalyticsState } from "./chart/ChartToolsLayer";
 import { Bell, Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Shield, Sparkles, X } from "lucide-react";
 import {
   ColorType,
@@ -124,7 +125,7 @@ interface CandleChartProps {
   onReplaceOrder?: (order: ActiveOrder) => void;
 }
 
-const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
 const EMPTY_NEWS_MARKERS: NewsChartMarker[] = [];
 const EMPTY_POSITIONED_MARKERS: PositionedNewsMarker[] = [];
 
@@ -520,6 +521,8 @@ export function CandleChart({
   const activeOrdersLinesRef = useRef<IPriceLine[]>([]);
   const condOrdersLinesRef = useRef<IPriceLine[]>([]);
   const persistedAnnotationLinesRef = useRef<IPriceLine[]>([]);
+  const serverIndicatorSeriesRef = useRef<Array<ISeriesApi<"Line"> | ISeriesApi<"Histogram">>>([]);
+  const analyticsPriceLinesRef = useRef<IPriceLine[]>([]);
   const riskFirstLinesRef = useRef<IPriceLine[]>([]);
 
   // Stage 13A — Draggable Risk-First Entry / SL / TP overlay
@@ -549,7 +552,8 @@ export function CandleChart({
   const [internalShowVwap, setInternalShowVwap] = useState(true);
   const [chartToolsOpen, setChartToolsOpen] = useState(false);
   const [persistedAnnotations, setPersistedAnnotations] = useState<ChartAnnotationView[]>([]);
-  const [presetMissing, setPresetMissing] = useState<string[]>([]);
+  const [presetMissing] = useState<string[]>([]);
+  const [chartAnalytics, setChartAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
   const [rulerActive, setRulerActive] = useState(false);
   const [rulerPoints, setRulerPoints] = useState<Array<{ time: number; price: string }>>([]);
   const rulerResult = rulerPoints.length === 2 ? { start: rulerPoints[0]!, end: rulerPoints[1]! } : null;
@@ -1790,6 +1794,42 @@ export function CandleChart({
     return () => { for (const line of persistedAnnotationLinesRef.current) { try { series.removePriceLine(line); } catch { /* disposed */ } } persistedAnnotationLinesRef.current = []; };
   }, [persistedAnnotations, ticker, timeframe]);
 
+  useEffect(() => {
+    const chart = chartRef.current; const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) return;
+    for (const series of serverIndicatorSeriesRef.current) { try { chart.removeSeries(series); } catch { /* disposed */ } }
+    serverIndicatorSeriesRef.current = [];
+    for (const line of analyticsPriceLinesRef.current) { try { candleSeries.removePriceLine(line); } catch { /* disposed */ } }
+    analyticsPriceLinesRef.current = [];
+    const colors = ["#A78BFA", "#F59E0B", "#3B82F6", "#22C55E", "#EF4444"];
+    let colorIndex = 0;
+    for (const item of chartAnalytics.indicators?.series ?? []) {
+      if (item.pane !== "overlay") continue;
+      const keys = item.kind === "BB" ? ["upper", "middle", "lower"] : ["value"];
+      for (const key of keys) {
+        const series = chart.addLineSeries({ color: colors[colorIndex++ % colors.length], lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        series.setData(item.points.flatMap((point) => { const value = toChartNumber(point.values[key]); const time = toChartTimestamp(point.ts, timeframe); return value === undefined || time === null ? [] : [{ time, value }]; }));
+        serverIndicatorSeriesRef.current.push(series);
+      }
+    }
+    if (chartAnalytics.compare) {
+      const series = chart.addLineSeries({ color: "#E879F9", lineWidth: 2, priceScaleId: "compare", priceLineVisible: false, lastValueVisible: true, title: chartAnalytics.compare.benchmark });
+      series.setData(chartAnalytics.compare.points.flatMap((point) => { const value = toChartNumber(point.value); const time = toChartTimestamp(point.ts, timeframe); return value === undefined || time === null ? [] : [{ time, value }]; }));
+      serverIndicatorSeriesRef.current.push(series);
+    }
+    const vpvr = chartAnalytics.vpvr;
+    if (vpvr && !vpvr.data_issues.some((issue) => issue.code === "NO_VOLUME")) {
+      const levels = [[vpvr.poc_price, "POC", "#F59E0B"], [vpvr.vah_price, "VAH", "#A78BFA"], [vpvr.val_price, "VAL", "#A78BFA"]] as const;
+      for (const [raw, title, color] of levels) { const price = toChartNumber(raw); if (price !== undefined) analyticsPriceLinesRef.current.push(candleSeries.createPriceLine({ price, title, color, lineWidth: title === "POC" ? 2 : 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true })); }
+    }
+    return () => {
+      for (const series of serverIndicatorSeriesRef.current) { try { chart.removeSeries(series); } catch { /* disposed */ } }
+      serverIndicatorSeriesRef.current = [];
+      for (const line of analyticsPriceLinesRef.current) { try { candleSeries.removePriceLine(line); } catch { /* disposed */ } }
+      analyticsPriceLinesRef.current = [];
+    };
+  }, [chartAnalytics, timeframe]);
+
   // Reset Risk-First preview handles when ticker changes
   useEffect(() => {
     setRiskPrices(null);
@@ -2940,7 +2980,7 @@ export function CandleChart({
           </div>
         )}
 
-        {chartToolsOpen && <Suspense fallback={null}><ChartToolsLayer ticker={ticker} timeframe={timeframe} onClose={() => setChartToolsOpen(false)} onAnnotations={setPersistedAnnotations} onPreset={(available, missing) => { setShowEma20(available.ema20); setShowEma50(available.ema50); if (available.vwap !== effectiveShowVwap) handleToggleVwap(); setPresetMissing(missing); }} /></Suspense>}
+        {(chartToolsOpen || chartAnalytics.indicators || chartAnalytics.vpvr || chartAnalytics.compare) && <Suspense fallback={null}><ChartToolsLayer ticker={ticker} timeframe={timeframe} controlsOpen={chartToolsOpen} onClose={() => setChartToolsOpen(false)} onAnnotations={setPersistedAnnotations} onAnalytics={setChartAnalytics} /></Suspense>}
         {presetMissing.length > 0 && <div data-testid="preset-missing-series" className="absolute bottom-8 left-2 z-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">Нет серверных данных: {presetMissing.join(", ")}</div>}
         {rulerActive && <button type="button" data-testid="chart-ruler-overlay" className="absolute inset-0 z-10 cursor-crosshair bg-transparent" onClick={() => { const indexed = normalizedCandles[rulerPoints.length === 0 ? 0 : normalizedCandles.length - 1]; if (!indexed) return; const next = [...rulerPoints, { time: Number(indexed.time) * 1000, price: indexed.candle.close }].slice(-2); setRulerPoints(next); }} aria-label="Поставить точку линейки" />}
         {rulerResult && <div data-testid="chart-ruler-result" className="absolute left-2 top-2 z-30 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-num tabular-nums">2 точки · {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.start.time))} — {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.end.time))} · {formatPrice(rulerResult.start.price)} → {formatPrice(rulerResult.end.price)}</div>}

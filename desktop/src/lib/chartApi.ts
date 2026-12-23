@@ -4,7 +4,7 @@ export type AnnotationType = "horizontal_level" | "trendline" | "ray" | "price_z
 export type AnnotationStyle = "solid" | "dashed" | "dotted";
 export type AnnotationColor = "accent" | "positive" | "negative" | "warning" | "muted";
 export interface ChartAnnotationView { id: string; ticker: string; timeframe: string | null; type: AnnotationType; price: string; price_end: string | null; ts_start: string | null; ts_end: string | null; label: string | null; style: AnnotationStyle; color: AnnotationColor; locked: boolean; created_at: string; updated_at: string }
-export interface IndicatorSpec { kind: "EMA" | "VWAP" | "ATR" | "BB" | "RSI"; params: Record<string, number | string> }
+export interface IndicatorSpec { kind: "EMA" | "VWAP" | "ATR" | "BB" | "RSI" | "MACD" | "CVD" | "OI"; params: Record<string, number | string> }
 export interface IndicatorPresetView { id: string; name: string; indicators: IndicatorSpec[]; is_default: boolean; created_at: string; updated_at: string }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

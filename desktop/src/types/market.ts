@@ -47,7 +47,13 @@ export interface ReconciliationStatus {
   error_message?: string | null;
 }
 
-export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
+export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d" | "1w";
+
+export const TIMEFRAMES: readonly Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
+
+export function isTimeframe(value: unknown): value is Timeframe {
+  return typeof value === "string" && (TIMEFRAMES as readonly string[]).includes(value);
+}
 
 export type AssetClass = "stock" | "futures" | "index" | "bond" | "etf" | "option";
 
