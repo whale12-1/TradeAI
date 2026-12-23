@@ -30,6 +30,7 @@ from src.api.routers.bonds import create_bonds_router
 from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.bots import create_bots_router
 from src.api.routers.broker import create_broker_router
+from src.api.routers.chart import create_chart_router
 from src.api.routers.copilot import create_copilot_router
 from src.api.routers.dom import create_dom_router
 from src.api.routers.intraday import create_intraday_router
@@ -72,6 +73,7 @@ from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bonds_analytics import BondsAnalyticsService
 from src.services.bootstrap import BootstrapService
+from src.services.chart import ChartService
 from src.services.conditional_orders import ConditionalOrderService
 from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
@@ -297,6 +299,7 @@ def create_app(
         meta_model=meta_model,
         news_radar=news_radar,
     )
+    chart_service = ChartService(session_factory)
     bonds_service = BondsService(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
@@ -799,6 +802,7 @@ def create_app(
     application.state.xray_service = xray_service
     application.state.backtest_service = backtest_service
     application.state.order_service = order_service
+    application.state.chart_service = chart_service
     application.state.model_hub = model_hub
     application.state.copilot_service = copilot_service
     application.state.journal_service = journal_service
@@ -832,6 +836,7 @@ def create_app(
     application.include_router(create_market_router(hub, resolved_store, wide_feed=wide_feed))
     application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
+    application.include_router(create_chart_router(chart_service))
     application.include_router(
         create_dom_router(
             order_service,

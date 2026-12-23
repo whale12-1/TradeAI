@@ -11,6 +11,7 @@ from src.brokers.base import BrokerError, OrderRequest
 from src.brokers.paper import PaperBrokerAdapter
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import OrderSide
+from src.services.chart import ChartAnnotationInput, ChartService
 from src.services.screener import ScreenerRow, ScreenerService
 
 
@@ -86,3 +87,29 @@ async def test_screener_open_interest_sort_keeps_nulls_last() -> None:
     desc, _, _ = await service.get_screener_page(sort_by="open_interest", sort_dir="desc")
     assert [row.ticker for row in asc] == ["B", "C", "A"]
     assert [row.ticker for row in desc] == ["C", "B", "A"]
+
+
+def test_chart_annotations_include_global_and_seed_is_idempotent(tmp_path: Path) -> None:
+    engine = create_sqlite_engine(tmp_path / "chart.db")
+    init_sqlite_db(engine)
+    factory = make_session_factory(engine)
+    service = ChartService(factory)
+    service.create_annotation(
+        ChartAnnotationInput(ticker="SBER", type="horizontal_level", price=Decimal("250"))
+    )
+    service.create_annotation(
+        ChartAnnotationInput(
+            ticker="SBER", timeframe="5m", type="horizontal_level", price=Decimal("251")
+        )
+    )
+    service.create_annotation(
+        ChartAnnotationInput(
+            ticker="SBER", timeframe="1h", type="horizontal_level", price=Decimal("252")
+        )
+    )
+    assert [item.price for item in service.list_annotations("SBER", "5m")] == [
+        Decimal("250"),
+        Decimal("251"),
+    ]
+    assert len(service.list_presets()) == 3
+    assert len(ChartService(factory).list_presets()) == 3

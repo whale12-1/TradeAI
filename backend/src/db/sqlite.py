@@ -275,6 +275,36 @@ class RiskSetting(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class ChartAnnotationRecord(Base):
+    __tablename__ = "chart_annotations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    timeframe: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    shape_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    price_end: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    ts_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ts_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    style: Mapped[str] = mapped_column(String(32), nullable=False, default="solid")
+    color: Mapped[str] = mapped_column(String(32), nullable=False, default="accent")
+    locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class IndicatorPresetRecord(Base):
+    __tablename__ = "indicator_presets"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    indicators_json: Mapped[str] = mapped_column(Text, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class RiskAuditEvent(Base):
     """Audit trail for risk control events such as anti-tilt cooldown trigger/reset."""
 
