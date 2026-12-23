@@ -11,6 +11,7 @@ from src.brokers.base import BrokerError, OrderRequest
 from src.brokers.paper import PaperBrokerAdapter
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import OrderSide
+from src.services.screener import ScreenerRow, ScreenerService
 
 
 def _paper(tmp_path: Path) -> PaperBrokerAdapter:
@@ -65,3 +66,23 @@ async def test_paper_replace_recalculates_reserve_atomically(tmp_path: Path) -> 
     assert unchanged.quantity == 20
     assert (await paper.get_portfolio()).cash_rub == cash_after_replace
     assert before.cash_rub > cash_after_replace
+
+
+@pytest.mark.asyncio
+async def test_screener_open_interest_sort_keeps_nulls_last() -> None:
+    rows = [
+        ScreenerRow(ticker="A", name="A", asset_class="futures", board="RFUD", open_interest=None),
+        ScreenerRow(ticker="B", name="B", asset_class="futures", board="RFUD", open_interest=10),
+        ScreenerRow(ticker="C", name="C", asset_class="futures", board="RFUD", open_interest=20),
+    ]
+    service = object.__new__(ScreenerService)
+
+    async def _build_rows() -> tuple[list[ScreenerRow], dict[str, int]]:
+        return rows, {"futures": 3}
+
+    service._build_rows = _build_rows  # type: ignore[method-assign]
+    service._plugin_badges_provider = None
+    asc, _, _ = await service.get_screener_page(sort_by="open_interest", sort_dir="asc")
+    desc, _, _ = await service.get_screener_page(sort_by="open_interest", sort_dir="desc")
+    assert [row.ticker for row in asc] == ["B", "C", "A"]
+    assert [row.ticker for row in desc] == ["C", "B", "A"]

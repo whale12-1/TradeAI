@@ -521,7 +521,9 @@ class ScreenerService:
         def _key(row: ScreenerRow) -> Any:
             return getattr(row, field)
 
-        non_null = sorted((r for r in rows if _key(r) is not None), key=_key, reverse=reverse)
+        non_null = [r for r in rows if _key(r) is not None]
+        non_null.sort(key=lambda row: (str(row.ticker), str(row.board)))
+        non_null.sort(key=_key, reverse=reverse)
         nulls = [r for r in rows if _key(r) is None]
         return (non_null + nulls)[: query.limit]
 
@@ -578,6 +580,8 @@ class ScreenerService:
             "rvol",
             "vwap_dist_pct",
             "ytm_pct",
+            "open_interest",
+            "open_interest_delta",
         }
         if field not in allowed_fields:
             field = "turnover_rub"
@@ -588,6 +592,7 @@ class ScreenerService:
 
         non_null = [r for r in rows if _val(r) is not None]
         nulls = [r for r in rows if _val(r) is None]
+        non_null.sort(key=lambda row: (str(row.ticker), str(row.board)))
         non_null.sort(key=_val, reverse=reverse)
         ordered = non_null + nulls
         total_count = len(ordered)
