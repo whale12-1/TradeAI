@@ -29,6 +29,7 @@ class Timeframe(StrEnum):
     H1 = "1h"
     H4 = "4h"
     D1 = "1d"
+    W1 = "1w"
 
 
 AssetClass = Literal["stock", "futures", "index", "bond", "etf", "option"]

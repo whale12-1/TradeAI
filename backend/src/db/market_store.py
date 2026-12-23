@@ -97,6 +97,7 @@ _RESAMPLE_SOURCES: dict[Timeframe, tuple[Timeframe, int]] = {
     Timeframe.M5: (Timeframe.M1, 5),
     Timeframe.M15: (Timeframe.M1, 15),
     Timeframe.H4: (Timeframe.H1, 240),
+    Timeframe.W1: (Timeframe.D1, 10_080),
 }
 _RESAMPLE_CACHE_MAX_SIZE = 128
 _LAZY_LOOKBACK_DAYS: dict[Timeframe, int] = {
@@ -109,7 +110,7 @@ logger = logging.getLogger(__name__)
 
 
 class MarketStore:
-    """Thread-safe DuckDB + Parquet store for 1d, 1h, and 1m (with 5m/15m resampling) candles."""
+    """Thread-safe DuckDB + Parquet store with bounded derived-timeframe caching."""
 
     def __init__(
         self,
@@ -276,7 +277,7 @@ class MarketStore:
             with self._cache_lock:
                 v_key = (norm_ticker, base_tf.value)
                 self._lazy_versions[v_key] = self._lazy_versions.get(v_key, 0) + 1
-            if base_tf in (Timeframe.M1, Timeframe.H1):
+            if base_tf in (Timeframe.M1, Timeframe.H1, Timeframe.D1):
                 self._invalidate_resample_cache()
             self._enforce_lazy_lru_locked()
 
@@ -782,12 +783,13 @@ class MarketStore:
             where_clauses.append("ts <= ?")
             params.append(_to_naive_utc(end))
 
-        # Align 4h buckets strictly to Moscow trading-session boundaries (UTC+3),
-        # returning UTC bucket start timestamps with zero look-ahead.
+        # Align derived bars in Moscow civil time, returning UTC bucket starts.
         if timeframe == Timeframe.H4:
             bucket_expr = (
                 "time_bucket(INTERVAL '4 hours', ts + INTERVAL '3 hours') - INTERVAL '3 hours'"
             )
+        elif timeframe == Timeframe.W1:
+            bucket_expr = "date_trunc('week', ts + INTERVAL '3 hours') - INTERVAL '3 hours'"
         else:
             bucket_expr = f"time_bucket(INTERVAL '{bucket_minutes} minutes', ts)"
 
