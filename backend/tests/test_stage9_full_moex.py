@@ -174,13 +174,11 @@ def test_parse_wide_tqbr_and_rfud_decimal_fidelity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_wide_feed_http_fallback_snapshot_and_offline_mode(tmp_path: Path) -> None:
+async def test_wide_feed_strict_tls_snapshot_and_offline_mode(tmp_path: Path) -> None:
     seen_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_urls.append(str(request.url))
-        if request.url.scheme == "https":
-            raise httpx.ConnectError("TLS handshake failed", request=request)
         if "/TQBR/" in request.url.path:
             return httpx.Response(200, json=_make_tqbr_payload())
         if "/RFUD/" in request.url.path:
@@ -196,7 +194,7 @@ async def test_wide_feed_http_fallback_snapshot_and_offline_mode(tmp_path: Path)
     counts = await feed.refresh(force=True)
     assert counts == {"stocks": 2, "futures": 3, "bonds": 1}
     assert any(u.startswith("https://") for u in seen_urls)
-    assert any(u.startswith("http://") for u in seen_urls)
+    assert not any(u.startswith("http://") for u in seen_urls)
     assert feed.snapshot_path.exists()
 
     # Fresh instance with offline transport must load saved wide_snapshot.json cleanly.

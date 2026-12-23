@@ -41,6 +41,12 @@ class ScreenerRow(DecimalModel):
     orb_signal: str | None = None
     active_news_shock: dict[str, Any] | None = None
     ytm_pct: Decimal | None = None
+    price_limit_up: Decimal | None = None
+    price_limit_down: Decimal | None = None
+    open_interest: int | None = None
+    open_interest_delta: int | None = None
+    trading_status: str | None = None
+    is_discrete_auction: bool | None = None
     plugin_signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
@@ -306,6 +312,12 @@ class ScreenerService:
                     regime=regime,
                     active_news_shock=self._lookup_news_shock(ticker),
                     ytm_pct=getattr(item, "ytm_pct", None),
+                    price_limit_up=getattr(item, "price_limit_up", None),
+                    price_limit_down=getattr(item, "price_limit_down", None),
+                    open_interest=getattr(item, "open_interest", None),
+                    open_interest_delta=getattr(item, "open_interest_delta", None),
+                    trading_status=getattr(item, "trading_status", None),
+                    is_discrete_auction=getattr(item, "is_discrete_auction", None),
                 )
             )
 

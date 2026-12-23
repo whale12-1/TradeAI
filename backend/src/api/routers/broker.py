@@ -17,9 +17,7 @@ class SelectAccountRequest(BaseModel):
     account_id: str = Field(min_length=1, max_length=128)
 
 
-def create_broker_router(
-    hub: MarketHub, reconciliation: ReconciliationService
-) -> APIRouter:
+def create_broker_router(hub: MarketHub, reconciliation: ReconciliationService) -> APIRouter:
     router = APIRouter(prefix="/api/v1/broker", tags=["broker"])
 
     @router.get("/accounts", response_model=list[BrokerAccount])

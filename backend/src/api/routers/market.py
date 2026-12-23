@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 
+from src.domain.exchange_spec import ExchangeSpecView, build_exchange_spec
 from src.domain.models import Candle, Timeframe
 from src.domain.universe import (
     ALL_GLOBAL_CONTINUOUS_TICKERS,
@@ -55,6 +56,12 @@ def create_market_router(
     async def market_status() -> dict[str, Any]:
         raw = market_hub.get_feed_status_payload()
         return dict(raw) if isinstance(raw, dict) else {"feed_status": str(raw)}
+
+    @router.get("/market/{ticker}/exchange-spec", response_model=ExchangeSpecView)
+    async def exchange_spec(ticker: str) -> ExchangeSpecView:
+        get_instrument = getattr(wide_feed, "get_instrument", None)
+        instrument = get_instrument(ticker) if callable(get_instrument) else None
+        return build_exchange_spec(ticker, instrument)
 
     # Static route MUST be declared before parameterized /{ticker}/candles.
     @router.get("/market/search")

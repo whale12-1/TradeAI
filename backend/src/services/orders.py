@@ -18,6 +18,7 @@ from src.brokers.paper import FALLBACK_PRICES
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
 from src.domain.correlation import average_true_range, candle_correlation
+from src.domain.exchange_spec import build_exchange_spec
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -455,6 +456,57 @@ class OrderDiffService:
             return checks, evaluation.verdict, {}
 
         return checks, _compute_verdict(checks), noise_metrics
+
+    def _apply_exchange_checks(
+        self,
+        evaluation: OrderDiffEvaluation,
+        checks: list[RiskCheckItem],
+    ) -> tuple[list[RiskCheckItem], RiskCheckSeverity, dict[str, Any]]:
+        wide_feed = getattr(self._hub, "_wide_feed", None)
+        get_instrument = getattr(wide_feed, "get_instrument", None)
+        wide = get_instrument(evaluation.ticker) if callable(get_instrument) else None
+        exchange = build_exchange_spec(evaluation.ticker, wide)
+        updated = list(checks)
+        if not exchange.market_data_stale:
+            above = (
+                exchange.price_limit_up is not None
+                and evaluation.entry_price > exchange.price_limit_up
+            )
+            below = (
+                exchange.price_limit_down is not None
+                and evaluation.entry_price < exchange.price_limit_down
+            )
+            if above or below:
+                updated.append(
+                    RiskCheckItem(
+                        code="PRICE_LIMIT_BREACH",
+                        severity="BLOCK",
+                        message="Цена заявки находится за подтверждёнными планками MOEX.",
+                        details={
+                            "price": format(evaluation.entry_price, "f"),
+                            "price_limit_up": (
+                                format(exchange.price_limit_up, "f")
+                                if exchange.price_limit_up is not None
+                                else None
+                            ),
+                            "price_limit_down": (
+                                format(exchange.price_limit_down, "f")
+                                if exchange.price_limit_down is not None
+                                else None
+                            ),
+                        },
+                    )
+                )
+            if exchange.is_discrete_auction is True:
+                updated.append(
+                    RiskCheckItem(
+                        code="DISCRETE_AUCTION",
+                        severity="WARN",
+                        message="MOEX подтверждает режим дискретного аукциона.",
+                        details={"trading_status": exchange.trading_status},
+                    )
+                )
+        return updated, _compute_verdict(updated), exchange.model_dump(mode="json")
 
     def _minutes_since_prev_trade(self, session: Session, now_utc: datetime) -> float | None:
         last_ts = session.execute(
@@ -995,6 +1047,10 @@ class OrderDiffService:
             correlations=pre_corrs,
         )
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+        checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
+        if evaluation.pre_trade_checks is None:
+            evaluation.pre_trade_checks = {}
+        evaluation.pre_trade_checks["exchange"] = exchange_spec
         with self._session_factory() as session:
             checks, verdict, personal_meta = self._apply_personal_meta(
                 evaluation,
@@ -1183,6 +1239,10 @@ class OrderDiffService:
                 correlations=pre_corrs,
             )
             checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+            checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
+            if evaluation.pre_trade_checks is None:
+                evaluation.pre_trade_checks = {}
+            evaluation.pre_trade_checks["exchange"] = exchange_spec
 
             now = utc_now()
             with self._session_factory() as session:

@@ -51,6 +51,11 @@ class WideInstrument(DecimalModel):
     numtrades: int | None = None
     lot_size: int = 1
     open_interest: int | None = None
+    open_interest_delta: int | None = None
+    price_limit_up: Decimal | None = None
+    price_limit_down: Decimal | None = None
+    trading_status: str | None = None
+    is_discrete_auction: bool | None = None
     ytm_pct: Decimal | None = None
     updated_at: datetime
 
@@ -86,6 +91,19 @@ def _to_nonneg_int_or_none(value: Any) -> int | None:
     if not dec.is_finite() or dec < ZERO:
         return None
     return int(dec)
+
+
+def _to_int_or_none(value: Any) -> int | None:
+    dec = _to_decimal_or_none(value)
+    return int(dec) if dec is not None else None
+
+
+def _trading_state(md: dict[str, Any]) -> tuple[str | None, bool | None]:
+    raw = md.get("TRADINGSTATUS") or md.get("STATUS")
+    status = str(raw).strip().upper() if raw is not None and str(raw).strip() else None
+    if status is None:
+        return None, None
+    return status, status in {"D", "DISCRETE_AUCTION", "TRADING_STATUS_DISCRETE_AUCTION"}
 
 
 def _clean_price(value: Decimal) -> Decimal:
@@ -199,6 +217,9 @@ def parse_wide_tqbr_payload(
         bid = _clean_price(bid_raw) if bid_raw is not None else None
         ask = _clean_price(ask_raw) if ask_raw is not None else None
         spread_bps = compute_spread_bps(bid, ask)
+        price_limit_up = _first_positive_decimal(md, ("HIGHLIMIT",))
+        price_limit_down = _first_positive_decimal(md, ("LOWLIMIT",))
+        trading_status, is_discrete_auction = _trading_state(md)
 
         numtrades = _to_nonneg_int_or_none(md.get("NUMTRADES"))
         raw_lot = _to_nonneg_int_or_none(sec.get("LOTSIZE"))
@@ -226,6 +247,13 @@ def parse_wide_tqbr_payload(
                 numtrades=numtrades,
                 lot_size=lot_size,
                 open_interest=None,
+                open_interest_delta=None,
+                price_limit_up=_clean_price(price_limit_up) if price_limit_up is not None else None,
+                price_limit_down=(
+                    _clean_price(price_limit_down) if price_limit_down is not None else None
+                ),
+                trading_status=trading_status,
+                is_discrete_auction=is_discrete_auction,
                 ytm_pct=None,
                 updated_at=ts,
             )
@@ -278,6 +306,10 @@ def parse_wide_rfud_payload(
         )
         numtrades = _to_nonneg_int_or_none(md.get("NUMTRADES"))
         open_interest = _to_nonneg_int_or_none(md.get("OPENPOSITION"))
+        open_interest_delta = _to_int_or_none(md.get("OICHANGE"))
+        price_limit_up = _first_positive_decimal(md, ("HIGHLIMIT",))
+        price_limit_down = _first_positive_decimal(md, ("LOWLIMIT",))
+        trading_status, is_discrete_auction = _trading_state(md)
         is_perp = _is_perpetual_future(secid)
 
         has_activity = (
@@ -328,6 +360,13 @@ def parse_wide_rfud_payload(
                 numtrades=numtrades,
                 lot_size=lot_size,
                 open_interest=open_interest,
+                open_interest_delta=open_interest_delta,
+                price_limit_up=_clean_price(price_limit_up) if price_limit_up is not None else None,
+                price_limit_down=(
+                    _clean_price(price_limit_down) if price_limit_down is not None else None
+                ),
+                trading_status=trading_status,
+                is_discrete_auction=is_discrete_auction,
                 ytm_pct=None,
                 updated_at=ts,
             )
@@ -520,28 +559,14 @@ class WideMarketFeed:
     async def _fetch_board_json(self, client: httpx.AsyncClient, path: str) -> dict[str, Any]:
         params = {"iss.meta": "off", "iss.only": "securities,marketdata"}
         primary_url = f"{self.moex_base_url}/{path.lstrip('/')}"
-        try:
-            response = await client.get(primary_url, params=params)
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise ValueError(
-                    f"Expected dict JSON from MOEX ISS, got {type(payload).__name__}"
-                ) from None
-            return payload
-        except httpx.ConnectError:
-            if not primary_url.startswith("https://"):
-                raise
-            http_url = "http://" + primary_url.removeprefix("https://")
-            logger.debug("MOEX HTTPS connect failed for %s; retrying over HTTP.", path)
-            response = await client.get(http_url, params=params)
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise ValueError(
-                    f"Expected dict JSON from MOEX ISS, got {type(payload).__name__}"
-                ) from None
-            return payload
+        response = await client.get(primary_url, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"Expected dict JSON from MOEX ISS, got {type(payload).__name__}"
+            ) from None
+        return payload
 
     async def refresh(self, *, force: bool = False) -> dict[str, int]:
         """Refresh wide TQBR equities and RFUD FORTS snapshots with offline fallback."""

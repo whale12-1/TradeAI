@@ -318,7 +318,7 @@ class ConditionalOrderService:
         warning_reason = " ".join(warnings) if warnings else None
 
         now = utc_now()
-        account_id = getattr(self._hub.active_broker, "account_id", None)
+        account_id = getattr(self._market_hub.active_broker, "account_id", None)
         records: list[ConditionalOrderRecord] = []
 
         if order_type in (
@@ -596,12 +596,14 @@ class ConditionalOrderService:
                 client_order_id=order_id,
             )
         )
+        account_id = getattr(broker, "account_id", None)
         now = utc_now()
         with self._session_factory() as session:
             row = session.get(ConditionalOrderRecord, order_id)
             if row is None:
                 raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
             row.status = ConditionalOrderStatus.ACTIVE.value
+            row.account_id = account_id
             row.broker_stop_order_id = stop_res.stop_order_id
             row.reason = None
             row.updated_at = now

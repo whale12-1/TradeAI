@@ -119,7 +119,7 @@ def _make_tinvest_transport(
                             "type": "ACCOUNT_TYPE_TINKOFF_IIS",
                             "status": "ACCOUNT_STATUS_OPEN",
                             "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
-                        }
+                        },
                     ]
                 },
             )
