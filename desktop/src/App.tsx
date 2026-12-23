@@ -191,6 +191,9 @@ const MarketTransportIndicator = lazy(() =>
 const BarReplayBar = lazy(() =>
   import("./components/BarReplayBar").then((module) => ({ default: module.BarReplayBar })),
 );
+const OrderReplaceModal = lazy(() =>
+  import("./components/orders/OrderReplaceModal").then((module) => ({ default: module.OrderReplaceModal })),
+);
 
 function WorkspaceLoadingFallback() {
   return (
@@ -324,6 +327,7 @@ export function App() {
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [accountMarginOpen, setAccountMarginOpen] = useState(false);
+  const [replaceOrder, setReplaceOrder] = useState<ActiveOrder | null>(null);
   const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
   const [events, setEvents] = useState<SessionEvent[]>([]);
@@ -2468,6 +2472,7 @@ export function App() {
         regime={replaySession ? replaySession.regime : (regimesMap[activeTicker] ?? null)}
         positions={replaySession ? replaySession.positions : portfolio?.positions}
         activeOrders={replaySession ? replaySession.active_orders : activeOrders}
+        onReplaceOrder={replaySession ? undefined : setReplaceOrder}
         conditionalOrders={replaySession ? [] : conditionalOrdersOverlay}
         onRiskOrderCreated={(diff) => {
           setActiveOrderDiff(diff);
@@ -2759,6 +2764,7 @@ export function App() {
                   domLinkGroup={domLinkGroup}
                   onChangeDomLinkGroup={setDomLinkGroup}
                   onRefreshOrders={refreshTradingData}
+                  onReplaceOrder={setReplaceOrder}
                   onFlattenPosition={handleFlattenPosition}
                   onReversePosition={handleReversePosition}
                   onOrderDiffCreated={handleManualDiffCreated}
@@ -2971,6 +2977,11 @@ export function App() {
       {accountMarginOpen && (
         <Suspense fallback={null}>
           <AccountMarginModal brokerMode={activeBrokerMode} onClose={() => setAccountMarginOpen(false)} onAccountChanged={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); }} onMarginChange={(value) => setMarginStatus(value?.margin_status === "CAUTION" || value?.margin_status === "MARGIN_CALL" ? value.margin_status : null)} />
+        </Suspense>
+      )}
+      {replaceOrder && (
+        <Suspense fallback={null}>
+          <OrderReplaceModal order={replaceOrder} brokerMode={activeBrokerMode} onClose={() => setReplaceOrder(null)} onReplaced={refreshTradingData} />
         </Suspense>
       )}
 

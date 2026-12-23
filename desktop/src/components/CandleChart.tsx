@@ -118,6 +118,7 @@ interface CandleChartProps {
     shock_level?: string;
     tickers?: string[];
   }) => void;
+  onReplaceOrder?: (order: ActiveOrder) => void;
 }
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
@@ -490,6 +491,7 @@ export function CandleChart({
   showReplayButton = true,
   onToggleReplay,
   onAskCopilotNews,
+  onReplaceOrder,
 }: CandleChartProps) {
   const priceStepRef = useRef<string | null>(priceStep);
   useEffect(() => {
@@ -1690,7 +1692,7 @@ export function CandleChart({
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: "",
+          title: `Позиция ${pos.quantity} шт. · P&L ${pos.unrealized_pnl === null || pos.unrealized_pnl === undefined ? "—" : formatSignedRub(pos.unrealized_pnl)}`,
         }),
       );
     }
@@ -2898,6 +2900,16 @@ export function CandleChart({
               </div>
             );
           })}
+
+        {onReplaceOrder && !replayMode && (activeOrders ?? []).some((order) => order.ticker.toUpperCase() === ticker.toUpperCase() && order.status === "ACTIVE") && (
+          <div className="absolute right-[76px] top-2 z-20 flex flex-col gap-1" data-testid="chart-order-line-controls">
+            {(activeOrders ?? []).filter((order) => order.ticker.toUpperCase() === ticker.toUpperCase() && order.status === "ACTIVE" && order.order_type === "LIMIT").map((order) => (
+              <button key={order.id} type="button" data-testid={`chart-replace-order-${order.id}`} onClick={() => onReplaceOrder(order)} className="h-5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 text-[10px] font-num tabular-nums text-[var(--text-secondary)] hover:text-[var(--text-primary)]" title={`Replace ${order.ticker} ${order.side.toUpperCase()} LIMIT`}>
+                Replace · {formatPrice(order.limit_price)}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Draggable Risk-First Entry / SL / TP handles */}
         {riskFirstOpen && riskPrices && (

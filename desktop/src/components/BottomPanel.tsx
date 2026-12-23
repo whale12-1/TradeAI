@@ -135,6 +135,7 @@ export interface BottomPanelProps {
   alertSoundEnabled?: boolean;
   onToggleAlertSound?: () => void;
   onRefreshAlerts?: () => Promise<void> | void;
+  onReplaceOrder?: (order: ActiveOrder) => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -372,6 +373,7 @@ export function BottomPanel({
   alertSoundEnabled = false,
   onToggleAlertSound,
   onRefreshAlerts,
+  onReplaceOrder,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
@@ -1744,6 +1746,9 @@ export function BottomPanel({
                             </span>
                           </td>
                           <td className="py-1 px-2.5 text-right">
+                            {onReplaceOrder && (
+                              <button type="button" disabled={brokerMode === "tinvest_readonly" || isBusy} onClick={() => onReplaceOrder(order)} data-testid={`btn-replace-order-${order.id}`} title={brokerMode === "tinvest_readonly" ? "T-Invest Read-Only запрещает изменение заявок" : "Заменить цену и/или количество"} className="mr-1 h-[20px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[10px] font-sans text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40">Replace</button>
+                            )}
                             <button
                               type="button"
                               disabled={!onCancelOrder || isBusy}
