@@ -180,6 +180,7 @@ const ConnectBrokerModal = lazy(() =>
 const NewsShockBanner = lazy(() =>
   import("./components/NewsShockBanner").then((module) => ({ default: module.NewsShockBanner })),
 );
+const AccountMarginModal = lazy(() => import("./components/broker/AccountMarginModal").then((module) => ({ default: module.AccountMarginModal })));
 const BarReplayBar = lazy(() =>
   import("./components/BarReplayBar").then((module) => ({ default: module.BarReplayBar })),
 );
@@ -315,6 +316,8 @@ export function App() {
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [accountMarginOpen, setAccountMarginOpen] = useState(false);
+  const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
   const [events, setEvents] = useState<SessionEvent[]>([]);
 
@@ -2522,6 +2525,8 @@ export function App() {
         sessionStatus={sessionStatus}
         onResetCooldown={handleResetCooldown}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        onOpenAccountMargin={() => setAccountMarginOpen(true)}
+        marginStatus={marginStatus}
         alertsSlot={
           <AlertsPopover
             activeTicker={activeTicker}
@@ -2944,7 +2949,14 @@ export function App() {
           onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
+          onOpenAccountMargin={() => setAccountMarginOpen(true)}
         />
+        </Suspense>
+      )}
+
+      {accountMarginOpen && (
+        <Suspense fallback={null}>
+          <AccountMarginModal brokerMode={activeBrokerMode} onClose={() => setAccountMarginOpen(false)} onAccountChanged={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); }} onMarginChange={(value) => setMarginStatus(value?.margin_status === "CAUTION" || value?.margin_status === "MARGIN_CALL" ? value.margin_status : null)} />
         </Suspense>
       )}
 

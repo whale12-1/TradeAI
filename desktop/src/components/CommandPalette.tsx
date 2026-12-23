@@ -68,6 +68,7 @@ interface CommandPaletteProps {
   onToggleCopilot?: () => void;
   onOpenHotkeys?: () => void;
   onOpenDailyBrief?: () => void;
+  onOpenAccountMargin?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -226,6 +227,7 @@ export function CommandPalette({
   onToggleCopilot,
   onOpenHotkeys,
   onOpenDailyBrief,
+  onOpenAccountMargin,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -334,6 +336,7 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenAccountMargin ? [{ id: "action-account-margin", group: "actions" as const, label: "Счета и маржа (Ограничения)", sublabel: "Мультисчета, НПР, УДС, ГО и блокировки", keywords: "счета аккаунты маржа ограничения нпр удс го", execute: onOpenAccountMargin }] : []),
       ...(onOpenDailyBrief
         ? [
             {
@@ -576,6 +579,7 @@ export function CommandPalette({
     onToggleCopilot,
     onOpenHotkeys,
     onOpenDailyBrief,
+    onOpenAccountMargin,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

@@ -95,6 +95,8 @@ export interface TopBarProps {
   showWindowControls?: boolean;
   alertsSlot?: React.ReactNode;
   dailyBriefSlot?: React.ReactNode;
+  onOpenAccountMargin?: () => void;
+  marginStatus?: "CAUTION" | "MARGIN_CALL" | null;
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -132,6 +134,8 @@ export function TopBar({
   showWindowControls,
   alertsSlot,
   dailyBriefSlot,
+  onOpenAccountMargin,
+  marginStatus = null,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
@@ -299,7 +303,8 @@ export function TopBar({
             </kbd>
           </button>
 
-          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap pointer-events-none">
+          <button type="button" onClick={onOpenAccountMargin} disabled={!onOpenAccountMargin} data-testid="topbar-account-margin" title="Счета и маржа (Ограничения)" className="flex items-center gap-1.5 shrink-0 whitespace-nowrap disabled:cursor-default">
+            {marginStatus && <span data-testid="topbar-margin-alert" className={`h-1.5 w-1.5 rounded-full ${marginStatus === "MARGIN_CALL" ? "bg-[#EF4444] animate-pulse" : "bg-[#F59E0B]"}`} />}
             <span
               className="text-[12px] font-semibold font-num text-[var(--text-primary)]"
               data-testid="topbar-equity"
@@ -313,7 +318,7 @@ export function TopBar({
               {formatSignedRub(dailyPnl)}
               {dailyPct !== null ? ` (${formatPercent(dailyPct, true)})` : ""}
             </span>
-          </div>
+          </button>
         </div>
 
         {/* Right: Cooldown, Preset Switcher, Tear-Off, Copilot, Kill Switch, Window Controls */}

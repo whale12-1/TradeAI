@@ -8,6 +8,7 @@ export * from "./market";
 export * from "./orders";
 export * from "./autopilot";
 export * from "./options";
+export * from "./brokerAccount";
 
 import type {
   AssetClass,
