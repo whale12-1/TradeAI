@@ -137,6 +137,7 @@ export interface BottomPanelProps {
   onRefreshAlerts?: () => Promise<void> | void;
   onReplaceOrder?: (order: ActiveOrder) => void;
   onOpenCalendar?: () => void;
+  onPositionAction?: (position: import("../types/api").Position) => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -376,6 +377,7 @@ export function BottomPanel({
   onRefreshAlerts,
   onReplaceOrder,
   onOpenCalendar,
+  onPositionAction,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
@@ -1238,6 +1240,7 @@ export function BottomPanel({
                 </Button>
               )}
               {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
+              {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
 
               {brokerError && (
                 <span
@@ -1280,6 +1283,7 @@ export function BottomPanel({
                 onFlattenPosition={onFlattenPosition}
                 onCancelAllOrders={onCancelAllOrders}
                 onJournalEvent={onJournalEvent}
+                onPositionAction={onPositionAction}
               />
               {latestDomDraft && onApproveOrderDiff && onRejectOrderDiff && (
                 <aside

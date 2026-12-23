@@ -3,13 +3,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const analytics = vi.hoisted(() => ({ compute: vi.fn(), vpvr: vi.fn(), compare: vi.fn() }));
 const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
+const positions = vi.hoisted(() => ({ close: vi.fn(), reverse: vi.fn(), bracket: vi.fn() }));
 vi.mock("../lib/chartAnalyticsApi", () => ({ computeIndicators: analytics.compute, fetchVpvr: analytics.vpvr, fetchChartCompare: analytics.compare }));
 vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
 vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
+vi.mock("../lib/positionActionsApi", () => ({ closePosition: positions.close, reversePositionAction: positions.reverse, bracketPosition: positions.bracket }));
 
 import { ChartToolsLayer } from "../components/chart/ChartToolsLayer";
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
 import type { ActiveOrder } from "../types/api";
+import { PositionActionModal } from "../components/orders/PositionActionModal";
 
 describe("Stage 21A chart analytics", () => {
   beforeEach(() => {
@@ -25,6 +28,20 @@ describe("Stage 21A chart analytics", () => {
     expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("CVD_UNAVAILABLE");
     fireEvent.click(screen.getByTestId("vpvr-toggle")); await waitFor(() => expect(screen.getByText("Нет объёма")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("compare-toggle")); await waitFor(() => expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("NO_COMMON_BARS"));
+  });
+});
+
+const position = { ticker: "SBER", name: "Сбер", quantity: 20, lots: 2, lot_size: 10, avg_price: "300.10", last_price: "301", market_value: "6020", unrealized_pnl: "20", unrealized_pnl_pct: "0.3", daily_pnl: "10" };
+describe("Stage 21A position actions", () => {
+  beforeEach(() => vi.clearAllMocks());
+  it("renders both legs for CLOSED_OPEN_REJECTED", async () => {
+    positions.reverse.mockResolvedValue({ action_id: "a", action: "REVERSE", ticker: "SBER", mode: "paper", account_id: "p", status: "PARTIAL", legs: [{ role: "CLOSE", order_id: "1", requested_lots: 2, filled_lots: 2, status: "FILLED", reason_code: null }, { role: "OPEN", order_id: null, requested_lots: 2, filled_lots: 0, status: "REJECTED", reason_code: "CLOSED_OPEN_REJECTED" }], remaining_position_lots: 0, reason_code: "CLOSED_OPEN_REJECTED" });
+    render(<PositionActionModal position={position} brokerMode="paper" onClose={vi.fn()} onCompleted={vi.fn()} />); fireEvent.click(screen.getByText("Перевернуть")); fireEvent.click(screen.getByTestId("position-action-submit"));
+    expect(await screen.findByTestId("position-action-result")).toHaveTextContent("CLOSE"); expect(screen.getByTestId("position-action-result")).toHaveTextContent("OPEN"); expect(screen.getByTestId("position-action-result")).toHaveTextContent("CLOSED_OPEN_REJECTED");
+  });
+  it("blocks readonly and invalid live/local or broker OCO", () => {
+    const { rerender } = render(<PositionActionModal position={position} brokerMode="tinvest_readonly" onClose={vi.fn()} onCompleted={vi.fn()} />); expect(screen.getByTestId("position-action-submit")).toBeDisabled();
+    rerender(<PositionActionModal position={position} brokerMode="tinvest_live" onClose={vi.fn()} onCompleted={vi.fn()} />); fireEvent.click(screen.getByText("Защита SL/TP")); fireEvent.change(screen.getByLabelText("Контур исполнения"), { target: { value: "LOCAL_TERMINAL" } }); fireEvent.click(screen.getByTestId("position-live-confirm")); expect(screen.getByTestId("position-action-submit")).toBeDisabled();
   });
 });
 

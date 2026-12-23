@@ -33,6 +33,7 @@ export interface DomProPanelProps {
   onFlattenPosition?: (ticker: string) => Promise<void> | void;
   onCancelAllOrders?: (ticker?: string) => Promise<void> | void;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+  onPositionAction?: (position: Position) => void;
 }
 
 type SizingMode = "fixed" | "one_r";
@@ -74,6 +75,7 @@ export function DomProPanel({
   onFlattenPosition,
   onCancelAllOrders,
   onJournalEvent,
+  onPositionAction,
 }: DomProPanelProps): JSX.Element {
   const [sizingMode, setSizingMode] = useState<SizingMode>("fixed");
   const [lots, setLots] = useState<number>(1);
@@ -334,6 +336,7 @@ export function DomProPanel({
       {/* DOM Pro Quick Controls Bar */}
       <div className="shrink-0 px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
         <div className="flex flex-wrap items-center gap-2">
+          {position && position.quantity !== 0 && onPositionAction && <Button data-testid="dom-position-actions" size="xs" variant="secondary" onClick={() => onPositionAction(position)}>Позиция · действия</Button>}
           {/* Volume presets: 1R, 1, 5, 10, 25 + custom */}
           <div
             data-testid="dom-pro-lots-bar"

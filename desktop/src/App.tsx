@@ -196,6 +196,7 @@ const BarReplayBar = lazy(() =>
 const OrderReplaceModal = lazy(() =>
   import("./components/orders/OrderReplaceModal").then((module) => ({ default: module.OrderReplaceModal })),
 );
+const PositionActionModal = lazy(() => import("./components/orders/PositionActionModal").then((module) => ({ default: module.PositionActionModal })));
 const PortfolioCalendarModal = lazy(() => import("./components/calendar/PortfolioCalendarModal").then((m) => ({ default: m.PortfolioCalendarModal })));
 
 function WorkspaceLoadingFallback() {
@@ -332,6 +333,7 @@ export function App() {
   const [accountMarginOpen, setAccountMarginOpen] = useState(false);
   const [replaceOrder, setReplaceOrder] = useState<ActiveOrder | null>(null);
   const [replaceInitialPrice, setReplaceInitialPrice] = useState<string | undefined>();
+  const [positionAction, setPositionAction] = useState<import("./types/api").Position | null>(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
@@ -2779,6 +2781,7 @@ export function App() {
                   onOpenCalendar={() => setCalendarOpen(true)}
                   onFlattenPosition={handleFlattenPosition}
                   onReversePosition={handleReversePosition}
+                  onPositionAction={setPositionAction}
                   onOrderDiffCreated={handleManualDiffCreated}
                   brokerError={brokerError}
                   brokerMode={activeBrokerMode}
@@ -2997,6 +3000,7 @@ export function App() {
           <OrderReplaceModal order={replaceOrder} brokerMode={activeBrokerMode} initialPrice={replaceInitialPrice} onClose={() => { setReplaceOrder(null); setReplaceInitialPrice(undefined); }} onReplaced={refreshTradingData} />
         </Suspense>
       )}
+      {positionAction && <Suspense fallback={null}><PositionActionModal position={positionAction} brokerMode={activeBrokerMode} onClose={() => setPositionAction(null)} onCompleted={refreshTradingData} /></Suspense>}
       {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { setActiveTicker(ticker); setCalendarOpen(false); }} /></Suspense>}
 
       {dailyBriefOpen && (
