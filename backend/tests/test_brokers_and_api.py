@@ -405,6 +405,10 @@ def test_api_auth_rest_and_broker_connect(tmp_path: Path) -> None:
         assert tickers.status_code == 200
         assert len(tickers.json()) >= 20
 
+        market_status = client.get("/api/v1/market/status", headers=headers)
+        assert market_status.status_code == 200
+        assert market_status.json()["transport_mode"] == "paper_sim"
+
         candles = client.get("/api/v1/market/SBER/candles?timeframe=1d&limit=100", headers=headers)
         assert candles.status_code == 200
         assert len(candles.json()) == 60

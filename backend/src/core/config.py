@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     prefer_tinvest_candles: bool = False
     tinvest_sandbox_url: str = "https://sandbox-invest-public-api.tinkoff.ru/rest"
     tinvest_prod_url: str = "https://invest-public-api.tinkoff.ru/rest"
+    tinvest_market_stream_url: str = (
+        "wss://invest-public-api.tinkoff.ru/ws/tinkoff.public.invest.api.contract.v1."
+        "MarketDataStreamService/MarketDataStream"
+    )
+    tinvest_orders_stream_url: str = (
+        "wss://invest-public-api.tinkoff.ru/ws/tinkoff.public.invest.api.contract.v1."
+        "OrdersStreamService/OrderStateStream"
+    )
 
     # WebSocket tick cadence (seconds).
     ws_tick_interval_sec: float = 2.0

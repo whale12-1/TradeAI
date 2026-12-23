@@ -51,6 +51,11 @@ def create_market_router(
     """Create APIRouter exposing /api/v1/market/search and /api/v1/market/{ticker}/candles."""
     router = APIRouter(prefix="/api/v1")
 
+    @router.get("/market/status")
+    async def market_status() -> dict[str, Any]:
+        raw = market_hub.get_feed_status_payload()
+        return dict(raw) if isinstance(raw, dict) else {"feed_status": str(raw)}
+
     # Static route MUST be declared before parameterized /{ticker}/candles.
     @router.get("/market/search")
     async def market_search(

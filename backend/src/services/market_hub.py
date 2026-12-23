@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import logging
@@ -33,6 +34,7 @@ from src.brokers.paper import (
     build_simulated_orderbook,
 )
 from src.brokers.tinvest import TInvestAdapter
+from src.brokers.tinvest_stream import TInvestPushStream
 from src.core.config import Settings
 from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
@@ -248,10 +250,12 @@ class TInvestAdaptiveStreamProvider:
         self,
         adapter: TInvestAdapter,
         *,
+        push_stream: TInvestPushStream | None = None,
         min_interval_sec: float = 0.5,
         max_interval_sec: float = 5.0,
     ) -> None:
         self._adapter = adapter
+        self._push_stream = push_stream
         self._min_interval_sec = min_interval_sec
         self._max_interval_sec = max_interval_sec
         self._current_interval_sec = min_interval_sec
@@ -272,6 +276,12 @@ class TInvestAdaptiveStreamProvider:
 
     async def fetch_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
         symbol = ticker.upper().strip()
+        if self._push_stream is not None:
+            instrument_id, _lot = await self._adapter.find_instrument(symbol)
+            self._push_stream.request_ticker(symbol, instrument_id)
+            streamed = self._push_stream.get_orderbook(symbol)
+            if streamed is not None:
+                return streamed
         now = time.monotonic()
         cached = self._orderbook_cache.get(symbol)
         if cached is not None and (now - cached[0]) < self._current_interval_sec:
@@ -289,6 +299,12 @@ class TInvestAdaptiveStreamProvider:
 
     async def fetch_tape(self, ticker: str, limit: int = _TAPE_MAX_LEN) -> list[TapePrint]:
         symbol = ticker.upper().strip()
+        if self._push_stream is not None:
+            instrument_id, _lot = await self._adapter.find_instrument(symbol)
+            self._push_stream.request_ticker(symbol, instrument_id)
+            streamed = self._push_stream.get_tape(symbol, limit)
+            if streamed is not None:
+                return streamed
         now = time.monotonic()
         cached = self._tape_cache.get(symbol)
         if cached is not None and (now - cached[0]) < self._current_interval_sec:
@@ -311,6 +327,10 @@ class TInvestAdaptiveStreamProvider:
             return []
 
     async def fetch_active_orders(self) -> list[ActiveOrder]:
+        if self._push_stream is not None:
+            streamed = self._push_stream.get_orders()
+            if streamed:
+                return streamed
         now = time.monotonic()
         if (
             self._orders_cache is not None
@@ -376,6 +396,7 @@ class MarketHub:
         self._paper_stream = PaperMarketStreamProvider(self._paper)
         self._tinvest_adapters: dict[BrokerMode, TInvestAdapter] = {}
         self._tinvest_streams: dict[BrokerMode, TInvestAdaptiveStreamProvider] = {}
+        self._tinvest_push_streams: dict[BrokerMode, TInvestPushStream] = {}
         self._order_event_log: deque[tuple[int, OrderUpdateEvent]] = deque(maxlen=128)
         self._order_event_seq: int = 0
         self._ws_client_cursors: dict[str, int] = {}
@@ -480,7 +501,26 @@ class MarketHub:
             "session": session.session,
             "label_ru": session.label_ru,
             "is_open": session.is_open,
+            **self.get_transport_status(),
         }
+
+    def get_transport_status(self) -> dict[str, Any]:
+        if self._active_mode == BrokerMode.PAPER:
+            return {
+                "transport_mode": "paper_sim",
+                "stream_connected": False,
+                "stream_reconnects": 0,
+                "last_fallback_reason": None,
+            }
+        push = self._tinvest_push_streams.get(self._active_mode)
+        if push is None:
+            return {
+                "transport_mode": "rest_polling",
+                "stream_connected": False,
+                "stream_reconnects": 0,
+                "last_fallback_reason": "STREAM_NOT_STARTED",
+            }
+        return push.status()
 
     def set_simulator_enabled(self, enabled: bool) -> dict[str, Any]:
         """Toggle closed-market micro-tick simulator and return updated feed status."""
@@ -562,10 +602,37 @@ class MarketHub:
         if isinstance(broker, TInvestAdapter):
             provider = self._tinvest_streams.get(self._active_mode)
             if provider is None or provider._adapter is not broker:
-                provider = TInvestAdaptiveStreamProvider(broker)
+                provider = TInvestAdaptiveStreamProvider(
+                    broker,
+                    push_stream=self._ensure_push_stream(self._active_mode, broker),
+                )
                 self._tinvest_streams[self._active_mode] = provider
             return provider
         return self._paper_stream
+
+    def _ensure_push_stream(
+        self, mode: BrokerMode, adapter: TInvestAdapter
+    ) -> TInvestPushStream | None:
+        if mode == BrokerMode.TINVEST_SANDBOX:
+            return None
+        existing = self._tinvest_push_streams.get(mode)
+        if existing is not None:
+            return existing
+        token = self._vault.get_token(vault_key_for_mode(mode))
+        if not token:
+            return None
+        created = TInvestPushStream(
+            token=token,
+            account_id=adapter.account_id,
+            market_url=self._settings.tinvest_market_stream_url,
+            orders_url=self._settings.tinvest_orders_stream_url,
+        )
+        self._tinvest_push_streams[mode] = created
+        try:
+            asyncio.get_running_loop().create_task(created.start())
+        except RuntimeError:
+            logger.debug("T-Invest push stream will start after event loop initialization.")
+        return created
 
     def push_order_update(self, event: OrderUpdateEvent) -> None:
         """Append an order lifecycle event to the multi-client ring buffer."""
@@ -598,6 +665,9 @@ class MarketHub:
 
     async def aclose(self) -> None:
         """Release stream caches and adapter references cleanly during shutdown."""
+        for push in self._tinvest_push_streams.values():
+            await push.aclose()
+        self._tinvest_push_streams.clear()
         self._tinvest_streams.clear()
         self._tinvest_adapters.clear()
         self._last_paper_orderbooks.clear()
@@ -892,6 +962,12 @@ class MarketHub:
             session.commit()
         self._tinvest_adapters[adapter.mode] = adapter
         self._tinvest_streams.pop(adapter.mode, None)
+        old_push = self._tinvest_push_streams.pop(adapter.mode, None)
+        if old_push is not None:
+            try:
+                asyncio.get_running_loop().create_task(old_push.aclose())
+            except RuntimeError:
+                logger.debug("Old T-Invest push stream will be released during shutdown.")
 
     def get_market_stats(self) -> dict[str, object]:
         return self._market_store.get_stats()
@@ -1614,6 +1690,7 @@ class MarketHub:
             "is_stale": is_stale,
             "source": ob_source,
             "feed_status": feed_status,
+            **self.get_transport_status(),
             "broker_error": broker_error,
             "simulator_enabled": sim_active,
             "session_is_open": session.is_open,
