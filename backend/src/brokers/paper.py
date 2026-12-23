@@ -6,7 +6,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -26,6 +26,7 @@ from src.db.sqlite import (
     utc_now,
 )
 from src.domain.instruments import InstrumentSpec, get_instrument_spec
+from src.domain.margin_limits import MarginLimitsView
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -226,6 +227,54 @@ class PaperBrokerAdapter:
     async def select_account(self, account_id: str) -> BrokerAccount:
         # Paper has one isolated local account; selection is deliberately idempotent.
         return (await self.get_accounts())[0]
+
+    async def get_margin_limits(self) -> MarginLimitsView:
+        summary = self.build_portfolio_summary()
+        with self._session_factory() as session:
+            blocked_orders = (
+                session.execute(
+                    select(PaperActiveOrder.reserved_cash_rub).where(
+                        PaperActiveOrder.account_id == self._account_id,
+                        PaperActiveOrder.status == "ACTIVE",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        blocked_orders_rub = q2(sum(blocked_orders, ZERO))
+        npr1 = q2(summary.total_equity_rub - summary.starting_margin_rub)
+        npr2 = q2(summary.total_equity_rub - summary.minimal_margin_rub)
+        ratio = (
+            q2(summary.total_equity_rub / summary.starting_margin_rub)
+            if summary.starting_margin_rub > ZERO
+            else None
+        )
+        status: Literal["NORMAL", "CAUTION", "MARGIN_CALL", "UNAVAILABLE"]
+        if npr2 < ZERO:
+            status = "MARGIN_CALL"
+        elif npr1 < ZERO:
+            status = "CAUTION"
+        else:
+            status = "NORMAL"
+        return MarginLimitsView(
+            account_id=self._account_id,
+            mode=BrokerMode.PAPER,
+            as_of=summary.updated_at,
+            source="paper",
+            npr1_rub=npr1,
+            npr2_rub=npr2,
+            uds_pct=q2(ratio * HUNDRED) if ratio is not None else None,
+            margin_sufficiency_ratio=ratio,
+            margin_status=status,
+            leverage_ratio=summary.leverage_ratio,
+            cash_t0_rub=summary.cash_rub,
+            cash_t1_rub=None,
+            free_cash_rub=summary.cash_rub,
+            blocked_go_rub=summary.starting_margin_rub,
+            blocked_orders_rub=blocked_orders_rub,
+            variation_margin_rub=summary.variation_margin_rub,
+            data_issues=["CASH_T1_UNAVAILABLE"],
+        )
 
     @property
     def pending_order_count(self) -> int:

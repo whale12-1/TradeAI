@@ -36,6 +36,7 @@ from src.brokers.base import (
 from src.core.logging import mask_token, redact_secrets
 from src.core.tls import create_ssl_context
 from src.domain.instruments import get_instrument_spec
+from src.domain.margin_limits import MarginLimitsView
 from src.domain.models import (
     ZERO,
     ActiveOrder,
@@ -1147,6 +1148,115 @@ class TInvestAdapter:
             margin_enabled=margin_enabled,
             positions=positions,
             updated_at=now,
+        )
+
+    async def get_margin_limits(self) -> MarginLimitsView:
+        account_id, _account_name = await self._ensure_account()
+        now = datetime.now(tz=UTC)
+        issues: list[str] = []
+        portfolio: PortfolioSummary | None = None
+        positions_data: dict[str, Any] | None = None
+        margin_data: dict[str, Any] | None = None
+
+        try:
+            portfolio = await self.get_portfolio()
+        except (BrokerError, BrokerAuthError):
+            issues.append("PORTFOLIO_UNAVAILABLE")
+
+        positions_endpoint = (
+            "SandboxService/GetSandboxPositions"
+            if self._mode == BrokerMode.TINVEST_SANDBOX
+            else "OperationsService/GetPositions"
+        )
+        try:
+            positions_data = await self._post_json(positions_endpoint, {"accountId": account_id})
+        except (BrokerError, BrokerAuthError):
+            issues.append("POSITIONS_UNAVAILABLE")
+
+        if self._mode != BrokerMode.TINVEST_SANDBOX:
+            try:
+                margin_data = await self._post_json(
+                    "UsersService/GetMarginAttributes", {"accountId": account_id}
+                )
+            except (BrokerError, BrokerAuthError):
+                issues.append("MARGIN_ATTRIBUTES_UNAVAILABLE")
+        else:
+            issues.append("MARGIN_ATTRIBUTES_UNAVAILABLE")
+
+        liquid = parse_quotation(margin_data.get("liquidPortfolio")) if margin_data else None
+        starting = parse_quotation(margin_data.get("startingMargin")) if margin_data else None
+        minimal = parse_quotation(margin_data.get("minimalMargin")) if margin_data else None
+        sufficiency = (
+            parse_quotation(margin_data.get("fundsSufficiencyLevel")) if margin_data else None
+        )
+        npr1 = q2(liquid - starting) if liquid is not None and starting is not None else None
+        npr2 = q2(liquid - minimal) if liquid is not None and minimal is not None else None
+        status: Literal["NORMAL", "CAUTION", "MARGIN_CALL", "UNAVAILABLE"]
+        if npr2 is not None and npr2 < ZERO:
+            status = "MARGIN_CALL"
+        elif npr1 is not None and npr1 < ZERO:
+            status = "CAUTION"
+        elif npr1 is not None and npr2 is not None:
+            status = "NORMAL"
+        else:
+            status = "UNAVAILABLE"
+
+        cash_t0: Decimal | None = None
+        blocked_orders: Decimal | None = None
+        if positions_data is not None:
+            money = positions_data.get("money")
+            money_rows = money if isinstance(money, list) else []
+            rub_total = ZERO
+            rub_seen = False
+            for item in money_rows:
+                if not isinstance(item, dict) or str(item.get("currency") or "").lower() != "rub":
+                    continue
+                value = parse_quotation(item)
+                if value is not None:
+                    rub_total += value
+                    rub_seen = True
+            if rub_seen:
+                cash_t0 = q2(rub_total)
+            blocked = positions_data.get("blocked")
+            blocked_rows = blocked if isinstance(blocked, list) else []
+            blocked_total = ZERO
+            blocked_seen = False
+            for item in blocked_rows:
+                if not isinstance(item, dict) or str(item.get("currency") or "").lower() != "rub":
+                    continue
+                value = parse_quotation(item)
+                if value is not None:
+                    blocked_total += value
+                    blocked_seen = True
+            if blocked_seen:
+                blocked_orders = q2(blocked_total)
+
+        if cash_t0 is None and portfolio is not None:
+            cash_t0 = portfolio.cash_rub
+            issues.append("CASH_T0_FROM_PORTFOLIO")
+        issues.extend(["CASH_T1_UNAVAILABLE", "BLOCKED_GO_UNAVAILABLE"])
+        variation = portfolio.variation_margin_rub if portfolio is not None else None
+        leverage = portfolio.leverage_ratio if portfolio is not None else None
+        return MarginLimitsView(
+            account_id=account_id,
+            mode=self._mode,
+            as_of=now,
+            source=(
+                "tinvest" if portfolio is not None or positions_data is not None else "unavailable"
+            ),
+            npr1_rub=npr1,
+            npr2_rub=npr2,
+            uds_pct=q2(sufficiency * Decimal("100")) if sufficiency is not None else None,
+            margin_sufficiency_ratio=sufficiency,
+            margin_status=status,
+            leverage_ratio=leverage,
+            cash_t0_rub=cash_t0,
+            cash_t1_rub=None,
+            free_cash_rub=npr1 if npr1 is not None else cash_t0,
+            blocked_go_rub=None,
+            blocked_orders_rub=blocked_orders,
+            variation_margin_rub=variation,
+            data_issues=list(dict.fromkeys(issues)),
         )
 
     async def get_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:

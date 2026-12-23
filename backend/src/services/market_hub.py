@@ -38,6 +38,7 @@ from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
 from src.db.market_store import MarketStore
 from src.db.sqlite import BrokerProfile, RiskAuditEvent, RiskSetting, utc_now
+from src.domain.margin_limits import MarginLimitsView
 from src.domain.microstructure import MicrostructureSnapshot, analyze_microstructure
 from src.domain.models import (
     ZERO,
@@ -844,6 +845,9 @@ class MarketHub:
 
     async def get_accounts(self) -> list[BrokerAccount]:
         return await self.active_broker.get_accounts()
+
+    async def get_margin_limits(self) -> MarginLimitsView:
+        return await self.active_broker.get_margin_limits()
 
     def build_tinvest_adapter_for_account(
         self, mode: BrokerMode, account_id: str | None = None

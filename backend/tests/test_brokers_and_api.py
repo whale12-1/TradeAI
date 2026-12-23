@@ -207,6 +207,15 @@ def _make_tinvest_transport(
         if url.endswith("UsersService/GetMarginAttributes"):
             return httpx.Response(400, json={"message": "Margin is not enabled"})
 
+        if url.endswith("OperationsService/GetPositions"):
+            return httpx.Response(
+                200,
+                json={
+                    "money": [{"currency": "rub", "units": "250000", "nano": 500000000}],
+                    "blocked": [{"currency": "rub", "units": "1250", "nano": 0}],
+                },
+            )
+
         if url.endswith("SandboxService/CancelSandboxOrder"):
             return httpx.Response(200, json={"time": "2026-12-19T14:00:00Z"})
 
@@ -431,6 +440,15 @@ def test_api_auth_rest_and_broker_connect(tmp_path: Path) -> None:
         )
         assert selected.status_code == 200
         assert selected.json()["account_id"] == "prod-acc-iis"
+
+        margin = client.get("/api/v1/broker/margin-limits", headers=headers)
+        assert margin.status_code == 200
+        margin_body = margin.json()
+        assert margin_body["source"] == "tinvest"
+        assert margin_body["margin_status"] == "UNAVAILABLE"
+        assert margin_body["cash_t0_rub"] == "250000.50"
+        assert margin_body["blocked_orders_rub"] == "1250.00"
+        assert margin_body["cash_t1_rub"] is None
 
         # Confirm SQLite broker_profiles never stores the raw token.
         engine = create_sqlite_engine(settings.resolved_sqlite_path)

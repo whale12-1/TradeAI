@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from src.brokers.base import BrokerAccount, BrokerAuthError, BrokerError
 from src.core.logging import redact_secrets
+from src.domain.margin_limits import MarginLimitsView
 from src.domain.models import BrokerMode
 from src.services.market_hub import MarketHub
 from src.services.reconciliation import ReconciliationService
@@ -45,7 +46,10 @@ def create_broker_router(
                 account_id_override=selected.account_id,
             )
             if report.status == "ERROR":
-                raise HTTPException(status_code=409, detail="Сверка выбранного счёта завершилась ошибкой.")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Сверка выбранного счёта завершилась ошибкой.",
+                )
             hub.commit_selected_account(candidate, selected)
             return selected
         except HTTPException:
@@ -56,5 +60,14 @@ def create_broker_router(
             message = redact_secrets(str(exc))
             status = 404 if "отсутствует" in message else 409
             raise HTTPException(status_code=status, detail=message) from None
+
+    @router.get("/margin-limits", response_model=MarginLimitsView)
+    async def margin_limits() -> MarginLimitsView:
+        try:
+            return await hub.get_margin_limits()
+        except BrokerAuthError as exc:
+            raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
+        except BrokerError as exc:
+            raise HTTPException(status_code=503, detail=redact_secrets(str(exc))) from None
 
     return router

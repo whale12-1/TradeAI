@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Protocol
 
+from src.domain.margin_limits import MarginLimitsView
 from src.domain.models import (
     ActiveOrder,
     BrokerMode,
@@ -152,6 +153,8 @@ class BrokerAdapter(Protocol):
     async def get_accounts(self) -> list[BrokerAccount]: ...
 
     async def select_account(self, account_id: str) -> BrokerAccount: ...
+
+    async def get_margin_limits(self) -> MarginLimitsView: ...
 
     async def get_portfolio(self) -> PortfolioSummary: ...
 
