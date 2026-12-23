@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "rea
 import { ShieldAlert, ShieldCheck, X, Zap } from "lucide-react";
 import { domClickOrder, domPreviewBracket } from "../../lib/api";
 import { formatPrice, formatRub, formatSignedRub } from "../../lib/format";
+import { decimalCompare } from "../../lib/format";
+import { fetchExchangeSpec } from "../../lib/marketExchangeApi";
+import type { ExchangeSpecView } from "../../types/exchange";
 import type {
   ActiveOrder,
   BrokerMode,
@@ -86,9 +89,11 @@ export function DomProPanel({
   const [execBusy, setExecBusy] = useState<"flatten" | "cancel" | null>(null);
   const [hoverPreview, setHoverPreview] = useState<DomBracketPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exchangeSpec, setExchangeSpec] = useState<ExchangeSpecView | null>(null);
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const exchangeAbortRef = useRef<AbortController | null>(null);
 
   const isLiveOrReadonly = brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly";
 
@@ -106,6 +111,22 @@ export function DomProPanel({
       }
     };
   }, []);
+
+  useEffect(() => {
+    exchangeAbortRef.current?.abort();
+    setExchangeSpec(null);
+    const controller = new AbortController();
+    exchangeAbortRef.current = controller;
+    void fetchExchangeSpec(ticker, controller.signal).then((value) => { if (!controller.signal.aborted) setExchangeSpec(value); }).catch(() => undefined);
+    return () => controller.abort();
+  }, [ticker]);
+
+  const priceOutsideLimits = useCallback((price: string) => {
+    if (!exchangeSpec || exchangeSpec.market_data_stale) return false;
+    const below = exchangeSpec.price_limit_down !== null && decimalCompare(price, exchangeSpec.price_limit_down) === -1;
+    const above = exchangeSpec.price_limit_up !== null && decimalCompare(price, exchangeSpec.price_limit_up) === 1;
+    return below || above;
+  }, [exchangeSpec]);
 
   const bids = useMemo(() => orderbook?.bids ?? [], [orderbook?.bids]);
   const asks = useMemo(() => orderbook?.asks ?? [], [orderbook?.asks]);
@@ -515,6 +536,7 @@ export function DomProPanel({
       </div>
 
       {/* Position + Spread + Hover Risk/RR Strip */}
+      {exchangeSpec && !exchangeSpec.market_data_stale && (exchangeSpec.price_limit_down !== null || exchangeSpec.price_limit_up !== null || exchangeSpec.is_discrete_auction) && <div className="shrink-0 h-6 px-2.5 border-b border-[var(--border-subtle)] flex items-center gap-2 text-[10px] bg-[var(--bg-surface)]"><span data-testid="dom-price-limits" className="font-num tabular-nums text-[var(--text-secondary)]">Планки: {formatPrice(exchangeSpec.price_limit_down)} — {formatPrice(exchangeSpec.price_limit_up)}</span>{exchangeSpec.is_discrete_auction === true && <Badge variant="warning" data-testid="dom-discrete-auction">Дискретный аукцион</Badge>}</div>}
       <div className="shrink-0 px-2.5 h-6 border-b border-white/[0.06] bg-[#09090B] flex items-center justify-between gap-2 text-[10px]">
         <div className="flex items-center gap-2 min-w-0">
           <span data-testid="dom-pro-spread" className="text-[#A1A1AA] whitespace-nowrap">
@@ -580,6 +602,7 @@ export function DomProPanel({
                   onClick={() => void handleClickLevel("BID", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
+                  } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}
                 >
                   <span
@@ -621,6 +644,7 @@ export function DomProPanel({
                   onClick={() => void handleClickLevel("ASK", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_-2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
+                  } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}
                 >
                   <span

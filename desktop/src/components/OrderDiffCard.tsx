@@ -73,6 +73,8 @@ const CHECK_CODE_LABELS: Record<string, { label: string; textCls: string }> = {
   MAX_TRADES_PER_DAY: { label: "Лимит сделок/день", textCls: "text-[#EF4444]" },
   LOW_PERSONAL_EDGE: { label: "Низкий личный edge", textCls: "text-[#EF4444]" },
   ACTIVE_NEWS_SHOCK: { label: "Новостной шок", textCls: "text-[#F59E0B]" },
+  PRICE_LIMIT_BREACH: { label: "Цена вне планок MOEX", textCls: "text-[#EF4444]" },
+  DISCRETE_AUCTION: { label: "Дискретный аукцион", textCls: "text-[#F59E0B]" },
 };
 
 const SHOCK_SENTIMENT_LABELS: Record<string, string> = {

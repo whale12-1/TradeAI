@@ -339,6 +339,12 @@ export interface ScreenerRow {
   regime: string | null;
   active_news_shock: boolean;
   ytm_pct: string | null;
+  price_limit_up?: string | null;
+  price_limit_down?: string | null;
+  open_interest?: number | null;
+  open_interest_delta?: number | null;
+  trading_status?: string | null;
+  is_discrete_auction?: boolean | null;
   plugin_signals: Record<string, ScreenerPluginSignal>;
 }
 
@@ -366,6 +372,11 @@ export interface WideInstrument {
   numtrades: number | null;
   lot_size: number;
   open_interest: number | null;
+  open_interest_delta?: number | null;
+  price_limit_up?: string | null;
+  price_limit_down?: string | null;
+  trading_status?: string | null;
+  is_discrete_auction?: boolean | null;
   ytm_pct: string | null;
   updated_at: string;
 }

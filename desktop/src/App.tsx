@@ -71,7 +71,6 @@ import {
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
-import { AlertsPopover } from "./components/command/AlertsPopover";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
@@ -181,6 +180,14 @@ const NewsShockBanner = lazy(() =>
   import("./components/NewsShockBanner").then((module) => ({ default: module.NewsShockBanner })),
 );
 const AccountMarginModal = lazy(() => import("./components/broker/AccountMarginModal").then((module) => ({ default: module.AccountMarginModal })));
+const AlertsPopover = lazy(() =>
+  import("./components/command/AlertsPopover").then((module) => ({ default: module.AlertsPopover })),
+);
+const MarketTransportIndicator = lazy(() =>
+  import("./components/market/MarketTransportIndicator").then((module) => ({
+    default: module.MarketTransportIndicator,
+  })),
+);
 const BarReplayBar = lazy(() =>
   import("./components/BarReplayBar").then((module) => ({ default: module.BarReplayBar })),
 );
@@ -2528,15 +2535,17 @@ export function App() {
         onOpenAccountMargin={() => setAccountMarginOpen(true)}
         marginStatus={marginStatus}
         alertsSlot={
-          <AlertsPopover
-            activeTicker={activeTicker}
-            lastPrice={activeQuote?.last_price ?? null}
-            alerts={alerts}
-            open={alertsPopoverOpen}
-            onToggle={() => setAlertsPopoverOpen((prev) => !prev)}
-            onRefresh={refreshAlertsData}
-            onJournalEvent={pushEvent}
-          />
+          <Suspense fallback={null}>
+            <AlertsPopover
+              activeTicker={activeTicker}
+              lastPrice={activeQuote?.last_price ?? null}
+              alerts={alerts}
+              open={alertsPopoverOpen}
+              onToggle={() => setAlertsPopoverOpen((prev) => !prev)}
+              onRefresh={refreshAlertsData}
+              onJournalEvent={pushEvent}
+            />
+          </Suspense>
         }
         dailyBriefSlot={
           <button
@@ -2877,6 +2886,11 @@ export function App() {
           null
         }
         brokerError={brokerError}
+        transportSlot={
+          <Suspense fallback={null}>
+            <MarketTransportIndicator />
+          </Suspense>
+        }
       />
 
       {newsShocks.length > 0 && (

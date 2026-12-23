@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   Blocks,
   Bot,
@@ -59,6 +59,7 @@ export interface StatusBarProps {
   brokerConnected?: boolean;
   brokerAccountId?: string | null;
   brokerError?: string | null;
+  transportSlot?: ReactNode;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -153,6 +154,7 @@ export function StatusBar({
   brokerConnected,
   brokerAccountId = null,
   brokerError = null,
+  transportSlot,
 }: StatusBarProps) {
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -269,6 +271,8 @@ export function StatusBar({
         })()}
 
         <span className="h-3 w-px bg-[var(--border-subtle)] shrink-0" aria-hidden="true" />
+
+        {transportSlot}
 
         {/* Feed & WS status */}
         <span className="inline-flex items-center gap-1.5 px-1 shrink-0 whitespace-nowrap">

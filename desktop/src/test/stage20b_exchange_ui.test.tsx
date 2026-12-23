@@ -2,6 +2,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountMarginModal } from "../components/broker/AccountMarginModal";
 import { TopBar } from "../components/TopBar";
+import { StatusBar } from "../components/StatusBar";
+import { DomProPanel } from "../components/dom/DomProPanel";
+import { MarketScreenerView } from "../components/MarketScreenerView";
+import { OrderDiffCard } from "../components/OrderDiffCard";
+import { MarketTransportIndicator } from "../components/market/MarketTransportIndicator";
+import type { OrderDiffView, Orderbook } from "../types/api";
 
 const brokerMocks = vi.hoisted(() => ({
   fetchBrokerAccounts: vi.fn(),
@@ -10,6 +16,28 @@ const brokerMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../lib/brokerAccountApi", () => brokerMocks);
+
+const exchangeMocks = vi.hoisted(() => ({
+  fetchMarketTransportStatus: vi.fn(),
+  fetchExchangeSpec: vi.fn(),
+}));
+vi.mock("../lib/marketExchangeApi", () => exchangeMocks);
+
+const apiMocks = vi.hoisted(() => ({
+  fetchQuikScreener: vi.fn(),
+  downloadScreenerCsv: vi.fn(),
+  domClickOrder: vi.fn(),
+  domPreviewBracket: vi.fn(),
+}));
+vi.mock("../lib/api", async () => ({ ...(await vi.importActual<typeof import("../lib/api")>("../lib/api")), ...apiMocks }));
+
+const OB: Orderbook = { ticker: "SiH7", bids: [{ price: "89900", quantity: 1, total_rub: "89900" }], asks: [{ price: "111000", quantity: 1, total_rub: "111000" }], spread_abs: "21100", spread_pct: "1", updated_at: "2026-12-23T12:00:00Z", source: "moex" };
+
+const DIFF: OrderDiffView = {
+  id: "diff-20b", broker_mode: "paper", source: "manual_ticket", ticker: "SiH7", ticker_name: "Si", sector: "FORTS", side: "buy", order_type: "LIMIT", limit_price: "111000", lots: 1, quantity: 1, lot_size: 1, entry_price: "111000", stop_loss: null, take_profit: null, stop_distance_pct: null, take_distance_pct: null, notional_rub: "111000", commission_rub: "1", total_cash_impact_rub: "-111001", commission_rate_pct: "0.01", risk_rub: null, risk_pct: null, potential_profit_rub: null, risk_reward_ratio: null, status: "DRAFT", verdict: "BLOCK",
+  before: { cash_rub: "200000", position_lots: 0, position_qty: 0, position_value_rub: "0", ticker_weight_pct: "0", sector_weight_pct: "0" }, after: { cash_rub: "88999", position_lots: 1, position_qty: 1, position_value_rub: "111000", ticker_weight_pct: "55", sector_weight_pct: "55" },
+  checks: [{ code: "PRICE_LIMIT_BREACH", severity: "BLOCK", message: "За планками" }, { code: "DISCRETE_AUCTION", severity: "WARN", message: "Активен аукцион" }], execution: null, reason: "test", created_at: "2026-12-23T12:00:00Z", updated_at: "2026-12-23T12:00:00Z", executed_at: null,
+};
 
 describe("Stage 20B exchange UI", () => {
   beforeEach(() => {
@@ -26,6 +54,12 @@ describe("Stage 20B exchange UI", () => {
       variation_margin_rub: null, data_issues: ["FORTS_GO_UNAVAILABLE"],
     });
     brokerMocks.selectBrokerAccount.mockResolvedValue({ account_id: "acc-2", name: "ИИС", account_type: "IIS", status: "OPEN", access_level: "FULL_ACCESS", is_active: true, opened_at: null });
+    exchangeMocks.fetchMarketTransportStatus.mockResolvedValue({ feed_status: "broker", transport_mode: "grpc_stream", stream_connected: true, stream_reconnects: 2, last_fallback_reason: null });
+    exchangeMocks.fetchExchangeSpec.mockResolvedValue({ ticker: "SiH7", board: "RFUD", asset_class: "futures", lot_size: 1, price_step: "1", step_price: "1", point_value: "1", initial_margin_rub: "10000", clearing_windows_msk: [], price_limit_up: "110000", price_limit_down: "90000", open_interest: 100, open_interest_delta: 5, trading_status: "D", is_discrete_auction: true, market_data_updated_at: "2026-12-23T12:00:00Z", market_data_stale: false });
+    apiMocks.fetchQuikScreener.mockResolvedValue({ rows: [
+      { ticker: "SiH7", name: "Si", asset_class: "futures", board: "RFUD", last_price: "100", change_pct: "1", turnover_rub: "1", spread_bps: "1", rvol: "1", vwap_dist_pct: "1", regime: null, active_news_shock: false, ytm_pct: null, open_interest: 10, open_interest_delta: -2, is_discrete_auction: true, plugin_signals: {} },
+      { ticker: "BRH7", name: "BR", asset_class: "futures", board: "RFUD", last_price: "100", change_pct: "1", turnover_rub: "1", spread_bps: "1", rvol: "1", vwap_dist_pct: "1", regime: null, active_news_shock: false, ytm_pct: null, open_interest: 20, open_interest_delta: 4, is_discrete_auction: false, plugin_signals: {} },
+    ], count: 2, total_count: 2, universe_counts: { stocks: 0, futures: 2, bonds: 0 }, asset_class: "all", preset: "all", sort_by: "turnover_rub", sort_dir: "desc" });
   });
 
   it("shows MARGIN_CALL, preserves zero, renders null as dash and switches a confirmed LIVE account", async () => {
@@ -49,5 +83,46 @@ describe("Stage 20B exchange UI", () => {
     fireEvent.click(screen.getByTestId("topbar-account-margin"));
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("topbar-margin-alert")).toBeInTheDocument();
+  });
+
+  it("renders Push and REST transport states with reconnect and fallback details", async () => {
+    const { unmount } = render(<StatusBar brokerMode="paper" wsConnected transportSlot={<MarketTransportIndicator />} />);
+    expect(await screen.findByTestId("transport-status")).toHaveTextContent("Push");
+    expect(screen.getByTestId("transport-status")).toHaveAttribute("title", expect.stringContaining("2"));
+    unmount();
+    exchangeMocks.fetchMarketTransportStatus.mockResolvedValue({ feed_status: "broker", transport_mode: "rest_polling", stream_connected: false, stream_reconnects: 3, last_fallback_reason: "STREAM_FAILED" });
+    render(<StatusBar brokerMode="tinvest_sandbox" wsConnected transportSlot={<MarketTransportIndicator />} />);
+    expect(await screen.findByTestId("transport-status")).toHaveTextContent("REST");
+    expect(screen.getByTestId("transport-status")).toHaveAttribute("title", expect.stringContaining("STREAM_FAILED"));
+  });
+
+  it("shows confirmed price limits and discrete auction and aborts exchange request on ticker change", async () => {
+    let firstSignal: AbortSignal | undefined;
+    exchangeMocks.fetchExchangeSpec.mockImplementationOnce((_ticker: string, signal: AbortSignal) => { firstSignal = signal; return new Promise(() => undefined); }).mockResolvedValueOnce({ ticker: "BRH7", board: "RFUD", asset_class: "futures", lot_size: 1, price_step: "1", step_price: "1", point_value: "1", initial_margin_rub: null, clearing_windows_msk: [], price_limit_up: "120", price_limit_down: "80", open_interest: 10, open_interest_delta: 1, trading_status: "D", is_discrete_auction: true, market_data_updated_at: "2026-12-23T12:00:00Z", market_data_stale: false });
+    const { rerender } = render(<DomProPanel ticker="SiH7" orderbook={OB} tradingHalted={false} />);
+    rerender(<DomProPanel ticker="BRH7" orderbook={{ ...OB, ticker: "BRH7" }} tradingHalted={false} />);
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
+    expect(await screen.findByTestId("dom-price-limits")).toHaveTextContent("80,00 — 120,00");
+    expect(screen.getByTestId("dom-discrete-auction")).toBeInTheDocument();
+  });
+
+  it("maps the actual 20B-1 risk codes", () => {
+    render(<OrderDiffCard diff={DIFF} />);
+    expect(screen.getByTestId("risk-check-badge-PRICE_LIMIT_BREACH")).toHaveTextContent("Цена вне планок MOEX");
+    expect(screen.getByTestId("risk-check-badge-DISCRETE_AUCTION")).toHaveTextContent("Дискретный аукцион");
+  });
+
+  it("adds OI columns, DA badge and explicitly sorts only the current page", async () => {
+    render(<MarketScreenerView activeTicker="SiH7" onSelectTicker={vi.fn()} onOpenConditionalOrder={vi.fn()} onAskCopilot={vi.fn()} />);
+    await screen.findByTestId("screener-row-SiH7");
+    fireEvent.click(screen.getByTestId("screener-columns-btn"));
+    fireEvent.click(screen.getByTestId("screener-col-toggle-open_interest"));
+    fireEvent.click(screen.getByTestId("screener-col-toggle-open_interest_delta"));
+    fireEvent.click(screen.getByTestId("screener-th-open_interest"));
+    await waitFor(() => expect(apiMocks.fetchQuikScreener).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("screener-local-sort-note")).toHaveTextContent("текущей странице");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("20");
+    expect(screen.getByTestId("screener-row-SiH7")).toHaveTextContent("ДА");
   });
 });

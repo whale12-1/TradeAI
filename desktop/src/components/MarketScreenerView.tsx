@@ -67,6 +67,8 @@ const BASE_COLUMNS: BaseColumnDef[] = [
   { key: "vwap_dist_pct", label: "К VWAP %", align: "right", sortable: true, defaultVisible: true },
   { key: "regime", label: "Режим", align: "center", sortable: true, defaultVisible: true },
   { key: "ytm_pct", label: "YTM %", align: "right", sortable: true, defaultVisible: true },
+  { key: "open_interest", label: "ОИ", align: "right", sortable: true, defaultVisible: false },
+  { key: "open_interest_delta", label: "Δ ОИ", align: "right", sortable: true, defaultVisible: false },
 ];
 
 const PRESET_OPTIONS: Array<{ value: PresetId; label: string; testId: string }> = [
@@ -317,6 +319,19 @@ export function MarketScreenerView({
     }
   };
 
+  const displayedRows = useMemo(() => {
+    if (sortBy !== "open_interest" && sortBy !== "open_interest_delta") return rows;
+    const next = [...rows];
+    next.sort((a, b) => {
+      const av = a[sortBy];
+      const bv = b[sortBy];
+      if (av === null || av === undefined) return bv === null || bv === undefined ? 0 : 1;
+      if (bv === null || bv === undefined) return -1;
+      return sortDir === "asc" ? av - bv : bv - av;
+    });
+    return next;
+  }, [rows, sortBy, sortDir]);
+
   const renderSortIcon = (colKey: string) => {
     if (sortBy !== colKey) {
       return <ArrowUpDown className="h-3 w-3 opacity-35 shrink-0" strokeWidth={1.5} />;
@@ -339,6 +354,7 @@ export function MarketScreenerView({
               Шок
             </Badge>
           )}
+          {row.is_discrete_auction === true && <Badge variant="warning" title="Дискретный аукцион">ДА</Badge>}
         </div>
       );
     }
@@ -415,6 +431,11 @@ export function MarketScreenerView({
           {formatPercent(row.ytm_pct, false, 2)}
         </span>
       );
+    }
+    if (colKey === "open_interest" || colKey === "open_interest_delta") {
+      const value = row[colKey];
+      const cls = colKey === "open_interest_delta" && value !== null && value !== undefined ? value > 0 ? "text-[#22C55E]" : value < 0 ? "text-[#EF4444]" : "text-[var(--text-secondary)]" : "text-[var(--text-secondary)]";
+      return <span className={`font-num tabular-nums ${cls}`}>{value === null || value === undefined ? "—" : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0, signDisplay: colKey === "open_interest_delta" ? "exceptZero" : "auto" }).format(value)}</span>;
     }
     return <span className="text-[#71717A]">—</span>;
   };
@@ -597,6 +618,7 @@ export function MarketScreenerView({
       </div>
 
       {/* Table Body */}
+      {(sortBy === "open_interest" || sortBy === "open_interest_delta") && <div data-testid="screener-local-sort-note" className="px-3 py-1 border-b border-[var(--border-subtle)] text-[10px] text-[#F59E0B]">Сортировка ОИ применяется к текущей странице.</div>}
       <div className="flex-1 min-h-0 overflow-auto">
         {error && (
           <div className="m-3 px-3 py-2 rounded-md border border-red-500/25 bg-red-500/10 text-[12px] text-red-300 flex items-center justify-between gap-2">
@@ -671,7 +693,7 @@ export function MarketScreenerView({
             </thead>
 
             <tbody>
-              {rows.map((row) => {
+              {displayedRows.map((row) => {
                 const isActive = row.ticker === activeTicker;
                 return (
                   <tr
