@@ -378,6 +378,18 @@ class OptionsChainService:
                 finally:
                     self._client = None
 
+    def get_cached_expiries(self) -> dict[str, list[date]]:
+        """Return a non-blocking snapshot of already cached option expiries."""
+        with self._lock:
+            index = self._cached_index
+            if index is None:
+                return {}
+            result: dict[str, set[date]] = {}
+            for contracts in index.values():
+                for contract in contracts:
+                    result.setdefault(contract.underlying_asset, set()).add(contract.expiry_date)
+            return {key: sorted(values) for key, values in result.items()}
+
     def _get_client_locked(self) -> httpx.Client:
         if self._client is None or self._client.is_closed:
             ctx = create_ssl_context()

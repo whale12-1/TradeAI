@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from src.brokers.base import BrokerError, OrderRequest
 from src.brokers.paper import PaperBrokerAdapter
 from src.db.sqlite import create_sqlite_engine, init_sqlite_db, make_session_factory
 from src.domain.models import OrderSide
+from src.services.calendar import CalendarService
 from src.services.chart import ChartAnnotationInput, ChartService
 from src.services.screener import ScreenerRow, ScreenerService
 
@@ -113,3 +115,43 @@ def test_chart_annotations_include_global_and_seed_is_idempotent(tmp_path: Path)
     ]
     assert len(service.list_presets()) == 3
     assert len(ChartService(factory).list_presets()) == 3
+
+
+@pytest.mark.asyncio
+async def test_calendar_is_deterministic_and_marks_portfolio(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+    fixed = datetime(2026, 12, 23, 12, tzinfo=UTC)
+
+    class _Bonds:
+        def get_bond(self, _ticker: str) -> None:
+            return None
+
+    class _Wide:
+        def list_instruments(self, _asset_class: str) -> list[object]:
+            return []
+
+    class _Options:
+        def get_cached_expiries(self) -> dict[str, list[date]]:
+            return {"SBER": [fixed.date() + timedelta(days=5)]}
+
+    service = CalendarService(
+        portfolio_provider=paper.get_portfolio,
+        bonds_service=_Bonds(),
+        wide_feed=_Wide(),
+        options_service=_Options(),
+        moex_base_url="https://iss.moex.com/iss",
+        now_utc=lambda: fixed,
+        allow_live_fetch=False,
+    )
+    try:
+        response = await service.get_events(
+            days_ahead=30,
+            scope="portfolio",
+            event_types={"OPTIONS_EXPIRY"},
+        )
+    finally:
+        await service.close()
+    assert response.events[0].ticker == "SBER"
+    assert response.events[0].title == "Экспирация опционов"
+    assert response.events[0].in_portfolio is True
+    assert response.events[0].amount_per_unit_rub is None

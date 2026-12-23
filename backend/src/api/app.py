@@ -30,6 +30,7 @@ from src.api.routers.bonds import create_bonds_router
 from src.api.routers.bootstrap import create_bootstrap_router
 from src.api.routers.bots import create_bots_router
 from src.api.routers.broker import create_broker_router
+from src.api.routers.calendar import create_calendar_router
 from src.api.routers.chart import create_chart_router
 from src.api.routers.copilot import create_copilot_router
 from src.api.routers.dom import create_dom_router
@@ -73,6 +74,7 @@ from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bonds_analytics import BondsAnalyticsService
 from src.services.bootstrap import BootstrapService
+from src.services.calendar import CalendarService
 from src.services.chart import ChartService
 from src.services.conditional_orders import ConditionalOrderService
 from src.services.hardware import HardwareTelemetryService
@@ -531,6 +533,14 @@ def create_app(
         session_factory=session_factory,
         chain_service=options_chain_service,
     )
+    calendar_service = CalendarService(
+        portfolio_provider=hub.get_portfolio,
+        bonds_service=bonds_service,
+        wide_feed=wide_feed,
+        options_service=options_chain_service,
+        moex_base_url=cfg.moex_base_url,
+        allow_live_fetch=allow_live_moex,
+    )
     bot_runner = BotRunnerService(
         session_factory=session_factory,
         market_store=resolved_store,
@@ -784,6 +794,7 @@ def create_app(
             await news_radar.stop()
             await hardware_service.stop()
             options_chain_service.close()
+            await calendar_service.close()
             bonds_analytics_service.close()
             await hub.aclose()
             model_hub.shutdown()
@@ -803,6 +814,7 @@ def create_app(
     application.state.backtest_service = backtest_service
     application.state.order_service = order_service
     application.state.chart_service = chart_service
+    application.state.calendar_service = calendar_service
     application.state.model_hub = model_hub
     application.state.copilot_service = copilot_service
     application.state.journal_service = journal_service
@@ -837,6 +849,7 @@ def create_app(
     application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_chart_router(chart_service))
+    application.include_router(create_calendar_router(calendar_service))
     application.include_router(
         create_dom_router(
             order_service,
