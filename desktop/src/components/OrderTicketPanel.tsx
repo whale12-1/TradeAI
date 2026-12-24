@@ -1,19 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert, X } from "lucide-react";
-import { createOrderDiff } from "../lib/api";
-import type { OrderDiffView, OrderSide, OrderType } from "../types/api";
+import { fetchExchangeSpec } from "../lib/marketExchangeApi";
+import { formatPrice, formatRub } from "../lib/format";
+import type {
+  BondPriceFromYtmResult,
+  BrokerMode,
+  ExchangeSpecView,
+  OrderDiffView,
+  OrderSide,
+  OrderType,
+  TimeInForce,
+} from "../types/api";
 import { OrderDiffCard } from "./OrderDiffCard";
 
 interface OrderTicketPanelProps {
   ticker: string;
   referencePrice?: string | null;
   tradingHalted: boolean;
+  brokerMode?: BrokerMode;
   onClose?: () => void;
   onDraftCreated?: (diff: OrderDiffView) => void;
   onApproveDiff: (diffId: string) => Promise<void>;
   onRejectDiff: (diffId: string) => Promise<void>;
   onShowDiffOnChart?: (diff: OrderDiffView) => void;
 }
+
+const TIF_OPTIONS: TimeInForce[] = ["DAY", "IOC", "FOK", "POST_ONLY"];
 
 function normalizeDecimalInput(raw: string): string | null {
   const cleaned = raw.trim().replace(/\s+/g, "").replace(",", ".");
@@ -30,6 +42,7 @@ export function OrderTicketPanel({
   ticker,
   referencePrice,
   tradingHalted,
+  brokerMode = "paper",
   onClose,
   onDraftCreated,
   onApproveDiff,
@@ -46,14 +59,87 @@ export function OrderTicketPanel({
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewDiff, setPreviewDiff] = useState<OrderDiffView | null>(null);
+  const [exchangeSpec, setExchangeSpec] = useState<ExchangeSpecView | null>(null);
+  const [timeInForce, setTimeInForce] = useState<TimeInForce>("DAY");
+  const [bondMode, setBondMode] = useState<"price" | "ytm">("price");
+  const [ytmInput, setYtmInput] = useState("");
+  const [ytmPricing, setYtmPricing] = useState<BondPriceFromYtmResult | null>(null);
+  const [ytmLoading, setYtmLoading] = useState(false);
+  const exchangeAbortRef = useRef<AbortController | null>(null);
+  const ytmAbortRef = useRef<AbortController | null>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const isBond = exchangeSpec?.board === "TQOB" || exchangeSpec?.board === "TQCB";
+  const isReadOnly = brokerMode === "tinvest_readonly";
 
   useEffect(() => {
     setPreviewDiff(null);
     setError(null);
+    setBondMode("price");
+    setYtmInput("");
+    setYtmPricing(null);
     if (referencePrice) {
       setLimitPriceInput(referencePrice.replace(".", ","));
     }
   }, [ticker, referencePrice]);
+
+  useEffect(() => {
+    exchangeAbortRef.current?.abort();
+    setExchangeSpec(null);
+    const controller = new AbortController();
+    exchangeAbortRef.current = controller;
+    void fetchExchangeSpec(ticker, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setExchangeSpec(value);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [ticker]);
+
+  useEffect(() => {
+    const supported = exchangeSpec?.supported_time_in_force ?? ["DAY"];
+    const validForOrderType = orderType === "LIMIT" || timeInForce === "DAY";
+    if (!supported.includes(timeInForce) || !validForOrderType) setTimeInForce("DAY");
+  }, [exchangeSpec?.supported_time_in_force, orderType, timeInForce]);
+
+  useEffect(() => {
+    ytmAbortRef.current?.abort();
+    setYtmPricing(null);
+    if (!isBond || bondMode !== "ytm" || document.hidden) return;
+    const targetYtm = normalizeDecimalInput(ytmInput);
+    const lots = Number.parseInt(lotsInput.trim(), 10);
+    if (!targetYtm || !Number.isSafeInteger(lots) || lots < 1) return;
+    const controller = new AbortController();
+    ytmAbortRef.current = controller;
+    const timer = window.setTimeout(() => {
+      setYtmLoading(true);
+      void import("../lib/bondOrderApi")
+        .then(({ priceBondFromYtm }) => priceBondFromYtm(ticker, targetYtm, lots, controller.signal))
+        .then((value) => {
+          if (!controller.signal.aborted) setYtmPricing(value);
+        })
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setError(err instanceof Error ? err.message : "Не удалось рассчитать цену по YTM.");
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setYtmLoading(false);
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [bondMode, isBond, lotsInput, ticker, ytmInput]);
+
+  useEffect(
+    () => () => {
+      exchangeAbortRef.current?.abort();
+      ytmAbortRef.current?.abort();
+      submitAbortRef.current?.abort();
+    },
+    [],
+  );
 
   const handleBuildPreview = async () => {
     setError(null);
@@ -65,7 +151,7 @@ export function OrderTicketPanel({
 
     let limitPrice: string | undefined;
     if (orderType === "LIMIT") {
-      const normalized = normalizeDecimalInput(limitPriceInput);
+      const normalized = isBond && bondMode === "ytm" ? ytmPricing?.price_pct ?? null : normalizeDecimalInput(limitPriceInput);
       if (!normalized) {
         setError("Для лимитной заявки укажите корректную цену лимита.");
         return;
@@ -86,8 +172,12 @@ export function OrderTicketPanel({
     }
 
     setSubmitting(true);
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
     try {
-      const draft = await createOrderDiff({
+      const { createExecutionOrderDiff } = await import("../lib/executionApi");
+      const draft = await createExecutionOrderDiff({
         ticker,
         side,
         order_type: orderType,
@@ -95,15 +185,18 @@ export function OrderTicketPanel({
         limit_price: limitPrice,
         stop_loss: stopLoss ?? undefined,
         take_profit: takeProfit ?? undefined,
+        time_in_force: timeInForce,
         source: "manual_ticket",
         reason: `Ручной тикет (${side.toUpperCase()} ${orderType} ${parsedLots} лот.)`,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setPreviewDiff(draft);
       onDraftCreated?.(draft);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "Не удалось сформировать Order Diff.");
     } finally {
-      setSubmitting(false);
+      if (!controller.signal.aborted) setSubmitting(false);
     }
   };
 
@@ -222,6 +315,29 @@ export function OrderTicketPanel({
           </button>
         </div>
 
+        <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-muted)]">
+          <span>TIF</span>
+          <select
+            value={timeInForce}
+            onChange={(event) => setTimeInForce(event.target.value as TimeInForce)}
+            data-testid="ticket-tif-select"
+            className="h-[26px] rounded bg-[var(--bg-elevated)] px-2 text-[10.5px] text-[var(--text-primary)] outline-none"
+          >
+            {TIF_OPTIONS.map((value) => (
+              <option
+                key={value}
+                value={value}
+                disabled={
+                  !(exchangeSpec?.supported_time_in_force ?? ["DAY"]).includes(value) ||
+                  (orderType !== "LIMIT" && value !== "DAY")
+                }
+              >
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+
         {/* Lots */}
         <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
           <span>Лоты</span>
@@ -248,19 +364,48 @@ export function OrderTicketPanel({
         </label>
 
         {/* Limit price */}
+        {isBond && orderType === "LIMIT" && (
+          <div className="inline-flex h-[26px] items-center rounded bg-[var(--bg-elevated)] p-0.5 text-[10px]">
+            <button
+              type="button"
+              data-testid="bond-mode-price"
+              onClick={() => setBondMode("price")}
+              className={`h-5 rounded px-2 ${bondMode === "price" ? "bg-white/[0.10] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}
+            >
+              По цене %
+            </button>
+            <button
+              type="button"
+              data-testid="bond-mode-ytm"
+              onClick={() => setBondMode("ytm")}
+              className={`h-5 rounded px-2 ${bondMode === "ytm" ? "bg-white/[0.10] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}
+            >
+              По доходности (YTM %)
+            </button>
+          </div>
+        )}
         {orderType === "LIMIT" && (
           <label className="flex flex-col gap-0.5 text-[10px] text-[#A1A1AA]">
-            <span>Цена лимита, ₽</span>
+            <span>{isBond ? (bondMode === "ytm" ? "YTM, %" : "Цена, %") : "Цена лимита, ₽"}</span>
             <input
               type="text"
               inputMode="decimal"
-              value={limitPriceInput}
-              onChange={(e) => setLimitPriceInput(e.target.value)}
-              data-testid="ticket-limit-price-input"
+              value={isBond && bondMode === "ytm" ? ytmInput : limitPriceInput}
+              onChange={(e) => isBond && bondMode === "ytm" ? setYtmInput(e.target.value) : setLimitPriceInput(e.target.value)}
+              data-testid={isBond && bondMode === "ytm" ? "ticket-ytm-input" : "ticket-limit-price-input"}
               placeholder="285,00"
               className="h-[26px] w-[86px] px-2 rounded border border-white/[0.10] bg-[#09090B] text-[11px] font-num text-[#FAFAFA] focus:outline-none focus:border-white/[0.22]"
             />
           </label>
+        )}
+
+        {isBond && bondMode === "ytm" && orderType === "LIMIT" && (
+          <div className="flex items-center gap-3 text-[10px] text-[var(--text-muted)] font-num tabular-nums" data-testid="bond-ytm-result">
+            <span>Цена: {ytmLoading ? "…" : formatPrice(ytmPricing?.price_pct)}</span>
+            <span>НКД: {formatRub(ytmPricing?.nkd_rub)}</span>
+            <span>Комиссия: {formatRub(ytmPricing?.estimated_fee_rub)}</span>
+            <span className="text-[var(--text-primary)]">Итого: {formatRub(ytmPricing?.total_cost_rub)}</span>
+          </div>
         )}
 
         {/* Optional SL / TP */}
@@ -292,7 +437,8 @@ export function OrderTicketPanel({
 
         <button
           type="button"
-          disabled={submitting}
+          disabled={submitting || isReadOnly}
+          title={isReadOnly ? "В режиме T-Invest Read-Only создание заявки запрещено" : undefined}
           onClick={() => void handleBuildPreview()}
           data-testid="ticket-preview-btn"
           className="h-[26px] px-3 rounded-md border border-white/[0.12] bg-white/[0.08] hover:bg-white/[0.08] text-[11px] font-semibold text-[#FAFAFA] disabled:opacity-45 cursor-pointer flex items-center gap-1.5 transition-colors whitespace-nowrap"

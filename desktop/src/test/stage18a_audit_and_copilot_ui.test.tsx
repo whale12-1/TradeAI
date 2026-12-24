@@ -99,6 +99,7 @@ function makeBlockedForeignDiff(ticker = "MSTRF"): OrderDiffView {
     created_at: "2026-12-20T14:14:25Z",
     updated_at: "2026-12-20T14:14:25Z",
     executed_at: null,
+    time_in_force: "DAY",
   };
 }
 

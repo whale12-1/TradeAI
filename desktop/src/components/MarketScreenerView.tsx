@@ -69,6 +69,8 @@ const BASE_COLUMNS: BaseColumnDef[] = [
   { key: "ytm_pct", label: "YTM %", align: "right", sortable: true, defaultVisible: true },
   { key: "open_interest", label: "ОИ", align: "right", sortable: true, defaultVisible: false },
   { key: "open_interest_delta", label: "Δ ОИ", align: "right", sortable: true, defaultVisible: false },
+  { key: "dlong", label: "dlong", align: "right", sortable: false, defaultVisible: false },
+  { key: "dshort", label: "dshort", align: "right", sortable: false, defaultVisible: false },
 ];
 
 const PRESET_OPTIONS: Array<{ value: PresetId; label: string; testId: string }> = [
@@ -425,6 +427,13 @@ export function MarketScreenerView({
       const value = row[colKey];
       const cls = colKey === "open_interest_delta" && value !== null && value !== undefined ? value > 0 ? "text-[#22C55E]" : value < 0 ? "text-[#EF4444]" : "text-[var(--text-secondary)]" : "text-[var(--text-secondary)]";
       return <span className={`font-num tabular-nums ${cls}`}>{value === null || value === undefined ? "—" : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0, signDisplay: colKey === "open_interest_delta" ? "exceptZero" : "auto" }).format(value)}</span>;
+    }
+    if (colKey === "dlong" || colKey === "dshort") {
+      return (
+        <span className="font-num tabular-nums text-[var(--text-secondary)]" data-testid={`screener-${colKey}-${row.ticker}`}>
+          {formatDecimalNoPercent(row[colKey], 4)}
+        </span>
+      );
     }
     return <span className="text-[#71717A]">—</span>;
   };

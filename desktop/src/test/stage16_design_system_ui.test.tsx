@@ -196,6 +196,7 @@ const SAMPLE_DIFF: OrderDiffView = {
   created_at: "2026-12-20T12:00:00Z",
   updated_at: "2026-12-20T12:00:00Z",
   executed_at: null,
+    time_in_force: "DAY",
 };
 
 describe("Stage 16: Obsidian IDE Design System", () => {

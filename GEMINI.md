@@ -25,6 +25,11 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
 - `OrderDiff` and broker placement contracts carry `DAY | IOC | FOK | POST_ONLY`; unsupported broker/board/order combinations fail closed, and `tinvest_readonly` still blocks mutation before HTTP.
 - Bond `price-from-ytm` reuses strict-`Decimal` cashflow analytics and serializes price, NKD, dirty cost, and fees as exact strings.
 
+### Stage 21B-2 — desktop execution capacity and bond YTM entry
+- Lazy desktop API modules render broker `MaxLotsView`, `dlong`/`dshort`, and supported TIF modes verbatim; disabled modes fail closed and selected TIF is visible in `OrderDiffCard`.
+- Bond `TQOB`/`TQCB` YTM entry is debounced and abortable, displays exact server price/NKD/fee/total strings, and stages the server-returned `price_pct` without TypeScript financial math.
+- Optional screener `dlong`/`dshort` columns remain hidden by default; null values render `—` and exact zero values remain visible.
+
 1. **Strict module boundary:**
    - `desktop/` renders state, sends user commands, captures UI context. **Zero financial math in JS/TS** (only locale formatting: `null → —`, `0` stays `0`, `tabular-nums`, Russian comma decimal separator).
    - `backend/src/` layers:

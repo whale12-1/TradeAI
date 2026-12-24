@@ -4,8 +4,10 @@ import { BottomPanel } from "../components/BottomPanel";
 import { CommandPalette } from "../components/CommandPalette";
 import { ConditionalOrdersModal } from "../components/ConditionalOrdersModal";
 import { OrderTicketPanel } from "../components/OrderTicketPanel";
-import * as api from "../lib/api";
 import type { OrderDiffView, Orderbook } from "../types/api";
+
+const executionMocks = vi.hoisted(() => ({ createExecutionOrderDiff: vi.fn() }));
+vi.mock("../lib/executionApi", () => executionMocks);
 
 const MOCK_ORDERBOOK: Orderbook = {
   ticker: "SBER",
@@ -67,6 +69,7 @@ const MOCK_DIFF: OrderDiffView = {
   created_at: "2026-12-20T10:00:00Z",
   updated_at: "2026-12-20T10:00:00Z",
   executed_at: null,
+    time_in_force: "DAY",
 };
 
 describe("Stage 12A — Manual OrderTicket, Flatten/Reverse & Local Venue Badge", () => {
@@ -75,7 +78,7 @@ describe("Stage 12A — Manual OrderTicket, Flatten/Reverse & Local Venue Badge"
   });
 
   it("OrderTicketPanel builds LIMIT Order Diff preview and approves without Copilot", async () => {
-    const createSpy = vi.spyOn(api, "createOrderDiff").mockResolvedValue(MOCK_DIFF);
+    executionMocks.createExecutionOrderDiff.mockResolvedValue(MOCK_DIFF);
     const onApprove = vi.fn().mockResolvedValue(undefined);
     const onReject = vi.fn().mockResolvedValue(undefined);
     const onDraftCreated = vi.fn();
@@ -100,8 +103,8 @@ describe("Stage 12A — Manual OrderTicket, Flatten/Reverse & Local Venue Badge"
     fireEvent.change(screen.getByTestId("ticket-tp-input"), { target: { value: "295,00" } });
     fireEvent.click(screen.getByTestId("ticket-preview-btn"));
 
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
-    expect(createSpy).toHaveBeenCalledWith(
+    await waitFor(() => expect(executionMocks.createExecutionOrderDiff).toHaveBeenCalledTimes(1));
+    expect(executionMocks.createExecutionOrderDiff).toHaveBeenCalledWith(
       expect.objectContaining({
         ticker: "SBER",
         side: "buy",
@@ -111,6 +114,7 @@ describe("Stage 12A — Manual OrderTicket, Flatten/Reverse & Local Venue Badge"
         stop_loss: "280.00",
         take_profit: "295.00",
       }),
+      expect.any(AbortSignal),
     );
     expect(onDraftCreated).toHaveBeenCalledWith(MOCK_DIFF);
     expect(await screen.findByText(/5 700,00/)).toBeInTheDocument();

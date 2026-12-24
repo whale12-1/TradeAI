@@ -1,3 +1,5 @@
+import type { TimeInForce } from "./orders";
+
 export interface MarketTransportStatus {
   simulator_enabled?: boolean;
   feed_status: string;
@@ -28,4 +30,7 @@ export interface ExchangeSpecView {
   is_discrete_auction: boolean | null;
   market_data_updated_at: string | null;
   market_data_stale: boolean;
+  supported_time_in_force: TimeInForce[];
+  dlong: string | null;
+  dshort: string | null;
 }

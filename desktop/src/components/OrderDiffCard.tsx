@@ -75,6 +75,7 @@ const CHECK_CODE_LABELS: Record<string, { label: string; textCls: string }> = {
   ACTIVE_NEWS_SHOCK: { label: "Новостной шок", textCls: "text-[#F59E0B]" },
   PRICE_LIMIT_BREACH: { label: "Цена вне планок MOEX", textCls: "text-[#EF4444]" },
   DISCRETE_AUCTION: { label: "Дискретный аукцион", textCls: "text-[#F59E0B]" },
+  UNSUPPORTED_TIF: { label: "TIF не поддерживается", textCls: "text-[#EF4444]" },
 };
 
 const SHOCK_SENTIMENT_LABELS: Record<string, string> = {
@@ -226,6 +227,12 @@ export function OrderDiffCard({
             {isLimitOrder
               ? `LIMIT · ${formatPrice(diff.limit_price ?? diff.entry_price)} ₽`
               : "MARKET"}
+          </span>
+          <span
+            data-testid="order-tif-badge"
+            className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[9.5px] font-num text-[var(--text-secondary)] whitespace-nowrap"
+          >
+            TIF {diff.time_in_force ?? "DAY"}
           </span>
         </div>
 

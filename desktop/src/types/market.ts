@@ -351,6 +351,8 @@ export interface ScreenerRow {
   open_interest_delta?: number | null;
   trading_status?: string | null;
   is_discrete_auction?: boolean | null;
+  dlong?: string | null;
+  dshort?: string | null;
   plugin_signals: Record<string, ScreenerPluginSignal>;
 }
 
@@ -543,6 +545,15 @@ export interface BondPurchaseCalc {
   g_curve_ytm_pct?: string | null;
   rate_shocks?: BondRateShock[];
   upcoming_coupons?: BondCouponEvent[];
+}
+
+export interface BondPriceFromYtmResult {
+  price_pct: string;
+  clean_price_rub: string;
+  nkd_rub: string;
+  dirty_price_rub: string;
+  total_cost_rub: string;
+  estimated_fee_rub: string;
 }
 
 // Conditional & Linked Orders

@@ -238,6 +238,7 @@ function makeOrderDiff(overrides: Partial<OrderDiffView> = {}): OrderDiffView {
     created_at: "2026-12-19T19:00:00Z",
     updated_at: "2026-12-19T19:00:00Z",
     executed_at: null,
+    time_in_force: "DAY",
     ...overrides,
   };
 }

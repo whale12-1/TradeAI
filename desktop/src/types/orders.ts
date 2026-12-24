@@ -5,6 +5,8 @@ import type { BrokerMode } from "./market";
 
 export type OrderSide = "buy" | "sell";
 export type OrderType = "MARKET" | "LIMIT";
+export type TimeInForce = "DAY" | "IOC" | "FOK" | "POST_ONLY";
+export type MaxLotsDataStatus = "ok" | "unavailable" | "stale";
 export type ActiveOrderStatus = "ACTIVE" | "FILLED" | "CANCELLED";
 export type RiskCheckSeverity = "OK" | "WARN" | "BLOCK";
 export type OrderDiffStatus = "DRAFT" | "EXECUTING" | "APPROVED_EXECUTED" | "REJECTED" | "EXPIRED";
@@ -200,6 +202,7 @@ export interface OrderDiffView {
   created_at: string;
   updated_at: string;
   executed_at: string | null;
+  time_in_force: TimeInForce;
 }
 
 export interface OrderDiffCreatePayload {
@@ -216,6 +219,21 @@ export interface OrderDiffCreatePayload {
   lots?: number | null;
   source?: string;
   reason?: string | null;
+  time_in_force?: TimeInForce;
+}
+
+export interface MaxLotsView {
+  ticker: string;
+  account_id: string | null;
+  max_buy_lots: number | null;
+  max_sell_lots: number | null;
+  max_buy_margin_lots: number | null;
+  max_sell_margin_lots: number | null;
+  dlong: string | null;
+  dshort: string | null;
+  dlong_min: string | null;
+  dshort_min: string | null;
+  data_status: MaxLotsDataStatus;
 }
 
 export interface TradeRecordView {

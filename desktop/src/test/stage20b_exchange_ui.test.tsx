@@ -37,6 +37,7 @@ const DIFF: OrderDiffView = {
   id: "diff-20b", broker_mode: "paper", source: "manual_ticket", ticker: "SiH7", ticker_name: "Si", sector: "FORTS", side: "buy", order_type: "LIMIT", limit_price: "111000", lots: 1, quantity: 1, lot_size: 1, entry_price: "111000", stop_loss: null, take_profit: null, stop_distance_pct: null, take_distance_pct: null, notional_rub: "111000", commission_rub: "1", total_cash_impact_rub: "-111001", commission_rate_pct: "0.01", risk_rub: null, risk_pct: null, potential_profit_rub: null, risk_reward_ratio: null, status: "DRAFT", verdict: "BLOCK",
   before: { cash_rub: "200000", position_lots: 0, position_qty: 0, position_value_rub: "0", ticker_weight_pct: "0", sector_weight_pct: "0" }, after: { cash_rub: "88999", position_lots: 1, position_qty: 1, position_value_rub: "111000", ticker_weight_pct: "55", sector_weight_pct: "55" },
   checks: [{ code: "PRICE_LIMIT_BREACH", severity: "BLOCK", message: "За планками" }, { code: "DISCRETE_AUCTION", severity: "WARN", message: "Активен аукцион" }], execution: null, reason: "test", created_at: "2026-12-23T12:00:00Z", updated_at: "2026-12-23T12:00:00Z", executed_at: null,
+    time_in_force: "DAY",
 };
 
 describe("Stage 20B exchange UI", () => {

@@ -162,6 +162,7 @@ function makeOrderDiff(): OrderDiffView {
     created_at: "2026-12-21T07:05:00Z",
     updated_at: "2026-12-21T07:05:00Z",
     executed_at: null,
+    time_in_force: "DAY",
   };
 }
 

@@ -10,11 +10,13 @@ import type {
   BrokerMode,
   ConditionalOrderView,
   DomBracketPreview,
+  MaxLotsView,
   Orderbook,
   OrderbookLevel,
   OrderDiffView,
   OrderSide,
   Position,
+  TimeInForce,
 } from "../../types/api";
 import { Badge, Button, Input } from "../ui";
 const DomClustersPrintsPanel = lazy(() => import("./DomClustersPrintsPanel").then((module) => ({ default: module.DomClustersPrintsPanel })));
@@ -39,6 +41,7 @@ export interface DomProPanelProps {
 
 type SizingMode = "fixed" | "one_r";
 type BracketMode = "pct" | "atr";
+const TIF_OPTIONS: TimeInForce[] = ["DAY", "IOC", "FOK", "POST_ONLY"];
 
 function formatDecimalRuSimple(raw: string | null | undefined): string {
   if (!raw) return "—";
@@ -93,11 +96,15 @@ export function DomProPanel({
   const [hoverPreview, setHoverPreview] = useState<DomBracketPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exchangeSpec, setExchangeSpec] = useState<ExchangeSpecView | null>(null);
+  const [maxLots, setMaxLots] = useState<MaxLotsView | null>(null);
+  const [timeInForce, setTimeInForce] = useState<TimeInForce>("DAY");
   const [domView, setDomView] = useState<"book" | "clusters" | "prints">("book");
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const exchangeAbortRef = useRef<AbortController | null>(null);
+  const maxLotsAbortRef = useRef<AbortController | null>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
 
   const isLiveOrReadonly = brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly";
 
@@ -110,6 +117,8 @@ export function DomProPanel({
   useEffect(() => {
     return () => {
       previewAbortRef.current?.abort();
+      maxLotsAbortRef.current?.abort();
+      submitAbortRef.current?.abort();
       if (hoverTimerRef.current !== null) {
         window.clearTimeout(hoverTimerRef.current);
       }
@@ -124,6 +133,26 @@ export function DomProPanel({
     void fetchExchangeSpec(ticker, controller.signal).then((value) => { if (!controller.signal.aborted) setExchangeSpec(value); }).catch(() => undefined);
     return () => controller.abort();
   }, [ticker]);
+
+  useEffect(() => {
+    const supported = exchangeSpec?.supported_time_in_force ?? ["DAY"];
+    if (!supported.includes(timeInForce)) setTimeInForce("DAY");
+  }, [exchangeSpec?.supported_time_in_force, timeInForce]);
+
+  useEffect(() => {
+    maxLotsAbortRef.current?.abort();
+    setMaxLots(null);
+    if (document.hidden) return;
+    const controller = new AbortController();
+    maxLotsAbortRef.current = controller;
+    void import("../../lib/executionApi")
+      .then(({ fetchMaxLots }) => fetchMaxLots(ticker, null, null, controller.signal))
+      .then((value) => {
+        if (!controller.signal.aborted) setMaxLots(value);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [ticker, brokerMode]);
 
   const priceOutsideLimits = useCallback((price: string) => {
     if (!exchangeSpec || exchangeSpec.market_data_stale) return false;
@@ -227,7 +256,46 @@ export function DomProPanel({
       }
       const orderSide: OrderSide = side === "BID" ? "buy" : "sell";
       setBusyPrice(`${side}-${price}`);
+      submitAbortRef.current?.abort();
+      const controller = new AbortController();
+      submitAbortRef.current = controller;
       try {
+        if (timeInForce !== "DAY") {
+          const preview = await domPreviewBracket(
+            {
+              ticker,
+              side: orderSide,
+              price,
+              sizing_mode: sizingMode,
+              lots,
+              bracket_mode: bracketMode,
+              sl_value: autoBracket ? slInput.replace(",", ".") : null,
+              tp_value: autoBracket ? tpInput.replace(",", ".") : null,
+            },
+            controller.signal,
+          );
+          const { createExecutionOrderDiff } = await import("../../lib/executionApi");
+          const diff = await createExecutionOrderDiff(
+            {
+              ticker,
+              side: orderSide,
+              order_type: "LIMIT",
+              lots: preview.lots,
+              limit_price: price,
+              stop_loss: autoBracket ? preview.stop_loss : null,
+              take_profit: autoBracket ? preview.take_profit : null,
+              time_in_force: timeInForce,
+              source: "dom_pro",
+              reason: `DOM Pro Предпросмотр ${orderSide.toUpperCase()} ${preview.lots} л. @ ${price} · TIF ${timeInForce}`,
+            },
+            controller.signal,
+          );
+          if (!controller.signal.aborted) {
+            onOrderDiffCreated?.(diff);
+            onOrderbookPriceClick?.(side, price, diff.lots);
+          }
+          return;
+        }
         const res = await domClickOrder({
           ticker,
           side: orderSide,
@@ -253,11 +321,12 @@ export function DomProPanel({
           onOrderbookPriceClick?.(side, price, res.diff?.lots ?? lots);
         }
       } catch (err) {
+        if (controller.signal.aborted) return;
         const message = err instanceof Error ? err.message : "Ошибка отправки заявки из стакана";
         setError(message);
         onOrderbookPriceClick?.(side, price, lots);
       } finally {
-        setBusyPrice(null);
+        if (!controller.signal.aborted) setBusyPrice(null);
       }
     },
     [
@@ -272,6 +341,7 @@ export function DomProPanel({
       sizingMode,
       slInput,
       ticker,
+      timeInForce,
       tpInput,
       tradingHalted,
     ],
@@ -396,6 +466,40 @@ export function DomProPanel({
             />
           </div>
 
+          <div className="inline-flex items-center gap-1 text-[10px]" data-testid="dom-max-lots">
+            <span className="text-[var(--text-muted)]">Макс.</span>
+            {([
+              ["buy", "Покупка", maxLots?.max_buy_lots],
+              ["sell", "Продажа", maxLots?.max_sell_lots],
+            ] as const).map(([key, label, value]) => (
+              <button
+                key={key}
+                type="button"
+                data-testid={`dom-max-${key}`}
+                disabled={value == null || value === 0 || brokerMode === "tinvest_readonly"}
+                onClick={() => {
+                  if (value == null || value === 0 || brokerMode === "tinvest_readonly") return;
+                  setSizingMode("fixed");
+                  setLots(value);
+                  setCustomLotsInput(String(value));
+                }}
+                className="h-5 px-1.5 rounded bg-white/[0.05] text-[var(--text-secondary)] font-num tabular-nums disabled:opacity-35 disabled:cursor-not-allowed hover:bg-white/[0.08]"
+              >
+                {label}: {value == null ? "—" : value}
+              </button>
+            ))}
+            {(maxLots?.max_buy_margin_lots != null || maxLots?.max_sell_margin_lots != null) && (
+              <span className="text-[var(--text-muted)] font-num tabular-nums" data-testid="dom-max-margin">
+                Маржа: {maxLots.max_buy_margin_lots ?? "—"} / {maxLots.max_sell_margin_lots ?? "—"}
+              </span>
+            )}
+            {maxLots && maxLots.data_status !== "ok" && (
+              <span className="text-[#F59E0B]" data-testid="dom-max-lots-status">
+                {maxLots.data_status === "stale" ? "устарело" : "недоступно"}
+              </span>
+            )}
+          </div>
+
           {/* Auto SL/TP Bracket controls */}
           <div className="inline-flex items-center gap-1.5">
             <button
@@ -468,6 +572,25 @@ export function DomProPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+            <span>TIF</span>
+            <select
+              value={timeInForce}
+              onChange={(event) => setTimeInForce(event.target.value as TimeInForce)}
+              data-testid="dom-tif-select"
+              className="h-6 rounded bg-[var(--bg-elevated)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none"
+            >
+              {TIF_OPTIONS.map((value) => (
+                <option
+                  key={value}
+                  value={value}
+                  disabled={!(exchangeSpec?.supported_time_in_force ?? ["DAY"]).includes(value)}
+                >
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
           {/* Execution mode: Preview vs 1-Click Armed */}
           <div className="inline-flex items-center gap-0.5 rounded-md bg-[#18181B] border border-white/[0.07] p-0.5">
             <button
@@ -544,6 +667,12 @@ export function DomProPanel({
       {domView === "book" && <>
 
       {/* Position + Spread + Hover Risk/RR Strip */}
+      {(exchangeSpec?.dlong != null || exchangeSpec?.dshort != null) && (
+        <div className="shrink-0 h-6 px-2.5 border-b border-[var(--border-subtle)] flex items-center gap-3 text-[10px] text-[var(--text-muted)]">
+          <span className="font-num tabular-nums" data-testid="dom-dlong">dlong: {formatDecimalRuSimple(exchangeSpec.dlong)}</span>
+          <span className="font-num tabular-nums" data-testid="dom-dshort">dshort: {formatDecimalRuSimple(exchangeSpec.dshort)}</span>
+        </div>
+      )}
       {exchangeSpec && !exchangeSpec.market_data_stale && (exchangeSpec.price_limit_down !== null || exchangeSpec.price_limit_up !== null || exchangeSpec.is_discrete_auction) && <div className="shrink-0 h-6 px-2.5 border-b border-[var(--border-subtle)] flex items-center gap-2 text-[10px] bg-[var(--bg-surface)]"><span data-testid="dom-price-limits" className="font-num tabular-nums text-[var(--text-secondary)]">Планки: {formatPrice(exchangeSpec.price_limit_down)} — {formatPrice(exchangeSpec.price_limit_up)}</span>{exchangeSpec.is_discrete_auction === true && <Badge variant="warning" data-testid="dom-discrete-auction">Дискретный аукцион</Badge>}</div>}
       <div className="shrink-0 px-2.5 h-6 border-b border-white/[0.06] bg-[#09090B] flex items-center justify-between gap-2 text-[10px]">
         <div className="flex items-center gap-2 min-w-0">

@@ -1259,6 +1259,7 @@ export function BottomPanel({
               ticker={ticker}
               referencePrice={orderbook?.asks[0]?.price ?? orderbook?.bids[0]?.price ?? null}
               tradingHalted={tradingHalted}
+              brokerMode={brokerMode}
               onClose={() => setTicketOpen(false)}
               onDraftCreated={onOrderDiffCreated}
               onApproveDiff={onApproveOrderDiff}
