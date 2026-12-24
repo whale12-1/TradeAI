@@ -35,6 +35,9 @@ class ConditionalOrderRecord(QuikBase):
     limit_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
     protective_spread_pct: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
     trail_offset_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    trailing_indent: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    trailing_spread: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    indent_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     peak_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     oco_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     linked_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -165,6 +168,12 @@ def _ensure_conditional_columns(engine: Engine) -> None:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN broker_stop_order_id VARCHAR(64)")
     if "account_id" not in existing:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN account_id VARCHAR(128)")
+    if "trailing_indent" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN trailing_indent TEXT")
+    if "trailing_spread" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN trailing_spread TEXT")
+    if "indent_type" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN indent_type VARCHAR(16)")
     stmts.append(
         "CREATE INDEX IF NOT EXISTS ix_conditional_orders_account_id "
         "ON conditional_orders (account_id)"

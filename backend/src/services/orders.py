@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import (
+    BrokerError,
     MaxLotsView,
     OrderRequest,
     OrderResult,
@@ -345,6 +346,27 @@ class OrderDiffService:
         self._ml_service = ml_service
         self._meta_model = meta_model
         self._news_radar = news_radar
+        self._conditional_service: Any | None = None
+        self._operation_results: dict[str, dict[str, Any]] = {}
+
+    def set_conditional_service(self, service: Any) -> None:
+        self._conditional_service = service
+
+    def _guard_human_source(self, source: str, *, now_utc: datetime, operation: str) -> None:
+        if is_human_order_source(source):
+            return
+        message = f"AI-to-Money: source='{source}' cannot execute {operation}."
+        self._record_risk_audit(
+            "ai_to_money_blocked", message, previous_value=operation, created_at=now_utc
+        )
+        raise OrderDiffConflictError("AI_TO_MONEY_BLOCKED")
+
+    def _cached_operation(self, operation: str, key: str | None) -> dict[str, Any] | None:
+        return self._operation_results.get(f"{operation}:{key}") if key else None
+
+    def _cache_operation(self, operation: str, key: str, result: dict[str, Any]) -> dict[str, Any]:
+        self._operation_results[f"{operation}:{key}"] = result
+        return result
 
     def _lookup_active_news_shock(self, ticker: str) -> dict[str, Any] | None:
         if self._news_radar is None:
@@ -1834,6 +1856,206 @@ class OrderDiffService:
     async def cancel_all_orders_breakdown(self) -> dict[str, int]:
         """Cancel active limit orders, broker server stops, and local conditional orders."""
         return await self._hub.cancel_all_orders_breakdown(include_conditional=True)
+
+    async def cancel_filtered(
+        self,
+        *,
+        ticker: str | None,
+        side: OrderSide | None,
+        include_stops: bool,
+        confirm: bool,
+        idempotency_key: str | None,
+        source: str,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = _ensure_utc(now_utc) if now_utc else utc_now()
+        self._guard_human_source(source, now_utc=now, operation="cancel_filtered")
+        if self._hub.active_mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает отмену заявок.")
+        symbol = ticker.upper().strip() if ticker else None
+        if not symbol and side is None and not include_stops and not confirm:
+            raise ValueError("Укажите фильтр или confirm=true.")
+        if idempotency_key:
+            cached = self._cached_operation("cancel_filtered", idempotency_key)
+            if cached is not None:
+                return cached
+        cancelled_orders: list[str] = []
+        cancelled_stops: list[str] = []
+        failed: list[dict[str, str]] = []
+        broker = self._hub.active_broker
+        for order in await broker.get_active_orders():
+            if symbol and order.ticker.upper() != symbol:
+                continue
+            if side is not None and order.side != side:
+                continue
+            try:
+                if await broker.cancel_order(order.id) is None:
+                    raise BrokerError("ORDER_NOT_CANCELLED")
+                cancelled_orders.append(order.id)
+            except Exception as exc:  # noqa: BLE001
+                failed.append({"kind": "order", "id": order.id, "error": redact_secrets(str(exc))})
+        if include_stops:
+            get_stops = getattr(broker, "get_stop_orders", None)
+            if callable(get_stops):
+                for stop in await get_stops():
+                    if symbol and stop.ticker.upper() != symbol:
+                        continue
+                    if side is not None and stop.side != side:
+                        continue
+                    try:
+                        if not await broker.cancel_stop_order(stop.id):
+                            raise BrokerError("STOP_NOT_CANCELLED")
+                        cancelled_stops.append(stop.id)
+                    except Exception as exc:  # noqa: BLE001
+                        failed.append(
+                            {"kind": "stop", "id": stop.id, "error": redact_secrets(str(exc))}
+                        )
+            if self._conditional_service is not None:
+                for stop in self._conditional_service.list_orders(status="ACTIVE", ticker=symbol):
+                    if stop.execution_venue != "LOCAL_TERMINAL":
+                        continue
+                    if side is not None and stop.side != side:
+                        continue
+                    try:
+                        self._conditional_service.cancel(stop.id)
+                        cancelled_stops.append(stop.id)
+                    except Exception as exc:  # noqa: BLE001
+                        failed.append(
+                            {"kind": "local_stop", "id": stop.id, "error": redact_secrets(str(exc))}
+                        )
+        result = {
+            "cancelled_order_ids": cancelled_orders,
+            "cancelled_stop_ids": cancelled_stops,
+            "failed": failed,
+        }
+        self._record_risk_audit(
+            "orders_cancel_filtered",
+            f"orders={len(cancelled_orders)} stops={len(cancelled_stops)} failed={len(failed)}",
+            previous_value=idempotency_key,
+            created_at=now,
+        )
+        return (
+            self._cache_operation("cancel_filtered", idempotency_key, result)
+            if idempotency_key
+            else result
+        )
+
+    async def flatten_all(
+        self,
+        *,
+        preview: bool,
+        confirm: bool,
+        confirm_phrase: str | None,
+        idempotency_key: str | None,
+        source: str,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = _ensure_utc(now_utc) if now_utc else utc_now()
+        broker = self._hub.active_broker
+        portfolio = await broker.get_portfolio()
+        orders = await broker.get_active_orders()
+        get_stops = getattr(broker, "get_stop_orders", None)
+        server_stops = await get_stops() if callable(get_stops) else []
+        local_stops = (
+            [
+                item
+                for item in self._conditional_service.list_orders()
+                if item.status.value in ("ACTIVE", "DRAFT")
+                and item.execution_venue == "LOCAL_TERMINAL"
+            ]
+            if self._conditional_service is not None
+            else []
+        )
+        summary = {
+            "positions": [
+                p.model_dump(mode="json") for p in portfolio.positions if p.quantity != 0
+            ],
+            "active_orders": [o.model_dump(mode="json") for o in orders],
+            "server_stops": [s.model_dump(mode="json") for s in server_stops],
+            "local_stops": [s.model_dump(mode="json") for s in local_stops],
+        }
+        if preview:
+            return {"preview": True, "read_only": True, "summary": summary}
+        self._guard_human_source(source, now_utc=now, operation="flatten_all")
+        if self._hub.active_mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает Flatten All.")
+        if not confirm or not idempotency_key:
+            raise OrderDiffConflictError("CONFIRMATION_AND_IDEMPOTENCY_REQUIRED")
+        if self._hub.active_mode == BrokerMode.TINVEST_LIVE and confirm_phrase != "FLATTEN":
+            raise OrderDiffConflictError("FLATTEN_CONFIRM_PHRASE_REQUIRED")
+        cached = self._cached_operation("flatten_all", idempotency_key)
+        if cached is not None:
+            return cached
+        report: dict[str, Any] = {
+            "preview": False,
+            "cancelled_order_ids": [],
+            "cancelled_server_stop_ids": [],
+            "cancelled_local_stop_ids": [],
+            "closing_orders": [],
+            "failed": [],
+        }
+        for order in orders:
+            try:
+                if await broker.cancel_order(order.id) is None:
+                    raise BrokerError("ORDER_NOT_CANCELLED")
+                report["cancelled_order_ids"].append(order.id)
+            except Exception as exc:  # noqa: BLE001
+                report["failed"].append(
+                    {"stage": "cancel_order", "id": order.id, "error": redact_secrets(str(exc))}
+                )
+        for stop in server_stops:
+            try:
+                if not await broker.cancel_stop_order(stop.id):
+                    raise BrokerError("STOP_NOT_CANCELLED")
+                report["cancelled_server_stop_ids"].append(stop.id)
+            except Exception as exc:  # noqa: BLE001
+                report["failed"].append(
+                    {"stage": "cancel_stop", "id": stop.id, "error": redact_secrets(str(exc))}
+                )
+        for stop in local_stops:
+            try:
+                assert self._conditional_service is not None
+                self._conditional_service.cancel(stop.id)
+                report["cancelled_local_stop_ids"].append(stop.id)
+            except Exception as exc:  # noqa: BLE001
+                report["failed"].append(
+                    {"stage": "cancel_local_stop", "id": stop.id, "error": redact_secrets(str(exc))}
+                )
+        for position in portfolio.positions:
+            if position.quantity == 0:
+                continue
+            lots = abs(position.quantity) // max(position.lot_size, 1)
+            try:
+                closed = await broker.place_order(
+                    OrderRequest(
+                        ticker=position.ticker,
+                        side=OrderSide.SELL if position.quantity > 0 else OrderSide.BUY,
+                        lots=lots,
+                        order_type="MARKET",
+                        client_order_id=f"{idempotency_key}:flatten:{position.ticker}",
+                        reduce_only=True,
+                        reference_price=position.last_price or position.avg_price,
+                    )
+                )
+                report["closing_orders"].append(
+                    {"ticker": position.ticker, "order_id": closed.order_id, "lots": lots}
+                )
+            except Exception as exc:  # noqa: BLE001
+                report["failed"].append(
+                    {
+                        "stage": "close_position",
+                        "id": position.ticker,
+                        "error": redact_secrets(str(exc)),
+                    }
+                )
+        report["status"] = "COMPLETED" if not report["failed"] else "PARTIAL_FAILURE"
+        self._record_risk_audit(
+            "flatten_all",
+            f"status={report['status']} closed={len(report['closing_orders'])}",
+            previous_value=idempotency_key,
+            created_at=now,
+        )
+        return self._cache_operation("flatten_all", idempotency_key, report)
 
     async def flatten_position(
         self,

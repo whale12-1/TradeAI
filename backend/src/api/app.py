@@ -325,6 +325,7 @@ def create_app(
         order_service=order_service,
         is_module_enabled=module_registry.is_enabled,
     )
+    order_service.set_conditional_service(conditional_service)
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
 

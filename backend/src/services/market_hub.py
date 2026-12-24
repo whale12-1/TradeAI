@@ -1603,6 +1603,25 @@ class MarketHub:
                         fill_events.extend(
                             self._paper.check_and_fill_limit_orders(quote.ticker, quote.last_price)
                         )
+                        stop_results = await self._paper.evaluate_stop_orders(
+                            quote.ticker, quote.last_price, now_utc=self._clock()
+                        )
+                        for result in stop_results:
+                            fill_events.append(
+                                OrderUpdateEvent(
+                                    event="FILLED",
+                                    order_id=result.order_id,
+                                    ticker=result.ticker,
+                                    side=result.side,
+                                    order_type="MARKET",
+                                    lots=result.lots,
+                                    quantity=result.quantity,
+                                    price=result.price,
+                                    status="FILLED",
+                                    ts=result.executed_at,
+                                    message="Paper broker-server stop executed.",
+                                )
+                            )
                         if self._conditional_evaluator is not None and self._is_module_enabled(
                             "conditional_orders"
                         ):

@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx
 
@@ -1947,6 +1947,18 @@ class TInvestAdapter:
                 stop_kind = "STOP_LIMIT"
             stop_px = parse_quotation(item.get("stopPrice")) or ZERO
             limit_px = parse_quotation(item.get("price"))
+            raw_trailing = item.get("trailingData")
+            trailing: dict[str, Any] = raw_trailing if isinstance(raw_trailing, dict) else {}
+            trailing_indent = parse_quotation(trailing.get("indent"))
+            trailing_spread = parse_quotation(trailing.get("spread"))
+            raw_indent_type = str(trailing.get("indentType") or "")
+            indent_type = None
+            if trailing_indent is not None:
+                indent_type = (
+                    "PERCENT"
+                    if "RELATIVE" in raw_indent_type or "PERCENT" in raw_indent_type
+                    else "PRICE"
+                )
             result.append(
                 BrokerStopOrder(
                     id=stop_id,
@@ -1958,6 +1970,9 @@ class TInvestAdapter:
                     lot_size=lot_size,
                     stop_price=stop_px,
                     limit_price=limit_px,
+                    trailing_indent=trailing_indent,
+                    trailing_spread=trailing_spread,
+                    indent_type=cast(Any, indent_type),
                     status=str(item.get("status") or "ACTIVE"),
                     created_at=_parse_iso_ts(item.get("createDate")),
                 )
@@ -1981,6 +1996,15 @@ class TInvestAdapter:
                     "Для серверного STOP_LIMIT требуется положительная лимитная цена."
                 )
             snapped_limit = _snap_to_price_step(order.price, spec.price_step)
+        if order.trailing_indent is not None:
+            if order.stop_order_type != "TAKE_PROFIT" or order.indent_type is None:
+                raise BrokerError("Трейлинг поддерживается только для TAKE_PROFIT с indent_type.")
+            if (
+                order.trailing_indent <= ZERO
+                or order.trailing_spread is None
+                or order.trailing_spread < ZERO
+            ):
+                raise BrokerError("trailing_indent должен быть > 0, trailing_spread — >= 0.")
 
         account_id, _ = await self._ensure_account()
         instrument_id, lot_size = await self.find_instrument(symbol)
@@ -2011,6 +2035,21 @@ class TInvestAdapter:
         }
         if snapped_limit is not None:
             payload["price"] = _decimal_to_quotation(snapped_limit)
+        if order.trailing_indent is not None:
+            payload["trailingData"] = {
+                "indent": _decimal_to_quotation(order.trailing_indent),
+                "indentType": (
+                    "TRAILING_VALUE_TYPE_RELATIVE"
+                    if order.indent_type == "PERCENT"
+                    else "TRAILING_VALUE_TYPE_ABSOLUTE"
+                ),
+                "spread": _decimal_to_quotation(cast(Decimal, order.trailing_spread)),
+                "spreadType": (
+                    "TRAILING_VALUE_TYPE_RELATIVE"
+                    if order.indent_type == "PERCENT"
+                    else "TRAILING_VALUE_TYPE_ABSOLUTE"
+                ),
+            }
 
         resp = await self._post_json(
             "StopOrdersService/PostStopOrder",
@@ -2027,6 +2066,9 @@ class TInvestAdapter:
             quantity=order.lots * lot_size,
             stop_price=snapped_stop,
             limit_price=snapped_limit,
+            trailing_indent=order.trailing_indent,
+            trailing_spread=order.trailing_spread,
+            indent_type=order.indent_type,
             status="ACTIVE",
             created_at=datetime.now(tz=UTC),
         )

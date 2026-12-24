@@ -14,10 +14,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.brokers.base import (
     BrokerAccount,
     BrokerError,
+    BrokerStopOrder,
     MaxLotsView,
     OrderRequest,
     OrderResult,
     ReplaceOrderResult,
+    StopOrderRequest,
+    StopOrderResult,
 )
 from src.db.sqlite import (
     PaperAccount,
@@ -204,6 +207,8 @@ class PaperBrokerAdapter:
         self._commission_rate_pct = commission_rate_pct
         self._seed_starter_positions = seed_starter_positions
         self._pending_orders: dict[str, OrderRequest] = {}
+        self._stop_orders: dict[str, BrokerStopOrder] = {}
+        self._stop_peaks: dict[str, Decimal] = {}
         self._ensure_seeded()
 
     @property
@@ -1140,6 +1145,139 @@ class PaperBrokerAdapter:
         count = cancelled_db + len(self._pending_orders)
         self._pending_orders.clear()
         return count
+
+    async def get_stop_orders(self) -> list[BrokerStopOrder]:
+        return list(self._stop_orders.values())
+
+    async def post_stop_order(self, order: StopOrderRequest) -> StopOrderResult:
+        if order.lots <= 0 or order.stop_price <= ZERO:
+            raise BrokerError("Стоп-цена и количество лотов должны быть положительными.")
+        if order.trailing_indent is not None:
+            if order.stop_order_type != "TAKE_PROFIT" or order.indent_type is None:
+                raise BrokerError("Трейлинг поддерживается только для TAKE_PROFIT с indent_type.")
+            if (
+                order.trailing_indent <= ZERO
+                or order.trailing_spread is None
+                or order.trailing_spread < ZERO
+            ):
+                raise BrokerError("trailing_indent должен быть > 0, trailing_spread — >= 0.")
+        symbol = order.ticker.upper().strip()
+        spec = get_instrument_spec(symbol)
+        stop_id = order.client_order_id or f"paper-stop-{uuid.uuid4().hex[:12]}"
+        existing = self._stop_orders.get(stop_id)
+        if existing is not None:
+            return StopOrderResult(
+                stop_order_id=existing.id,
+                ticker=existing.ticker,
+                side=existing.side,
+                stop_order_type=existing.stop_order_type,
+                lots=existing.lots,
+                quantity=existing.quantity,
+                stop_price=existing.stop_price,
+                limit_price=existing.limit_price,
+                trailing_indent=existing.trailing_indent,
+                trailing_spread=existing.trailing_spread,
+                indent_type=existing.indent_type,
+                created_at=existing.created_at,
+            )
+        now = utc_now()
+        stop = BrokerStopOrder(
+            id=stop_id,
+            ticker=symbol,
+            side=order.side,
+            stop_order_type=order.stop_order_type,
+            lots=order.lots,
+            quantity=order.lots * spec.lot_size,
+            lot_size=spec.lot_size,
+            stop_price=_quantize_price(order.stop_price, spec.price_step),
+            limit_price=(
+                _quantize_price(order.price, spec.price_step) if order.price is not None else None
+            ),
+            trailing_indent=order.trailing_indent,
+            trailing_spread=order.trailing_spread,
+            indent_type=order.indent_type,
+            created_at=now,
+        )
+        self._stop_orders[stop_id] = stop
+        self._stop_peaks[stop_id] = stop.stop_price
+        return StopOrderResult(
+            stop_order_id=stop.id,
+            ticker=stop.ticker,
+            side=stop.side,
+            stop_order_type=stop.stop_order_type,
+            lots=stop.lots,
+            quantity=stop.quantity,
+            stop_price=stop.stop_price,
+            limit_price=stop.limit_price,
+            trailing_indent=stop.trailing_indent,
+            trailing_spread=stop.trailing_spread,
+            indent_type=stop.indent_type,
+            created_at=stop.created_at,
+        )
+
+    async def cancel_stop_order(self, stop_order_id: str) -> bool:
+        if stop_order_id not in self._stop_orders:
+            return False
+        del self._stop_orders[stop_order_id]
+        self._stop_peaks.pop(stop_order_id, None)
+        return True
+
+    async def cancel_all_stop_orders(self) -> int:
+        count = len(self._stop_orders)
+        self._stop_orders.clear()
+        self._stop_peaks.clear()
+        return count
+
+    async def cancel_all_active_only(self) -> int:
+        return await self.cancel_all_orders()
+
+    async def evaluate_stop_orders(
+        self, ticker: str, last_price: Decimal, *, now_utc: datetime | None = None
+    ) -> list[OrderResult]:
+        """Causally ratchet and execute paper broker-server stops on observed prices."""
+        symbol = ticker.upper().strip()
+        results: list[OrderResult] = []
+        for stop_id, stop in list(self._stop_orders.items()):
+            if stop.ticker != symbol:
+                continue
+            trigger = stop.stop_price
+            if stop.trailing_indent is not None and stop.indent_type is not None:
+                peak = self._stop_peaks.get(stop_id, last_price)
+                favorable = last_price > peak if stop.side == OrderSide.SELL else last_price < peak
+                if favorable:
+                    peak = last_price
+                    self._stop_peaks[stop_id] = peak
+                offset = (
+                    stop.trailing_indent
+                    if stop.indent_type == "PRICE"
+                    else peak * stop.trailing_indent / HUNDRED
+                )
+                trigger = peak - offset if stop.side == OrderSide.SELL else peak + offset
+                stop.stop_price = _quantize_price(trigger, get_instrument_spec(symbol).price_step)
+            crossed = (
+                last_price <= trigger if stop.side == OrderSide.SELL else last_price >= trigger
+            )
+            if not crossed:
+                continue
+            cancelled = await self.cancel_stop_order(stop_id)
+            if not cancelled:
+                continue
+            results.append(
+                await self.place_order(
+                    OrderRequest(
+                        ticker=symbol,
+                        side=stop.side,
+                        lots=stop.lots,
+                        order_type="MARKET",
+                        client_order_id=f"{stop_id}:trigger",
+                        reduce_only=True,
+                        reference_price=last_price,
+                        price=last_price,
+                    ),
+                    now_utc=now_utc,
+                )
+            )
+        return results
 
     def check_and_fill_limit_orders(
         self,

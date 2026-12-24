@@ -18,6 +18,7 @@ class ConditionalOrderType(StrEnum):
     TAKE_PROFIT = "TAKE_PROFIT"
     OCO = "OCO"
     TRAILING_STOP = "TRAILING_STOP"
+    TRAILING_TAKE_PROFIT = "TRAILING_TAKE_PROFIT"
 
 
 class ConditionalOrderStatus(StrEnum):
@@ -54,6 +55,9 @@ class ConditionalOrderView(DecimalModel):
     limit_price: Decimal
     protective_spread_pct: Decimal
     trail_offset_pct: Decimal | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: Literal["PRICE", "PERCENT"] | None = None
     peak_price: Decimal | None = None
     oco_group_id: str | None = None
     linked_order_id: str | None = None

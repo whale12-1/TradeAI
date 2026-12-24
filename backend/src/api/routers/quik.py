@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from src.core.logging import redact_secrets
 from src.domain.bonds import DEFAULT_BOND_COMMISSION_PCT
@@ -20,6 +20,7 @@ from src.domain.conditional_orders import (
     ExecutionVenue,
 )
 from src.domain.models import OrderSide
+from src.domain.risk_engine import parse_strict_decimal
 from src.services.conditional_orders import (
     ConditionalOrderBlockedError,
     ConditionalOrderConflictError,
@@ -114,10 +115,36 @@ class ConditionalOrderDraftRequest(BaseModel):
     take_profit_price: str | None = None
     stop_loss_price: str | None = None
     execution_venue: ExecutionVenue | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: str | None = None
+
+    @field_validator("trailing_indent", "trailing_spread", mode="before")
+    @classmethod
+    def _trailing_decimals(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
 
 
 class MoveConditionalPriceRequest(BaseModel):
     trigger_price: str = Field(min_length=1, max_length=64)
+
+
+class StopActionRequest(BaseModel):
+    confirm: bool
+    idempotency_key: str = Field(min_length=1, max_length=64)
+    source: str = "manual"
+
+
+class StopReplaceRequest(StopActionRequest):
+    target_price: Decimal | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: str | None = None
+
+    @field_validator("target_price", "trailing_indent", "trailing_spread", mode="before")
+    @classmethod
+    def _decimals(cls, value: Any, info: Any) -> Decimal | None:
+        return parse_strict_decimal(value, field_name=str(info.field_name))
 
 
 def create_quik_router(
@@ -399,6 +426,9 @@ def create_quik_router(
                 take_profit_price=tp_dec,
                 stop_loss_price=sl_dec,
                 execution_venue=body.execution_venue,
+                trailing_indent=body.trailing_indent,
+                trailing_spread=body.trailing_spread,
+                indent_type=body.indent_type,
             )
             serialized = [o.model_dump(mode="json") for o in created]
             return {
@@ -459,6 +489,44 @@ def create_quik_router(
             raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/stops/{stop_id}/replace")
+    async def replace_stop(stop_id: str, body: StopReplaceRequest) -> dict[str, Any]:
+        try:
+            result = await conditional_service.replace_stop_safely(
+                stop_id,
+                target_price=body.target_price,
+                trailing_indent=body.trailing_indent,
+                trailing_spread=body.trailing_spread,
+                indent_type=body.indent_type,
+                confirm=body.confirm,
+                idempotency_key=body.idempotency_key,
+                source=body.source,
+            )
+            return dict(result)
+        except ConditionalOrderNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except (ConditionalOrderConflictError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/stops/{stop_id}/force-execute")
+    async def force_execute_stop(stop_id: str, body: StopActionRequest) -> dict[str, Any]:
+        try:
+            result = await conditional_service.force_execute(
+                stop_id,
+                confirm=body.confirm,
+                idempotency_key=body.idempotency_key,
+                source=body.source,
+            )
+            return dict(result)
+        except ConditionalOrderNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ConditionalOrderConflictError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
 
     @router.patch("/conditional-orders/{order_id}/price")
     async def move_conditional_order_price(

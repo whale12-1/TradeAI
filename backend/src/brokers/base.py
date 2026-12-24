@@ -145,6 +145,7 @@ class PositionActionResult(DecimalModel):
 
 
 StopOrderKind = Literal["STOP_LIMIT", "STOP_LOSS", "TAKE_PROFIT"]
+TrailingIndentType = Literal["PRICE", "PERCENT"]
 
 
 class StopOrderRequest(DecimalModel):
@@ -156,6 +157,9 @@ class StopOrderRequest(DecimalModel):
     stop_order_type: StopOrderKind = "STOP_LIMIT"
     stop_price: Decimal
     price: Decimal | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: TrailingIndentType | None = None
     client_order_id: str | None = None
     expiration_type: str = "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL"
 
@@ -171,6 +175,9 @@ class StopOrderResult(DecimalModel):
     quantity: int
     stop_price: Decimal
     limit_price: Decimal | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: TrailingIndentType | None = None
     status: str = "ACTIVE"
     execution_venue: Literal["BROKER_SERVER"] = "BROKER_SERVER"
     created_at: datetime
@@ -188,6 +195,9 @@ class BrokerStopOrder(DecimalModel):
     lot_size: int = 1
     stop_price: Decimal
     limit_price: Decimal | None = None
+    trailing_indent: Decimal | None = None
+    trailing_spread: Decimal | None = None
+    indent_type: TrailingIndentType | None = None
     status: str = "ACTIVE"
     execution_venue: Literal["BROKER_SERVER"] = "BROKER_SERVER"
     created_at: datetime
@@ -230,5 +240,13 @@ class BrokerAdapter(Protocol):
     ) -> ReplaceOrderResult | None: ...
 
     async def cancel_all_orders(self) -> int: ...
+
+    async def get_stop_orders(self) -> list[BrokerStopOrder]: ...
+
+    async def post_stop_order(self, order: StopOrderRequest) -> StopOrderResult: ...
+
+    async def cancel_stop_order(self, stop_order_id: str) -> bool: ...
+
+    async def cancel_all_stop_orders(self) -> int: ...
 
     async def place_order(self, order: OrderRequest) -> OrderResult: ...

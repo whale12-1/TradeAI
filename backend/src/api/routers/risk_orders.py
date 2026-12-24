@@ -141,6 +141,23 @@ class BracketPositionRequest(PositionActionBase):
         return parse_strict_decimal(value, field_name=str(info.field_name))
 
 
+class CancelFilteredRequest(DecimalModel):
+    ticker: str | None = None
+    side: Literal["BUY", "SELL"] | None = None
+    include_stops: bool = False
+    confirm: bool
+    idempotency_key: str | None = None
+    source: str = "manual"
+
+
+class FlattenAllRequest(DecimalModel):
+    preview: bool = True
+    confirm: bool = False
+    confirm_phrase: str | None = None
+    idempotency_key: str | None = None
+    source: str = "manual"
+
+
 def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
     """Create FastAPI router exposing Stage 2 risk limits, Order Diffs, and trades."""
     router = APIRouter()
@@ -286,6 +303,26 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
         except BrokerError as exc:
             raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
 
+    @router.post("/api/v1/orders/cancel-filtered")
+    async def cancel_filtered(body: CancelFilteredRequest) -> dict[str, Any]:
+        try:
+            from src.domain.models import OrderSide
+
+            return await order_service.cancel_filtered(
+                ticker=body.ticker,
+                side=OrderSide(body.side) if body.side else None,
+                include_stops=body.include_stops,
+                confirm=body.confirm,
+                idempotency_key=body.idempotency_key,
+                source=body.source,
+            )
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except (OrderDiffConflictError, BrokerError) as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
     @router.post("/api/v1/orders/flatten/{ticker}", response_model=OrderDiffView)
     async def flatten_position(ticker: str) -> OrderDiffView | JSONResponse:
         try:
@@ -412,6 +449,23 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
                 confirm_live=body.confirm_live,
             )
         )
+
+    @router.post("/api/v1/positions/flatten-all")
+    async def flatten_all(body: FlattenAllRequest) -> dict[str, Any]:
+        try:
+            return await order_service.flatten_all(
+                preview=body.preview,
+                confirm=body.confirm,
+                confirm_phrase=body.confirm_phrase,
+                idempotency_key=body.idempotency_key,
+                source=body.source,
+            )
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=403, detail=redact_secrets(str(exc))) from None
+        except (OrderDiffConflictError, BrokerError) as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
 
     @router.post("/api/v1/positions/{ticker}/reverse", response_model=PositionActionResult)
     async def reverse_position_action(

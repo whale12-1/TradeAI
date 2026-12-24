@@ -6,6 +6,13 @@
 - Desktop 21A-2 renders those server values without financial math, keeps analytics/position/DOM extensions lazy, and requires explicit confirmation for every money-changing action.
 - Chart price-line drag is preview-only: order drag opens Replace confirmation; unlocked annotation drag sends one persisted PATCH.
 
+## Stage 21B-3 — guarded stop lifecycle and emergency flatten
+
+- Backend supports broker-server trailing take-profit with strict `Decimal` trailing indent/spread contracts, T-Invest `trailingData`, and causal Paper evaluation.
+- Stop replacement is place-new-then-cancel-old; force execution is cancel-stop-then-reduce-only-close. Both are human-only, confirmed, idempotent, and audited.
+- Filtered cancellation and `Flatten All` return partial-failure-safe reports. Flatten preview is read-only; execution cancels limit/server/local stops before closing positions and remains available while Kill Switch is active.
+- `tinvest_readonly` blocks every mutation pre-network, while `tinvest_live` forbids `LOCAL_TERMINAL` stop protection and requires explicit confirmations.
+
 ## Stage 20C — chart workflow and calendar
 
 - Backend contracts own guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.
