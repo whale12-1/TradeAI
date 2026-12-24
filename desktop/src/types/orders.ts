@@ -308,7 +308,8 @@ export type ConditionalOrderType =
   | "STOP_LOSS"
   | "TAKE_PROFIT"
   | "OCO"
-  | "TRAILING_STOP";
+  | "TRAILING_STOP"
+  | "TRAILING_TAKE_PROFIT";
 export type ConditionalOrderStatus =
   | "DRAFT"
   | "ACTIVE"
@@ -343,8 +344,48 @@ export interface ConditionalOrderView {
   broker_order_id: string | null;
   broker_stop_order_id?: string | null;
   execution_venue?: ExecutionVenue;
+  trailing_indent?: string | null;
+  trailing_spread?: string | null;
+  indent_type?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface StopReplacePayload {
+  target_price?: string | null;
+  trailing_indent?: string | null;
+  trailing_spread?: string | null;
+  indent_type?: string | null;
+  confirm: boolean;
+  idempotency_key: string;
+  source: "manual";
+}
+
+export interface StopReplaceResult {
+  status: "REPLACED";
+  previous_stop_order_id: string | null;
+  stop: ConditionalOrderView;
+}
+
+export interface StopForceExecuteResult {
+  status: "FORCE_EXECUTED";
+  stop_id: string;
+  order_id: string;
+}
+
+export interface CancelFilteredPayload {
+  ticker?: string | null;
+  side?: "BUY" | "SELL" | null;
+  include_stops: boolean;
+  confirm: boolean;
+  idempotency_key?: string | null;
+  source: "manual";
+}
+
+export interface CancelFilteredResult {
+  cancelled_order_ids: string[];
+  cancelled_stop_ids: string[];
+  failed: Array<{ kind: "order" | "stop" | "local_stop" | string; id: string; error: string }>;
 }
 
 export interface ConditionalOrdersListResponse {

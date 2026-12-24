@@ -70,6 +70,7 @@ import {
   type HotkeyBindings,
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
+import { cancelFilteredOrders } from "./lib/guardedExecutionApi";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
@@ -197,6 +198,8 @@ const OrderReplaceModal = lazy(() =>
   import("./components/orders/OrderReplaceModal").then((module) => ({ default: module.OrderReplaceModal })),
 );
 const PositionActionModal = lazy(() => import("./components/orders/PositionActionModal").then((module) => ({ default: module.PositionActionModal })));
+const StopActionModal = lazy(() => import("./components/orders/StopActionModal").then((module) => ({ default: module.StopActionModal })));
+const FlattenAllModal = lazy(() => import("./components/orders/FlattenAllModal").then((module) => ({ default: module.FlattenAllModal })));
 const PortfolioCalendarModal = lazy(() => import("./components/calendar/PortfolioCalendarModal").then((m) => ({ default: m.PortfolioCalendarModal })));
 
 function WorkspaceLoadingFallback() {
@@ -334,6 +337,8 @@ export function App() {
   const [replaceOrder, setReplaceOrder] = useState<ActiveOrder | null>(null);
   const [replaceInitialPrice, setReplaceInitialPrice] = useState<string | undefined>();
   const [positionAction, setPositionAction] = useState<import("./types/api").Position | null>(null);
+  const [stopAction, setStopAction] = useState<{ stop: ConditionalOrderView; price?: string; action?: "replace" | "force" } | null>(null);
+  const [flattenAllOpen, setFlattenAllOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [marginStatus, setMarginStatus] = useState<"CAUTION" | "MARGIN_CALL" | null>(null);
   const [modelHubOpen, setModelHubOpen] = useState(false);
@@ -2485,6 +2490,7 @@ export function App() {
         positions={replaySession ? replaySession.positions : portfolio?.positions}
         activeOrders={replaySession ? replaySession.active_orders : activeOrders}
         onReplaceOrder={replaySession ? undefined : (order, price) => { setReplaceInitialPrice(price); setReplaceOrder(order); }}
+        onReplaceStop={replaySession ? undefined : (stop, price) => setStopAction({ stop, price, action: "replace" })}
         brokerMode={activeBrokerMode}
         conditionalOrders={replaySession ? [] : conditionalOrdersOverlay}
         onRiskOrderCreated={(diff) => {
@@ -2776,8 +2782,15 @@ export function App() {
                   onOrderbookPriceClick={handleOrderbookPriceClick}
                   domLinkGroup={domLinkGroup}
                   onChangeDomLinkGroup={setDomLinkGroup}
-                  onRefreshOrders={refreshTradingData}
-                  onReplaceOrder={setReplaceOrder}
+                  onReplaceOrder={(order, price) => { setReplaceInitialPrice(price); setReplaceOrder(order); }}
+                  onReplaceStop={(stop, price) => setStopAction({ stop, price, action: "replace" })}
+                  onForceExecuteStop={(stop) => setStopAction({ stop, action: "force" })}
+                  onCancelFiltered={async (filter) => {
+                    const result = await cancelFilteredOrders({ ticker: filter.ticker, side: filter.side, include_stops: filter.includeStops, confirm: true, idempotency_key: crypto.randomUUID(), source: "manual" });
+                    pushEvent(result.failed.length > 0 ? "warn" : "ok", `Снято заявок: ${result.cancelled_order_ids.length}, стопов: ${result.cancelled_stop_ids.length}, ошибок: ${result.failed.length}`);
+                    await refreshTradingData();
+                    setConditionalOrdersRefreshKey((key) => key + 1);
+                  }}
                   onOpenCalendar={() => setCalendarOpen(true)}
                   onFlattenPosition={handleFlattenPosition}
                   onReversePosition={handleReversePosition}
@@ -2992,7 +3005,7 @@ export function App() {
 
       {accountMarginOpen && (
         <Suspense fallback={null}>
-          <AccountMarginModal brokerMode={activeBrokerMode} onClose={() => setAccountMarginOpen(false)} onAccountChanged={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); }} onMarginChange={(value) => setMarginStatus(value?.margin_status === "CAUTION" || value?.margin_status === "MARGIN_CALL" ? value.margin_status : null)} />
+          <AccountMarginModal brokerMode={activeBrokerMode} onClose={() => setAccountMarginOpen(false)} onAccountChanged={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); }} onMarginChange={(value) => setMarginStatus(value?.margin_status === "CAUTION" || value?.margin_status === "MARGIN_CALL" ? value.margin_status : null)} onFlattenAll={() => { setAccountMarginOpen(false); setFlattenAllOpen(true); }} />
         </Suspense>
       )}
       {replaceOrder && (
@@ -3001,6 +3014,8 @@ export function App() {
         </Suspense>
       )}
       {positionAction && <Suspense fallback={null}><PositionActionModal position={positionAction} brokerMode={activeBrokerMode} onClose={() => setPositionAction(null)} onCompleted={refreshTradingData} /></Suspense>}
+      {stopAction && <Suspense fallback={null}><StopActionModal stop={stopAction.stop} brokerMode={activeBrokerMode} initialPrice={stopAction.price} initialAction={stopAction.action} onClose={() => setStopAction(null)} onCompleted={async () => { await refreshTradingData(); setConditionalOrdersRefreshKey((key) => key + 1); }} /></Suspense>}
+      {flattenAllOpen && <Suspense fallback={null}><FlattenAllModal brokerMode={activeBrokerMode} onClose={() => setFlattenAllOpen(false)} onCompleted={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); setConditionalOrdersRefreshKey((key) => key + 1); }} /></Suspense>}
       {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { setActiveTicker(ticker); setCalendarOpen(false); }} /></Suspense>}
 
       {dailyBriefOpen && (

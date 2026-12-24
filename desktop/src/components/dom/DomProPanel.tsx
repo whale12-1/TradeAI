@@ -37,6 +37,8 @@ export interface DomProPanelProps {
   onCancelAllOrders?: (ticker?: string) => Promise<void> | void;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
   onPositionAction?: (position: Position) => void;
+  onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
+  onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
 }
 
 type SizingMode = "fixed" | "one_r";
@@ -80,6 +82,8 @@ export function DomProPanel({
   onCancelAllOrders,
   onJournalEvent,
   onPositionAction,
+  onReplaceOrder,
+  onReplaceStop,
 }: DomProPanelProps): JSX.Element {
   const [sizingMode, setSizingMode] = useState<SizingMode>("fixed");
   const [lots, setLots] = useState<number>(1);
@@ -99,6 +103,7 @@ export function DomProPanel({
   const [maxLots, setMaxLots] = useState<MaxLotsView | null>(null);
   const [timeInForce, setTimeInForce] = useState<TimeInForce>("DAY");
   const [domView, setDomView] = useState<"book" | "clusters" | "prints">("book");
+  const [dragged, setDragged] = useState<{ kind: "order" | "stop"; id: string } | null>(null);
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -356,6 +361,9 @@ export function DomProPanel({
         {matchedLimits.map((ord) => (
           <span
             key={ord.id}
+            draggable={Boolean(onReplaceOrder) && brokerMode !== "tinvest_readonly"}
+            onDragStart={(event) => { event.stopPropagation(); setDragged({ kind: "order", id: ord.id }); }}
+            onDragEnd={() => setDragged(null)}
             className="inline-flex items-center gap-0.5 px-1 rounded bg-[#3B82F6]/20 text-[#93C5FD] text-[9px] font-num"
           >
             {ord.lots}л
@@ -378,6 +386,9 @@ export function DomProPanel({
         {matchedConds.map((c) => (
           <span
             key={c.id}
+            draggable={Boolean(onReplaceStop) && c.status === "ACTIVE" && c.execution_venue === "BROKER_SERVER" && brokerMode !== "tinvest_readonly"}
+            onDragStart={(event) => { event.stopPropagation(); setDragged({ kind: "stop", id: c.id }); }}
+            onDragEnd={() => setDragged(null)}
             className="inline-flex items-center gap-0.5 px-1 rounded bg-amber-500/20 text-[#F59E0B] text-[9px] font-num"
           >
             {c.order_type === "STOP_LIMIT" ? "SL" : "TP"}
@@ -736,6 +747,8 @@ export function DomProPanel({
                   type="button"
                   data-testid={`dom-bid-row-${idx}`}
                   onMouseEnter={() => handleHoverLevel("BID", lvl.price)}
+                  onDragOver={(event) => { if (dragged) event.preventDefault(); }}
+                  onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
                   onClick={() => void handleClickLevel("BID", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
@@ -778,6 +791,8 @@ export function DomProPanel({
                   type="button"
                   data-testid={`dom-ask-row-${idx}`}
                   onMouseEnter={() => handleHoverLevel("ASK", lvl.price)}
+                  onDragOver={(event) => { if (dragged) event.preventDefault(); }}
+                  onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
                   onClick={() => void handleClickLevel("ASK", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_-2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""

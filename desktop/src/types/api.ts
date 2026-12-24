@@ -9,6 +9,7 @@ export * from "./orders";
 export * from "./autopilot";
 export * from "./options";
 export * from "./brokerAccount";
+export * from "./executionGuard";
 export * from "./exchange";
 export type { LinkGroup } from "../lib/windowLinking";
 

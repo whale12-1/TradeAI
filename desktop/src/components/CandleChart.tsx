@@ -123,6 +123,7 @@ interface CandleChartProps {
     tickers?: string[];
   }) => void;
   onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
+  onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
   brokerMode?: import("../types/api").BrokerMode;
 }
 
@@ -502,6 +503,7 @@ export function CandleChart({
   onToggleReplay,
   onAskCopilotNews,
   onReplaceOrder,
+  onReplaceStop,
   brokerMode = "paper",
 }: CandleChartProps) {
   const priceStepRef = useRef<string | null>(priceStep);
@@ -561,7 +563,7 @@ export function CandleChart({
   const [persistedAnnotations, setPersistedAnnotations] = useState<ChartAnnotationView[]>([]);
   const [presetMissing] = useState<string[]>([]);
   const [chartAnalytics, setChartAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
-  const [lineDrag, setLineDrag] = useState<{ kind: "order" | "annotation"; id: string; price: string; y: number } | null>(null);
+  const [lineDrag, setLineDrag] = useState<{ kind: "order" | "stop" | "annotation"; id: string; price: string; y: number } | null>(null);
   const lineDragRef = useRef(lineDrag);
   lineDragRef.current = lineDrag;
   const [rulerActive, setRulerActive] = useState(false);
@@ -702,7 +704,7 @@ export function CandleChart({
   const selectionRef = useRef<ChartSelection | null>(selection);
   selectionRef.current = selection;
 
-  const startLineDrag = (kind: "order" | "annotation", id: string, referencePrice: string, e: React.PointerEvent<HTMLButtonElement>) => {
+  const startLineDrag = (kind: "order" | "stop" | "annotation", id: string, referencePrice: string, e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || e.shiftKey) return;
     e.preventDefault(); e.stopPropagation();
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
@@ -720,6 +722,7 @@ export function CandleChart({
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* synthetic event */ }
     setLineDrag(null);
     if (active.kind === "order") { const order = activeOrders?.find((item) => item.id === active.id); if (order) onReplaceOrder?.(order, active.price); return; }
+    if (active.kind === "stop") { const stop = conditionalOrders?.find((item) => item.id === active.id); if (stop) onReplaceStop?.(stop, active.price); return; }
     const item = persistedAnnotations.find((annotation) => annotation.id === active.id && !annotation.locked); if (!item) return;
     try { const updated = await patchChartAnnotation(item.id, { price: active.price }); setPersistedAnnotations((current) => current.map((annotation) => annotation.id === updated.id ? updated : annotation)); } catch { /* keep server value */ }
   };
@@ -3018,6 +3021,12 @@ export function CandleChart({
           const coordinate = candleSeriesRef.current?.priceToCoordinate(toChartNumber(price) ?? 0);
           if (coordinate === null || coordinate === undefined) return null;
           return <button key={`drag-${order.id}`} type="button" data-testid={`order-drag-${order.id}`} aria-label={`Перетащить заявку ${order.id}`} style={{ top: Math.max(0, Number(coordinate) - 8) }} className="absolute left-1/2 z-20 h-4 w-24 -translate-x-1/2 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px] font-num tabular-nums" onPointerDown={(e) => startLineDrag("order", order.id, order.limit_price, e)} onPointerMove={(e) => moveLineDrag(order.limit_price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>{price.replace(".", ",")}</button>;
+        })}
+        {brokerMode !== "tinvest_readonly" && !replayMode && (conditionalOrders ?? []).filter((stop) => stop.ticker.toUpperCase() === ticker.toUpperCase() && stop.status === "ACTIVE" && stop.execution_venue === "BROKER_SERVER").map((stop) => {
+          const price = lineDrag?.kind === "stop" && lineDrag.id === stop.id ? lineDrag.price : stop.trigger_price;
+          const coordinate = candleSeriesRef.current?.priceToCoordinate(toChartNumber(price) ?? 0);
+          if (coordinate === null || coordinate === undefined) return null;
+          return <button key={`stop-drag-${stop.id}`} type="button" data-testid={`stop-drag-${stop.id}`} aria-label={`Перетащить стоп ${stop.id}`} style={{ top: Math.max(0, Number(coordinate) - 8) }} className="absolute left-[62%] z-20 h-4 w-24 -translate-x-1/2 cursor-ns-resize rounded border border-amber-500/35 bg-[var(--bg-surface)]/90 text-[9px] font-num tabular-nums text-amber-200" onPointerDown={(e) => startLineDrag("stop", stop.id, stop.trigger_price, e)} onPointerMove={(e) => moveLineDrag(stop.trigger_price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>SL/TP {price.replace(".", ",")}</button>;
         })}
         {persistedAnnotations.filter((item) => item.type === "horizontal_level" && !item.locked).map((item) => {
           const price = lineDrag?.kind === "annotation" && lineDrag.id === item.id ? lineDrag.price : item.price;

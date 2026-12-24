@@ -11,6 +11,7 @@ export interface AccountMarginModalProps {
   onClose: () => void;
   onAccountChanged: () => Promise<void> | void;
   onMarginChange?: (margin: MarginLimitsView | null) => void;
+  onFlattenAll?: () => void;
 }
 
 const STATUS_LABELS: Record<MarginLimitsView["margin_status"], string> = {
@@ -25,7 +26,7 @@ function Metric({ label, value, kind = "rub" }: { label: string; value: string |
   return <div className="flex items-center justify-between gap-3 py-1.5 border-b border-[var(--border-subtle)] last:border-0"><span className="text-[var(--text-muted)]">{label}</span><span className="font-num tabular-nums text-[var(--text-primary)]">{text}{kind === "ratio" && text !== "—" ? "×" : ""}</span></div>;
 }
 
-export function AccountMarginModal({ brokerMode, onClose, onAccountChanged, onMarginChange }: AccountMarginModalProps) {
+export function AccountMarginModal({ brokerMode, onClose, onAccountChanged, onMarginChange, onFlattenAll }: AccountMarginModalProps) {
   const [accounts, setAccounts] = useState<BrokerAccount[]>([]);
   const [margin, setMargin] = useState<MarginLimitsView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,6 +89,7 @@ export function AccountMarginModal({ brokerMode, onClose, onAccountChanged, onMa
         <section className="p-3"><div className="mb-2 flex items-center justify-between"><div className="flex items-center gap-2"><h3 className="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">Ограничения и маржа</h3>{margin && <Badge variant={margin.margin_status === "MARGIN_CALL" ? "negative" : margin.margin_status === "CAUTION" ? "warning" : "neutral"}>{STATUS_LABELS[margin.margin_status]}</Badge>}</div><Button size="xs" variant="ghost" onClick={() => void load()} disabled={loading}><RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />Обновить</Button></div>
           {margin ? <><div className="grid grid-cols-2 gap-x-3 text-[11px]"><Metric label="НПР1" value={margin.npr1_rub} /><Metric label="НПР2" value={margin.npr2_rub} /><Metric label="УДС" value={margin.uds_pct} kind="pct" /><Metric label="Плечо" value={margin.leverage_ratio} kind="ratio" /><Metric label="Кэш T+0" value={margin.cash_t0_rub} /><Metric label="Кэш T+1" value={margin.cash_t1_rub} /><Metric label="Свободно" value={margin.free_cash_rub} /><Metric label="ГО (FORTS)" value={margin.blocked_go_rub} /><Metric label="В заявках" value={margin.blocked_orders_rub} /><Metric label="Вариац. маржа" value={margin.variation_margin_rub} /></div>{margin.data_issues.length > 0 && <div className="mt-3 p-2 rounded border border-[#F59E0B]/25 bg-[var(--color-warn-tint)] text-[10.5px] text-[#FCD34D]"><div className="font-semibold mb-1">Частично недоступно</div><ul className="list-disc pl-4">{margin.data_issues.map((issue) => <li key={issue}>{issue}</li>)}</ul></div>}</> : !loading && <div className="text-[11px] text-[var(--text-muted)]">Данные маржи недоступны.</div>}
           {error && <div className="mt-3 text-[11px] text-[#FCA5A5]" role="alert">{error}</div>}
+          {onFlattenAll && <div className="mt-4 border-t border-red-500/25 pt-3"><Button data-testid="account-flatten-all" size="sm" variant="danger" onClick={onFlattenAll}>Flatten All…</Button><div className="mt-1 text-[10px] text-[var(--text-muted)]">Предпросмотр, отдельное подтверждение и отчёт о частичных ошибках.</div></div>}
         </section>
       </div>
     </div>

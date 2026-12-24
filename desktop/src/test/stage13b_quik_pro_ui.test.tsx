@@ -55,6 +55,7 @@ describe("Stage 13B — QUIK Pro Workspace UI", () => {
 
   it("supports DOM Pro lot selector, own limit badge drag-move, CVD badge, and tape size filter", async () => {
     const onOrderbookPriceClick = vi.fn();
+    const onReplaceOrder = vi.fn();
     render(
       <BottomPanel
         ticker="SBER"
@@ -123,6 +124,7 @@ describe("Stage 13B — QUIK Pro Workspace UI", () => {
           },
         ]}
         onOrderbookPriceClick={onOrderbookPriceClick}
+        onReplaceOrder={onReplaceOrder}
         hardware={null}
         mlStatus={null}
         marketStats={undefined}
@@ -144,9 +146,8 @@ describe("Stage 13B — QUIK Pro Workspace UI", () => {
     fireEvent.dragStart(badge);
     fireEvent.dragOver(bidRows[1]!);
     fireEvent.drop(bidRows[1]!);
-    await waitFor(() => {
-      expect(api.moveActiveOrderPrice).toHaveBeenCalledWith("ord-drag-1", "299.00");
-    });
+    expect(onReplaceOrder).toHaveBeenCalledWith(expect.objectContaining({ id: "ord-drag-1" }), "299.00");
+    expect(api.moveActiveOrderPrice).not.toHaveBeenCalled();
 
     // Tape size filter hides small print
     expect(screen.getAllByTestId("tape-row")).toHaveLength(2);

@@ -13,6 +13,13 @@
 - Filtered cancellation and `Flatten All` return partial-failure-safe reports. Flatten preview is read-only; execution cancels limit/server/local stops before closing positions and remains available while Kill Switch is active.
 - `tinvest_readonly` blocks every mutation pre-network, while `tinvest_live` forbids `LOCAL_TERMINAL` stop protection and requires explicit confirmations.
 
+## Stage 21B-4 — desktop guarded execution surfaces
+
+- Keep the synchronous startup shell, chart, bottom panel, and DOM Pro eager; modal workflows and heavy analytics/workspaces stay lazy-loaded.
+- Preserve explicit `manual` source, UUID idempotency, abort cleanup, readonly guards, LIVE confirmation, and partial-failure rendering for stop replacement/force execution, filtered cancellation, and Flatten All.
+- Chart and DOM order/SL/TP dragging is preview-only. Pointer-up/drop opens a confirmation surface; cancel, Escape, unmount, and API error restore the server value without a mutation from the drag handler.
+- Vite vendor `manualChunks` remain explicit and the desktop chunk warning policy is `1000 kB`; warning thresholds are not a substitute for lazy-loading heavy workspaces.
+
 ## Stage 20C — chart workflow and calendar
 
 - Backend contracts own guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.

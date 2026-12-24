@@ -18,8 +18,6 @@ import {
   fetchConditionalOrders,
   fetchNews,
   fetchRiskAudit,
-  moveActiveOrderPrice,
-  moveConditionalOrderPrice,
 } from "../lib/api";
 import {
   decimalCompare,
@@ -120,7 +118,6 @@ export interface BottomPanelProps {
   onOrderbookPriceClick?: (side: "BID" | "ASK", price: string, lots?: number) => void;
   domLinkGroup?: LinkGroup;
   onChangeDomLinkGroup?: (group: LinkGroup) => void;
-  onRefreshOrders?: () => Promise<void> | void;
   onFlattenPosition?: (ticker: string) => Promise<void> | void;
   onReversePosition?: (ticker: string) => Promise<void> | void;
   onOrderDiffCreated?: (diff: OrderDiffView) => void;
@@ -135,7 +132,10 @@ export interface BottomPanelProps {
   alertSoundEnabled?: boolean;
   onToggleAlertSound?: () => void;
   onRefreshAlerts?: () => Promise<void> | void;
-  onReplaceOrder?: (order: ActiveOrder) => void;
+  onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
+  onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
+  onForceExecuteStop?: (stop: ConditionalOrderView) => void;
+  onCancelFiltered?: (filter: { ticker?: string; side?: "BUY" | "SELL"; includeStops: boolean }) => Promise<void> | void;
   onOpenCalendar?: () => void;
   onPositionAction?: (position: import("../types/api").Position) => void;
 }
@@ -360,7 +360,6 @@ export function BottomPanel({
   onOrderbookPriceClick,
   domLinkGroup = "blue",
   onChangeDomLinkGroup,
-  onRefreshOrders,
   onFlattenPosition,
   onReversePosition,
   onOrderDiffCreated,
@@ -376,6 +375,9 @@ export function BottomPanel({
   onToggleAlertSound,
   onRefreshAlerts,
   onReplaceOrder,
+  onReplaceStop,
+  onForceExecuteStop,
+  onCancelFiltered,
   onOpenCalendar,
   onPositionAction,
 }: BottomPanelProps) {
@@ -486,27 +488,18 @@ export function BottomPanel({
     }
   }, [tab, journalSubTab, loadRiskAudit, orderDiffs.length]);
 
-  const handleDropOrderOnPrice = async (targetPrice: string) => {
+  const handleDropOrderOnPrice = (targetPrice: string) => {
     if (!draggingOrder) return;
     const dragged = draggingOrder;
     setDraggingOrder(null);
     setDomDragError(null);
-    try {
-      if (dragged.kind === "limit") {
-        await moveActiveOrderPrice(dragged.id, targetPrice);
-        onJournalEvent?.("ok", `Заявка ${dragged.id} перенесена на ${formatPrice(targetPrice)}`);
-        await onRefreshOrders?.();
-      } else {
-        await moveConditionalOrderPrice(dragged.id, targetPrice);
-        onJournalEvent?.("ok", `Условный стоп ${dragged.id} перенесён на ${formatPrice(targetPrice)}`);
-        const res = await fetchConditionalOrders();
-        setConditionalOrders(res.orders ?? []);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Не удалось перенести заявку";
-      setDomDragError(msg);
-      onJournalEvent?.("warn", msg);
+    if (dragged.kind === "limit") {
+      const order = activeOrders.find((item) => item.id === dragged.id);
+      if (order) onReplaceOrder?.(order, targetPrice);
+      return;
     }
+    const stop = conditionalOrders.find((item) => item.id === dragged.id);
+    if (stop) onReplaceStop?.(stop, targetPrice);
   };
 
   const handleAuditExport = async (
@@ -1241,6 +1234,7 @@ export function BottomPanel({
               )}
               {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
               {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
+              {onCancelFiltered && <Button size="xs" variant="ghost" data-testid="cancel-filtered-ticker" onClick={() => void onCancelFiltered({ ticker, includeStops: true })}>Снять {ticker} + стопы</Button>}
 
               {brokerError && (
                 <span
@@ -1285,6 +1279,8 @@ export function BottomPanel({
                 onCancelAllOrders={onCancelAllOrders}
                 onJournalEvent={onJournalEvent}
                 onPositionAction={onPositionAction}
+                onReplaceOrder={onReplaceOrder}
+                onReplaceStop={onReplaceStop}
               />
               {latestDomDraft && onApproveOrderDiff && onRejectOrderDiff && (
                 <aside
@@ -1344,7 +1340,7 @@ export function BottomPanel({
                         onDrop={(e) => {
                           if (draggingOrder) {
                             e.preventDefault();
-                            void handleDropOrderOnPrice(lvl.price);
+                            handleDropOrderOnPrice(lvl.price);
                           }
                         }}
                         onClick={
@@ -1465,7 +1461,7 @@ export function BottomPanel({
                         onDrop={(e) => {
                           if (draggingOrder) {
                             e.preventDefault();
-                            void handleDropOrderOnPrice(lvl.price);
+                            handleDropOrderOnPrice(lvl.price);
                           }
                         }}
                         onClick={
@@ -1880,6 +1876,9 @@ export function BottomPanel({
                           </td>
                           <td className="py-1 px-2.5 text-right whitespace-nowrap">
                             {cancellable ? (
+                              <span className="inline-flex gap-1">
+                              {ord.status === "ACTIVE" && ord.execution_venue === "BROKER_SERVER" && <button type="button" data-testid={`btn-replace-stop-${ord.id}`} onClick={() => onReplaceStop?.(ord)} className="h-[20px] px-2 rounded-md border border-white/[0.08] text-[10px]">Заменить</button>}
+                              {ord.status === "ACTIVE" && <button type="button" data-testid={`btn-force-stop-${ord.id}`} onClick={() => onForceExecuteStop?.(ord)} className="h-[20px] px-2 rounded-md border border-red-500/25 text-[10px] text-red-300">Исполнить</button>}
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1889,6 +1888,7 @@ export function BottomPanel({
                               >
                                 {cancellingCondId === ord.id ? "…" : "Отменить"}
                               </button>
+                              </span>
                             ) : (
                               <span className="text-[10px] text-[#71717A]">—</span>
                             )}
