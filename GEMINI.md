@@ -20,6 +20,11 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
 - **Hardware budget (target laptop):** AMD Ryzen 7 8845H (8C/16T), ~32 GB DDR5 (27.8 GB visible to Windows, ~4 GB reserved by Radeon 780M iGPU). No CUDA / discrete GPU. **Single active LLM slot** policy for the future `Model Hub` (`llama-server` / Vulkan or CPU GGUF) and CPU-only PyTorch diagnostics so ML never competes with LLM memory.
 
 ## Architectural Invariants
+### Stage 21B-1 — execution sizing, TIF, and bond orders from YTM
+- Backend exposes typed `MaxLotsView` capacity/risk-rate contracts with exact Paper `ROUND_FLOOR` sizing and bounded, non-crashing T-Invest `GetMaxLots`/risk-rate fallback.
+- `OrderDiff` and broker placement contracts carry `DAY | IOC | FOK | POST_ONLY`; unsupported broker/board/order combinations fail closed, and `tinvest_readonly` still blocks mutation before HTTP.
+- Bond `price-from-ytm` reuses strict-`Decimal` cashflow analytics and serializes price, NKD, dirty cost, and fees as exact strings.
+
 1. **Strict module boundary:**
    - `desktop/` renders state, sends user commands, captures UI context. **Zero financial math in JS/TS** (only locale formatting: `null → —`, `0` stays `0`, `tabular-nums`, Russian comma decimal separator).
    - `backend/src/` layers:

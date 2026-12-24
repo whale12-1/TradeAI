@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Literal, cast
 
 from sqlalchemy import delete, select
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.brokers.base import (
     BrokerAccount,
     BrokerError,
+    MaxLotsView,
     OrderRequest,
     OrderResult,
     ReplaceOrderResult,
@@ -275,6 +276,91 @@ class PaperBrokerAdapter:
             blocked_orders_rub=blocked_orders_rub,
             variation_margin_rub=summary.variation_margin_rub,
             data_issues=["CASH_T1_UNAVAILABLE"],
+        )
+
+    async def get_max_lots(
+        self,
+        ticker: str,
+        price: Decimal | None,
+        account_id: str | None = None,
+    ) -> MaxLotsView:
+        symbol = ticker.upper().strip()
+        if account_id is not None and account_id != self._account_id:
+            return MaxLotsView(ticker=symbol, account_id=account_id, data_status="unavailable")
+        meta = DEFAULT_TICKER_META.get(symbol)
+        if meta is None or meta.is_index:
+            return MaxLotsView(
+                ticker=symbol, account_id=self._account_id, data_status="unavailable"
+            )
+        spec = get_instrument_spec(symbol)
+        effective_price = price
+        if effective_price is None:
+            effective_price = self._load_price_map([symbol])[0].get(symbol)
+        if effective_price is None or effective_price <= ZERO:
+            return MaxLotsView(
+                ticker=symbol, account_id=self._account_id, data_status="unavailable"
+            )
+
+        with self._session_factory() as session:
+            account = session.get(PaperAccount, self._account_id)
+            if account is None:
+                return MaxLotsView(
+                    ticker=symbol, account_id=self._account_id, data_status="unavailable"
+                )
+            position = session.execute(
+                select(PaperPosition).where(
+                    PaperPosition.account_id == self._account_id,
+                    PaperPosition.ticker == symbol,
+                )
+            ).scalar_one_or_none()
+            available_shares = max(
+                0,
+                (max(0, position.quantity) if position is not None else 0)
+                - self._reserved_sell_shares(session, symbol),
+            )
+            max_sell = available_shares // max(spec.lot_size, 1)
+            lot_notional = effective_price * Decimal(spec.lot_size) * spec.point_value
+            if lot_notional <= ZERO:
+                max_buy = 0
+            else:
+                estimated = int(
+                    (account.cash_rub / lot_notional).quantize(Decimal("1"), rounding=ROUND_FLOOR)
+                )
+                max_buy = max(0, estimated)
+                while max_buy > 0:
+                    notional = q2(lot_notional * Decimal(max_buy))
+                    commission = self._compute_leg_commission(
+                        session, spec, notional, max_buy, account.commission_rate_pct
+                    )
+                    if q2(notional + commission) <= account.cash_rub:
+                        break
+                    max_buy -= 1
+
+            margin_buy: int | None = None
+            margin_sell: int | None = None
+            if self._is_short_allowed(symbol):
+                margin_sell = max_buy
+            if (
+                spec.asset_class == "forts_futures"
+                and spec.initial_margin_rub is not None
+                and spec.initial_margin_rub > ZERO
+            ):
+                margin_lots = int(
+                    (account.cash_rub / spec.initial_margin_rub).quantize(
+                        Decimal("1"), rounding=ROUND_FLOOR
+                    )
+                )
+                margin_buy = max(0, margin_lots)
+                margin_sell = max(0, margin_lots)
+
+        return MaxLotsView(
+            ticker=symbol,
+            account_id=self._account_id,
+            max_buy_lots=max_buy,
+            max_sell_lots=max_sell,
+            max_buy_margin_lots=margin_buy,
+            max_sell_margin_lots=margin_sell,
+            data_status="ok",
         )
 
     @property
@@ -1332,6 +1418,21 @@ class PaperBrokerAdapter:
                 )
             )
 
+            if order.time_in_force == "POST_ONLY" and is_crossing:
+                raise BrokerError("POST_ONLY заявка пересекает текущий спред.")
+            if order.time_in_force in ("IOC", "FOK") and not is_crossing:
+                return OrderResult(
+                    order_id=f"paper-cancel-{uuid.uuid4().hex[:10]}",
+                    ticker=symbol,
+                    side=order.side,
+                    lots=order.lots,
+                    quantity=quantity,
+                    price=limit_px,
+                    commission_rub=ZERO,
+                    status="CANCELLED",
+                    executed_at=now,
+                )
+
             if not is_crossing:
                 notional = q2(limit_px * Decimal(quantity) * spec.point_value)
                 with self._session_factory() as session:
@@ -1447,6 +1548,8 @@ class PaperBrokerAdapter:
                 _quantize_price(market_price, step) if market_price is not None else limit_px
             )
         else:
+            if order.time_in_force == "POST_ONLY":
+                raise BrokerError("POST_ONLY поддерживается только для LIMIT-заявок.")
             raw_exec = order.price if order.price is not None else market_price
             if raw_exec is None or raw_exec <= ZERO:
                 raise BrokerError(f"Не удалось определить цену для {symbol}.")

@@ -26,6 +26,7 @@ from src.brokers.base import (
     BrokerError,
     BrokerStopOrder,
     FatFingerError,
+    MaxLotsView,
     OrderRequest,
     OrderResult,
     ReadOnlyBrokerError,
@@ -505,6 +506,7 @@ class TInvestAdapter:
         self._live_spec_cache: dict[str, LiveInstrumentSpec] = {}
         # Last known market prices for pre-flight Fat-Finger deviation guard
         self._last_price_cache: dict[str, Decimal] = {}
+        self._max_lots_cache: dict[str, tuple[float, MaxLotsView]] = {}
         self._max_cache_size: int = 256
         self._exit_retry_queue = PendingExitRetryQueue()
 
@@ -981,6 +983,74 @@ class TInvestAdapter:
             return self._instrument_cache[symbol]
         live_spec = await self.get_live_instrument_spec(symbol)
         return live_spec.instrument_id, live_spec.lot
+
+    async def get_max_lots(
+        self,
+        ticker: str,
+        price: Decimal | None,
+        account_id: str | None = None,
+    ) -> MaxLotsView:
+        symbol = ticker.upper().strip()
+        cache_key = f"{account_id or self._account_id or ''}:{symbol}:{price or ''}"
+        now_mono = time.monotonic()
+        cached = self._max_lots_cache.get(cache_key)
+        if cached is not None and (now_mono - cached[0]) < 30.0:
+            return cached[1]
+        stale = cached[1].model_copy(update={"data_status": "stale"}) if cached else None
+        try:
+            resolved_account = account_id
+            if resolved_account is None:
+                resolved_account, _ = await self._ensure_account()
+            instrument_id, _ = await self.find_instrument(symbol)
+            payload: dict[str, Any] = {
+                "accountId": resolved_account,
+                "instrumentId": instrument_id,
+            }
+            if price is not None:
+                if price <= ZERO:
+                    raise BrokerError("price должен быть положительным.")
+                payload["price"] = _decimal_to_quotation(price)
+            max_data, risk_data = await asyncio.wait_for(
+                asyncio.gather(
+                    self._post_json("OrdersService/GetMaxLots", payload),
+                    self._post_json(
+                        "InstrumentsService/GetRiskRates",
+                        {"instrumentId": instrument_id},
+                    ),
+                ),
+                timeout=min(max(self._timeout, 0.1), 5.0),
+            )
+
+            def _lots(block: Any) -> int | None:
+                if not isinstance(block, dict):
+                    return None
+                raw = block.get("quantity")
+                try:
+                    return int(raw) if raw is not None else None
+                except (TypeError, ValueError):
+                    return None
+
+            result = MaxLotsView(
+                ticker=symbol,
+                account_id=resolved_account,
+                max_buy_lots=_lots(max_data.get("buyLimits")),
+                max_sell_lots=_lots(max_data.get("sellLimits")),
+                max_buy_margin_lots=_lots(max_data.get("buyMarginLimits")),
+                max_sell_margin_lots=_lots(max_data.get("sellMarginLimits")),
+                dlong=parse_quotation(risk_data.get("dlong")),
+                dshort=parse_quotation(risk_data.get("dshort")),
+                dlong_min=parse_quotation(risk_data.get("dlongMin")),
+                dshort_min=parse_quotation(risk_data.get("dshortMin")),
+                data_status="ok",
+            )
+            self._bounded_cache_put(self._max_lots_cache, cache_key, (now_mono, result))
+            return result
+        except (BrokerError, BrokerAuthError, httpx.HTTPError, TimeoutError):
+            return stale or MaxLotsView(
+                ticker=symbol,
+                account_id=account_id or self._account_id,
+                data_status="unavailable",
+            )
 
     async def get_portfolio(self) -> PortfolioSummary:
         account_id, account_name = await self._ensure_account()
@@ -2081,6 +2151,10 @@ class TInvestAdapter:
         if order.lots <= 0:
             raise BrokerError("Количество лотов должно быть положительным.")
         is_limit = order.order_type == "LIMIT"
+        if order.time_in_force == "POST_ONLY":
+            raise BrokerError("POST_ONLY не поддерживается API Т-Инвестиций.")
+        if order.time_in_force in ("IOC", "FOK") and not is_limit:
+            raise BrokerError("IOC/FOK поддерживаются только для LIMIT-заявок.")
         limit_px = order.limit_price if order.limit_price is not None else order.price
         if is_limit and (limit_px is None or limit_px <= ZERO):
             raise BrokerError(
@@ -2142,6 +2216,11 @@ class TInvestAdapter:
             "accountId": account_id,
             "orderType": "ORDER_TYPE_LIMIT" if is_limit else "ORDER_TYPE_MARKET",
             "orderId": order_uid,
+            "timeInForce": {
+                "DAY": "TIME_IN_FORCE_DAY",
+                "IOC": "TIME_IN_FORCE_FILL_AND_KILL",
+                "FOK": "TIME_IN_FORCE_FILL_OR_KILL",
+            }[order.time_in_force],
         }
         if is_limit and limit_px is not None:
             payload["price"] = _decimal_to_quotation(limit_px)

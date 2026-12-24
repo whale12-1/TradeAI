@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
-from src.brokers.base import OrderResult
+from src.brokers.base import OrderResult, TimeInForce
 from src.domain.models import (
     HUNDRED,
     ZERO,
@@ -318,6 +318,19 @@ class OrderDiffRequest(DecimalModel):
     lots: int | None = None
     source: str = "manual"
     reason: str | None = None
+    time_in_force: TimeInForce = "DAY"
+
+    @field_validator("time_in_force", mode="before")
+    @classmethod
+    def _normalize_time_in_force(cls, value: Any) -> str:
+        if value is None:
+            return "DAY"
+        if not isinstance(value, str):
+            raise ValueError("time_in_force должен быть строкой.")
+        normalized = value.upper().strip()
+        if normalized not in ("DAY", "IOC", "FOK", "POST_ONLY"):
+            raise ValueError(f"Неподдерживаемый time_in_force={value!r}.")
+        return normalized
 
     @field_validator("order_type", mode="before")
     @classmethod
@@ -393,6 +406,7 @@ class OrderDiffEvaluation(DecimalModel):
     active_news_shock: dict[str, Any] | None = None
     pre_trade_checks: dict[str, Any] | None = None
     verdict: RiskCheckSeverity
+    time_in_force: TimeInForce = "DAY"
 
 
 class OrderDiffView(DecimalModel):
@@ -446,6 +460,7 @@ class OrderDiffView(DecimalModel):
     created_at: datetime
     updated_at: datetime
     executed_at: datetime | None = None
+    time_in_force: TimeInForce = "DAY"
 
 
 class TradeRecordView(DecimalModel):

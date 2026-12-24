@@ -265,7 +265,11 @@ class ChartService:
                 if include_global
                 else ChartAnnotationRecord.timeframe == timeframe
             )
-        stmt = stmt.order_by(ChartAnnotationRecord.created_at, ChartAnnotationRecord.id)
+        stmt = stmt.order_by(
+            ChartAnnotationRecord.timeframe.is_not(None),
+            ChartAnnotationRecord.created_at,
+            ChartAnnotationRecord.id,
+        )
         with self._session_factory() as session:
             return [self._annotation(row) for row in session.execute(stmt).scalars()]
 

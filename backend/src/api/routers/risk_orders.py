@@ -13,6 +13,7 @@ from pydantic import BaseModel, field_validator
 from src.brokers.base import (
     BrokerAuthError,
     BrokerError,
+    MaxLotsView,
     PositionActionResult,
     ReadOnlyBrokerError,
     ReplaceOrderResult,
@@ -176,6 +177,22 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
             raise HTTPException(status_code=502, detail=redact_secrets(str(exc))) from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/api/v1/orders/max-lots", response_model=MaxLotsView)
+    async def get_max_lots(
+        ticker: Annotated[str, Query(min_length=1)],
+        price: Annotated[str | None, Query()] = None,
+        account_id: Annotated[str | None, Query()] = None,
+    ) -> MaxLotsView:
+        try:
+            parsed_price = (
+                parse_strict_decimal(price, field_name="price") if price is not None else None
+            )
+            if parsed_price is not None and parsed_price <= 0:
+                raise ValueError("price должен быть положительным.")
+            return await order_service.get_max_lots(ticker, parsed_price, account_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
 
     @router.post("/api/v1/orders/diffs", response_model=OrderDiffView)
     async def create_order_diff(body: OrderDiffRequest) -> OrderDiffView:

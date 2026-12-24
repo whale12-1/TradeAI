@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from src.brokers.base import TimeInForce
 from src.domain.instruments import get_instrument_spec
 from src.domain.models import DecimalModel
 
@@ -27,6 +28,9 @@ class ExchangeSpecView(DecimalModel):
     is_discrete_auction: bool | None = None
     market_data_updated_at: datetime | None = None
     market_data_stale: bool = True
+    supported_time_in_force: tuple[TimeInForce, ...] = ("DAY", "IOC", "FOK")
+    dlong: Decimal | None = None
+    dshort: Decimal | None = None
 
 
 def build_exchange_spec(ticker: str, wide_instrument: object | None) -> ExchangeSpecView:
@@ -37,6 +41,9 @@ def build_exchange_spec(ticker: str, wide_instrument: object | None) -> Exchange
     if isinstance(updated, datetime):
         normalized = updated if updated.tzinfo is not None else updated.replace(tzinfo=UTC)
         stale = (datetime.now(tz=UTC) - normalized.astimezone(UTC)).total_seconds() > 120
+    supported_tif: tuple[TimeInForce, ...] = (
+        ("DAY", "IOC") if spec.board in ("RFUD", "SPBFUT", "SPBDMFUT") else ("DAY", "IOC", "FOK")
+    )
     return ExchangeSpecView(
         ticker=symbol,
         board=str(getattr(wide_instrument, "board", spec.board)),
@@ -55,4 +62,5 @@ def build_exchange_spec(ticker: str, wide_instrument: object | None) -> Exchange
         is_discrete_auction=getattr(wide_instrument, "is_discrete_auction", None),
         market_data_updated_at=updated if isinstance(updated, datetime) else None,
         market_data_stale=stale,
+        supported_time_in_force=supported_tif,
     )

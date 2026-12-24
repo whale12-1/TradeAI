@@ -889,7 +889,7 @@ def create_app(
         )
     )
     application.include_router(create_modules_router(module_registry, storage_manager))
-    application.include_router(create_bonds_router(bonds_analytics_service))
+    application.include_router(create_bonds_router(bonds_analytics_service, bonds_service))
     application.include_router(
         create_quik_router(
             screener_service,

@@ -61,7 +61,23 @@ def create_market_router(
     async def exchange_spec(ticker: str) -> ExchangeSpecView:
         get_instrument = getattr(wide_feed, "get_instrument", None)
         instrument = get_instrument(ticker) if callable(get_instrument) else None
-        return build_exchange_spec(ticker, instrument)
+        result = build_exchange_spec(ticker, instrument)
+        broker = getattr(market_hub, "active_broker", None)
+        mode = getattr(market_hub, "active_mode", None)
+        supported = list(result.supported_time_in_force)
+        if str(getattr(mode, "value", mode)) == "paper":
+            supported.append("POST_ONLY")
+        get_max_lots = getattr(broker, "get_max_lots", None)
+        if callable(get_max_lots):
+            risk = await get_max_lots(ticker, None, getattr(broker, "account_id", None))
+            return result.model_copy(
+                update={
+                    "supported_time_in_force": tuple(supported),
+                    "dlong": getattr(risk, "dlong", None),
+                    "dshort": getattr(risk, "dshort", None),
+                }
+            )
+        return result.model_copy(update={"supported_time_in_force": tuple(supported)})
 
     # Static route MUST be declared before parameterized /{ticker}/candles.
     @router.get("/market/search")

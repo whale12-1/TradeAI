@@ -47,6 +47,8 @@ class ScreenerRow(DecimalModel):
     open_interest_delta: int | None = None
     trading_status: str | None = None
     is_discrete_auction: bool | None = None
+    dlong: Decimal | None = None
+    dshort: Decimal | None = None
     plugin_signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 

@@ -49,6 +49,26 @@ class BrokerConnectionInfo(DecimalModel):
     message: str | None = None
 
 
+TimeInForce = Literal["DAY", "IOC", "FOK", "POST_ONLY"]
+MaxLotsDataStatus = Literal["ok", "unavailable", "stale"]
+
+
+class MaxLotsView(DecimalModel):
+    """Broker-reported or exactly calculated order capacity and risk rates."""
+
+    ticker: str
+    account_id: str | None = None
+    max_buy_lots: int | None = None
+    max_sell_lots: int | None = None
+    max_buy_margin_lots: int | None = None
+    max_sell_margin_lots: int | None = None
+    dlong: Decimal | None = None
+    dshort: Decimal | None = None
+    dlong_min: Decimal | None = None
+    dshort_min: Decimal | None = None
+    data_status: MaxLotsDataStatus = "unavailable"
+
+
 AccountType = Literal["BROKER", "IIS", "SANDBOX", "PAPER", "OTHER"]
 AccountStatus = Literal["OPEN", "CLOSED", "NEW", "UNKNOWN"]
 AccountAccessLevel = Literal["FULL_ACCESS", "READ_ONLY", "NO_ACCESS", "UNKNOWN"]
@@ -79,6 +99,7 @@ class OrderRequest(DecimalModel):
     client_order_id: str | None = None
     reduce_only: bool = False
     reference_price: Decimal | None = None
+    time_in_force: TimeInForce = "DAY"
 
 
 class OrderResult(DecimalModel):
@@ -183,6 +204,13 @@ class BrokerAdapter(Protocol):
     async def select_account(self, account_id: str) -> BrokerAccount: ...
 
     async def get_margin_limits(self) -> MarginLimitsView: ...
+
+    async def get_max_lots(
+        self,
+        ticker: str,
+        price: Decimal | None,
+        account_id: str | None = None,
+    ) -> MaxLotsView: ...
 
     async def get_portfolio(self) -> PortfolioSummary: ...
 

@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import (
+    MaxLotsView,
     OrderRequest,
     OrderResult,
     PositionActionLeg,
@@ -164,6 +165,7 @@ def _serialize_before_after(
         "commission_rate_pct": format(evaluation.commission_rate_pct, "f"),
         "is_short_entry": evaluation.is_short_entry,
         "is_reducing_position": evaluation.is_reducing_position,
+        "time_in_force": evaluation.time_in_force,
         "potential_profit_rub": _opt_dec_str(evaluation.potential_profit_rub),
         "risk_reward_ratio": _opt_dec_str(evaluation.risk_reward_ratio),
     }
@@ -316,6 +318,7 @@ def _record_to_view(row: OrderDiffRecord) -> OrderDiffView:
         created_at=_ensure_utc(row.created_at),
         updated_at=_ensure_utc(row.updated_at),
         executed_at=_ensure_utc(row.executed_at) if row.executed_at is not None else None,
+        time_in_force=cast(Any, str(metrics.get("time_in_force") or "DAY")),
     )
 
 
@@ -516,6 +519,33 @@ class OrderDiffService:
                     )
                 )
         return updated, _compute_verdict(updated), exchange.model_dump(mode="json")
+
+    def _apply_tif_checks(
+        self,
+        evaluation: OrderDiffEvaluation,
+        checks: list[RiskCheckItem],
+    ) -> tuple[list[RiskCheckItem], RiskCheckSeverity]:
+        exchange = build_exchange_spec(evaluation.ticker, None)
+        supported = list(exchange.supported_time_in_force)
+        if self._hub.active_mode == BrokerMode.PAPER:
+            supported.append("POST_ONLY")
+        updated = list(checks)
+        if evaluation.time_in_force not in supported or (
+            evaluation.time_in_force in ("IOC", "FOK", "POST_ONLY")
+            and evaluation.order_type != "LIMIT"
+        ):
+            updated.append(
+                RiskCheckItem(
+                    code="UNSUPPORTED_TIF",
+                    severity="BLOCK",
+                    message=(
+                        f"Time-in-Force {evaluation.time_in_force} не поддерживается "
+                        f"для {evaluation.order_type} активным брокером/площадкой."
+                    ),
+                    details={"supported_time_in_force": supported},
+                )
+            )
+        return updated, _compute_verdict(updated)
 
     def _minutes_since_prev_trade(self, session: Session, now_utc: datetime) -> float | None:
         last_ts = session.execute(
@@ -1055,7 +1085,9 @@ class OrderDiffService:
             atr=pre_atr,
             correlations=pre_corrs,
         )
+        evaluation.time_in_force = parsed.time_in_force
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+        checks, verdict = self._apply_tif_checks(evaluation, checks)
         checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
         if evaluation.pre_trade_checks is None:
             evaluation.pre_trade_checks = {}
@@ -1173,6 +1205,12 @@ class OrderDiffService:
                 lots=row.lots,
                 source=row.source,
                 reason=row.reason,
+                time_in_force=cast(
+                    Any,
+                    json.loads(row.before_after_json)
+                    .get("metrics", {})
+                    .get("time_in_force", "DAY"),
+                ),
             )
 
         def _release_claim_to_draft() -> None:
@@ -1247,7 +1285,9 @@ class OrderDiffService:
                 atr=pre_atr,
                 correlations=pre_corrs,
             )
+            evaluation.time_in_force = recheck_req.time_in_force
             checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
+            checks, verdict = self._apply_tif_checks(evaluation, checks)
             checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
             if evaluation.pre_trade_checks is None:
                 evaluation.pre_trade_checks = {}
@@ -1333,8 +1373,10 @@ class OrderDiffService:
                     client_order_id=diff_id,
                     reduce_only=evaluation.is_reducing_position,
                     reference_price=resolved_price or evaluation.entry_price,
+                    time_in_force=evaluation.time_in_force,
                 )
             )
+
         except OrderDiffBlockedError:
             raise
         except Exception:
@@ -1375,6 +1417,11 @@ class OrderDiffService:
             session.commit()
             session.refresh(row)
             return _record_to_view(row)
+
+    async def get_max_lots(
+        self, ticker: str, price: Decimal | None, account_id: str | None = None
+    ) -> MaxLotsView:
+        return await self._hub.active_broker.get_max_lots(ticker, price, account_id)
 
     def reject_diff(self, diff_id: str, reason: str | None = None) -> OrderDiffView:
         """Mark a DRAFT Order Diff as REJECTED without executing."""

@@ -115,6 +115,15 @@ class BondAnalyticsCalc(BondPurchaseCalc):
     upcoming_coupons: list[BondCouponEvent]
 
 
+class BondPriceFromYtmResult(DecimalModel):
+    price_pct: Decimal
+    clean_price_rub: Decimal
+    nkd_rub: Decimal
+    dirty_price_rub: Decimal
+    total_cost_rub: Decimal
+    estimated_fee_rub: Decimal
+
+
 def _dec_exp(value: Decimal) -> Decimal:
     """Compute e^value safely in high-precision Decimal context."""
     with localcontext() as ctx:
@@ -750,4 +759,44 @@ class BondsAnalyticsService:
             g_curve_ytm_pct=g_curve_ytm,
             rate_shocks=rate_shocks,
             upcoming_coupons=upcoming_coupons,
+        )
+
+    def price_from_ytm(
+        self,
+        bond: BondSnapshot,
+        target_ytm_pct: Decimal,
+        lots: int,
+        *,
+        commission_pct: Decimal = DEFAULT_BOND_COMMISSION_PCT,
+    ) -> BondPriceFromYtmResult:
+        if isinstance(lots, bool) or lots < 1:
+            raise ValueError("lots должен быть целым числом >= 1.")
+        if not target_ytm_pct.is_finite() or target_ytm_pct <= Decimal("-90"):
+            raise ValueError("target_ytm_pct должен быть конечным и больше -90.")
+        coupon = _effective_coupon_value(
+            bond.face_value_rub,
+            bond.coupon_rate_pct,
+            bond.coupon_period_days,
+            bond.coupon_value_rub,
+        )
+        flows = _build_cashflows(
+            bond.face_value_rub, coupon, bond.coupon_period_days, bond.years_to_maturity
+        )
+        dirty = _dirty_price_from_ytm(flows, target_ytm_pct)
+        clean = dirty - bond.accrued_interest_rub
+        if clean <= ZERO:
+            raise ValueError("Заданная доходность даёт неположительную чистую цену.")
+        price_pct = q4(clean / bond.face_value_rub * HUNDRED)
+        clean_price = q2(clean)
+        nkd = q2(bond.accrued_interest_rub)
+        dirty_price = q2(clean_price + nkd)
+        total_before_fee = q2(dirty_price * Decimal(lots))
+        fee = q2(total_before_fee * commission_pct / HUNDRED)
+        return BondPriceFromYtmResult(
+            price_pct=price_pct,
+            clean_price_rub=clean_price,
+            nkd_rub=nkd,
+            dirty_price_rub=dirty_price,
+            total_cost_rub=q2(total_before_fee + fee),
+            estimated_fee_rub=fee,
         )
