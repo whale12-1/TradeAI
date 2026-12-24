@@ -41,6 +41,7 @@ from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.modules import create_modules_router
 from src.api.routers.news import create_news_router
+from src.api.routers.notifications import create_notifications_router
 from src.api.routers.options import create_options_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.quik import create_quik_router
@@ -82,8 +83,10 @@ from src.services.journal import JournalService
 from src.services.journal_unified import UnifiedJournalService
 from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
+from src.services.notifications import NotificationService
 from src.services.orders import OrderDiffService
 from src.services.post_trade import PostTradeService
+from src.services.preferences import PreferencesService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
@@ -328,6 +331,12 @@ def create_app(
     order_service.set_conditional_service(conditional_service)
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
+    notification_service = NotificationService(
+        session_factory=session_factory,
+        vault=resolved_vault,
+        market_hub=hub,
+    )
+    preferences_service = PreferencesService(session_factory)
 
     def _options_iv_provider(symbol: str) -> Decimal | None:
         sym = symbol.upper().strip()
@@ -345,11 +354,15 @@ def create_app(
             return None
         return None
 
+    def _on_alert_event(event_payload: dict[str, Any]) -> None:
+        hub.push_alert_event(event_payload)
+        notification_service.bridge_alert(event_payload)
+
     alert_service = AlertService(
         session_factory=session_factory,
         market_hub=hub,
         market_store=resolved_store,
-        event_callback=hub.push_alert_event,
+        event_callback=_on_alert_event,
         iv_provider=_options_iv_provider,
     )
     reconciliation_service = ReconciliationService(
@@ -776,6 +789,7 @@ def create_app(
         await _maybe_autoconnect_tinvest_from_env(cfg, hub, resolved_vault)
         await bootstrap_service.start_background_warmup()
         await conditional_service.start()
+        await notification_service.start()
         await alert_service.start()
         await bot_runner.start()
         await reconciliation_service.reconcile(trigger="startup")
@@ -789,6 +803,7 @@ def create_app(
             plugin_manager.shutdown()
             await bot_runner.stop()
             await alert_service.stop()
+            await notification_service.stop()
             await conditional_service.stop()
             await bootstrap_service.stop_background_warmup()
             await recorder.stop()
@@ -831,6 +846,8 @@ def create_app(
     application.state.screener_service = screener_service
     application.state.conditional_service = conditional_service
     application.state.alert_service = alert_service
+    application.state.notification_service = notification_service
+    application.state.preferences_service = preferences_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
     application.state.replay_service = replay_service
@@ -900,6 +917,9 @@ def create_app(
         )
     )
     application.include_router(create_alerts_router(alert_service))
+    application.include_router(
+        create_notifications_router(notification_service, preferences_service)
+    )
     application.include_router(create_plugins_router(plugin_manager))
     application.include_router(create_replay_router(replay_service))
     application.include_router(create_bots_router(bot_runner))

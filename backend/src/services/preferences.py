@@ -1,0 +1,434 @@
+"""Persistent hotkeys and strict schema-v1 user configuration transfer."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.db.sqlite import (
+    IndicatorPresetRecord,
+    ModuleStateRecord,
+    NotificationSettingsRecord,
+    UserHotkeyRecord,
+    UserWorkspaceRecord,
+    utc_now,
+)
+
+CONFIG_SCHEMA_VERSION = 1
+CONFIG_MAX_BYTES = 1024 * 1024
+HOTKEY_DEFAULTS: dict[str, str] = {
+    "orderTicket": "KeyO",
+    "flatten": "Shift+KeyF",
+    "cancelAll": "Shift+KeyX",
+    "tf1m": "Digit1",
+    "tf5m": "Digit2",
+    "tf15m": "Digit3",
+    "tf1h": "Digit4",
+    "tf1d": "Digit5",
+    "focusPanel": "KeyG",
+}
+_MODIFIER_ORDER = ("Ctrl", "Alt", "Shift")
+_ALLOWED_CODE = re.compile(
+    r"^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|"
+    r"Home|End|PageUp|PageDown|Insert|Delete|Space|Enter|Escape|Tab|"
+    r"Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|"
+    r"Comma|Period|Slash)$"
+)
+_FORBIDDEN_KEY = re.compile(
+    r"(?:token|secret|password|credential|api[_-]?key|webhook[_-]?url|private[_-]?key)",
+    re.IGNORECASE,
+)
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class HotkeyBindings(StrictModel):
+    bindings: dict[str, str]
+
+    @field_validator("bindings")
+    @classmethod
+    def validate_bindings(cls, value: dict[str, str]) -> dict[str, str]:
+        return validate_hotkeys(value)
+
+
+class ModuleConfig(StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    enabled: bool
+    active_profile_id: str | None = Field(default=None, max_length=64)
+    retention_days: int = Field(ge=1, le=3650)
+
+
+class WorkspaceConfig(StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    view_type: str = Field(min_length=1, max_length=32)
+    layout: dict[str, Any] = Field(default_factory=dict)
+    is_default: bool = False
+    sort_order: int = 0
+
+
+class IndicatorPresetConfig(StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    indicators: list[dict[str, Any]]
+    is_default: bool = False
+
+
+class NotificationConfig(StrictModel):
+    enabled: bool = True
+    telegram_enabled: bool = False
+    telegram_chat_id: str | None = Field(default=None, max_length=128)
+    webhook_enabled: bool = False
+    categories_enabled: list[str] = Field(default_factory=list)
+    min_severity: Literal["INFO", "WARN", "CRITICAL"] = "INFO"
+    sound_enabled: bool = True
+    desktop_toast_enabled: bool = True
+    quiet_mode: bool = False
+
+
+class ConfigBundleV1(StrictModel):
+    schema_version: Literal[1]
+    exported_at: datetime
+    modules: list[ModuleConfig] = Field(default_factory=list, max_length=100)
+    workspaces: list[WorkspaceConfig] = Field(default_factory=list, max_length=100)
+    indicator_presets: list[IndicatorPresetConfig] = Field(default_factory=list, max_length=100)
+    notifications: NotificationConfig
+    hotkeys: dict[str, str]
+
+    @field_validator("hotkeys")
+    @classmethod
+    def validate_hotkeys_field(cls, value: dict[str, str]) -> dict[str, str]:
+        return validate_hotkeys(value)
+
+    @model_validator(mode="after")
+    def validate_unique_ids(self) -> ConfigBundleV1:
+        for name, items in (
+            ("modules", self.modules),
+            ("workspaces", self.workspaces),
+            ("indicator_presets", self.indicator_presets),
+        ):
+            ids = [item.id for item in items]
+            if len(ids) != len(set(ids)):
+                raise ValueError(f"Duplicate ids in {name}.")
+        return self
+
+
+class ConfigImportRequest(StrictModel):
+    mode: Literal["merge", "replace"] = "merge"
+    dry_run: bool = True
+    bundle: ConfigBundleV1
+
+
+class ConfigImportResult(StrictModel):
+    schema_version: Literal[1] = 1
+    mode: Literal["merge", "replace"]
+    dry_run: bool
+    changed: dict[str, dict[str, int]]
+
+
+def normalize_hotkey(combo: str) -> str:
+    parts = [part.strip() for part in combo.split("+") if part.strip()]
+    modifiers: set[str] = set()
+    code: str | None = None
+    for part in parts:
+        folded = part.casefold()
+        if folded in {"ctrl", "control", "meta", "cmd", "command"}:
+            modifiers.add("Ctrl")
+        elif folded == "alt":
+            modifiers.add("Alt")
+        elif folded == "shift":
+            modifiers.add("Shift")
+        elif code is None:
+            code = part
+        else:
+            raise ValueError(f"Invalid hotkey combination: {combo}")
+    if code is None or not _ALLOWED_CODE.fullmatch(code):
+        raise ValueError(f"Unsupported hotkey code: {combo}")
+    return "+".join([modifier for modifier in _MODIFIER_ORDER if modifier in modifiers] + [code])
+
+
+def validate_hotkeys(bindings: dict[str, str]) -> dict[str, str]:
+    if set(bindings) != set(HOTKEY_DEFAULTS):
+        raise ValueError("Hotkeys must contain exactly the supported action ids.")
+    normalized = {action: normalize_hotkey(combo) for action, combo in bindings.items()}
+    if len(set(normalized.values())) != len(normalized):
+        raise ValueError("Hotkey combinations must be unique.")
+    return normalized
+
+
+def _reject_forbidden_keys(value: Any, path: str = "bundle") -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if _FORBIDDEN_KEY.search(str(key)):
+                raise ValueError(f"Forbidden secret-bearing key at {path}.{key}.")
+            _reject_forbidden_keys(child, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _reject_forbidden_keys(child, f"{path}[{index}]")
+
+
+class PreferencesService:
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    def get_hotkeys(self) -> dict[str, str]:
+        with self._session_factory() as session:
+            rows = session.execute(select(UserHotkeyRecord)).scalars().all()
+        stored = {row.action_id: row.key_combo for row in rows}
+        return validate_hotkeys({**HOTKEY_DEFAULTS, **stored})
+
+    def set_hotkeys(self, bindings: dict[str, str]) -> dict[str, str]:
+        normalized = validate_hotkeys(bindings)
+        now = utc_now()
+        with self._session_factory() as session:
+            for action, combo in normalized.items():
+                row = session.get(UserHotkeyRecord, action)
+                if row is None:
+                    session.add(UserHotkeyRecord(action_id=action, key_combo=combo, updated_at=now))
+                else:
+                    row.key_combo = combo
+                    row.updated_at = now
+            session.commit()
+        return normalized
+
+    def reset_hotkeys(self) -> dict[str, str]:
+        return self.set_hotkeys(dict(HOTKEY_DEFAULTS))
+
+    def export_config(self) -> ConfigBundleV1:
+        with self._session_factory() as session:
+            modules = (
+                session.execute(select(ModuleStateRecord).order_by(ModuleStateRecord.id.asc()))
+                .scalars()
+                .all()
+            )
+            workspaces = (
+                session.execute(
+                    select(UserWorkspaceRecord).order_by(
+                        UserWorkspaceRecord.sort_order.asc(), UserWorkspaceRecord.id.asc()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            presets = (
+                session.execute(
+                    select(IndicatorPresetRecord).order_by(IndicatorPresetRecord.id.asc())
+                )
+                .scalars()
+                .all()
+            )
+            settings = session.get(NotificationSettingsRecord, 1)
+            hotkey_rows = session.execute(select(UserHotkeyRecord)).scalars().all()
+        bundle = ConfigBundleV1(
+            schema_version=1,
+            exported_at=utc_now(),
+            modules=[
+                ModuleConfig(
+                    id=row.id,
+                    enabled=row.enabled,
+                    active_profile_id=row.active_profile_id,
+                    retention_days=row.retention_days,
+                )
+                for row in modules
+            ],
+            workspaces=[
+                WorkspaceConfig(
+                    id=row.id,
+                    name=row.name,
+                    description=row.description,
+                    view_type=row.view_type,
+                    layout=_load_object(row.layout_json),
+                    is_default=row.is_default,
+                    sort_order=row.sort_order,
+                )
+                for row in workspaces
+            ],
+            indicator_presets=[
+                IndicatorPresetConfig(
+                    id=row.id,
+                    name=row.name,
+                    indicators=_load_list(row.indicators_json),
+                    is_default=row.is_default,
+                )
+                for row in presets
+            ],
+            notifications=_notification_config(settings),
+            hotkeys=validate_hotkeys(
+                {**HOTKEY_DEFAULTS, **{row.action_id: row.key_combo for row in hotkey_rows}}
+            ),
+        )
+        self._validate_size(bundle)
+        return bundle
+
+    def import_config(self, request: ConfigImportRequest) -> ConfigImportResult:
+        raw = request.bundle.model_dump(mode="json")
+        _reject_forbidden_keys(raw)
+        self._validate_size(request.bundle)
+        changed = self._diff(request.bundle, request.mode)
+        if request.dry_run:
+            return ConfigImportResult(mode=request.mode, dry_run=True, changed=changed)
+        with self._session_factory() as session:
+            try:
+                self._apply(session, request.bundle, request.mode)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+        return ConfigImportResult(mode=request.mode, dry_run=False, changed=changed)
+
+    def _validate_size(self, bundle: ConfigBundleV1) -> None:
+        encoded = bundle.model_dump_json().encode("utf-8")
+        if len(encoded) > CONFIG_MAX_BYTES:
+            raise ValueError("Configuration bundle exceeds the 1 MiB limit.")
+
+    def _diff(
+        self, bundle: ConfigBundleV1, mode: Literal["merge", "replace"]
+    ) -> dict[str, dict[str, int]]:
+        with self._session_factory() as session:
+            existing = {
+                "modules": set(session.execute(select(ModuleStateRecord.id)).scalars()),
+                "workspaces": set(session.execute(select(UserWorkspaceRecord.id)).scalars()),
+                "indicator_presets": set(
+                    session.execute(select(IndicatorPresetRecord.id)).scalars()
+                ),
+                "hotkeys": set(session.execute(select(UserHotkeyRecord.action_id)).scalars()),
+            }
+        incoming = {
+            "modules": {item.id for item in bundle.modules},
+            "workspaces": {item.id for item in bundle.workspaces},
+            "indicator_presets": {item.id for item in bundle.indicator_presets},
+            "hotkeys": set(bundle.hotkeys),
+        }
+        result: dict[str, dict[str, int]] = {}
+        for section in incoming:
+            result[section] = {
+                "create": len(incoming[section] - existing[section]),
+                "update": len(incoming[section] & existing[section]),
+                "delete": len(existing[section] - incoming[section]) if mode == "replace" else 0,
+            }
+        result["notifications"] = {"create": 0, "update": 1, "delete": 0}
+        return result
+
+    def _apply(
+        self,
+        session: Session,
+        bundle: ConfigBundleV1,
+        mode: Literal["merge", "replace"],
+    ) -> None:
+        if mode == "replace":
+            session.execute(delete(ModuleStateRecord))
+            session.execute(delete(UserWorkspaceRecord))
+            session.execute(delete(IndicatorPresetRecord))
+            session.execute(delete(UserHotkeyRecord))
+        now = utc_now()
+        for module_item in bundle.modules:
+            module_row = session.get(ModuleStateRecord, module_item.id)
+            if module_row is None:
+                module_row = ModuleStateRecord(id=module_item.id)
+                session.add(module_row)
+            module_row.enabled = module_item.enabled
+            module_row.active_profile_id = module_item.active_profile_id
+            module_row.retention_days = module_item.retention_days
+            module_row.updated_at = now
+        for workspace_item in bundle.workspaces:
+            workspace_row = session.get(UserWorkspaceRecord, workspace_item.id)
+            if workspace_row is None:
+                workspace_row = UserWorkspaceRecord(
+                    id=workspace_item.id,
+                    name=workspace_item.name,
+                    created_at=now,
+                )
+                session.add(workspace_row)
+            workspace_row.name = workspace_item.name
+            workspace_row.description = workspace_item.description
+            workspace_row.view_type = workspace_item.view_type
+            workspace_row.layout_json = json.dumps(
+                workspace_item.layout, ensure_ascii=False, separators=(",", ":")
+            )
+            workspace_row.is_default = workspace_item.is_default
+            workspace_row.sort_order = workspace_item.sort_order
+            workspace_row.updated_at = now
+        for preset_item in bundle.indicator_presets:
+            preset_row = session.get(IndicatorPresetRecord, preset_item.id)
+            if preset_row is None:
+                preset_row = IndicatorPresetRecord(
+                    id=preset_item.id,
+                    name=preset_item.name,
+                    created_at=now,
+                )
+                session.add(preset_row)
+            preset_row.name = preset_item.name
+            preset_row.indicators_json = json.dumps(
+                preset_item.indicators, ensure_ascii=False, separators=(",", ":")
+            )
+            preset_row.is_default = preset_item.is_default
+            preset_row.updated_at = now
+        settings = session.get(NotificationSettingsRecord, 1)
+        if settings is None:
+            settings = NotificationSettingsRecord(id=1)
+            session.add(settings)
+        notification = bundle.notifications
+        settings.enabled = notification.enabled
+        settings.telegram_enabled = notification.telegram_enabled
+        settings.telegram_chat_id = notification.telegram_chat_id
+        settings.webhook_enabled = notification.webhook_enabled
+        settings.categories_enabled_json = json.dumps(notification.categories_enabled)
+        settings.min_severity = notification.min_severity
+        settings.sound_enabled = notification.sound_enabled
+        settings.desktop_toast_enabled = notification.desktop_toast_enabled
+        settings.quiet_mode = notification.quiet_mode
+        settings.updated_at = now
+        for action, combo in bundle.hotkeys.items():
+            hotkey_row = session.get(UserHotkeyRecord, action)
+            if hotkey_row is None:
+                session.add(UserHotkeyRecord(action_id=action, key_combo=combo, updated_at=now))
+            else:
+                hotkey_row.key_combo = combo
+                hotkey_row.updated_at = now
+
+
+def _load_object(raw: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _load_list(raw: str) -> list[dict[str, Any]]:
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        return []
+    return value
+
+
+def _notification_config(row: NotificationSettingsRecord | None) -> NotificationConfig:
+    if row is None:
+        return NotificationConfig()
+    try:
+        categories = json.loads(row.categories_enabled_json)
+    except ValueError:
+        categories = []
+    return NotificationConfig(
+        enabled=row.enabled,
+        telegram_enabled=row.telegram_enabled,
+        telegram_chat_id=row.telegram_chat_id,
+        webhook_enabled=row.webhook_enabled,
+        categories_enabled=categories if isinstance(categories, list) else [],
+        min_severity=row.min_severity,  # type: ignore[arg-type]
+        sound_enabled=row.sound_enabled,
+        desktop_toast_enabled=row.desktop_toast_enabled,
+        quiet_mode=row.quiet_mode,
+    )

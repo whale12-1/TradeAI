@@ -1,5 +1,12 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
+## Stage 21C-1 — unified notifications and portable preferences
+
+- Backend owns one durable notification history for execution, stops, margin health, Drift Guard, market alerts, and system events. Durable-source observers use high-water polling plus exact deduplication and do not modify execution or frozen bot paths.
+- Notification payloads recursively serialize finite `Decimal` values as strings and reject floats. `/ws/market` carries notifications through a separate bounded, per-client ring; external delivery uses a bounded drop-oldest queue so Telegram/webhook failures never block trading paths.
+- Telegram tokens, webhook URLs, and webhook secrets remain in the DPAPI/keyring vault only. Webhooks require SSRF validation with DNS resolution off the event loop, strict TLS, redirects disabled, and a timeout of at most five seconds.
+- Hotkeys are server-persisted from the fixed desktop action allowlist, normalized deterministically, and reject conflicts. Schema-v1 config export/import is strict, capped at 1 MiB, recursively rejects secret-bearing keys, supports dry-run merge/replace diffs, and applies all persisted sections in one SQLite transaction without exporting secrets or financial history.
+
 ## Stage 21A — server analytics and guarded execution UI
 
 - Backend 21A-1 owns Decimal chart indicators, VPVR/compare analytics, large-print/cluster classification, and guarded position actions.

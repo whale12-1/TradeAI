@@ -40,6 +40,14 @@ def vault_key_for_llm_cloud() -> str:
     return "llm:cloud:api_key"
 
 
+def vault_key_for_notification_secret(name: str) -> str:
+    """Return a stable keyring entry for Notification Center delivery secrets."""
+    clean = name.strip().lower()
+    if clean not in {"telegram_token", "webhook_url", "webhook_secret"}:
+        raise ValueError("Unknown notification secret key.")
+    return f"notifications:{clean}"
+
+
 class KeyringVault:
     """Windows Credential Manager / DPAPI vault backed by ``keyring``."""
 

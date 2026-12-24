@@ -620,6 +620,58 @@ class UserWorkspaceRecord(Base):
     )
 
 
+class NotificationRecord(Base):
+    """Unified persistent notification history."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    ticker: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    dedup_key: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+
+class NotificationSettingsRecord(Base):
+    """Non-secret Notification Center routing preferences."""
+
+    __tablename__ = "notification_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    telegram_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    telegram_chat_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    webhook_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    categories_enabled_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    min_severity: Mapped[str] = mapped_column(String(16), nullable=False, default="INFO")
+    sound_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    desktop_toast_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    quiet_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class UserHotkeyRecord(Base):
+    """Server-persisted normalized terminal hotkey binding."""
+
+    __tablename__ = "user_hotkeys"
+
+    action_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_combo: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -717,6 +769,8 @@ def prune_telemetry_tables(
     drift_max_rows: int = 20_000,
     basis_days: int = 90,
     iv_days: int = 90,
+    notification_days: int = 30,
+    notification_max_rows: int = 5_000,
     now_utc: datetime | None = None,
 ) -> dict[str, int]:
     """Prune high-growth telemetry tables to bounded retention windows (idempotent).
@@ -725,6 +779,7 @@ def prune_telemetry_tables(
     - ``bot_drift_events``: last ``drift_days`` days AND at most ``drift_max_rows`` rows.
     - ``perpetual_basis_snapshots``: last ``basis_days`` days.
     - ``option_iv_snapshots``: last ``iv_days`` days.
+    - ``notifications``: last ``notification_days`` days AND at most ``notification_max_rows`` rows.
     """
     from datetime import timedelta
 
@@ -740,10 +795,12 @@ def prune_telemetry_tables(
     drift_cutoff = now - timedelta(days=max(1, int(drift_days)))
     basis_cutoff = now - timedelta(days=max(1, int(basis_days)))
     iv_cutoff = now - timedelta(days=max(1, int(iv_days)))
+    notification_cutoff = now - timedelta(days=max(1, int(notification_days)))
 
     deleted_drift = 0
     deleted_basis = 0
     deleted_iv = 0
+    deleted_notifications = 0
 
     with session_factory() as session:
         res_drift = session.execute(
@@ -782,10 +839,38 @@ def prune_telemetry_tables(
         )
         deleted_iv += int(getattr(res_iv, "rowcount", 0) or 0)
 
+        res_notifications = session.execute(
+            delete(NotificationRecord).where(NotificationRecord.created_at < notification_cutoff)
+        )
+        deleted_notifications += int(getattr(res_notifications, "rowcount", 0) or 0)
+        notification_cap = max(1, int(notification_max_rows))
+        total_notifications = int(
+            session.execute(select(func.count(NotificationRecord.id))).scalar() or 0
+        )
+        if total_notifications > notification_cap:
+            excess = total_notifications - notification_cap
+            oldest_notification_ids = (
+                session.execute(
+                    select(NotificationRecord.id)
+                    .order_by(NotificationRecord.created_at.asc(), NotificationRecord.id.asc())
+                    .limit(excess)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_notification_ids:
+                result = session.execute(
+                    delete(NotificationRecord).where(
+                        NotificationRecord.id.in_(oldest_notification_ids)
+                    )
+                )
+                deleted_notifications += int(getattr(result, "rowcount", 0) or 0)
+
         session.commit()
 
     return {
         "bot_drift_events_deleted": deleted_drift,
         "perpetual_basis_snapshots_deleted": deleted_basis,
         "option_iv_snapshots_deleted": deleted_iv,
+        "notifications_deleted": deleted_notifications,
     }

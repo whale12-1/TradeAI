@@ -418,6 +418,9 @@ class MarketHub:
         self._news_shock_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=64)
         self._news_shock_seq: int = 0
         self._ws_news_cursors: dict[str, int] = {}
+        self._notification_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=256)
+        self._notification_seq: int = 0
+        self._ws_notification_cursors: dict[str, int] = {}
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
@@ -665,6 +668,20 @@ class MarketHub:
         self._news_shock_seq += 1
         self._news_shock_log.append((self._news_shock_seq, event_payload))
 
+    def push_notification(self, event_payload: dict[str, Any]) -> None:
+        """Append a typed notification envelope to the multi-client ring buffer."""
+        self._notification_seq += 1
+        self._notification_log.append((self._notification_seq, event_payload))
+
+    def _drain_notifications(self, client_id: str = "default") -> list[dict[str, Any]]:
+        cursor = self._ws_notification_cursors.get(client_id, 0)
+        events = [event for seq, event in self._notification_log if seq > cursor]
+        if self._notification_log:
+            self._ws_notification_cursors[client_id] = self._notification_log[-1][0]
+        else:
+            self._ws_notification_cursors[client_id] = self._notification_seq
+        return events
+
     def _drain_news_shock_events(self, client_id: str = "default") -> list[dict[str, Any]]:
         cursor = self._ws_news_cursors.get(client_id, 0)
         events = [ev for seq, ev in self._news_shock_log if seq > cursor]
@@ -693,6 +710,7 @@ class MarketHub:
         self._ws_signal_cursors.pop(client_id, None)
         self._ws_alert_cursors.pop(client_id, None)
         self._ws_news_cursors.pop(client_id, None)
+        self._ws_notification_cursors.pop(client_id, None)
 
     def _drain_order_updates(self, client_id: str = "default") -> list[OrderUpdateEvent]:
         cursor = self._ws_client_cursors.get(client_id, 0)
@@ -1695,6 +1713,7 @@ class MarketHub:
         bot_signals = self._drain_bot_signals(client_id=client_id)
         alert_events = self._drain_alert_events(client_id=client_id)
         news_shock_events = self._drain_news_shock_events(client_id=client_id)
+        notification_events = self._drain_notifications(client_id=client_id)
 
         halted = self.is_trading_halted()
         broker_error: str | None = None
@@ -1782,6 +1801,7 @@ class MarketHub:
             "bot_signals": bot_signals,
             "alert_events": alert_events,
             "news_shock_events": news_shock_events,
+            "notification_events": notification_events,
             "portfolio_summary": portfolio_payload,
             "trading_halted": halted,
             "reconciliation_status": self.get_reconciliation_status(),

@@ -12,6 +12,11 @@ _TOKEN_PATTERNS = (
     re.compile(r"(token=)[^&\s]+", re.IGNORECASE),
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{16,})"),
     re.compile(r"(api[_-]?key['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
+    re.compile(r"(bot\d{6,}:[A-Za-z0-9_-]{20,})", re.IGNORECASE),
+    re.compile(
+        r"((?:webhook[_-]?(?:secret|url)|telegram[_-]?token)['\"]?\s*[:=]\s*['\"]?)[^\s,'\"]+",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -24,6 +29,8 @@ def redact_secrets(text: str) -> str:
     result = _TOKEN_PATTERNS[3].sub(r"\1[REDACTED]", result)
     result = _TOKEN_PATTERNS[4].sub("[REDACTED_API_KEY]", result)
     result = _TOKEN_PATTERNS[5].sub(r"\1[REDACTED]", result)
+    result = _TOKEN_PATTERNS[6].sub("[REDACTED_TELEGRAM_TOKEN]", result)
+    result = _TOKEN_PATTERNS[7].sub(r"\1[REDACTED]", result)
     return result
 
 
