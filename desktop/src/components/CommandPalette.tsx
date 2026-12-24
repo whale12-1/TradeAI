@@ -70,6 +70,8 @@ interface CommandPaletteProps {
   onOpenDailyBrief?: () => void;
   onOpenAccountMargin?: () => void;
   onOpenCalendar?: () => void;
+  onOpenNotifications?: () => void;
+  onOpenNotificationSettings?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -230,6 +232,8 @@ export function CommandPalette({
   onOpenDailyBrief,
   onOpenAccountMargin,
   onOpenCalendar,
+  onOpenNotifications,
+  onOpenNotificationSettings,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -338,6 +342,8 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenNotifications ? [{ id: "action-notifications", group: "actions" as const, label: "Центр уведомлений", keywords: "уведомления события notifications", execute: onOpenNotifications }] : []),
+      ...(onOpenNotificationSettings ? [{ id: "action-notification-settings", group: "actions" as const, label: "Настройки уведомлений", keywords: "telegram webhook sound toast настройки", execute: onOpenNotificationSettings }] : []),
     ...(onOpenCalendar ? [{ id: "action-calendar", group: "actions" as const, label: "Календарь событий", sublabel: "Купоны, дивиденды, погашения и экспирации", hint: "Alt+C", keywords: "календарь события купоны дивиденды", execute: onOpenCalendar }] : []),
       ...(onOpenAccountMargin ? [{ id: "action-account-margin", group: "actions" as const, label: "Счета и маржа (Ограничения)", sublabel: "Мультисчета, НПР, УДС, ГО и блокировки", keywords: "счета аккаунты маржа ограничения нпр удс го", execute: onOpenAccountMargin }] : []),
       ...(onOpenDailyBrief
@@ -584,6 +590,8 @@ export function CommandPalette({
     onOpenDailyBrief,
     onOpenAccountMargin,
     onOpenCalendar,
+    onOpenNotifications,
+    onOpenNotificationSettings,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

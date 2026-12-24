@@ -66,10 +66,12 @@ import {
   formatEventCombo,
   isEditableTarget as isEditableHotkeyTarget,
   loadHotkeyBindings,
-  saveHotkeyBindings,
   type HotkeyBindings,
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
+import { fetchHotkeys, fetchNotificationSettings, fetchNotifications, mergeNotifications, updateHotkeys } from "./lib/notificationApi";
+import { playNotificationSound, shouldPlayNotificationSound } from "./lib/soundAlerts";
+import { shouldShowNativeToast, showNativeToast } from "./lib/nativeToast";
 import { cancelFilteredOrders } from "./lib/guardedExecutionApi";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
 import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
@@ -134,6 +136,8 @@ import {
   WideInstrument,
   WorkspaceViewType,
   WsMessage,
+  NotificationSettingsView,
+  NotificationView,
   ZoneAnalysisResponse,
 } from "./types/api";
 
@@ -201,6 +205,7 @@ const PositionActionModal = lazy(() => import("./components/orders/PositionActio
 const StopActionModal = lazy(() => import("./components/orders/StopActionModal").then((module) => ({ default: module.StopActionModal })));
 const FlattenAllModal = lazy(() => import("./components/orders/FlattenAllModal").then((module) => ({ default: module.FlattenAllModal })));
 const PortfolioCalendarModal = lazy(() => import("./components/calendar/PortfolioCalendarModal").then((m) => ({ default: m.PortfolioCalendarModal })));
+const PreferencesModal = lazy(() => import("./components/settings/PreferencesModal").then((m) => ({ default: m.PreferencesModal })));
 
 function WorkspaceLoadingFallback() {
   return (
@@ -380,6 +385,11 @@ export function App() {
   const [hotkeyBindings, setHotkeyBindings] = useState<HotkeyBindings>(() =>
     loadHotkeyBindings(),
   );
+  const [notifications, setNotifications] = useState<NotificationView[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettingsView | null>(null);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [preferencesTab, setPreferencesTab] = useState<"notifications" | "hotkeys" | "config">("notifications");
+  const notificationIdsRef = useRef(new Set<string>());
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessageView[]>([]);
   const [copilotLoading, setCopilotLoading] = useState(false);
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
@@ -485,6 +495,7 @@ export function App() {
   const conditionalModalOpenRef = useRef(conditionalModalOpen);
   const copilotInputRef = useRef<HTMLTextAreaElement | null>(null);
   const eventIdRef = useRef(1);
+  const notificationSettingsRef = useRef<NotificationSettingsView | null>(null);
 
   activeTickerRef.current = activeTicker;
   timeframeRef.current = timeframe;
@@ -494,6 +505,7 @@ export function App() {
   modelHubOpenRef.current = modelHubOpen;
   extensionsModalOpenRef.current = extensionsModalOpen;
   conditionalModalOpenRef.current = conditionalModalOpen;
+  notificationSettingsRef.current = notificationSettings;
 
   const pushEvent = useCallback((level: SessionEvent["level"], text: string) => {
     const id = eventIdRef.current++;
@@ -974,6 +986,17 @@ export function App() {
             }
             return;
           }
+          if (msg.type === "notification") {
+            const item = msg.notification;
+            if (!notificationIdsRef.current.has(item.id)) {
+              notificationIdsRef.current.add(item.id);
+              setNotifications((prev) => mergeNotifications(prev, [item]));
+              const settings = notificationSettingsRef.current;
+              if (settings && shouldPlayNotificationSound(settings)) playNotificationSound(item.severity);
+              if (settings && shouldShowNativeToast(settings, true)) void showNativeToast(item.title, item.message);
+            }
+            return;
+          }
           if (typeof msg.quote_age_sec === "number") {
             setQuoteAgeSec(msg.quote_age_sec);
           }
@@ -1231,6 +1254,21 @@ export function App() {
       setResetBusy(false);
     }
   }, [pushEvent]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all([
+      fetchNotifications({ limit: 100 }, controller.signal),
+      fetchNotificationSettings(controller.signal),
+      fetchHotkeys(controller.signal),
+    ]).then(([history, settings, hotkeys]) => {
+      for (const item of history) notificationIdsRef.current.add(item.id);
+      setNotifications(history);
+      setNotificationSettings(settings);
+      setHotkeyBindings(hotkeys.bindings);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   const handleConnectBroker = useCallback(
     async (token: string, preferredMode: BrokerMode): Promise<BrokerConnectionInfo> => {
@@ -2568,6 +2606,9 @@ export function App() {
               onToggle={() => setAlertsPopoverOpen((prev) => !prev)}
               onRefresh={refreshAlertsData}
               onJournalEvent={pushEvent}
+              notifications={notifications}
+              onNotificationsChange={setNotifications}
+              onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}
             />
           </Suspense>
         }
@@ -2898,6 +2939,8 @@ export function App() {
         profiles={modulesStatus?.profiles ?? []}
         onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
         onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
+        unreadNotifications={notifications.filter((item) => !item.is_read).length}
+        onOpenNotifications={() => setAlertsPopoverOpen(true)}
         hardware={hardware}
         modelHubStatus={modelHubStatus}
         mlStatus={mlStatus}
@@ -2996,6 +3039,8 @@ export function App() {
           onCreateAlert={() => setAlertsPopoverOpen(true)}
           onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
+          onOpenNotifications={() => setAlertsPopoverOpen(true)}
+          onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
           onOpenAccountMargin={() => setAccountMarginOpen(true)}
           onOpenCalendar={() => setCalendarOpen(true)}
@@ -3066,13 +3111,30 @@ export function App() {
         <HotkeysModal
           open={hotkeysModalOpen}
           bindings={hotkeyBindings}
-          onSave={(next) => {
-            setHotkeyBindings(next);
-            saveHotkeyBindings(next);
+          onSave={async (next) => {
+            const saved = await updateHotkeys(next);
+            setHotkeyBindings(saved.bindings);
             pushEvent("ok", "Горячие клавиши сохранены");
           }}
+          onOpenEditor={() => { setHotkeysModalOpen(false); setPreferencesTab("hotkeys"); setPreferencesOpen(true); }}
           onClose={() => setHotkeysModalOpen(false)}
         />
+        </Suspense>
+      )}
+
+      {preferencesOpen && (
+        <Suspense fallback={null}>
+          <PreferencesModal
+            initialTab={preferencesTab}
+            hotkeys={hotkeyBindings}
+            onHotkeysChanged={setHotkeyBindings}
+            onSettingsChanged={setNotificationSettings}
+            onRefreshImported={async () => {
+              const [mods, spaces, hotkeys] = await Promise.all([fetchModulesStatus(), fetchWorkspaces(), fetchHotkeys()]);
+              setModulesStatus(mods); setWorkspaces(spaces.workspaces); setHotkeyBindings(hotkeys.bindings);
+            }}
+            onClose={() => setPreferencesOpen(false)}
+          />
         </Suspense>
       )}
 

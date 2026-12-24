@@ -12,7 +12,8 @@ import {
 export interface HotkeysModalProps {
   open: boolean;
   bindings: HotkeyBindings;
-  onSave: (next: HotkeyBindings) => void;
+  onSave: (next: HotkeyBindings) => Promise<void> | void;
+  onOpenEditor?: () => void;
   onClose: () => void;
 }
 
@@ -33,6 +34,7 @@ export function HotkeysModal({
   bindings,
   onSave,
   onClose,
+  onOpenEditor,
 }: HotkeysModalProps): JSX.Element | null {
   const [capturing, setCapturing] = useState<HotkeyActionId | null>(null);
   const [draft, setDraft] = useState<HotkeyBindings>(bindings);
@@ -153,14 +155,14 @@ export function HotkeysModal({
               type="button"
               data-testid="hotkeys-save-btn"
               onClick={() => {
-                onSave(draft);
-                onClose();
+                void Promise.resolve(onSave(draft)).then(onClose);
               }}
               className="h-7 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/[0.12] text-[#FAFAFA] text-[11px] font-medium cursor-pointer"
             >
               Сохранить
             </button>
           </div>
+          {onOpenEditor && <button type="button" onClick={onOpenEditor} className="text-[10.5px] text-[#A1A1AA] hover:text-[#FAFAFA]">Открыть редактор и настройки</button>}
         </div>
       </div>
     </div>

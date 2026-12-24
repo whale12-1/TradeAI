@@ -60,6 +60,8 @@ export interface StatusBarProps {
   brokerAccountId?: string | null;
   brokerError?: string | null;
   transportSlot?: ReactNode;
+  unreadNotifications?: number;
+  onOpenNotifications?: () => void;
 }
 
 const MODE_LABELS: Record<BrokerMode, string> = {
@@ -155,6 +157,8 @@ export function StatusBar({
   brokerAccountId = null,
   brokerError = null,
   transportSlot,
+  unreadNotifications = 0,
+  onOpenNotifications,
 }: StatusBarProps) {
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -399,6 +403,7 @@ export function StatusBar({
 
       {/* Right: Autopilot, Modules, Hotkeys, Local LLM/RAM, Settings */}
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenNotifications && <button type="button" data-testid="statusbar-notifications" onClick={onOpenNotifications} className="h-5 px-1.5 rounded hover:bg-white/[0.06] font-num">События{unreadNotifications > 0 ? ` · ${unreadNotifications}` : ""}</button>}
         {onOpenAutopilot && (
           <button
             type="button"

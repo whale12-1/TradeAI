@@ -1,5 +1,11 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
+## Stage 21C-2 — desktop notification and portable preferences surfaces
+
+- Desktop mirrors the Stage 21C-1 notification, hotkey, and schema-v1 config contracts with abortable clients. `/ws/market` notification envelopes are deduplicated by notification id; sound and native Windows toast delivery apply only to newly arrived live notifications and obey `quiet_mode` plus channel toggles.
+- Telegram token, webhook URL, and webhook secret are write-only UI state: never persisted in browser storage, cleared immediately after successful submission, and represented afterward only by server presence flags.
+- The existing Alerts popover and Status Bar expose the unified unread center; heavy notification routing, hotkey editing, and config import/export remain lazy secondary settings surfaces. Config import enforces the 1 MiB client guard and requires a server dry-run preview before apply.
+
 ## Stage 21C-1 — unified notifications and portable preferences
 
 - Backend owns one durable notification history for execution, stops, margin health, Drift Guard, market alerts, and system events. Durable-source observers use high-water polling plus exact deduplication and do not modify execution or frozen bot paths.

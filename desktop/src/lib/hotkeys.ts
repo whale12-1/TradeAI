@@ -35,27 +35,8 @@ export const DEFAULT_HOTKEY_BINDINGS: HotkeyBindings = {
   focusPanel: "KeyG",
 };
 
-const STORAGE_KEY = "tradecursor_hotkeys_v1";
-
 export function loadHotkeyBindings(): HotkeyBindings {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return { ...DEFAULT_HOTKEY_BINDINGS };
-    }
-    const parsed = JSON.parse(raw) as Partial<HotkeyBindings>;
-    return { ...DEFAULT_HOTKEY_BINDINGS, ...parsed };
-  } catch {
-    return { ...DEFAULT_HOTKEY_BINDINGS };
-  }
-}
-
-export function saveHotkeyBindings(bindings: HotkeyBindings): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings));
-  } catch {
-    // Ignore storage errors
-  }
+  return { ...DEFAULT_HOTKEY_BINDINGS };
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {

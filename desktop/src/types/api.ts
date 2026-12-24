@@ -11,6 +11,7 @@ export * from "./options";
 export * from "./brokerAccount";
 export * from "./executionGuard";
 export * from "./exchange";
+export * from "./notifications";
 export type { LinkGroup } from "../lib/windowLinking";
 
 import type {

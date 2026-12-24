@@ -13,6 +13,7 @@ import type {
   WorkspacesListResponse,
 } from "./api";
 import type { BotLiveSignal } from "./autopilot";
+import type { WsNotificationMessage } from "./notifications";
 import type {
   ActiveOrder,
   NewsShockEvent,
@@ -296,7 +297,7 @@ export interface WsPongMessage {
   server_ts?: string;
 }
 
-export type WsMessage = WsMarketSnapshot | WsErrorMessage | WsPongMessage;
+export type WsMessage = WsMarketSnapshot | WsErrorMessage | WsPongMessage | WsNotificationMessage;
 
 /* ============================================================================
  * Stage 2 — RiskEngine, Order Diff, Trades Journal
