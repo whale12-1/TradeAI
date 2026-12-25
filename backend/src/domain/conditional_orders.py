@@ -44,6 +44,7 @@ class ConditionalOrderView(DecimalModel):
     id: str
     broker_mode: BrokerMode
     ticker: str
+    trigger_ticker: str | None = None
     ticker_name: str
     side: OrderSide
     order_type: ConditionalOrderType

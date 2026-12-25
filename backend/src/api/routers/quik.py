@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
+from src.brokers.base import ReadOnlyBrokerError
 from src.core.logging import redact_secrets
 from src.domain.bonds import DEFAULT_BOND_COMMISSION_PCT
 from src.domain.conditional_orders import (
@@ -105,6 +106,7 @@ class BondCalculateRequest(BaseModel):
 
 class ConditionalOrderDraftRequest(BaseModel):
     ticker: str = Field(min_length=1, max_length=32)
+    trigger_ticker: str | None = Field(default=None, min_length=1, max_length=32)
     side: OrderSide
     order_type: ConditionalOrderType
     lots: int = Field(ge=1)
@@ -414,6 +416,7 @@ def create_quik_router(
         try:
             created = conditional_service.create_draft(
                 ticker=body.ticker,
+                trigger_ticker=body.trigger_ticker,
                 side=body.side,
                 order_type=body.order_type,
                 lots=body.lots,
@@ -440,7 +443,10 @@ def create_quik_router(
         except ConditionalOrderBlockedError as exc:
             raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+            status = 422 if "CROSS_TICKER_REQUIRES_LOCAL_TERMINAL" in str(exc) else 400
+            raise HTTPException(status_code=status, detail=redact_secrets(str(exc))) from None
+        except ReadOnlyBrokerError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 

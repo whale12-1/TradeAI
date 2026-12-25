@@ -305,6 +305,23 @@ class IndicatorPresetRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class TransactionPocketItemRecord(Base):
+    """Human-staged draft order stored in the Transaction Pocket."""
+
+    __tablename__ = "transaction_pocket_items"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    order_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    lots: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    time_in_force: Mapped[str] = mapped_column(String(16), nullable=False, default="DAY")
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class RiskAuditEvent(Base):
     """Audit trail for risk control events such as anti-tilt cooldown trigger/reset."""
 

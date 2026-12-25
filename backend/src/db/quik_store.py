@@ -24,6 +24,7 @@ class ConditionalOrderRecord(QuikBase):
     broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     account_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    trigger_ticker: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     ticker_name: Mapped[str] = mapped_column(String(160), nullable=False)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
     order_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
@@ -168,6 +169,8 @@ def _ensure_conditional_columns(engine: Engine) -> None:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN broker_stop_order_id VARCHAR(64)")
     if "account_id" not in existing:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN account_id VARCHAR(128)")
+    if "trigger_ticker" not in existing:
+        stmts.append("ALTER TABLE conditional_orders ADD COLUMN trigger_ticker VARCHAR(32)")
     if "trailing_indent" not in existing:
         stmts.append("ALTER TABLE conditional_orders ADD COLUMN trailing_indent TEXT")
     if "trailing_spread" not in existing:
@@ -177,6 +180,10 @@ def _ensure_conditional_columns(engine: Engine) -> None:
     stmts.append(
         "CREATE INDEX IF NOT EXISTS ix_conditional_orders_account_id "
         "ON conditional_orders (account_id)"
+    )
+    stmts.append(
+        "CREATE INDEX IF NOT EXISTS ix_conditional_orders_trigger_ticker "
+        "ON conditional_orders (trigger_ticker)"
     )
     if stmts:
         with engine.begin() as conn:

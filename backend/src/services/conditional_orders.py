@@ -64,6 +64,7 @@ def _record_to_view(row: ConditionalOrderRecord) -> ConditionalOrderView:
         id=row.id,
         broker_mode=BrokerMode(row.broker_mode),
         ticker=row.ticker,
+        trigger_ticker=row.trigger_ticker or row.ticker,
         ticker_name=row.ticker_name,
         side=OrderSide(row.side),
         order_type=ConditionalOrderType(row.order_type),
@@ -115,11 +116,13 @@ class ConditionalOrderService:
         market_hub: Any,
         order_service: Any | None = None,
         is_module_enabled: Callable[[str], bool] | None = None,
+        notification_service: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._market_hub = market_hub
         self._order_service = order_service
         self._is_module_enabled = is_module_enabled
+        self._notification_service = notification_service
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
@@ -159,15 +162,13 @@ class ConditionalOrderService:
         with self._session_factory() as session:
             active_tickers = list(
                 session.execute(
-                    select(ConditionalOrderRecord.ticker)
+                    select(ConditionalOrderRecord.trigger_ticker, ConditionalOrderRecord.ticker)
                     .where(
                         ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
                         ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
                     )
                     .distinct()
-                )
-                .scalars()
-                .all()
+                ).all()
             )
         if not active_tickers:
             return []
@@ -189,7 +190,8 @@ class ConditionalOrderService:
             if q.last_price is not None and q.last_price > ZERO
         }
         updated: list[ConditionalOrderView] = []
-        for sym in active_tickers:
+        for trigger_sym, target_sym in active_tickers:
+            sym = trigger_sym or target_sym
             px = price_by_ticker.get(sym.upper())
             if px is not None and px > ZERO:
                 updated.extend(await self.evaluate_conditional_orders(sym, px))
@@ -269,6 +271,7 @@ class ConditionalOrderService:
         take_profit_price: Decimal | None = None,
         stop_loss_price: Decimal | None = None,
         execution_venue: ExecutionVenue | None = None,
+        trigger_ticker: str | None = None,
     ) -> list[ConditionalOrderView]:
         """Validate, compute exact Decimal bounds, and persist DRAFT conditional order(s).
 
@@ -277,7 +280,8 @@ class ConditionalOrderService:
         for ``OCO``.
         """
         symbol = ticker.strip().upper().lstrip("@")
-        if not symbol:
+        trigger_symbol = (trigger_ticker or symbol).strip().upper().lstrip("@")
+        if not symbol or not trigger_symbol:
             raise ValueError("Тикер не может быть пустым.")
         if isinstance(lots, bool) or lots < 1:
             raise ValueError("Количество лотов должно быть целым числом >= 1.")
@@ -313,11 +317,18 @@ class ConditionalOrderService:
                 )
             if mode == BrokerMode.TINVEST_LIVE and resolved_venue == "LOCAL_TERMINAL":
                 raise ConditionalOrderBlockedError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
-                if mode == BrokerMode.PAPER:
-                    raise ValueError(
-                        "Серверные стоп-заявки (BROKER_SERVER) доступны только в режимах "
-                        "T-Invest Sandbox / LIVE."
-                    )
+            if resolved_venue == "BROKER_SERVER" and mode == BrokerMode.PAPER:
+                raise ValueError(
+                    "Серверные стоп-заявки (BROKER_SERVER) доступны только в режимах "
+                    "T-Invest Sandbox / LIVE."
+                )
+        cross_ticker = trigger_symbol != symbol
+        if cross_ticker and resolved_venue != "LOCAL_TERMINAL":
+            raise ValueError("CROSS_TICKER_REQUIRES_LOCAL_TERMINAL")
+        if cross_ticker and mode == BrokerMode.TINVEST_LIVE:
+            raise ConditionalOrderBlockedError("CROSS_TICKER_LOCAL_FORBIDDEN_IN_LIVE")
+        if cross_ticker and mode == BrokerMode.TINVEST_READONLY:
+            raise ReadOnlyBrokerError("Read-Only запрещает cross-ticker local stop.")
 
         warnings: list[str] = []
         if self._is_halted():
@@ -363,6 +374,7 @@ class ConditionalOrderService:
                     broker_mode=mode.value,
                     account_id=account_id,
                     ticker=symbol,
+                    trigger_ticker=trigger_symbol,
                     ticker_name=ticker_name,
                     side=side.value,
                     order_type=order_type.value,
@@ -401,6 +413,7 @@ class ConditionalOrderService:
                     broker_mode=mode.value,
                     account_id=account_id,
                     ticker=symbol,
+                    trigger_ticker=trigger_symbol,
                     ticker_name=ticker_name,
                     side=side.value,
                     order_type=order_type.value,
@@ -418,6 +431,7 @@ class ConditionalOrderService:
                     max_slippage_rub=slippage,
                     last_seen_price=peak,
                     reason=warning_reason,
+                    execution_venue=resolved_venue,
                     created_at=now,
                     updated_at=now,
                 )
@@ -455,6 +469,7 @@ class ConditionalOrderService:
                     broker_mode=mode.value,
                     account_id=account_id,
                     ticker=symbol,
+                    trigger_ticker=trigger_symbol,
                     ticker_name=ticker_name,
                     side=side.value,
                     order_type=order_type.value,
@@ -474,6 +489,7 @@ class ConditionalOrderService:
                     estimated_commission_rub=tp_comm,
                     max_slippage_rub=tp_slip,
                     reason=warning_reason,
+                    execution_venue=resolved_venue,
                     created_at=now,
                     updated_at=now,
                 )
@@ -484,6 +500,7 @@ class ConditionalOrderService:
                     broker_mode=mode.value,
                     account_id=account_id,
                     ticker=symbol,
+                    trigger_ticker=trigger_symbol,
                     ticker_name=ticker_name,
                     side=side.value,
                     order_type=order_type.value,
@@ -503,6 +520,7 @@ class ConditionalOrderService:
                     estimated_commission_rub=sl_comm,
                     max_slippage_rub=sl_slip,
                     reason=warning_reason,
+                    execution_venue=resolved_venue,
                     created_at=now,
                     updated_at=now,
                 )
@@ -528,6 +546,11 @@ class ConditionalOrderService:
             raise ConditionalOrderBlockedError(
                 "Активация заблокирована: режим T-Invest Read-Only запрещает заявки."
             )
+        if self._get_mode() == BrokerMode.TINVEST_LIVE:
+            with self._session_factory() as session:
+                target = session.get(ConditionalOrderRecord, order_id)
+                if target is not None and (target.trigger_ticker or target.ticker) != target.ticker:
+                    raise ConditionalOrderBlockedError("CROSS_TICKER_LOCAL_FORBIDDEN_IN_LIVE")
 
         now = utc_now()
         with self._session_factory() as session:
@@ -1034,7 +1057,11 @@ class ConditionalOrderService:
                 session.execute(
                     select(ConditionalOrderRecord)
                     .where(
-                        ConditionalOrderRecord.ticker == symbol,
+                        (ConditionalOrderRecord.trigger_ticker == symbol)
+                        | (
+                            ConditionalOrderRecord.trigger_ticker.is_(None)
+                            & (ConditionalOrderRecord.ticker == symbol)
+                        ),
                         ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
                         ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
                     )
@@ -1116,7 +1143,7 @@ class ConditionalOrderService:
                             cancelled_by_oco_ids.add(sib.id)
                             touched_ids.append(sib.id)
 
-                    orders_to_execute.append((row.id, symbol, side, row.lots, row.limit_price))
+                    orders_to_execute.append((row.id, row.ticker, side, row.lots, row.limit_price))
 
             session.commit()
 
@@ -1205,6 +1232,24 @@ class ConditionalOrderService:
                             )
                         rec.updated_at = exec_now
                         session.commit()
+                if self._notification_service is not None:
+                    self._notification_service.emit(
+                        event_type="CROSS_TICKER_STOP_TRIGGERED"
+                        if sym != symbol
+                        else "LOCAL_STOP_TRIGGERED",
+                        severity="WARN",
+                        category="STOPS",
+                        title=f"Conditional stop triggered: {sym}",
+                        message=f"Trigger {symbol} submitted target order for {sym}.",
+                        ticker=sym,
+                        payload={
+                            "stop_id": order_id,
+                            "trigger_ticker": symbol,
+                            "target_ticker": sym,
+                        },
+                        dedup_key=f"conditional:{order_id}",
+                        cooldown_sec=0,
+                    )
             except (ReadOnlyBrokerError, BrokerError, Exception) as exc:  # noqa: BLE001
                 logger.warning(
                     "Conditional order %s execution failed: %s",

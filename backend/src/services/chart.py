@@ -14,14 +14,46 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.market_store import MarketStore
 from src.db.sqlite import ChartAnnotationRecord, IndicatorPresetRecord, utc_now
-from src.domain.chart_indicators import atr, bollinger, ema, macd, rsi, vwap
+from src.domain.chart_indicators import (
+    adx,
+    atr,
+    bollinger,
+    donchian,
+    ema,
+    ichimoku,
+    macd,
+    obv,
+    parabolic_sar,
+    rsi,
+    sma,
+    stochastic,
+    vwap,
+    wma,
+)
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe
 from src.domain.risk_engine import parse_strict_decimal
 
 ShapeType = Literal["horizontal_level", "trendline", "ray", "price_zone"]
 StyleToken = Literal["solid", "dashed", "dotted"]
 ColorToken = Literal["accent", "positive", "negative", "warning", "muted"]
-IndicatorKind = Literal["EMA", "VWAP", "ATR", "BB", "RSI", "MACD", "CVD", "OI"]
+IndicatorKind = Literal[
+    "SMA",
+    "EMA",
+    "WMA",
+    "VWAP",
+    "ATR",
+    "BB",
+    "RSI",
+    "MACD",
+    "ICHIMOKU",
+    "PSAR",
+    "ADX",
+    "STOCHASTIC",
+    "OBV",
+    "DONCHIAN",
+    "CVD",
+    "OI",
+]
 
 
 class ChartNotFoundError(Exception):
@@ -140,6 +172,22 @@ class IndicatorSeries(DecimalModel):
     points: list[IndicatorPoint]
 
 
+class IndicatorParameterSpec(DecimalModel):
+    name: str
+    type: Literal["int", "decimal", "string"]
+    default: int | Decimal | str
+    minimum: int | Decimal | None = None
+    maximum: int | Decimal | None = None
+
+
+class IndicatorMetadata(DecimalModel):
+    kind: IndicatorKind
+    label: str
+    pane: Literal["overlay", "subpane"]
+    outputs: list[str]
+    parameters: list[IndicatorParameterSpec]
+
+
 class IndicatorComputeResponse(DecimalModel):
     ticker: str
     timeframe: Timeframe
@@ -198,6 +246,161 @@ DEFAULT_PRESETS = (
 )
 
 
+INDICATOR_METADATA: tuple[IndicatorMetadata, ...] = (
+    IndicatorMetadata(
+        kind="SMA",
+        label="Simple Moving Average",
+        pane="overlay",
+        outputs=["value"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=20, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(
+        kind="EMA",
+        label="Exponential Moving Average",
+        pane="overlay",
+        outputs=["value"],
+        parameters=[IndicatorParameterSpec(name="periods", type="string", default="20")],
+    ),
+    IndicatorMetadata(
+        kind="WMA",
+        label="Weighted Moving Average",
+        pane="overlay",
+        outputs=["value"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=20, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(
+        kind="BB",
+        label="Bollinger Bands",
+        pane="overlay",
+        outputs=["upper", "middle", "lower"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=20, minimum=1, maximum=2000),
+            IndicatorParameterSpec(
+                name="stddev",
+                type="decimal",
+                default=Decimal("2"),
+                minimum=Decimal("0"),
+                maximum=Decimal("20"),
+            ),
+        ],
+    ),
+    IndicatorMetadata(
+        kind="ICHIMOKU",
+        label="Ichimoku",
+        pane="overlay",
+        outputs=["tenkan", "kijun", "senkou_a", "senkou_b"],
+        parameters=[
+            IndicatorParameterSpec(name="tenkan", type="int", default=9, minimum=1, maximum=2000),
+            IndicatorParameterSpec(name="kijun", type="int", default=26, minimum=1, maximum=2000),
+            IndicatorParameterSpec(
+                name="senkou_b", type="int", default=52, minimum=1, maximum=2000
+            ),
+        ],
+    ),
+    IndicatorMetadata(
+        kind="PSAR",
+        label="Parabolic SAR",
+        pane="overlay",
+        outputs=["sar", "trend_dir"],
+        parameters=[
+            IndicatorParameterSpec(
+                name="step",
+                type="decimal",
+                default=Decimal("0.02"),
+                minimum=Decimal("0.0001"),
+                maximum=Decimal("1"),
+            ),
+            IndicatorParameterSpec(
+                name="max_step",
+                type="decimal",
+                default=Decimal("0.2"),
+                minimum=Decimal("0.0001"),
+                maximum=Decimal("1"),
+            ),
+        ],
+    ),
+    IndicatorMetadata(
+        kind="DONCHIAN",
+        label="Donchian Channel",
+        pane="overlay",
+        outputs=["upper", "middle", "lower"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=20, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(kind="VWAP", label="VWAP", pane="overlay", outputs=["value"], parameters=[]),
+    IndicatorMetadata(
+        kind="ATR",
+        label="Average True Range",
+        pane="subpane",
+        outputs=["value"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=14, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(
+        kind="RSI",
+        label="Relative Strength Index",
+        pane="subpane",
+        outputs=["value"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=14, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(
+        kind="MACD",
+        label="MACD",
+        pane="subpane",
+        outputs=["macd", "signal", "histogram"],
+        parameters=[
+            IndicatorParameterSpec(name="fast", type="int", default=12, minimum=1, maximum=2000),
+            IndicatorParameterSpec(name="slow", type="int", default=26, minimum=2, maximum=2000),
+            IndicatorParameterSpec(name="signal", type="int", default=9, minimum=1, maximum=2000),
+        ],
+    ),
+    IndicatorMetadata(
+        kind="ADX",
+        label="ADX",
+        pane="subpane",
+        outputs=["adx", "plus_di", "minus_di"],
+        parameters=[
+            IndicatorParameterSpec(name="period", type="int", default=14, minimum=1, maximum=2000)
+        ],
+    ),
+    IndicatorMetadata(
+        kind="STOCHASTIC",
+        label="Stochastic",
+        pane="subpane",
+        outputs=["k", "d"],
+        parameters=[
+            IndicatorParameterSpec(
+                name="k_period", type="int", default=14, minimum=1, maximum=2000
+            ),
+            IndicatorParameterSpec(name="d_period", type="int", default=3, minimum=1, maximum=2000),
+        ],
+    ),
+    IndicatorMetadata(
+        kind="OBV", label="On-Balance Volume", pane="subpane", outputs=["obv"], parameters=[]
+    ),
+    IndicatorMetadata(
+        kind="CVD",
+        label="Cumulative Volume Delta",
+        pane="subpane",
+        outputs=["value"],
+        parameters=[],
+    ),
+    IndicatorMetadata(
+        kind="OI", label="Open Interest", pane="subpane", outputs=["value"], parameters=[]
+    ),
+)
+
+_METADATA_BY_KIND = {item.kind: item for item in INDICATOR_METADATA}
+
+
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
@@ -231,6 +434,59 @@ class ChartService:
                         )
                     )
             session.commit()
+
+    @staticmethod
+    def indicator_metadata() -> list[IndicatorMetadata]:
+        return list(INDICATOR_METADATA)
+
+    @staticmethod
+    def _positive_period(params: dict[str, int | Decimal | str], name: str, default: int) -> int:
+        value = int(params.get(name, default))
+        if not 1 <= value <= 2000:
+            raise ValueError(f"{name} должен быть в диапазоне 1..2000.")
+        return value
+
+    @staticmethod
+    def _decimal_param(params: dict[str, int | Decimal | str], name: str, default: str) -> Decimal:
+        parsed = parse_strict_decimal(params.get(name, default), field_name=name)
+        assert parsed is not None
+        return parsed
+
+    @classmethod
+    def _validate_specs(cls, specs: list[IndicatorSpec]) -> None:
+        for spec in specs:
+            params = spec.params
+            if spec.kind == "EMA":
+                raw = str(params.get("periods", params.get("period", 20)))
+                periods = [int(item.strip()) for item in raw.split(",") if item.strip()]
+                if not periods or any(not 1 <= period <= 2000 for period in periods):
+                    raise ValueError("EMA periods должны быть в диапазоне 1..2000.")
+            elif spec.kind in ("SMA", "WMA", "BB", "ATR", "RSI", "ADX", "DONCHIAN"):
+                cls._positive_period(
+                    params, "period", 20 if spec.kind in ("SMA", "WMA", "BB", "DONCHIAN") else 14
+                )
+            elif spec.kind == "MACD":
+                fast = cls._positive_period(params, "fast", 12)
+                slow = cls._positive_period(params, "slow", 26)
+                cls._positive_period(params, "signal", 9)
+                if fast >= slow:
+                    raise ValueError("MACD требует fast < slow.")
+            elif spec.kind == "ICHIMOKU":
+                cls._positive_period(params, "tenkan", 9)
+                cls._positive_period(params, "kijun", 26)
+                cls._positive_period(params, "senkou_b", 52)
+            elif spec.kind == "STOCHASTIC":
+                cls._positive_period(params, "k_period", 14)
+                cls._positive_period(params, "d_period", 3)
+            elif spec.kind == "PSAR":
+                step = cls._decimal_param(params, "step", "0.02")
+                max_step = cls._decimal_param(params, "max_step", "0.2")
+                if step <= ZERO or max_step < step or max_step > Decimal("1"):
+                    raise ValueError("PSAR требует 0 < step <= max_step <= 1.")
+            if spec.kind == "BB":
+                deviation = cls._decimal_param(params, "stddev", "2")
+                if deviation < ZERO or deviation > Decimal("20"):
+                    raise ValueError("BB stddev должен быть в диапазоне 0..20.")
 
     @staticmethod
     def _annotation(row: ChartAnnotationRecord) -> ChartAnnotationView:
@@ -364,6 +620,7 @@ class ChartService:
             return [self._preset(row) for row in rows]
 
     def create_preset(self, body: IndicatorPresetInput) -> IndicatorPresetView:
+        self._validate_specs(body.indicators)
         now = utc_now()
         row = IndicatorPresetRecord(
             id=f"preset-{uuid.uuid4().hex[:12]}",
@@ -390,6 +647,7 @@ class ChartService:
             if patch.name is not None:
                 row.name = patch.name.strip()
             if patch.indicators is not None:
+                self._validate_specs(patch.indicators)
                 row.indicators_json = json.dumps(
                     [item.model_dump(mode="json") for item in patch.indicators], ensure_ascii=False
                 )
@@ -427,6 +685,7 @@ class ChartService:
             specs = preset.indicators
         if not specs or (body.preset_id and body.indicators):
             raise ValueError("Укажите indicators или preset_id.")
+        self._validate_specs(specs)
         all_rows = (
             self._market_store.get_candles(body.ticker, body.timeframe, limit=2000, end=body.to_ts)
             if self._market_store
@@ -446,23 +705,21 @@ class ChartService:
         for index, spec in enumerate(specs):
             sid = f"{spec.kind.lower()}-{index}"
             params = spec.params
-            if spec.kind == "EMA":
+            if spec.kind in ("SMA", "EMA", "WMA"):
                 raw_periods = str(params.get("periods", params.get("period", 20)))
                 for period in [int(item.strip()) for item in raw_periods.split(",")]:
-                    if not 1 <= period <= 2000:
-                        raise ValueError("EMA period должен быть в диапазоне 1..2000.")
-                    scalar_values = ema(closes, period)
+                    scalar_values = {"SMA": sma, "EMA": ema, "WMA": wma}[spec.kind](closes, period)
                     series.append(
                         IndicatorSeries(
-                            id=f"ema-{period}",
-                            kind="EMA",
+                            id=f"{spec.kind.lower()}-{period}",
+                            kind=spec.kind,
                             pane="overlay",
                             points=points([{"value": value} for value in scalar_values]),
                         )
                     )
             elif spec.kind == "BB":
-                period = int(params.get("period", 20))
-                deviation = Decimal(str(params.get("stddev", "2")))
+                period = self._positive_period(params, "period", 20)
+                deviation = self._decimal_param(params, "stddev", "2")
                 band_values = bollinger(closes, period, deviation)
                 series.append(
                     IndicatorSeries(
@@ -485,7 +742,7 @@ class ChartService:
                     )
                 )
             elif spec.kind == "RSI":
-                scalar_values = rsi(closes, int(params.get("period", 14)))
+                scalar_values = rsi(closes, self._positive_period(params, "period", 14))
                 series.append(
                     IndicatorSeries(
                         id=sid,
@@ -495,7 +752,7 @@ class ChartService:
                     )
                 )
             elif spec.kind == "ATR":
-                scalar_values = atr(all_rows, int(params.get("period", 14)))
+                scalar_values = atr(all_rows, self._positive_period(params, "period", 14))
                 series.append(
                     IndicatorSeries(
                         id=sid,
@@ -505,13 +762,9 @@ class ChartService:
                     )
                 )
             elif spec.kind == "MACD":
-                fast, slow, signal = (
-                    int(params.get("fast", 12)),
-                    int(params.get("slow", 26)),
-                    int(params.get("signal", 9)),
-                )
-                if not 1 <= fast < slow <= 2000 or not 1 <= signal <= 2000:
-                    raise ValueError("MACD требует 1 <= fast < slow <= 2000 и signal 1..2000.")
+                fast = self._positive_period(params, "fast", 12)
+                slow = self._positive_period(params, "slow", 26)
+                signal = self._positive_period(params, "signal", 9)
                 macd_values = macd(closes, fast, slow, signal)
                 series.append(
                     IndicatorSeries(
@@ -520,6 +773,87 @@ class ChartService:
                         pane="subpane",
                         points=points(
                             [{"macd": a, "signal": b, "histogram": c} for a, b, c in macd_values]
+                        ),
+                    )
+                )
+            elif spec.kind == "ICHIMOKU":
+                ichimoku_values = ichimoku(
+                    all_rows,
+                    self._positive_period(params, "tenkan", 9),
+                    self._positive_period(params, "kijun", 26),
+                    self._positive_period(params, "senkou_b", 52),
+                )
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="overlay",
+                        points=points(
+                            [
+                                {"tenkan": a, "kijun": b, "senkou_a": c, "senkou_b": d}
+                                for a, b, c, d in ichimoku_values
+                            ]
+                        ),
+                    )
+                )
+            elif spec.kind == "PSAR":
+                psar_values = parabolic_sar(
+                    all_rows,
+                    self._decimal_param(params, "step", "0.02"),
+                    self._decimal_param(params, "max_step", "0.2"),
+                )
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="overlay",
+                        points=points([{"sar": a, "trend_dir": b} for a, b in psar_values]),
+                    )
+                )
+            elif spec.kind == "ADX":
+                adx_values = adx(all_rows, self._positive_period(params, "period", 14))
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="subpane",
+                        points=points(
+                            [{"adx": a, "plus_di": b, "minus_di": c} for a, b, c in adx_values]
+                        ),
+                    )
+                )
+            elif spec.kind == "STOCHASTIC":
+                stochastic_values = stochastic(
+                    all_rows,
+                    self._positive_period(params, "k_period", 14),
+                    self._positive_period(params, "d_period", 3),
+                )
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="subpane",
+                        points=points([{"k": a, "d": b} for a, b in stochastic_values]),
+                    )
+                )
+            elif spec.kind == "OBV":
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="subpane",
+                        points=points([{"obv": value} for value in obv(all_rows)]),
+                    )
+                )
+            elif spec.kind == "DONCHIAN":
+                donchian_values = donchian(all_rows, self._positive_period(params, "period", 20))
+                series.append(
+                    IndicatorSeries(
+                        id=sid,
+                        kind=spec.kind,
+                        pane="overlay",
+                        points=points(
+                            [{"upper": a, "middle": b, "lower": c} for a, b, c in donchian_values]
                         ),
                     )
                 )

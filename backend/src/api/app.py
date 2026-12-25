@@ -44,6 +44,7 @@ from src.api.routers.news import create_news_router
 from src.api.routers.notifications import create_notifications_router
 from src.api.routers.options import create_options_router
 from src.api.routers.plugins import create_plugins_router
+from src.api.routers.pocket import create_pocket_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.replay import create_replay_router
 from src.api.routers.risk_orders import create_risk_orders_router
@@ -91,6 +92,7 @@ from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
 from src.services.screener import ScreenerService
+from src.services.transaction_pocket import TransactionPocketService
 from src.services.xray import XrayService
 
 logger = logging.getLogger(__name__)
@@ -322,19 +324,23 @@ def create_app(
     )
     hub.set_wide_feed(wide_feed)
     hardware_service = HardwareTelemetryService()
+    notification_service = NotificationService(
+        session_factory=session_factory,
+        vault=resolved_vault,
+        market_hub=hub,
+    )
     conditional_service = ConditionalOrderService(
         session_factory=session_factory,
         market_hub=hub,
         order_service=order_service,
         is_module_enabled=module_registry.is_enabled,
+        notification_service=notification_service,
     )
     order_service.set_conditional_service(conditional_service)
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
-    notification_service = NotificationService(
-        session_factory=session_factory,
-        vault=resolved_vault,
-        market_hub=hub,
+    pocket_service = TransactionPocketService(
+        session_factory, hub, order_service, notification_service
     )
     preferences_service = PreferencesService(session_factory)
 
@@ -848,6 +854,7 @@ def create_app(
     application.state.alert_service = alert_service
     application.state.notification_service = notification_service
     application.state.preferences_service = preferences_service
+    application.state.pocket_service = pocket_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
     application.state.replay_service = replay_service
@@ -863,9 +870,12 @@ def create_app(
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
     )
-    application.include_router(create_market_router(hub, resolved_store, wide_feed=wide_feed))
+    application.include_router(
+        create_market_router(hub, resolved_store, wide_feed=wide_feed, chart_service=chart_service)
+    )
     application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
+    application.include_router(create_pocket_router(pocket_service))
     application.include_router(create_chart_router(chart_service))
     application.include_router(create_calendar_router(calendar_service))
     application.include_router(

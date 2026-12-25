@@ -16,6 +16,7 @@ from src.services.chart import (
     CompareResponse,
     IndicatorComputeRequest,
     IndicatorComputeResponse,
+    IndicatorMetadata,
     IndicatorPresetInput,
     IndicatorPresetPatch,
     IndicatorPresetView,
@@ -88,6 +89,10 @@ def create_chart_router(service: ChartService) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @router.get("/indicators/metadata", response_model=list[IndicatorMetadata])
+    async def indicator_metadata() -> list[IndicatorMetadata]:
+        return service.indicator_metadata()
 
     @router.get("/vpvr", response_model=VpvrResponse)
     async def get_vpvr(

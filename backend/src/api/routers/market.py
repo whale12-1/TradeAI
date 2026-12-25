@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import csv
 import inspect
+import io
+from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 
 from src.domain.exchange_spec import ExchangeSpecView, build_exchange_spec
 from src.domain.models import Candle, Timeframe
@@ -18,12 +23,23 @@ from src.domain.universe import (
     MONEY_MARKET_TICKERS,
     NEO_PERP_TICKERS,
 )
+from src.services.chart import ChartService, IndicatorComputeRequest, IndicatorSpec
 
 
 async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+def _csv_text(value: str) -> str:
+    """Prevent spreadsheet formula interpretation for exported text cells."""
+    return f"'{value}" if value.startswith(("=", "+", "-", "@")) else value
+
+
+def _safe_filename_token(value: str) -> str:
+    cleaned = "".join(char if char.isalnum() or char in ("-", "_") else "_" for char in value)
+    return cleaned[:64] or "market"
 
 
 def _lookup_instrument_meta(
@@ -48,6 +64,7 @@ def create_market_router(
     market_hub: Any,
     market_store: Any,
     wide_feed: Any | None = None,
+    chart_service: ChartService | None = None,
 ) -> APIRouter:
     """Create APIRouter exposing /api/v1/market/search and /api/v1/market/{ticker}/candles."""
     router = APIRouter(prefix="/api/v1")
@@ -249,5 +266,110 @@ def create_market_router(
         if callable(get_hub_candles):
             return list(get_hub_candles(symbol, timeframe, limit=limit))
         return []
+
+    @router.get("/market/{ticker}/candles/export.csv")
+    async def export_candles_csv(
+        ticker: str,
+        timeframe: Annotated[Timeframe, Query()] = Timeframe.D1,
+        limit: Annotated[int, Query(ge=1, le=5000)] = 500,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        indicators: str | None = None,
+    ) -> Response:
+        symbol = ticker.upper().strip()
+        if from_ts and to_ts and from_ts > to_ts:
+            raise HTTPException(status_code=422, detail="from_ts must not be after to_ts.")
+        rows = list(market_store.get_candles(symbol, timeframe, limit=limit, end=to_ts))
+        rows = [row for row in rows if from_ts is None or row.ts >= from_ts]
+        specs: list[IndicatorSpec] = []
+        if indicators:
+            try:
+                for raw in indicators.split(","):
+                    token = raw.strip()
+                    if not token:
+                        continue
+                    kind, _, raw_params = token.partition(":")
+                    params: dict[str, int | Decimal | str] = {}
+                    if raw_params:
+                        for pair in raw_params.split("|"):
+                            key, sep, value = pair.partition("=")
+                            if not sep:
+                                raise ValueError(f"Invalid indicator parameter: {pair}")
+                            params[key.strip()] = value.strip()
+                    specs.append(IndicatorSpec(kind=kind.upper(), params=params))  # type: ignore[arg-type]
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+        indicator_columns: list[str] = []
+        indicator_values: dict[datetime, dict[str, Decimal | None]] = {}
+        if specs:
+            if chart_service is None:
+                raise HTTPException(status_code=503, detail="Chart indicator service unavailable.")
+            computed = chart_service.compute_indicators(
+                IndicatorComputeRequest(
+                    ticker=symbol,
+                    timeframe=timeframe,
+                    from_ts=from_ts,
+                    to_ts=to_ts,
+                    indicators=specs,
+                )
+            )
+            for series in computed.series:
+                outputs = next(
+                    (
+                        meta.outputs
+                        for meta in chart_service.indicator_metadata()
+                        if meta.kind == series.kind
+                    ),
+                    [],
+                )
+                columns = [f"{series.id}.{output}" for output in outputs]
+                indicator_columns.extend(columns)
+                for point in series.points:
+                    values = indicator_values.setdefault(point.ts, {})
+                    for output, column in zip(outputs, columns, strict=True):
+                        values[column] = point.values.get(output)
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+        writer.writerow(
+            [
+                "ticker",
+                "timeframe",
+                "ts",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume",
+                *indicator_columns,
+            ]
+        )
+        for row in rows:
+            extra = indicator_values.get(row.ts, {})
+            writer.writerow(
+                [
+                    _csv_text(symbol),
+                    timeframe.value,
+                    row.ts.isoformat(),
+                    format(row.open, "f"),
+                    format(row.high, "f"),
+                    format(row.low, "f"),
+                    format(row.close, "f"),
+                    format(row.volume, "f"),
+                    *[
+                        "" if extra.get(column) is None else format(extra[column], "f")
+                        for column in indicator_columns
+                    ],
+                ]
+            )
+        payload = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+        filename = f"{_safe_filename_token(symbol)}_{timeframe.value}_candles.csv"
+        return Response(
+            content=payload,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Export-Rows": str(len(rows)),
+            },
+        )
 
     return router
