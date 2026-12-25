@@ -72,6 +72,7 @@ interface CommandPaletteProps {
   onOpenCalendar?: () => void;
   onOpenNotifications?: () => void;
   onOpenNotificationSettings?: () => void;
+  onOpenPocket?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -234,6 +235,7 @@ export function CommandPalette({
   onOpenCalendar,
   onOpenNotifications,
   onOpenNotificationSettings,
+  onOpenPocket,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -342,6 +344,7 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenPocket ? [{ id: "action-pocket", group: "actions" as const, label: "Transaction Pocket", sublabel: "Проверить и исполнить пакет ручных заявок", keywords: "pocket карман пакет заявки", execute: onOpenPocket }] : []),
       ...(onOpenNotifications ? [{ id: "action-notifications", group: "actions" as const, label: "Центр уведомлений", keywords: "уведомления события notifications", execute: onOpenNotifications }] : []),
       ...(onOpenNotificationSettings ? [{ id: "action-notification-settings", group: "actions" as const, label: "Настройки уведомлений", keywords: "telegram webhook sound toast настройки", execute: onOpenNotificationSettings }] : []),
     ...(onOpenCalendar ? [{ id: "action-calendar", group: "actions" as const, label: "Календарь событий", sublabel: "Купоны, дивиденды, погашения и экспирации", hint: "Alt+C", keywords: "календарь события купоны дивиденды", execute: onOpenCalendar }] : []),
@@ -592,6 +595,7 @@ export function CommandPalette({
     onOpenCalendar,
     onOpenNotifications,
     onOpenNotificationSettings,
+    onOpenPocket,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

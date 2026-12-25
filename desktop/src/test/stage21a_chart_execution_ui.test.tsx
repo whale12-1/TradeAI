@@ -6,7 +6,7 @@ const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn
 const positions = vi.hoisted(() => ({ close: vi.fn(), reverse: vi.fn(), bracket: vi.fn() }));
 const market = vi.hoisted(() => ({ clusters: vi.fn(), prints: vi.fn() }));
 vi.mock("../lib/chartAnalyticsApi", () => ({ computeIndicators: analytics.compute, fetchVpvr: analytics.vpvr, fetchChartCompare: analytics.compare }));
-vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
+vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, listIndicatorMetadata: vi.fn().mockResolvedValue([]), createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
 vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
 vi.mock("../lib/positionActionsApi", () => ({ closePosition: positions.close, reversePositionAction: positions.reverse, bracketPosition: positions.bracket }));
 vi.mock("../lib/marketClustersApi", () => ({ fetchMarketClusters: market.clusters, fetchLargePrints: market.prints }));

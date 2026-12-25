@@ -2450,6 +2450,17 @@ export function CandleChart({
     });
   };
 
+  const handleDownloadPng = () => {
+    let canvas: HTMLCanvasElement | null = null;
+    try { canvas = chartRef.current?.takeScreenshot() ?? null; } catch { canvas = null; }
+    if (!canvas) canvas = containerRef.current?.querySelector("canvas") ?? null;
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.download = `${ticker}_${timeframe}_chart.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  };
+
   const quoteSign = decimalSign(quote?.change_pct);
   const quoteColor =
     quoteSign === 1
@@ -2612,6 +2623,7 @@ export function CandleChart({
 
           <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => !v); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
           <button type="button" data-testid="chart-tools-btn" aria-expanded={chartToolsOpen} onClick={() => setChartToolsOpen((v) => !v)} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">Рисовалка</button>
+          <button type="button" data-testid="chart-export-png" onClick={handleDownloadPng} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">PNG</button>
 
           {/* Layers Popover */}
           <div className="relative shrink-0" ref={layersRef}>

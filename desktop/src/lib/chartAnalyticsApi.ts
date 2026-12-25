@@ -1,7 +1,7 @@
 import type { Timeframe } from "../types/market";
 import { ApiError, resolveApiBase, resolveSessionToken } from "./api";
 
-export type IndicatorKind = "EMA" | "VWAP" | "ATR" | "BB" | "RSI" | "MACD" | "CVD" | "OI";
+export type IndicatorKind = "SMA" | "EMA" | "WMA" | "VWAP" | "ATR" | "BB" | "RSI" | "MACD" | "ICHIMOKU" | "PSAR" | "ADX" | "STOCHASTIC" | "OBV" | "DONCHIAN" | "CVD" | "OI";
 export type IndicatorPane = "overlay" | string;
 export interface ChartDataIssue { code: string; series_id?: string | null; message?: string | null; [key: string]: unknown }
 export interface IndicatorPoint { ts: string; values: Record<string, string | null> }
@@ -24,6 +24,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return await response.json() as T;
 }
 
-export const computeIndicators = (body: { ticker: string; timeframe: Timeframe; preset_id: string }, signal?: AbortSignal) => request<IndicatorsResponse>("/api/v1/chart/indicators/compute", { method: "POST", body: JSON.stringify(body), signal });
+export const computeIndicators = (body: { ticker: string; timeframe: Timeframe; preset_id?: string; indicators?: Array<{ kind: IndicatorKind; params: Record<string, number | string> }> }, signal?: AbortSignal) => request<IndicatorsResponse>("/api/v1/chart/indicators/compute", { method: "POST", body: JSON.stringify(body), signal });
+
+export async function downloadCandlesCsv(params: { ticker: string; timeframe: Timeframe; indicators?: Array<{ kind: IndicatorKind; params: Record<string, number | string> }> }, signal?: AbortSignal): Promise<string> {
+  const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
+  const query = new URLSearchParams({ timeframe: params.timeframe, limit: "5000" });
+  if (params.indicators?.length) query.set("indicators", params.indicators.map((spec) => `${spec.kind}:${Object.entries(spec.params).map(([key, value]) => `${key}=${value}`).join("|")}`).join(","));
+  const response = await fetch(`${base}/api/v1/market/${encodeURIComponent(params.ticker)}/candles/export.csv?${query}`, { signal, headers: token ? { "X-Session-Token": token } : {} });
+  if (!response.ok) throw new ApiError(response.status, `Ошибка экспорта CSV (${response.status})`);
+  const blob = await response.blob();
+  const filename = `${params.ticker}_${params.timeframe}_candles.csv`;
+  const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url);
+  return filename;
+}
 export const fetchVpvr = (ticker: string, timeframe: Timeframe, bins: number, signal?: AbortSignal) => request<VpvrResponse>(`/api/v1/chart/vpvr?ticker=${encodeURIComponent(ticker)}&timeframe=${encodeURIComponent(timeframe)}&bins=${bins}`, { signal });
 export const fetchChartCompare = (ticker: string, benchmark: string, timeframe: Timeframe, mode: CompareMode, signal?: AbortSignal) => request<CompareResponse>(`/api/v1/chart/compare?ticker=${encodeURIComponent(ticker)}&benchmark=${encodeURIComponent(benchmark)}&timeframe=${encodeURIComponent(timeframe)}&mode=${mode}`, { signal });

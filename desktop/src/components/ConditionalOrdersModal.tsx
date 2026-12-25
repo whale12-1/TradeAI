@@ -61,6 +61,7 @@ export function ConditionalOrdersModal({
     canUseBrokerServer ? "BROKER_SERVER" : "LOCAL_TERMINAL",
   );
   const [ticker, setTicker] = useState(initialTicker);
+  const [triggerTicker, setTriggerTicker] = useState(initialTicker);
   const [side, setSide] = useState<"buy" | "sell">("sell");
   const [lotsInput, setLotsInput] = useState("1");
   const [triggerPriceInput, setTriggerPriceInput] = useState("");
@@ -81,6 +82,7 @@ export function ConditionalOrdersModal({
       return;
     }
     setTicker(initialTicker.toUpperCase());
+    setTriggerTicker(initialTicker.toUpperCase());
     setSide("sell");
     setLotsInput("1");
     setOrderType("STOP_LIMIT");
@@ -152,6 +154,9 @@ export function ConditionalOrdersModal({
       return;
     }
 
+    const cleanTriggerTicker = triggerTicker.trim().toUpperCase();
+    const isCrossTicker = cleanTriggerTicker !== "" && cleanTriggerTicker !== cleanTicker;
+
     const payload: ConditionalOrderDraftPayload = {
       ticker: cleanTicker,
       side,
@@ -161,6 +166,14 @@ export function ConditionalOrdersModal({
       execution_venue: executionVenue,
       thesis: thesis.trim() || undefined,
     };
+    if (isCrossTicker) {
+      payload.trigger_ticker = cleanTriggerTicker;
+    }
+    if (isCrossTicker && (brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly")) {
+      setError("Кросс-тикерный стоп запрещён в LIVE и Read-Only режимах.");
+      return;
+    }
+    if (isCrossTicker) payload.execution_venue = "LOCAL_TERMINAL";
 
     if (orderType === "STOP_LIMIT") {
       const trig = normalizeDecimalField(triggerPriceInput);
@@ -382,7 +395,7 @@ export function ConditionalOrdersModal({
 
           <form id="conditional-order-form" onSubmit={(e) => void handleDraftSubmit(e)} className="space-y-3">
             {/* Common row */}
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-4 gap-2.5">
               <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                 <span>Тикер</span>
                 <input
@@ -396,6 +409,7 @@ export function ConditionalOrdersModal({
                   className="h-[30px] px-2.5 rounded-md bg-[#09090B] border border-white/[0.08] focus:border-white/[0.22] focus:outline-none text-[12px] font-semibold text-[#FAFAFA]"
                 />
               </label>
+              <label className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]"><span>Тикер-триггер</span><input type="text" value={triggerTicker} onChange={(e) => { const value = e.target.value.toUpperCase(); setTriggerTicker(value); if (value.trim() && value.trim() !== ticker.trim()) setExecutionVenue("LOCAL_TERMINAL"); if (draftOrder) clearDraft(); }} data-testid="cond-trigger-ticker-input" className="h-[30px] rounded-md border border-white/[0.08] bg-[#09090B] px-2.5 text-[12px] font-semibold text-[#FAFAFA]" /></label>
 
               <div className="flex flex-col gap-1 text-[10.5px] text-[#A1A1AA]">
                 <span>Сторона</span>
@@ -739,7 +753,7 @@ export function ConditionalOrdersModal({
               </button>
               <button
                 type="button"
-                disabled={busy || tradingHalted}
+                disabled={busy || tradingHalted || ((draftOrder.trigger_ticker ?? draftOrder.ticker) !== draftOrder.ticker && (brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly"))}
                 onClick={() => void handleApprove()}
                 data-testid="cond-approve-btn"
                 className="h-[32px] px-4 rounded-md border border-emerald-500/50 bg-emerald-500/20 hover:bg-emerald-500/30 text-[11.5px] font-semibold text-emerald-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"

@@ -23,6 +23,7 @@ interface OrderTicketPanelProps {
   onApproveDiff: (diffId: string) => Promise<void>;
   onRejectDiff: (diffId: string) => Promise<void>;
   onShowDiffOnChart?: (diff: OrderDiffView) => void;
+  onStagePocket?: (item: { ticker: string; side: OrderSide; order_type: OrderType; lots: string; price?: string | null; time_in_force: TimeInForce; note?: string | null }) => Promise<void> | void;
 }
 
 const TIF_OPTIONS: TimeInForce[] = ["DAY", "IOC", "FOK", "POST_ONLY"];
@@ -48,6 +49,7 @@ export function OrderTicketPanel({
   onApproveDiff,
   onRejectDiff,
   onShowDiffOnChart,
+  onStagePocket,
 }: OrderTicketPanelProps) {
   const [side, setSide] = useState<OrderSide>("buy");
   const [orderType, setOrderType] = useState<OrderType>("MARKET");
@@ -450,6 +452,7 @@ export function OrderTicketPanel({
           )}
           <span>Проверить (Order Diff)</span>
         </button>
+        {onStagePocket && <button type="button" data-testid="ticket-stage-pocket" disabled={submitting || isReadOnly} onClick={() => { const lots = Number.parseInt(lotsInput, 10); const price = orderType === "LIMIT" ? normalizeDecimalInput(limitPriceInput) : null; if (!Number.isSafeInteger(lots) || lots < 1 || (orderType === "LIMIT" && !price)) { setError("Проверьте лоты и цену перед добавлением в карман."); return; } void Promise.resolve(onStagePocket({ ticker, side, order_type: orderType, lots: String(lots), price, time_in_force: timeInForce, note: "Ручной тикет" })).catch((e) => setError(e instanceof Error ? e.message : "Не удалось добавить в карман")); }} className="h-[26px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[11px]">В карман</button>}
       </div>
 
       {error && (

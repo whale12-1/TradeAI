@@ -322,6 +322,7 @@ export type ConditionalOrderStatus =
 export interface ConditionalOrderView {
   id: string;
   ticker: string;
+  trigger_ticker?: string | null;
   side: "buy" | "sell";
   order_type: ConditionalOrderType;
   status: ConditionalOrderStatus;
@@ -395,6 +396,7 @@ export interface ConditionalOrdersListResponse {
 
 export interface ConditionalOrderDraftPayload {
   ticker: string;
+  trigger_ticker?: string | null;
   side: "buy" | "sell";
   order_type: ConditionalOrderType;
   lots: number;
@@ -406,6 +408,48 @@ export interface ConditionalOrderDraftPayload {
   reference_price?: string;
   execution_venue?: ExecutionVenue;
   thesis?: string;
+}
+
+export interface PocketItemInput {
+  ticker: string;
+  side: OrderSide;
+  order_type: OrderType;
+  lots: string;
+  price?: string | null;
+  time_in_force: TimeInForce;
+  note?: string | null;
+}
+
+export interface PocketItemView extends PocketItemInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PocketVerdict {
+  item_id: string;
+  verdict: "ALLOW" | "WARN" | "BLOCK";
+  risk_codes: string[];
+  estimated_notional_rub: string;
+  estimated_fees_rub: string;
+}
+
+export interface PocketValidationReport {
+  broker_mode: BrokerMode;
+  account_id: string;
+  items: PocketVerdict[];
+  total_estimated_notional_rub: string;
+  total_estimated_fees_rub: string;
+  aggregate_risk_codes: string[];
+}
+
+export interface PocketExecutionResult {
+  status: "COMPLETED" | "PARTIAL_FAILURE" | "IDEMPOTENT_REPLAY";
+  idempotency_key: string;
+  submitted: Array<{ item_id: string; order_id: string; status: string }>;
+  skipped_blocked: Array<{ item_id: string; risk_codes: string[] }>;
+  failed: Array<{ item_id: string; error: string }>;
+  replayed?: boolean;
 }
 
 export interface ConditionalOrderMutationResponse {

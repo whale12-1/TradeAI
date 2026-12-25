@@ -5,6 +5,7 @@ import { AccountXrayTab } from "./AccountXrayTab";
 import { AlertsPanel } from "./AlertsPanel";
 import { DomProPanel } from "./dom/DomProPanel";
 const BacktestLabTab = lazy(() => import("./BacktestLabTab").then((module) => ({ default: module.BacktestLabTab })));
+const TransactionPocketPanel = lazy(() => import("./pocket/TransactionPocketPanel").then((module) => ({ default: module.TransactionPocketPanel })));
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
@@ -67,7 +68,8 @@ type BottomTab =
   | "xray"
   | "news"
   | "journal"
-  | "bots";
+  | "bots"
+  | "pocket";
 type JournalSubTab = "trades" | "diffs" | "risk_audit" | "events";
 type OrdersSubTab = "regular" | "conditional";
 
@@ -138,6 +140,8 @@ export interface BottomPanelProps {
   onCancelFiltered?: (filter: { ticker?: string; side?: "BUY" | "SELL"; includeStops: boolean }) => Promise<void> | void;
   onOpenCalendar?: () => void;
   onPositionAction?: (position: import("../types/api").Position) => void;
+  pocketRefreshKey?: number;
+  onStagePocket?: (item: import("../types/api").PocketItemInput) => Promise<void> | void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -380,6 +384,8 @@ export function BottomPanel({
   onCancelFiltered,
   onOpenCalendar,
   onPositionAction,
+  pocketRefreshKey = 0,
+  onStagePocket,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
@@ -412,6 +418,7 @@ export function BottomPanel({
     const allTabs: [BottomTab, string, string][] = [
       ["orderbook", "Стакан", "bottom-tab-orderbook"],
       ["orders", "Заявки", "tab-orders"],
+      ["pocket", "Карман", "bottom-tab-pocket"],
       ["alerts", "Алерты", "bottom-tab-alerts"],
       ["ml", "ML", "bottom-tab-ml"],
       ["backtest", "Бэктест", "bottom-tab-backtest"],
@@ -472,6 +479,12 @@ export function BottomPanel({
       setTab(visibleTabs[0]?.[0] ?? "orders");
     }
   }, [visibleTabs, tab]);
+
+  useEffect(() => {
+    const openPocket = () => setTab("pocket");
+    window.addEventListener("tradecursor:open-pocket", openPocket);
+    return () => window.removeEventListener("tradecursor:open-pocket", openPocket);
+  }, []);
 
   const loadRiskAudit = useCallback(async () => {
     try {
@@ -1259,6 +1272,7 @@ export function BottomPanel({
               onApproveDiff={onApproveOrderDiff}
               onRejectDiff={onRejectOrderDiff}
               onShowDiffOnChart={onSelectOrderDiff}
+              onStagePocket={onStagePocket}
             />
           )}
 
@@ -1832,7 +1846,7 @@ export function BottomPanel({
                             )}
                           </td>
                           <td className="py-1 px-2 font-sans font-semibold text-[#FAFAFA]">
-                            {ord.ticker}
+                            {ord.ticker}{(ord.trigger_ticker ?? ord.ticker) !== ord.ticker && <span data-testid="conditional-trigger-badge" className="ml-1 rounded bg-[var(--bg-elevated)] px-1 text-[9px] text-[var(--color-warning)]">триггер {ord.trigger_ticker}</span>}
                           </td>
                           <td
                             className={`py-1 px-2 font-sans font-medium ${
@@ -1903,6 +1917,7 @@ export function BottomPanel({
           )}
         </div>
       )}
+      {tab === "pocket" && <Suspense fallback={null}><TransactionPocketPanel brokerMode={brokerMode} refreshKey={pocketRefreshKey} /></Suspense>}
 
       {tab === "ml" && (
         <MlDiagnosticsTab

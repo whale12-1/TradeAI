@@ -2837,6 +2837,8 @@ export function App() {
                   onReversePosition={handleReversePosition}
                   onPositionAction={setPositionAction}
                   onOrderDiffCreated={handleManualDiffCreated}
+                  pocketRefreshKey={conditionalOrdersRefreshKey}
+                  onStagePocket={async (item) => { const { createPocketItem } = await import("./lib/pocketApi"); await createPocketItem(item); setConditionalOrdersRefreshKey((key) => key + 1); pushEvent("ok", `${item.ticker} добавлен в Transaction Pocket`); }}
                   brokerError={brokerError}
                   brokerMode={activeBrokerMode}
                   activePosition={
@@ -3044,6 +3046,7 @@ export function App() {
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
           onOpenAccountMargin={() => setAccountMarginOpen(true)}
           onOpenCalendar={() => setCalendarOpen(true)}
+          onOpenPocket={() => window.dispatchEvent(new Event("tradecursor:open-pocket"))}
         />
         </Suspense>
       )}

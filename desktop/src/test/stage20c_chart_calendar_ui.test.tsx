@@ -6,7 +6,7 @@ const replaceMock = vi.fn();
 const chartMocks = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
 const calendarMock = vi.hoisted(() => vi.fn());
 vi.mock("../lib/orderReplaceApi", () => ({ replaceActiveOrder: (...args: unknown[]) => replaceMock(...args) }));
-vi.mock("../lib/chartApi", async () => ({ listChartAnnotations: chartMocks.list, listIndicatorPresets: chartMocks.presets, createChartAnnotation: chartMocks.create, deleteChartAnnotation: chartMocks.remove, patchChartAnnotation: chartMocks.patch, createIndicatorPreset: chartMocks.createPreset, deleteIndicatorPreset: chartMocks.deletePreset }));
+vi.mock("../lib/chartApi", async () => ({ listChartAnnotations: chartMocks.list, listIndicatorPresets: chartMocks.presets, listIndicatorMetadata: vi.fn().mockResolvedValue([]), createChartAnnotation: chartMocks.create, deleteChartAnnotation: chartMocks.remove, patchChartAnnotation: chartMocks.patch, createIndicatorPreset: chartMocks.createPreset, deleteIndicatorPreset: chartMocks.deletePreset }));
 vi.mock("../lib/calendarApi", () => ({ fetchCalendarEvents: (...args: unknown[]) => calendarMock(...args) }));
 
 import { OrderReplaceModal } from "../components/orders/OrderReplaceModal";
