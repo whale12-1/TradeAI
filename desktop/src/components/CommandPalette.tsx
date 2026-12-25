@@ -30,7 +30,7 @@ import type {
   WideInstrument,
 } from "../types/api";
 
-type ExtensionsHubTab = "profiles" | "modules" | "storage" | "sdk";
+type ExtensionsHubTab = "profiles" | "modules" | "storage" | "sdk" | "proxy" | "diagnostics";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -73,6 +73,8 @@ interface CommandPaletteProps {
   onOpenNotifications?: () => void;
   onOpenNotificationSettings?: () => void;
   onOpenPocket?: () => void;
+  /** Stage 22-2B — authenticated sanitized diagnostics ZIP download. */
+  onDownloadDiagnostics?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -236,6 +238,7 @@ export function CommandPalette({
   onOpenNotifications,
   onOpenNotificationSettings,
   onOpenPocket,
+  onDownloadDiagnostics,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -516,6 +519,34 @@ export function CommandPalette({
               keywords: "python sdk plugins плагины скрипты индикаторы",
               execute: () => onOpenExtensionsHub("sdk"),
             },
+            {
+              id: "action-extensions-proxy",
+              group: "actions" as const,
+              label: "Открыть Сеть и прокси",
+              sublabel: "Исходящий прокси и проверка соединения",
+              keywords: "proxy network прокси сеть socks http",
+              execute: () => onOpenExtensionsHub("proxy"),
+            },
+            {
+              id: "action-extensions-diagnostics",
+              group: "actions" as const,
+              label: "Открыть Диагностику",
+              sublabel: "Санитизированный архив manifest/config/logs",
+              keywords: "diagnostics bundle zip диагностика архив логи",
+              execute: () => onOpenExtensionsHub("diagnostics"),
+            },
+          ]
+        : []),
+      ...(onDownloadDiagnostics
+        ? [
+            {
+              id: "action-download-diagnostics",
+              group: "actions" as const,
+              label: "Скачать диагностический архив",
+              sublabel: ".zip без токенов, счетов, балансов и истории сделок",
+              keywords: "diagnostics zip download архив диагностика скачать логи",
+              execute: onDownloadDiagnostics,
+            },
           ]
         : []),
       ...(brokerMode === "paper"
@@ -596,6 +627,7 @@ export function CommandPalette({
     onOpenNotifications,
     onOpenNotificationSettings,
     onOpenPocket,
+    onDownloadDiagnostics,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

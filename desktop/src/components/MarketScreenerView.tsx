@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,8 @@ import {
   Columns3,
   Download,
   LineChart,
+  ListFilter,
+  Paintbrush,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -16,7 +18,15 @@ import {
 } from "lucide-react";
 import { downloadScreenerCsv, fetchQuikScreener } from "../lib/api";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
-import type { ScreenerPluginSignal, ScreenerRow, UniverseCounts } from "../types/api";
+import { fetchScreenerFilterPresets, validateScreenerFilterExpr } from "../lib/screenerApi";
+import { setTickerDragData } from "../lib/tickerDrag";
+import type {
+  ScreenerFilterPreset,
+  ScreenerPluginSignal,
+  ScreenerRow,
+  UniverseCounts,
+} from "../types/api";
+import { screenerRowToneClass, screenerToneClass } from "./screener/screenerTones";
 import {
   Badge,
   Button,
@@ -26,6 +36,18 @@ import {
   Select,
   type BadgeVariant,
 } from "./ui";
+
+// Heavy preset/rule managers stay out of the startup and screener hot paths.
+const ScreenerFilterPresetsModal = lazy(() =>
+  import("./screener/ScreenerFilterPresetsModal").then((module) => ({
+    default: module.ScreenerFilterPresetsModal,
+  })),
+);
+const ScreenerFormatRulesModal = lazy(() =>
+  import("./screener/ScreenerFormatRulesModal").then((module) => ({
+    default: module.ScreenerFormatRulesModal,
+  })),
+);
 
 export interface MarketScreenerViewProps {
   activeTicker: string;
@@ -164,6 +186,68 @@ export function MarketScreenerView({
   const [exportingCsv, setExportingCsv] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
+  // Stage 22-2B — server-side formula filter presets & conditional formatting.
+  const [filterPresets, setFilterPresets] = useState<ScreenerFilterPreset[]>([]);
+  const [presetsLoaded, setPresetsLoaded] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [filterExprInput, setFilterExprInput] = useState("");
+  const [appliedFilter, setAppliedFilter] = useState<{
+    filter_expr?: string;
+    filter_preset_id?: string;
+  }>({});
+  const [filterError, setFilterError] = useState<string | null>(null);
+  const [filterBusy, setFilterBusy] = useState(false);
+  const [presetsModalOpen, setPresetsModalOpen] = useState(false);
+  const [presetsInitialExpr, setPresetsInitialExpr] = useState("");
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const presetsAbortRef = useRef<AbortController | null>(null);
+  const validateAbortRef = useRef<AbortController | null>(null);
+
+  const loadPresets = useCallback(async () => {
+    presetsAbortRef.current?.abort();
+    const controller = new AbortController();
+    presetsAbortRef.current = controller;
+    try {
+      const res = await fetchScreenerFilterPresets(controller.signal);
+      if (controller.signal.aborted) return;
+      setFilterPresets(res?.filters ?? []);
+      setPresetsLoaded(true);
+    } catch {
+      // Saved presets are an optional secondary surface; the screener stays usable without them.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!document.hidden) {
+      void loadPresets();
+    }
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void loadPresets();
+      } else {
+        presetsAbortRef.current?.abort();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      presetsAbortRef.current?.abort();
+      validateAbortRef.current?.abort();
+    };
+  }, [loadPresets]);
+
+  useEffect(() => {
+    if (!presetsLoaded || !selectedPresetId) {
+      return;
+    }
+    if (!filterPresets.some((preset) => preset.id === selectedPresetId)) {
+      setSelectedPresetId("");
+      setAppliedFilter((previous) =>
+        previous.filter_preset_id === selectedPresetId ? {} : previous,
+      );
+    }
+  }, [presetsLoaded, filterPresets, selectedPresetId]);
+
   const handleExportCsv = useCallback(async () => {
     setExportingCsv(true);
     try {
@@ -216,6 +300,82 @@ export function MarketScreenerView({
     };
   }, [columnsOpen]);
 
+  const handlePresetSelect = (nextId: string) => {
+    setFilterError(null);
+    validateAbortRef.current?.abort();
+    setFilterBusy(false);
+    setSelectedPresetId(nextId);
+    setOffset(0);
+    if (!nextId) {
+      setAppliedFilter({});
+      return;
+    }
+    // Mutual exclusivity: a selected preset replaces any inline formula text.
+    setFilterExprInput("");
+    setAppliedFilter({ filter_preset_id: nextId });
+  };
+
+  const handleExprChange = (value: string) => {
+    setFilterExprInput(value);
+    if (filterError) {
+      setFilterError(null);
+    }
+    if (selectedPresetId) {
+      setSelectedPresetId("");
+    }
+    if (appliedFilter.filter_preset_id) {
+      // Editing text switches the active filter mode from preset to inline formula.
+      setAppliedFilter({});
+      setOffset(0);
+    }
+  };
+
+  const applyFilterExpr = useCallback(async () => {
+    const expr = filterExprInput.trim();
+    setFilterError(null);
+    validateAbortRef.current?.abort();
+    if (!expr) {
+      setFilterBusy(false);
+      setSelectedPresetId("");
+      setAppliedFilter({});
+      setOffset(0);
+      return;
+    }
+    const controller = new AbortController();
+    validateAbortRef.current = controller;
+    setFilterBusy(true);
+    try {
+      const res = await validateScreenerFilterExpr(expr, controller.signal);
+      if (controller.signal.aborted) return;
+      const normalized = res?.expr?.trim() || expr;
+      setFilterExprInput(normalized);
+      setSelectedPresetId("");
+      setAppliedFilter({ filter_expr: normalized });
+      setOffset(0);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const status = (err as { status?: number } | null)?.status;
+      const message = err instanceof Error ? err.message : "Некорректная формула фильтра";
+      setFilterError(
+        status === 422 ? `Формула отклонена сервером: ${message}` : message,
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setFilterBusy(false);
+      }
+    }
+  }, [filterExprInput]);
+
+  const resetFilters = () => {
+    validateAbortRef.current?.abort();
+    setFilterBusy(false);
+    setFilterExprInput("");
+    setSelectedPresetId("");
+    setAppliedFilter({});
+    setFilterError(null);
+    setOffset(0);
+  };
+
   const rowsAbortRef = useRef<AbortController | null>(null);
   const rowsSeqRef = useRef(0);
 
@@ -236,6 +396,12 @@ export function MarketScreenerView({
           sort_dir: sortDir,
           search: debouncedSearch || undefined,
           min_turnover_rub: minTurnover || undefined,
+          // Mutual exclusivity: never send both filter_expr and filter_preset_id.
+          ...(appliedFilter.filter_preset_id
+            ? { filter_preset_id: appliedFilter.filter_preset_id }
+            : appliedFilter.filter_expr
+              ? { filter_expr: appliedFilter.filter_expr }
+              : {}),
           limit: PAGE_SIZE,
           offset,
         },
@@ -263,7 +429,7 @@ export function MarketScreenerView({
         setLoading(false);
       }
     }
-  }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover, offset]);
+  }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover, offset, appliedFilter]);
 
   useEffect(() => {
     void loadRows();
@@ -615,6 +781,112 @@ export function MarketScreenerView({
         </div>
       </div>
 
+      {/* Stage 22-2B Server-Side Formula Filter Bar */}
+      <div
+        data-testid="screener-filter-bar"
+        className="shrink-0 border-b border-white/[0.07] bg-[#111113] px-3 py-1.5 flex flex-wrap items-center gap-2"
+      >
+        <Select
+          uiSize="sm"
+          value={selectedPresetId}
+          onChange={(event) => handlePresetSelect(event.target.value)}
+          data-testid="screener-filter-preset-select"
+          aria-label="Сохранённый пресет фильтра"
+          className="w-[150px]"
+        >
+          <option value="" className="bg-[#18181B] text-[#FAFAFA]">
+            Без пресета
+          </option>
+          {filterPresets.map((preset) => (
+            <option
+              key={preset.id}
+              value={preset.id}
+              className="bg-[#18181B] text-[#FAFAFA]"
+            >
+              {preset.name}
+            </option>
+          ))}
+        </Select>
+
+        <Input
+          uiSize="sm"
+          value={filterExprInput}
+          onChange={(event) => handleExprChange(event.target.value)}
+          placeholder="change_pct > 2 AND turnover_rub >= 500000000"
+          data-testid="screener-filter-expr-input"
+          aria-label="Формула фильтра скринера"
+          spellCheck={false}
+          className="flex-1 min-w-[220px] max-w-[430px] font-mono"
+        />
+
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => void applyFilterExpr()}
+          disabled={filterBusy}
+          data-testid="screener-filter-apply-btn"
+        >
+          {filterBusy ? "Проверка…" : "Применить"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={resetFilters}
+          data-testid="screener-filter-reset-btn"
+        >
+          Сбросить
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setPresetsInitialExpr(filterExprInput.trim());
+            setPresetsModalOpen(true);
+          }}
+          data-testid="screener-filter-save-btn"
+        >
+          Сохранить пресет
+        </Button>
+
+        <div className="flex items-center gap-1 ml-auto">
+          {appliedFilter.filter_expr && (
+            <Badge variant="accent" title={appliedFilter.filter_expr}>
+              Формула активна
+            </Badge>
+          )}
+          {appliedFilter.filter_preset_id && (
+            <Badge variant="accent">Пресет активен</Badge>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setPresetsModalOpen(true)}
+            data-testid="screener-filters-btn"
+          >
+            <ListFilter className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Фильтры</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setRulesModalOpen(true)}
+            data-testid="screener-format-rules-btn"
+          >
+            <Paintbrush className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Подсветка</span>
+          </Button>
+        </div>
+
+        {filterError && (
+          <div
+            data-testid="screener-filter-error"
+            className="w-full text-[11px] text-[#FCA5A5] font-mono"
+          >
+            {filterError}
+          </div>
+        )}
+      </div>
+
       {/* Table Body */}
       <div className="flex-1 min-h-0 overflow-auto">
         {error && (
@@ -692,31 +964,43 @@ export function MarketScreenerView({
             <tbody>
               {displayedRows.map((row) => {
                 const isActive = row.ticker === activeTicker;
+                const rowTone = row.row_tone ?? null;
+                const rowToneClass = screenerRowToneClass(rowTone);
                 return (
                   <tr
                     key={`${row.board}-${row.ticker}`}
                     data-testid={`screener-row-${row.ticker}`}
+                    data-row-tone={rowTone ?? undefined}
+                    draggable={true}
+                    onDragStart={(event) => {
+                      setTickerDragData(event.dataTransfer, row.ticker);
+                    }}
                     onClick={() => onSelectTicker(row.ticker)}
                     className={`group h-9 border-b border-white/[0.05] cursor-pointer transition-colors ${
                       isActive
                         ? "bg-[#18181B] shadow-[inset_2px_0_0_#3B82F6]"
-                        : "hover:bg-white/[0.03]"
+                        : rowToneClass || "hover:bg-white/[0.03]"
                     }`}
                   >
-                    {visibleBaseColumns.map((col) => (
-                      <td
-                        key={col.key}
-                        className={`px-2.5 whitespace-nowrap ${
-                          col.align === "right"
-                            ? "text-right"
-                            : col.align === "center"
-                              ? "text-center"
-                              : "text-left"
-                        }`}
-                      >
-                        {renderCell(row, col.key)}
-                      </td>
-                    ))}
+                    {visibleBaseColumns.map((col) => {
+                      const cellTone = row.cell_tones?.[col.key] ?? null;
+                      return (
+                        <td
+                          key={col.key}
+                          data-testid={`screener-cell-${row.ticker}-${col.key}`}
+                          data-cell-tone={cellTone ?? undefined}
+                          className={`px-2.5 whitespace-nowrap ${
+                            col.align === "right"
+                              ? "text-right"
+                              : col.align === "center"
+                                ? "text-center"
+                                : "text-left"
+                          } ${cellTone ? screenerToneClass(cellTone) : ""}`}
+                        >
+                          {renderCell(row, col.key)}
+                        </td>
+                      );
+                    })}
 
                     {visiblePluginColumns.map((colKey) => {
                       const signal = row.plugin_signals?.[colKey];
@@ -823,6 +1107,29 @@ export function MarketScreenerView({
           </Button>
         </div>
       </div>
+
+      {/* Stage 22-2B lazy filter preset manager */}
+      {presetsModalOpen && (
+        <Suspense fallback={null}>
+          <ScreenerFilterPresetsModal
+            open
+            presets={filterPresets}
+            initialExpr={presetsInitialExpr}
+            onChanged={loadPresets}
+            onClose={() => setPresetsModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Stage 22-2B lazy conditional formatting rules manager */}
+      {rulesModalOpen && (
+        <Suspense fallback={null}>
+          <ScreenerFormatRulesModal
+            open
+            onClose={() => setRulesModalOpen(false)}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

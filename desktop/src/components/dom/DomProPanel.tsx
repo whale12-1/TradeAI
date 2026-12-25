@@ -4,6 +4,8 @@ import { domClickOrder, domPreviewBracket } from "../../lib/api";
 import { formatPrice, formatRub, formatSignedRub } from "../../lib/format";
 import { decimalCompare } from "../../lib/format";
 import { fetchExchangeSpec } from "../../lib/marketExchangeApi";
+import { useTickerDropTarget } from "../../lib/useTickerDropTarget";
+import { TickerDropOverlay } from "../chart/TickerDropOverlay";
 import type { ExchangeSpecView } from "../../types/exchange";
 import type {
   ActiveOrder,
@@ -39,6 +41,8 @@ export interface DomProPanelProps {
   onPositionAction?: (position: Position) => void;
   onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
   onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
+  /** Stage 22-2B — screener ticker drop only switches the DOM instrument (never an order). */
+  onDropTicker?: (ticker: string) => void;
 }
 
 type SizingMode = "fixed" | "one_r";
@@ -84,7 +88,9 @@ export function DomProPanel({
   onPositionAction,
   onReplaceOrder,
   onReplaceStop,
+  onDropTicker,
 }: DomProPanelProps): JSX.Element {
+  const tickerDrop = useTickerDropTarget(onDropTicker);
   const [sizingMode, setSizingMode] = useState<SizingMode>("fixed");
   const [lots, setLots] = useState<number>(1);
   const [customLotsInput, setCustomLotsInput] = useState<string>("1");
@@ -414,8 +420,10 @@ export function DomProPanel({
   return (
     <div
       data-testid="dom-pro-panel"
-      className="flex flex-col flex-1 min-h-0 bg-[#111113] text-[#FAFAFA] overflow-hidden"
+      className="relative flex flex-col flex-1 min-h-0 bg-[#111113] text-[#FAFAFA] overflow-hidden"
+      {...tickerDrop.bindings}
     >
+      <TickerDropOverlay visible={tickerDrop.dragging} ticker={tickerDrop.hoverTicker} />
       {/* DOM Pro Quick Controls Bar */}
       <div className="shrink-0 px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
         <div className="flex flex-wrap items-center gap-2">

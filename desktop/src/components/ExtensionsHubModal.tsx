@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  Activity,
   AlertTriangle,
   Boxes,
   Check,
   CheckCircle2,
   Code2,
+  Globe,
   HardDrive,
   Layers,
   Loader2,
@@ -44,7 +46,25 @@ import type {
   StorageUsageResponse,
 } from "../types/api";
 
-export type ExtensionsHubTab = "profiles" | "modules" | "storage" | "sdk";
+export type ExtensionsHubTab =
+  | "profiles"
+  | "modules"
+  | "storage"
+  | "sdk"
+  | "proxy"
+  | "diagnostics";
+
+// Stage 22-2B secondary surfaces stay out of the hub's startup chunk.
+const ProxySettingsSection = lazy(() =>
+  import("./settings/ProxySettingsSection").then((module) => ({
+    default: module.ProxySettingsSection,
+  })),
+);
+const DiagnosticsSection = lazy(() =>
+  import("./settings/DiagnosticsSection").then((module) => ({
+    default: module.DiagnosticsSection,
+  })),
+);
 
 export interface ExtensionsHubModalProps {
   open: boolean;
@@ -578,6 +598,8 @@ export function ExtensionsHubModal({
                 { id: "modules", label: "Модули и Брокеры", icon: Boxes },
                 { id: "storage", label: "Хранилище и Квоты", icon: HardDrive },
                 { id: "sdk", label: "Python SDK (аналог QLua)", icon: Code2 },
+                { id: "proxy", label: "Сеть и прокси", icon: Globe },
+                { id: "diagnostics", label: "Диагностика", icon: Activity },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1247,6 +1269,24 @@ export function ExtensionsHubModal({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* TAB 5: NETWORK & PROXY (Stage 22-2B) */}
+          {activeTab === "proxy" && (
+            <Suspense
+              fallback={<div className="text-[11.5px] text-[#71717A]">Загрузка настроек прокси…</div>}
+            >
+              <ProxySettingsSection />
+            </Suspense>
+          )}
+
+          {/* TAB 6: DIAGNOSTICS (Stage 22-2B) */}
+          {activeTab === "diagnostics" && (
+            <Suspense
+              fallback={<div className="text-[11.5px] text-[#71717A]">Загрузка диагностики…</div>}
+            >
+              <DiagnosticsSection />
+            </Suspense>
           )}
         </div>
       </div>

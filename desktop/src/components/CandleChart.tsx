@@ -17,6 +17,8 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { createOrderDiff, previewRiskSize } from "../lib/api";
+import { useTickerDropTarget } from "../lib/useTickerDropTarget";
+import { TickerDropOverlay } from "./chart/TickerDropOverlay";
 
 const ChartToolsLayer = lazy(() => import("./chart/ChartToolsLayer").then((m) => ({ default: m.ChartToolsLayer })));
 import {
@@ -125,6 +127,8 @@ interface CandleChartProps {
   onReplaceOrder?: (order: ActiveOrder, initialPrice?: string) => void;
   onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
   brokerMode?: import("../types/api").BrokerMode;
+  /** Stage 22-2B — screener ticker drop only switches the displayed instrument. */
+  onDropTicker?: (ticker: string) => void;
 }
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
@@ -505,7 +509,9 @@ export function CandleChart({
   onReplaceOrder,
   onReplaceStop,
   brokerMode = "paper",
+  onDropTicker,
 }: CandleChartProps) {
+  const tickerDrop = useTickerDropTarget(onDropTicker);
   const priceStepRef = useRef<string | null>(priceStep);
   useEffect(() => {
     priceStepRef.current = priceStep;
@@ -2478,7 +2484,11 @@ export function CandleChart({
     (pluginOverlays && pluginOverlays.length > 0 && showPluginOverlays ? 1 : 0);
 
   return (
-    <section className="flex-1 min-h-[200px] min-w-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+    <section
+      className="flex-1 min-h-[200px] min-w-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden relative"
+      {...tickerDrop.bindings}
+    >
+      <TickerDropOverlay visible={tickerDrop.dragging} ticker={tickerDrop.hoverTicker} />
       {/* Compact Single-Row Header Bar */}
       <div className="h-9 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2.5 flex items-center gap-2 relative z-30 overflow-hidden">
         {/* Ticker & Quote */}

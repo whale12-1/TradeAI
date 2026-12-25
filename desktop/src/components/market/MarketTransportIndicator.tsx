@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { formatTimeShort } from "../../lib/format";
 import { fetchMarketTransportStatus } from "../../lib/marketExchangeApi";
 import type { MarketTransportStatus } from "../../types/exchange";
+
+function streamState(value: boolean | undefined): string {
+  return value ? "вкл" : "выкл";
+}
 
 export function MarketTransportIndicator() {
   const [transport, setTransport] = useState<MarketTransportStatus | null>(null);
@@ -33,26 +38,50 @@ export function MarketTransportIndicator() {
   }, []);
 
   if (!transport?.transport_mode) return null;
-  const isPush = transport.transport_mode === "grpc_stream" && transport.stream_connected;
-  const label = isPush ? "Push" : transport.transport_mode === "paper_sim" ? "Paper" : "REST";
-  const dotClass = isPush
-    ? "bg-[#22C55E]"
-    : transport.transport_mode === "paper_sim"
-      ? "bg-[#71717A]"
-      : "bg-[#F59E0B]";
-  const title = `Переподключения: ${transport.stream_reconnects ?? 0}${
-    transport.last_fallback_reason ? ` · Fallback: ${transport.last_fallback_reason}` : ""
-  }`;
+  const mode = transport.transport_mode;
+  const isPaper = mode === "paper_sim";
+  const isPush = (mode === "push" || mode === "grpc_stream") && Boolean(transport.stream_connected);
+  const degraded = Boolean(transport.broker_degraded);
+  const label = isPush ? "Push" : isPaper ? "Paper" : "REST";
+  const dotClass = degraded
+    ? "bg-[#F59E0B]"
+    : isPush
+      ? "bg-[#22C55E]"
+      : isPaper
+        ? "bg-[#71717A]"
+        : "bg-[#F59E0B]";
+  const reconnects = transport.reconnect_count ?? transport.stream_reconnects ?? 0;
+  const fallbackReason = transport.fallback_reason ?? transport.last_fallback_reason ?? null;
+  const marketStream = transport.market_stream_connected ?? transport.stream_connected ?? false;
+  const lastPush = transport.last_push_ts_utc ? formatTimeShort(transport.last_push_ts_utc) : "—";
+  const title = `Переподключения: ${reconnects} · Поток рынка: ${streamState(
+    marketStream,
+  )} · Поток заявок: ${streamState(transport.orders_stream_connected)} · Последний push: ${lastPush}${
+    fallbackReason ? ` · Fallback: ${fallbackReason}` : ""
+  }${degraded ? " · Брокер деградирован" : ""}`;
 
   return (
     <>
       <span
         data-testid="transport-status"
         title={title}
-        className="inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap shrink-0"
+        data-transport-mode={mode}
+        data-broker-degraded={degraded ? "true" : "false"}
+        className={`inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap shrink-0 ${
+          degraded ? "text-[#F59E0B]" : ""
+        }`}
       >
         <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
         {label}
+        {degraded && (
+          <span
+            data-testid="transport-degraded-badge"
+            aria-label="Брокер деградирован"
+            className="font-semibold"
+          >
+            !
+          </span>
+        )}
       </span>
       <span className="h-3 w-px bg-[var(--border-subtle)] shrink-0" aria-hidden="true" />
     </>

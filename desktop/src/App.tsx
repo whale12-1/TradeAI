@@ -83,6 +83,7 @@ import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
 import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
+import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
 import {
   isTimeframe,
   type
@@ -309,7 +310,7 @@ function isWorkspaceModuleEnabled(
   return required === null || enabledModules.includes(required);
 }
 
-type ExtensionsTab = "profiles" | "modules" | "storage" | "sdk";
+type ExtensionsTab = "profiles" | "modules" | "storage" | "sdk" | "proxy" | "diagnostics";
 
 export function App() {
   const [activeTicker, setActiveTicker] = useState(DEFAULT_TICKER);
@@ -1982,6 +1983,19 @@ export function App() {
     setExtensionsModalOpen(true);
   }, []);
 
+  // Stage 22-2B — authenticated sanitized diagnostics ZIP download (no secrets inside).
+  const handleDownloadDiagnostics = useCallback(async () => {
+    try {
+      const filename = await downloadDiagnosticsBundle();
+      pushEvent("ok", `Диагностический архив сохранён: ${filename}`);
+    } catch (err) {
+      pushEvent(
+        "warn",
+        err instanceof Error ? err.message : "Не удалось собрать диагностический архив",
+      );
+    }
+  }, [pushEvent]);
+
   const handleApplyProfile = useCallback(
     async (profileId: string) => {
       try {
@@ -2540,6 +2554,9 @@ export function App() {
         onAskCopilotNews={handleAskCopilotNewsFromChart}
         onClearAiAnnotations={() => setAiAnnotationsState(null)}
         onClearBacktestTrades={() => setBacktestOverlay(null)}
+        onDropTicker={
+          replaySession ? undefined : (sym) => handleSelectTickerLinked(sym, chartLinkGroup)
+        }
         overlays={replaySession ? null : overlays}
         showVwap={showVwap}
         onToggleVwap={() => setShowVwap((v) => !v)}
@@ -2817,6 +2834,7 @@ export function App() {
                   onNewsUpdated={handleNewsUpdated}
                   onAskCopilot={handleAskCopilotNewsPrompt}
                   onSelectTicker={setActiveTicker}
+                  onDropTicker={(sym) => handleSelectTickerLinked(sym, domLinkGroup)}
                   enabledModules={enabledModules}
                   onOpenConditionalOrderModal={handleOpenConditionalOrder}
                   conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
@@ -3047,6 +3065,7 @@ export function App() {
           onOpenAccountMargin={() => setAccountMarginOpen(true)}
           onOpenCalendar={() => setCalendarOpen(true)}
           onOpenPocket={() => window.dispatchEvent(new Event("tradecursor:open-pocket"))}
+          onDownloadDiagnostics={() => void handleDownloadDiagnostics()}
         />
         </Suspense>
       )}

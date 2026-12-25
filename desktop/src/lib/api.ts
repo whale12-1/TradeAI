@@ -1115,6 +1115,10 @@ export async function fetchQuikScreener(
     sort_dir?: "asc" | "desc";
     search?: string;
     min_turnover_rub?: string;
+    /** Server-side formula filter (mutually exclusive with `filter_preset_id`). */
+    filter_expr?: string;
+    /** Saved screener filter preset id (mutually exclusive with `filter_expr`). */
+    filter_preset_id?: string;
     limit?: number;
     offset?: number;
   },
@@ -1127,6 +1131,12 @@ export async function fetchQuikScreener(
   if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
   if (params?.search) qs.set("search", params.search);
   if (params?.min_turnover_rub) qs.set("min_turnover_rub", params.min_turnover_rub);
+  // Backend rejects both parameters together, so only one is ever serialized.
+  if (params?.filter_preset_id) {
+    qs.set("filter_preset_id", params.filter_preset_id);
+  } else if (params?.filter_expr) {
+    qs.set("filter_expr", params.filter_expr);
+  }
   if (params?.limit !== undefined) qs.set("limit", String(params.limit));
   if (params?.offset !== undefined) qs.set("offset", String(params.offset));
   const query = qs.toString();

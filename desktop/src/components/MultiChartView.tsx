@@ -175,6 +175,7 @@ export function MultiChartView({
               candles={companionCandles}
               loading={companionLoading}
               error={companionError}
+              onDropTicker={(next) => handleCompanionChange(next)}
               onChangeTimeframe={(next) => setCellTimeframes((current) => ({ ...current, [`companion:${companion}`]: next }))}
             />
           </div>

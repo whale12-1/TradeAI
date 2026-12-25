@@ -67,6 +67,18 @@ export interface ConfigBundleV1 {
   indicator_presets: Array<{ id: string; name: string; indicators: Array<Record<string, unknown>>; is_default: boolean }>;
   notifications: Omit<NotificationSettingsView, "has_telegram_token" | "has_webhook_url" | "has_webhook_secret">;
   hotkeys: Record<string, string>;
+  /** Stage 22-2A optional portable screener filter presets (formulas re-validated on import). */
+  screener_filter_presets?: Array<{ id: string; name: string; expr: string }>;
+  /** Stage 22-2A optional portable screener conditional formatting rules. */
+  screener_format_rules?: Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    target_column: string;
+    expr: string;
+    tone: "positive" | "negative" | "warning" | "accent" | "neutral";
+    priority: number;
+  }>;
 }
 
 export interface ConfigImportResult {

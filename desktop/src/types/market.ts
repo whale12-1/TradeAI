@@ -332,6 +332,9 @@ export interface ScreenerPluginSignal {
   plugin_id: string;
 }
 
+/** Five Obsidian semantic tones emitted by the backend screener format rules. */
+export type ScreenerTone = "positive" | "negative" | "warning" | "accent" | "neutral";
+
 export interface ScreenerRow {
   ticker: string;
   name: string;
@@ -355,6 +358,72 @@ export interface ScreenerRow {
   dlong?: string | null;
   dshort?: string | null;
   plugin_signals: Record<string, ScreenerPluginSignal>;
+  /** Server-resolved conditional formatting row tone (lower priority wins). */
+  row_tone?: ScreenerTone | null;
+  /** Server-resolved per-column tones keyed by allowlisted screener field name. */
+  cell_tones?: Record<string, ScreenerTone>;
+}
+
+/** Saved screener formula filter preset (`/api/v1/quik/screener/filters`). */
+export interface ScreenerFilterPreset {
+  id: string;
+  name: string;
+  expr: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScreenerFilterPresetsResponse {
+  filters: ScreenerFilterPreset[];
+  count: number;
+}
+
+export interface ScreenerFilterPresetCreate {
+  id?: string | null;
+  name: string;
+  expr: string;
+}
+
+export interface ScreenerFilterPresetUpdate {
+  name?: string | null;
+  expr?: string | null;
+}
+
+/** Read-only formula validation result (`POST /api/v1/quik/screener/filters/validate`). */
+export interface ScreenerFilterValidateResponse {
+  valid: boolean;
+  expr: string;
+  fields_used: string[];
+  node_count: number;
+  max_depth: number;
+}
+
+/** Persisted screener conditional formatting rule (`/api/v1/quik/screener/format-rules`). */
+export interface ScreenerFormatRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  target_column: string;
+  expr: string;
+  tone: ScreenerTone;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScreenerFormatRulesResponse {
+  rules: ScreenerFormatRule[];
+  count: number;
+}
+
+export interface ScreenerFormatRuleUpsert {
+  id?: string | null;
+  name: string;
+  enabled: boolean;
+  target_column: string;
+  expr: string;
+  tone: ScreenerTone;
+  priority: number;
 }
 
 export interface UniverseCounts {
@@ -441,6 +510,8 @@ export interface ScreenerResponse {
   preset: string;
   sort_by: string;
   sort_dir: string;
+  /** Resolved server-side filter formula text (inline or from a preset). */
+  filter_expr?: string | null;
 }
 
 // Bonds OFZ / VDO

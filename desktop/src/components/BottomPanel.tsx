@@ -114,6 +114,8 @@ export interface BottomPanelProps {
   onNewsUpdated?: () => void;
   onAskCopilot?: (prompt: string) => void;
   onSelectTicker?: (ticker: string) => void;
+  /** Stage 22-2B — screener ticker dropped onto DOM Pro switches the instrument only. */
+  onDropTicker?: (ticker: string) => void;
   enabledModules?: string[] | null;
   onOpenConditionalOrderModal?: (ticker?: string) => void;
   conditionalOrdersRefreshKey?: number;
@@ -358,6 +360,7 @@ export function BottomPanel({
   onNewsUpdated,
   onAskCopilot,
   onSelectTicker,
+  onDropTicker,
   enabledModules = null,
   onOpenConditionalOrderModal,
   conditionalOrdersRefreshKey = 0,
@@ -1295,6 +1298,7 @@ export function BottomPanel({
                 onPositionAction={onPositionAction}
                 onReplaceOrder={onReplaceOrder}
                 onReplaceStop={onReplaceStop}
+                onDropTicker={onDropTicker ?? onSelectTicker}
               />
               {latestDomDraft && onApproveOrderDiff && onRejectOrderDiff && (
                 <aside

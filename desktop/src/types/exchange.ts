@@ -6,10 +6,17 @@ export interface MarketTransportStatus {
   session?: "MORNING" | "MAIN" | "CLOSING_AUCTION" | "EVENING" | "WEEKEND" | "CLOSED";
   label_ru?: string;
   is_open?: boolean;
-  transport_mode?: "grpc_stream" | "rest_polling" | "paper_sim";
+  transport_mode?: "grpc_stream" | "rest_polling" | "paper_sim" | "push" | "rest" | string;
   stream_connected?: boolean;
   stream_reconnects?: number;
   last_fallback_reason?: string | null;
+  /** Stage 22-1 push-transport telemetry (verbatim `/api/v1/market/status` fields). */
+  market_stream_connected?: boolean;
+  orders_stream_connected?: boolean;
+  last_push_ts_utc?: string | null;
+  reconnect_count?: number;
+  fallback_reason?: string | null;
+  broker_degraded?: boolean;
 }
 
 export interface ExchangeSpecView {
