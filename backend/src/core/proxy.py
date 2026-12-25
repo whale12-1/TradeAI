@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import Any, Final
 
+from src.core.tls import create_ssl_context
+
 logger = logging.getLogger(__name__)
 
 PROXY_SCHEMES: Final[tuple[str, ...]] = ("http", "https", "socks5")
@@ -142,6 +144,34 @@ def proxy_kwargs_for_url(url: str, endpoint: ProxyEndpoint | None) -> dict[str, 
     return {"proxy": endpoint.url}
 
 
+def websocket_proxy_kwargs(url: str, endpoint: ProxyEndpoint | None) -> dict[str, Any]:
+    """Return ``websockets`` asyncio-client proxy kwargs for a ``wss://`` URL.
+
+    The returned dict always carries an explicit ``proxy`` key so environment
+    proxy discovery (``websockets`` default ``proxy=True``) can never leak in:
+    ``None`` disables the proxy for loopback / ``no_proxy`` targets and when no
+    external proxy is configured. ``https://`` proxies receive a strict TLS
+    ``proxy_ssl`` context via :func:`create_ssl_context`. ``socks5`` needs the
+    optional ``python_socks`` package for ``websockets`` and fails closed.
+    """
+    if endpoint is None:
+        return {"proxy": None}
+    kwargs = proxy_kwargs_for_url(url, endpoint)
+    proxy_url = kwargs.get("proxy")
+    if not proxy_url:
+        return {"proxy": None}
+    if endpoint.scheme == "socks5":
+        if find_spec("python_socks") is None:
+            raise ProxyConfigurationError(
+                "SOCKS5 proxy for WebSocket streams requires the optional 'python_socks' "
+                "package; install python-socks or switch to an HTTP/HTTPS proxy."
+            )
+        return {"proxy": proxy_url}
+    if endpoint.scheme == "https":
+        return {"proxy": proxy_url, "proxy_ssl": create_ssl_context()}
+    return {"proxy": proxy_url}
+
+
 _ProxyProvider = Callable[[], ProxyEndpoint | None]
 _provider_lock = threading.Lock()
 _provider: _ProxyProvider | None = None
@@ -180,3 +210,27 @@ def outbound_proxy_kwargs(url: str) -> dict[str, Any]:
         )
         return {}
     return proxy_kwargs_for_url(url, endpoint)
+
+
+def outbound_websocket_proxy_kwargs(url: str) -> dict[str, Any]:
+    """Return ``websockets`` proxy kwargs for an outbound ``wss://`` URL.
+
+    Mirrors :func:`outbound_proxy_kwargs` (same provider, loopback bypass and
+    fail-closed :class:`ProxyConfigurationError`), always returning an explicit
+    ``proxy`` key so unconfigured environments stay direct-only.
+    """
+    with _provider_lock:
+        provider = _provider
+    if provider is None:
+        return {"proxy": None}
+    try:
+        endpoint = provider()
+    except ProxyConfigurationError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never break outbound I/O on settings errors
+        logger.warning(
+            "Proxy settings unavailable; stream continues without proxy (%s)",
+            type(exc).__name__,
+        )
+        return {"proxy": None}
+    return websocket_proxy_kwargs(url, endpoint)

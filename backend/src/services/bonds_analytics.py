@@ -13,6 +13,7 @@ from typing import Any, Literal
 import httpx
 
 from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.domain.bonds import (
     DAYS_IN_YEAR,
@@ -509,15 +510,32 @@ class BondsAnalyticsService:
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, tuple[float, GCurveResponse]] = OrderedDict()
         self._client: httpx.Client | None = None
+        self._client_proxy_kwargs: dict[str, Any] = {}
 
     def _get_client(self) -> httpx.Client:
-        if self._client is None:
-            self._client = httpx.Client(
-                timeout=self._timeout_sec,
-                verify=create_ssl_context(),
-                headers={"Accept": "application/json", "User-Agent": "TradeCursor/1.0"},
-            )
-        return self._client
+        """Return a strict-TLS client, rebuilding it when the proxy config changed."""
+        url = _MOEX_ZCYC_URL_TEMPLATE.format(base=self._moex_base_url)
+        proxy_kwargs = outbound_proxy_kwargs(url)
+        with self._lock:
+            client = self._client
+            if client is None or client.is_closed or self._client_proxy_kwargs != proxy_kwargs:
+                if client is not None and not client.is_closed:
+                    try:
+                        client.close()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            "BondsAnalyticsService stale client close error: %s",
+                            redact_secrets(str(exc)),
+                        )
+                client = httpx.Client(
+                    timeout=self._timeout_sec,
+                    verify=create_ssl_context(),
+                    headers={"Accept": "application/json", "User-Agent": "TradeCursor/1.0"},
+                    **proxy_kwargs,
+                )
+                self._client = client
+                self._client_proxy_kwargs = dict(proxy_kwargs)
+            return client
 
     def close(self) -> None:
         """Close persistent HTTP client cleanly on app shutdown."""
@@ -528,6 +546,7 @@ class BondsAnalyticsService:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("BondsAnalyticsService close error: %s", redact_secrets(str(exc)))
                 self._client = None
+                self._client_proxy_kwargs = {}
 
     def _cache_put(self, key: str, value: GCurveResponse) -> None:
         self._cache[key] = (time.monotonic(), value)

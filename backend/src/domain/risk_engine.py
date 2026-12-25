@@ -258,6 +258,7 @@ class RiskLimits(DecimalModel):
     stock_commission_pct: Decimal = DEFAULT_STOCK_COMMISSION_PCT
     futures_commission_pct: Decimal = DEFAULT_FUTURES_COMMISSION_PCT
     block_overnight_warn: bool = True
+    antitilt_enabled: bool = True
     updated_at: datetime | None = None
 
     @field_validator(
@@ -1361,8 +1362,12 @@ def evaluate_order_diff(
             )
         )
 
-    # 10. Anti-tilt: daily trades limit
-    if limits.max_trades_per_day > 0 and trades_today_count >= limits.max_trades_per_day:
+    # 10. Anti-tilt: daily trades limit (master `antitilt_enabled` toggle bypasses only anti-tilt)
+    if (
+        limits.antitilt_enabled
+        and limits.max_trades_per_day > 0
+        and trades_today_count >= limits.max_trades_per_day
+    ):
         checks.append(
             RiskCheckItem(
                 code="MAX_TRADES_PER_DAY",
@@ -1376,7 +1381,7 @@ def evaluate_order_diff(
 
     # 11. Anti-tilt: cooldown timer after consecutive losing closes
     effective_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(tz=UTC)
-    if limits.cooldown_until_utc is not None:
+    if limits.antitilt_enabled and limits.cooldown_until_utc is not None:
         cooldown_until = _ensure_utc(limits.cooldown_until_utc)
         if effective_now < cooldown_until:
             remaining_sec = int((cooldown_until - effective_now).total_seconds())

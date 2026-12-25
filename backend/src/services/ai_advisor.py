@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,8 @@ JournalReviewSource = Literal["ALL", "MANUAL", "AUTOPILOT"]
 
 _MSK = ZoneInfo("Europe/Moscow")
 _NUMBER_RE = re.compile(r"(?<![\w])[-+]?\d+(?:[.,]\d+)?(?:/\d+)?%?")
+
+logger = logging.getLogger(__name__)
 
 
 class MarketStoreProtocol(Protocol):
@@ -259,6 +262,7 @@ class AiAdvisor:
         hardware_service: Any,
         model_hub: Any | None = None,
         clock: Callable[[], datetime] | None = None,
+        antitilt_enabled_provider: Callable[[], bool] | None = None,
     ) -> None:
         self._market_store = market_store
         self._hub = hub
@@ -270,6 +274,18 @@ class AiAdvisor:
         self._hardware = hardware_service
         self._model_hub = model_hub
         self._clock = clock or (lambda: datetime.now(tz=UTC))
+        self._antitilt_enabled_provider = antitilt_enabled_provider
+
+    def _antitilt_enabled(self) -> bool:
+        """Resolve the master anti-tilt toggle; fail-safe to enabled on provider errors."""
+        provider = self._antitilt_enabled_provider
+        if provider is None:
+            return True
+        try:
+            return bool(provider())
+        except Exception as exc:  # noqa: BLE001 - advisory path must not crash
+            logger.debug("Anti-tilt toggle unavailable: %s", type(exc).__name__)
+            return True
 
     async def _enrich(self, summary: str, facts: dict[str, Any]) -> tuple[str, AdvisorSource]:
         result = await chat_once(
@@ -379,7 +395,11 @@ class AiAdvisor:
                 until=now,
             )
             closed = [x for x in journal.items if x.realized_pnl_rub is not None]
-            if len(closed) >= 3 and all((x.realized_pnl_rub or ZERO) < ZERO for x in closed[:3]):
+            if (
+                self._antitilt_enabled()
+                and len(closed) >= 3
+                and all((x.realized_pnl_rub or ZERO) < ZERO for x in closed[:3])
+            ):
                 warnings.append(
                     CoachWarning(
                         code="TILT_GUARD", message="Три последние ручные сделки сегодня убыточны."

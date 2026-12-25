@@ -212,6 +212,7 @@ def _record_to_limits(row: RiskSetting) -> RiskLimits:
         stock_commission_pct=q2(row.stock_commission_pct),
         futures_commission_pct=q2(row.futures_commission_pct),
         block_overnight_warn=bool(row.block_overnight_warn),
+        antitilt_enabled=bool(row.antitilt_enabled),
         updated_at=_ensure_utc(row.updated_at),
     )
 
@@ -738,6 +739,7 @@ class OrderDiffService:
                 stock_commission_pct=DEFAULT_STOCK_COMMISSION_PCT,
                 futures_commission_pct=DEFAULT_FUTURES_COMMISSION_PCT,
                 block_overnight_warn=True,
+                antitilt_enabled=True,
                 updated_at=utc_now(),
                 reason=None,
             )
@@ -771,6 +773,9 @@ class OrderDiffService:
 
     def _maybe_trigger_cooldown(self, session: Session, now_utc: datetime) -> bool:
         row = self._get_or_create_risk_row(session)
+        if not bool(row.antitilt_enabled):
+            # Master anti-tilt toggle off: never arm a new cooldown while disabled.
+            return False
         effective_now = _ensure_utc(now_utc)
         if row.cooldown_until_utc is not None and effective_now < _ensure_utc(
             row.cooldown_until_utc
@@ -812,7 +817,11 @@ class OrderDiffService:
             if limits.cooldown_until_utc is not None
             else None
         )
-        cooldown_active = cooldown_until is not None and effective_now < cooldown_until
+        cooldown_active = (
+            limits.antitilt_enabled
+            and cooldown_until is not None
+            and effective_now < cooldown_until
+        )
         cooldown_remaining_seconds = (
             max(0, int((cooldown_until - effective_now).total_seconds()))
             if cooldown_active and cooldown_until is not None
@@ -822,6 +831,7 @@ class OrderDiffService:
             **status.model_dump(mode="json"),
             "trades_today": trades_today,
             "max_trades_per_day": limits.max_trades_per_day,
+            "antitilt_enabled": limits.antitilt_enabled,
             "cooldown_active": cooldown_active,
             "cooldown_until_utc": cooldown_until.isoformat() if cooldown_until else None,
             "cooldown_remaining_seconds": cooldown_remaining_seconds,
@@ -879,8 +889,15 @@ class OrderDiffService:
         stock_commission_pct: Decimal | None = None,
         futures_commission_pct: Decimal | None = None,
         block_overnight_warn: bool | None = None,
+        antitilt_enabled: bool | None = None,
+        antitilt_reason: str | None = None,
     ) -> RiskLimits:
-        """Validate and persist updated risk limits, keeping ``max_position_pct`` synced."""
+        """Validate and persist updated risk limits, keeping ``max_position_pct`` synced.
+
+        Toggling ``antitilt_enabled`` records an audited
+        ``RiskAuditEvent(event_type="antitilt_toggled")`` with old/new values and
+        the optional operator reason; no other limit is affected.
+        """
         validated_risk = (
             _validate_pct(max_risk_per_trade_pct, field_name="max_risk_per_trade_pct")
             if max_risk_per_trade_pct is not None
@@ -923,6 +940,7 @@ class OrderDiffService:
 
         with self._session_factory() as session:
             row = self._get_or_create_risk_row(session)
+            previous_antitilt = bool(row.antitilt_enabled)
             if validated_risk is not None:
                 row.max_risk_per_trade_pct = validated_risk
             if validated_weight is not None:
@@ -946,6 +964,24 @@ class OrderDiffService:
                 row.futures_commission_pct = validated_fut_comm
             if block_overnight_warn is not None:
                 row.block_overnight_warn = bool(block_overnight_warn)
+            if antitilt_enabled is not None:
+                row.antitilt_enabled = bool(antitilt_enabled)
+                if row.antitilt_enabled != previous_antitilt:
+                    clean_reason = (antitilt_reason or "").strip()[:500]
+                    state_label = "включён" if row.antitilt_enabled else "отключён"
+                    audit_reason = (
+                        f"Анти-тильт {state_label}: {previous_antitilt} → {row.antitilt_enabled}."
+                    )
+                    if clean_reason:
+                        audit_reason = f"{audit_reason} Причина: {clean_reason}"
+                    session.add(
+                        RiskAuditEvent(
+                            event_type="antitilt_toggled",
+                            reason=redact_secrets(audit_reason),
+                            previous_value=str(previous_antitilt),
+                            created_at=utc_now(),
+                        )
+                    )
             row.updated_at = utc_now()
             session.commit()
             session.refresh(row)

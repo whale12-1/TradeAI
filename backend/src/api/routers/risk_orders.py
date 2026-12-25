@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from src.brokers.base import (
     BrokerAuthError,
@@ -51,6 +51,8 @@ class RiskSettingsUpdateRequest(DecimalModel):
     stock_commission_pct: Decimal | None = None
     futures_commission_pct: Decimal | None = None
     block_overnight_warn: bool | None = None
+    antitilt_enabled: bool | None = None
+    antitilt_reason: str | None = Field(default=None, max_length=500)
 
     @field_validator(
         "max_risk_per_trade_pct",
@@ -180,6 +182,8 @@ def create_risk_orders_router(order_service: OrderDiffService) -> APIRouter:
                 stock_commission_pct=body.stock_commission_pct,
                 futures_commission_pct=body.futures_commission_pct,
                 block_overnight_warn=body.block_overnight_warn,
+                antitilt_enabled=body.antitilt_enabled,
+                antitilt_reason=body.antitilt_reason,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None

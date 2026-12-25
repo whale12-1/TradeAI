@@ -267,6 +267,7 @@ class RiskSetting(Base):
         default=Decimal("0.01"),
     )
     block_overnight_warn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    antitilt_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -787,6 +788,7 @@ def _migrate_existing_tables(engine: Engine) -> None:
             ("stock_commission_pct", "TEXT NOT NULL DEFAULT '0.05'"),
             ("futures_commission_pct", "TEXT NOT NULL DEFAULT '0.01'"),
             ("block_overnight_warn", "INTEGER NOT NULL DEFAULT 1"),
+            ("antitilt_enabled", "INTEGER NOT NULL DEFAULT 1"),
         )
         for col_name, col_def in migrations:
             if col_name not in cols:

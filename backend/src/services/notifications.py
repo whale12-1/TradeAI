@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import OrderResult
 from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.core.vault import TokenVault, vault_key_for_notification_secret
 from src.db.bot_store import BotDriftEventRecord
@@ -794,9 +795,12 @@ class NotificationService:
             )
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         try:
-            async with httpx.AsyncClient(
-                verify=create_ssl_context(), timeout=5.0, transport=self._transport
-            ) as client:
+            client_kwargs: dict[str, Any] = {"verify": create_ssl_context(), "timeout": 5.0}
+            if self._transport is not None:
+                client_kwargs["transport"] = self._transport
+            else:
+                client_kwargs.update(outbound_proxy_kwargs(url))
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 response = await client.post(
                     url,
                     json={
@@ -830,9 +834,13 @@ class NotificationService:
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         try:
-            async with httpx.AsyncClient(
-                verify=create_ssl_context(), timeout=5.0, transport=self._transport
-            ) as client:
+            client_kwargs: dict[str, Any] = {"verify": create_ssl_context(), "timeout": 5.0}
+            if self._transport is not None:
+                client_kwargs["transport"] = self._transport
+            else:
+                # SSRF validation already passed above; resolve the proxy only afterwards.
+                client_kwargs.update(outbound_proxy_kwargs(safe_url))
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 response = await client.post(
                     safe_url,
                     json={"type": "notification", "notification": view.model_dump(mode="json")},

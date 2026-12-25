@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.domain.models import HUNDRED, ZERO, q2, q4
 from src.domain.options import OptionType
@@ -362,6 +364,7 @@ class OptionsChainService:
         self._lock = threading.Lock()
         self._fetch_lock = threading.Lock()
         self._client: httpx.Client | None = None
+        self._client_proxy_kwargs: dict[str, Any] = {}
         self._cached_index: dict[tuple[str, str], list[_ParsedContract]] | None = None
         self._cached_at_mono: float = 0.0
         self._cached_updated_at: datetime | None = None
@@ -374,9 +377,12 @@ class OptionsChainService:
                 try:
                     self._client.close()
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("OptionsChainService client close error: %s", exc)
+                    logger.debug(
+                        "OptionsChainService client close error: %s", redact_secrets(str(exc))
+                    )
                 finally:
                     self._client = None
+                    self._client_proxy_kwargs = {}
 
     def get_cached_expiries(self) -> dict[str, list[date]]:
         """Return a non-blocking snapshot of already cached option expiries."""
@@ -391,10 +397,27 @@ class OptionsChainService:
             return {key: sorted(values) for key, values in result.items()}
 
     def _get_client_locked(self) -> httpx.Client:
-        if self._client is None or self._client.is_closed:
+        """Return a strict-TLS client, rebuilding it when the proxy config changed."""
+        proxy_kwargs = outbound_proxy_kwargs(MOEX_ROPD_URL)
+        client = self._client
+        if client is None or client.is_closed or self._client_proxy_kwargs != proxy_kwargs:
+            if client is not None and not client.is_closed:
+                try:
+                    client.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "OptionsChainService stale client close error: %s",
+                        redact_secrets(str(exc)),
+                    )
             ctx = create_ssl_context()
-            self._client = httpx.Client(verify=ctx, timeout=self._timeout_sec)
-        return self._client
+            client = httpx.Client(
+                verify=ctx,
+                timeout=self._timeout_sec,
+                **proxy_kwargs,
+            )
+            self._client = client
+            self._client_proxy_kwargs = dict(proxy_kwargs)
+        return client
 
     def _fetch_live_payload(self) -> dict[str, Any]:
         params = {
@@ -443,7 +466,7 @@ class OptionsChainService:
                 return parsed, "live", None
             except Exception as exc:  # noqa: BLE001
                 err_msg = f"MOEX ISS ROPD временно недоступен: {type(exc).__name__}"
-                logger.warning("%s (%s)", err_msg, exc)
+                logger.warning("%s (%s)", err_msg, redact_secrets(str(exc)))
                 with self._lock:
                     self._last_error = err_msg
                     if self._cached_index is not None:

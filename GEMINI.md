@@ -1,6 +1,16 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
-## Stage 22-QA — live E2E & visual acceptance for Stages 21B-1 … 22-2B
+## Stage Summaries (Stage 20C → Stage 22-3A)
+
+Newest-first summaries of completed stages. Every bullet below remains an active invariant.
+
+### Stage 22-3A — master anti-tilt toggle & complete outbound proxy coverage (backend + docs)
+
+- `risk_settings.antitilt_enabled` (`INTEGER NOT NULL DEFAULT 1`, idempotent `ALTER TABLE` migration) is exposed on `GET/PUT /api/v1/risk/settings`; every value change writes `RiskAuditEvent(event_type="antitilt_toggled")` with old/new values and the optional operator reason (`antitilt_reason`).
+- When `antitilt_enabled=false`, `RiskEngine` skips only `MAX_TRADES_PER_DAY` and `ANTITILT_COOLDOWN` (no block, no warn, no new cooldown) and Pre-Trade Coach suppresses the same-day `TILT_GUARD` warning; `Kill Switch`, `PRICE_LIMIT_BREACH`, `DISCRETE_AUCTION`, `tinvest_readonly`, `tinvest_live` confirmations and the `AI-to-Money` wall stay untouched. Re-enabling restores anti-tilt immediately.
+- Outbound proxy coverage is complete for the remaining external clients: MOEX ISS `ROPD` (`OptionsChainService` rebuilds its strict-TLS client when the proxy configuration changes), MOEX ISS `ZCYC` (`bonds_analytics`), Telegram Bot API & custom webhook delivery (SSRF validation stays before proxying) and the T-Invest `wss://` push stream (`websockets 17.4` native `proxy=`/`proxy_ssl=` with strict TLS + loopback bypass, explicit `proxy=None` when unconfigured, and a fail-closed `WSS_PROXY_UNSUPPORTED` fallback to proxied HTTPS/REST when SOCKS5 is unavailable).
+
+### Stage 22-QA — live E2E & visual acceptance for Stages 21B-1 … 22-2B
 
 - `desktop/scripts/ui-check-stage22.mjs` is the reusable Playwright acceptance script. It runs against a real local FastAPI backend in `paper` mode (`GET /api/v1/health` → `broker_mode === "paper"`) plus the Vite dev server, and drives: `MarketScreenerView` (invalid formula → inline 422, valid `change_pct > 0` formula, «Подсветка» rules modal, bond ticker pick), `OrderTicketPanel` (bond `SU26254RMFS1` YTM % from `/api/v1/bonds/{ticker}/price-from-ytm`, TIF selector, «В карман»), `DOM Pro` (`MaxLots` `ok`, TIF, ladder + spread), `Transaction Pocket` («Проверить» validation with cleanup), `ConditionalOrdersModal` (`TRAILING_STOP` + cross-ticker switch → `LOCAL_TERMINAL`, draft discarded), `AccountMarginModal` + `Flatten All` read-only preview, `CandleChart` (`ICHIMOKU` + `ADX` compute, «Линейка» + `Escape`, CSV export), notifications, hotkeys, config export + `dry_run` import preview, «Сеть и прокси» (empty/masked credentials, zero storage leak), «Диагностика» (ZIP with `manifest.json`/`config_sanitized.json`/`logs_tail.txt`), and layout at `1440x900`, `1280x800`, `1280x720` for both trading and screener workspaces. Screenshots go to the gitignored `screenshots/stage22/` (`QA_SHOTS=0` disables them) and are removed before committing.
 - Acceptance assertions: zero `console.error`/warnings, zero uncaught `pageerror`, zero HTTP `5xx`, zero unexpected `4xx` (the only allowed `422` is the intentional `POST /api/v1/quik/screener/filters/validate`), `docOverflow === 0` (`scrollWidth <= clientWidth`), `TopBar <= 40px`, `StatusBar === 24px (<= 25px)`, transport indicator inside the StatusBar, and every TopBar/StatusBar control inside the viewport. The CSV BOM is verified on raw bytes via Node `fetch` because Chromium decodes `text/csv` bodies.
@@ -10,7 +20,7 @@
   - `CandleChart` `Escape` also disarms «Линейка» (`chart-ruler-btn` → `aria-pressed="false"`, overlay removed). Test: `stage6_zone_ux.test.tsx`.
 - Final result (`paper`, commit base `7900cd3`): all assertions green on all three viewports; `cd desktop && npm run typecheck && npm run lint && npm test && npm run build` clean (`52` files / `225` tests). No backend files changed, frozen `bots/runner.py`, `bots/evaluator.py`, and Portable Alpha parameters untouched.
 
-## Stage 22-2B — desktop screener formulas, ticker drag-and-drop, proxy & diagnostics surfaces
+### Stage 22-2B — desktop screener formulas, ticker drag-and-drop, proxy & diagnostics surfaces
 
 - `lib/screenerApi.ts`, `lib/proxySettingsApi.ts`, and `lib/diagnosticsApi.ts` mirror the Stage 22-2A routes verbatim (`/api/v1/quik/screener/filters` CRUD + `POST .../filters/validate`, `/api/v1/quik/screener/format-rules` CRUD, `GET/PUT /api/v1/settings/proxy` + `POST /api/v1/settings/proxy/test`, `GET /api/v1/diagnostics/bundle.zip`). Every call is abortable and there is zero formula evaluation or financial math in TypeScript — only locale formatting (`null -> —`, `0` stays `0`, Russian comma decimals, `tabular-nums`) and rendering of the server `row_tone` / `cell_tones`.
 - `MarketScreenerView` owns a compact formula filter bar (preset selector + `filter_expr` input + «Применить» / «Сбросить» / «Сохранить пресет»). `filter_expr` and `filter_preset_id` are strictly mutually exclusive: selecting a preset sends `filter_preset_id` and clears the text, editing text switches the mode to `filter_expr`; HTTP `422` syntax/field errors render inline and never fire an invalid screener query. Preset and «Правила подсветки» managers are lazy-loaded (`components/screener/`) with a clickable backend allowlist cheat-sheet (`lib/screenerFields.ts`).
@@ -19,7 +29,7 @@
 - Proxy credentials are strictly write-only client state: never written to `localStorage`/`sessionStorage`, cleared immediately after a successful save/clear, and represented afterwards only by the backend `has_credentials` and `proxy_url_redacted` flags. `SOCKS5` is disabled with an explicit `socksio` hint when `socks5_supported === false`; `127.0.0.1`/`localhost`/`::1` bypass note is always shown. The diagnostics download uses `fetch` with `X-Session-Token`, the `Content-Disposition` filename (or `tradecursor-diagnostics-YYYY-MM-DD.zip`), and a copy stating that tokens, proxy passwords, accounts, balances, and trade history are excluded. Both surfaces live as lazy tabs in `ExtensionsHubModal`, plus a «Скачать диагностический архив» command in `CommandPalette`.
 - `StatusBar` stays `h-6`/`24px` and backwards compatible with Stage 20B: the transport slot now surfaces Stage 22-1 `market_stream_connected`, `orders_stream_connected`, `reconnect_count`, `fallback_reason`, `last_push_ts_utc`, plus a restrained amber indicator when `broker_degraded` is true. Config import `dry_run` preview labels `screener_filter_presets` and `screener_format_rules` when returned.
 
-## Stage 22-2A — screener formulas, outbound proxy & diagnostics bundle (backend)
+### Stage 22-2A — screener formulas, outbound proxy & diagnostics bundle (backend)
 
 - `domain/screener_formula.py` is a closed AST formula engine (hand-written tokenizer + recursive descent; zero `eval`/`exec`/`compile`) with a strict screener field allowlist (`last_price`/`price`, `change_pct`, `turnover_rub`, `volume`, `spread_bps`, `rvol`, `vwap_dist_pct`, `ytm_pct`, `open_interest`, `open_interest_delta`/`delta_open_interest`, `dlong`, `dshort`, `ticker`, `name`, `asset_class`, `board`, `regime`, `orb_signal`, `trading_status`), arithmetic (`+ - * /`), comparisons, `AND`/`OR`/`NOT`, and parentheses. Caps: `512` chars, `64` AST nodes, depth `10`; unknown fields, calls, attribute access and bad syntax raise `ScreenerFormulaError` → HTTP `422`. All math is `Decimal`; missing/`null` fields propagate as unknown so comparisons evaluate to `False` and division by zero degrades to unknown without exceptions.
 - Saved filter presets (`screener_filter_presets`) and conditional formatting rules (`screener_format_rules`) persist in SQLite with idempotent migration and CRUD under `/api/v1/quik/screener/filters` (GET/POST/PUT/DELETE + read-only `POST .../filters/validate`) and `/api/v1/quik/screener/format-rules`. `GET /api/v1/quik/screener` accepts `filter_expr` or `filter_preset_id` and filters server-side BEFORE sorting/pagination (accurate `total_count`); rows carry `row_tone`/`cell_tones` resolved in ascending `priority` order (lower number wins, first match per target) using strictly the five Obsidian tones (`positive|negative|warning|accent|neutral`, never CSS/hex).
@@ -27,7 +37,7 @@
 - Outbound proxy: non-secret `enabled/scheme(http|https|socks5)/host/port/no_proxy` live in SQLite `proxy_settings`; `username`/`password` live ONLY in DPAPI `keyring` (`proxy:username`, `proxy:password`) and surface only as `has_credentials`. `GET/PUT /api/v1/settings/proxy` + `POST /api/v1/settings/proxy/test` (bounded `<= 5 s` strict-TLS probe, latency + redacted detail). `core/proxy.py` resolves per-URL `httpx` proxy kwargs, always bypasses loopback (`127.0.0.0/8`, `localhost`, `::1`) and `no_proxy`, fails closed when `socks5` lacks `socksio` (PUT → HTTP `422`), and is wired into MOEX ISS (`moex.py`, `moex_wide.py`, `bonds.py`), T-Invest REST/HTTPS stream (`tinvest.py`, `tinvest_stream.py`) and News Radar. Proxy credentials and `user:pass@` URLs are redacted from all logs/errors.
 - `GET /api/v1/diagnostics/bundle.zip` returns an in-memory ZIP (`<= 5 MiB`, `tradecursor-diagnostics-YYYY-MM-DD.zip`) with `manifest.json` (app/stage/platform/packages/broker mode/transport/hardware/module states/proxy summary/SQLite row counts only), `config_sanitized.json` (Stage 21C-1 export) and redacted `logs_tail.txt` (last `1 000` lines from the bounded `core.logging` ring handler). Secrets, DPAPI values, tokens, proxy credentials, account ids, balances, positions, orders, trades, `.env`, `.db` and `.parquet` are never included; every text entry passes a final `redact_secrets` scrub.
 
-## Stage 22-1 — T-Invest push streaming transport (backend)
+### Stage 22-1 — T-Invest push streaming transport (backend)
 
 - `brokers/tinvest_stream.py` supervises strict-TLS server-push streams for market data (last prices, orderbook depth, trade tape) and order/trade state (`OrderStateStream` / `orderTrade`). Endpoints accept only `wss://` (websockets) or `https://` (`httpx.AsyncClient.stream`) with `create_ssl_context()` (OS `truststore`, zero `verify=False`, no `grpcio` C-extensions).
 - Frames parse via `parse_strict_decimal` into exact `Decimal` domain models (`OrderPushEvent`, `Orderbook`, `TapePrint`, quotes) serialized as plain strings; zero floats in financial math. Watched/chart/DOM tickers form a bounded subscription set with subscribe/unsubscribe deltas and FIFO eviction; no synthetic ticks are fabricated while the exchange is closed.
@@ -35,43 +45,45 @@
 - Push order/trade events feed `/ws/market` `order_update(s)` and Stage 21C-1 `NotificationService` (`ORDER_FILLED`, `ORDER_PARTIAL_FILL`, `ORDER_REJECTED`) with strict dedup across duplicate push frames and REST polling. `tinvest_readonly` consumes read-only streams only (mutations remain blocked pre-network); `tinvest_sandbox` stays REST-only unless explicit sandbox stream URLs are configured. Tokens come from DPAPI `keyring` and are redacted from all logs and telemetry, even on stream errors.
 - `GET /api/v1/market/status` keeps Stage 20B fields (`transport_mode`, `stream_connected`, `stream_reconnects`, `last_fallback_reason`, `feed_status`, `session`) and adds `market_stream_connected`, `orders_stream_connected`, `last_push_ts_utc`, `reconnect_count`, `fallback_reason`, `broker_degraded`; paper keeps `paper_sim` while T-Invest reports `push` / `rest`.
 
-## Stage 21C-2 — desktop notification and portable preferences surfaces
+### Stage 21C-2 — desktop notification and portable preferences surfaces
 
 - Desktop mirrors the Stage 21C-1 notification, hotkey, and schema-v1 config contracts with abortable clients. `/ws/market` notification envelopes are deduplicated by notification id; sound and native Windows toast delivery apply only to newly arrived live notifications and obey `quiet_mode` plus channel toggles.
 - Telegram token, webhook URL, and webhook secret are write-only UI state: never persisted in browser storage, cleared immediately after successful submission, and represented afterward only by server presence flags.
 - The existing Alerts popover and Status Bar expose the unified unread center; heavy notification routing, hotkey editing, and config import/export remain lazy secondary settings surfaces. Config import enforces the 1 MiB client guard and requires a server dry-run preview before apply.
 
-## Stage 21C-1 — unified notifications and portable preferences
+### Stage 21C-1 — unified notifications and portable preferences
 
 - Backend owns one durable notification history for execution, stops, margin health, Drift Guard, market alerts, and system events. Durable-source observers use high-water polling plus exact deduplication and do not modify execution or frozen bot paths.
 - Notification payloads recursively serialize finite `Decimal` values as strings and reject floats. `/ws/market` carries notifications through a separate bounded, per-client ring; external delivery uses a bounded drop-oldest queue so Telegram/webhook failures never block trading paths.
 - Telegram tokens, webhook URLs, and webhook secrets remain in the DPAPI/keyring vault only. Webhooks require SSRF validation with DNS resolution off the event loop, strict TLS, redirects disabled, and a timeout of at most five seconds.
 - Hotkeys are server-persisted from the fixed desktop action allowlist, normalized deterministically, and reject conflicts. Schema-v1 config export/import is strict, capped at 1 MiB, recursively rejects secret-bearing keys, supports dry-run merge/replace diffs, and applies all persisted sections in one SQLite transaction without exporting secrets or financial history.
 
-## Stage 21A — server analytics and guarded execution UI
-
-- Backend 21A-1 owns Decimal chart indicators, VPVR/compare analytics, large-print/cluster classification, and guarded position actions.
-- Desktop 21A-2 renders those server values without financial math, keeps analytics/position/DOM extensions lazy, and requires explicit confirmation for every money-changing action.
-- Chart price-line drag is preview-only: order drag opens Replace confirmation; unlocked annotation drag sends one persisted PATCH.
-
-## Stage 21B-3 — guarded stop lifecycle and emergency flatten
-
-- Backend supports broker-server trailing take-profit with strict `Decimal` trailing indent/spread contracts, T-Invest `trailingData`, and causal Paper evaluation.
-- Stop replacement is place-new-then-cancel-old; force execution is cancel-stop-then-reduce-only-close. Both are human-only, confirmed, idempotent, and audited.
-- Filtered cancellation and `Flatten All` return partial-failure-safe reports. Flatten preview is read-only; execution cancels limit/server/local stops before closing positions and remains available while Kill Switch is active.
-- `tinvest_readonly` blocks every mutation pre-network, while `tinvest_live` forbids `LOCAL_TERMINAL` stop protection and requires explicit confirmations.
-
-## Stage 21B-4 — desktop guarded execution surfaces
+### Stage 21B-4 — desktop guarded execution surfaces
 
 - Keep the synchronous startup shell, chart, bottom panel, and DOM Pro eager; modal workflows and heavy analytics/workspaces stay lazy-loaded.
 - Preserve explicit `manual` source, UUID idempotency, abort cleanup, readonly guards, LIVE confirmation, and partial-failure rendering for stop replacement/force execution, filtered cancellation, and Flatten All.
 - Chart and DOM order/SL/TP dragging is preview-only. Pointer-up/drop opens a confirmation surface; cancel, Escape, unmount, and API error restore the server value without a mutation from the drag handler.
 - Vite vendor `manualChunks` remain explicit and the desktop chunk warning policy is `1000 kB`; warning thresholds are not a substitute for lazy-loading heavy workspaces.
 
-## Stage 20C — chart workflow and calendar
+### Stage 21B-3 — guarded stop lifecycle and emergency flatten
+
+- Backend supports broker-server trailing take-profit with strict `Decimal` trailing indent/spread contracts, T-Invest `trailingData`, and causal Paper evaluation.
+- Stop replacement is place-new-then-cancel-old; force execution is cancel-stop-then-reduce-only-close. Both are human-only, confirmed, idempotent, and audited.
+- Filtered cancellation and `Flatten All` return partial-failure-safe reports. Flatten preview is read-only; execution cancels limit/server/local stops before closing positions and remains available while Kill Switch is active.
+- `tinvest_readonly` blocks every mutation pre-network, while `tinvest_live` forbids `LOCAL_TERMINAL` stop protection and requires explicit confirmations.
+
+### Stage 21A — server analytics and guarded execution UI
+
+- Backend 21A-1 owns Decimal chart indicators, VPVR/compare analytics, large-print/cluster classification, and guarded position actions.
+- Desktop 21A-2 renders those server values without financial math, keeps analytics/position/DOM extensions lazy, and requires explicit confirmation for every money-changing action.
+- Chart price-line drag is preview-only: order drag opens Replace confirmation; unlocked annotation drag sends one persisted PATCH.
+
+### Stage 20C — chart workflow and calendar
 
 - Backend contracts own guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.
-- Desktop adds lazy Replace/calendar/chart-tool surfaces, persistent drawings without TS financial math, multi-chart layouts, and one color-linking transport for main/detached windows while preserving the `< 500 kB` startup budget.
+- Desktop adds lazy Replace/calendar/chart-tool surfaces, persistent drawings without TS financial math, multi-chart layouts, and one color-linking transport for main/detached windows; heavy surfaces stay behind lazy/secondary import graphs, and the desktop chunk warning policy is the Stage 21B-4 native `1000 kB` limit (the old `< 500 kB` startup budget note is superseded).
+
+## Overview
 
 TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergonomics) for the Russian equity market (MOEX) and T-Investments (T-Bank).
 
@@ -212,7 +224,7 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
     - **Modular Obsidian UI (`components/ai/`):** `PreTradeCoachBanner` is embedded in `DRAFT` order diffs, `JournalAiReviewCard` compares manual vs autopilot process metrics, and `DailyBriefModal` is available from TopBar, Command Palette, and `Alt+B`. Components abort stale requests and expose no execution controls; all order approval remains in the existing explicit `OrderDiffCard` path.
 24. **Stage 20B Multi-Accounts, Margin Health & MOEX/FORTS Exchange State:**
     - **Backend contracts (20B-1):** broker accounts and exact-string margin limits are exposed through `/api/v1/broker/accounts`, `/accounts/select`, and `/margin-limits`; market transport and exchange state through `/api/v1/market/status` and `/market/{ticker}/exchange-spec`. Fresh MOEX limits feed RiskEngine checks `PRICE_LIMIT_BREACH` (`BLOCK`) and `DISCRETE_AUCTION` (`WARN`); stale exchange data never creates these checks.
-    - **Desktop surfaces (20B-2):** lazy `AccountMarginModal` lists accounts, confirms `tinvest_live` switches, refreshes portfolio/orders/margin, preserves `null → —` and zero values, and exposes only a compact CAUTION/MARGIN_CALL dot in the existing TopBar equity block. `StatusBar` owns Push/REST/Paper transport telemetry and pauses/aborts polling while hidden. `DOM Pro` aborts stale ticker requests and displays confirmed planки/discrete-auction state; `OrderDiffCard` maps the exact server risk codes; the screener adds optional `ОИ`, `Δ ОИ`, and `ДА` fields with explicitly page-local OI sorting. Account and exchange API clients remain in lazy/secondary import graphs to protect the `< 500 kB` startup chunk.
+    - **Desktop surfaces (20B-2):** lazy `AccountMarginModal` lists accounts, confirms `tinvest_live` switches, refreshes portfolio/orders/margin, preserves `null → —` and zero values, and exposes only a compact CAUTION/MARGIN_CALL dot in the existing TopBar equity block. `StatusBar` owns Push/REST/Paper transport telemetry and pauses/aborts polling while hidden. `DOM Pro` aborts stale ticker requests and displays confirmed planки/discrete-auction state; `OrderDiffCard` maps the exact server risk codes; the screener adds optional `ОИ`, `Δ ОИ`, and `ДА` fields with explicitly page-local OI sorting. Account and exchange API clients remain in lazy/secondary import graphs so the startup shell stays light, consistent with the Stage 21B-4 desktop-native `1000 kB` chunk warning policy (the old `< 500 kB` startup note is superseded).
 25. **Stage 21C-3 Classic Chart Analytics, CSV Export, Transaction Pocket & Cross-Ticker Stops (backend):**
     - **Pure-Decimal chart analytics:** `domain/chart_indicators.py` and `ChartService` add causal/prefix-invariant `SMA`, `WMA`, Ichimoku, Parabolic SAR, `ADX/+DI/-DI`, Stochastic `%K/%D`, `OBV`, and Donchian alongside existing `EMA/BB/MACD/RSI/ATR/VWAP`; `/api/v1/chart/indicators/metadata` exposes validated panes, outputs, defaults, and bounds. Existing schema-version-1 config export/import continues to persist `IndicatorPresetRecord` entries backward-compatibly.
     - **Candle/indicator CSV:** `GET /api/v1/market/{ticker}/candles/export.csv` exports chronologically aligned Decimal OHLCV plus requested indicator columns with UTF-8 BOM, semicolon delimiters, date bounds, formula-injection-safe text cells, and sanitized attachment filenames.
@@ -251,10 +263,3 @@ TradeCursor is a native Windows AI trading terminal (Cursor + TradingView ergono
   - `cargo check --manifest-path src-tauri/Cargo.toml`
   - `cargo test --manifest-path src-tauri/Cargo.toml`
 - Visual QA (with backend + Vite running): `node scripts/ui-check.mjs`
-
-## Definition of Done for Stage 1
-- All backend and desktop gates pass with zero errors.
-- Real MOEX candles seeded in `data/market/` and rendered in `lightweight-charts` (`1D` / `1H`, volumes, EMA 20/50, crosshair OHLCV).
-- Live WebSocket `/ws/market` updates quotes and orderbook bid/ask levels.
-- `Kill Switch`, broker mode switcher, and T-Invest connection modal work end-to-end.
-- Zero console/network errors and `docOverflow = 0` at `1440×900` and `1280×800`.

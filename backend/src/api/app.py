@@ -762,6 +762,7 @@ def create_app(
         alert_service=alert_service,
         hardware_service=hardware_service,
         model_hub=model_hub,
+        antitilt_enabled_provider=lambda: bool(order_service.get_risk_settings().antitilt_enabled),
     )
     journal_service = JournalService(
         session_factory=session_factory,

@@ -1,5 +1,11 @@
 # TradeCursor — Architecture & ADRs
 
+## Stage 22-3A — master anti-tilt toggle and complete outbound proxy coverage
+
+- Backend: `risk_settings.antitilt_enabled` (idempotent `ALTER TABLE` migration) is exposed on `GET/PUT /api/v1/risk/settings`; value changes write `RiskAuditEvent(event_type="antitilt_toggled")`. When disabled, only `MAX_TRADES_PER_DAY`, `ANTITILT_COOLDOWN` and the Pre-Trade Coach `TILT_GUARD` warning are bypassed; `Kill Switch`, `PRICE_LIMIT_BREACH`, `DISCRETE_AUCTION`, `tinvest_readonly`/`tinvest_live` confirmations and the `AI-to-Money` wall are unchanged.
+- Outbound proxy coverage now includes `OptionsChainService` (`ROPD`, strict-TLS client rebuilt when the proxy configuration changes), `bonds_analytics` (`ZCYC`), Telegram and custom webhook notifications (SSRF validation runs before proxying) and the `wss://` push stream (`websockets 17.4` native proxy arguments with loopback bypass, explicit `proxy=None` when unconfigured, and fail-closed `WSS_PROXY_UNSUPPORTED` fallback to proxied HTTPS/REST).
+- All proxy credentials stay DPAPI-only and are never logged or exported; `desktop/` and frozen bot engines are untouched.
+
 ## Stage 20C — chart workflow and calendar
 
 - FastAPI owns guarded LIMIT replacement, Decimal validation, annotation/preset persistence, calendar aggregation, and Open Interest sorting before pagination.
@@ -17,30 +23,34 @@ flowchart TB
     end
 
     subgraph L2["Layer 2: Terminal UI (Vite / React / TS / Tailwind)"]
-        TOP["Top Bar (44px)\nBroker Mode + T-Invest Modal + Equity + RAM/GPU + Kill Switch"]
+        TOP["Top Bar (40px)\nBroker Mode (paper | tinvest_sandbox | tinvest_readonly | tinvest_live)\n+ Account + Equity + Kill Switch + Window Controls"]
+        STATUS["StatusBar (24px)\nPush/REST/Paper transport + Reconcile + Notification Center\n+ Session/Feed telemetry + Hotkeys + LLM/RAM pill"]
         LEFT["Left Pane (250px)\nPortfolio | Watchlist (WS live ticks)"]
-        CENTER["Center Pane\nlightweight-charts (1D/1H, Vol, EMA 20/50)\n+ Orderbook / Stage 2-3 Tabs"]
-        RIGHT["Right Pane (340px, Ctrl+K)\nAI Copilot Scaffold + Model Hub Hardware Status"]
+        CENTER["Center Pane\nlightweight-charts + MultiChart + Screener Formulas\n+ Orderbook / DOM Pro / BottomPanel tabs"]
+        RIGHT["Right Pane (340px, Ctrl+P)\nAI Copilot + Model Hub + Notification Center history"]
     end
 
     subgraph L3["Layer 3: Local Backend Service (FastAPI / Python 3.12 / uv)"]
         AUTH["Session Auth Middleware\nX-Session-Token + loopback CORS"]
         API["REST /api/v1/* + WS /ws/market"]
-        SVC["Services: MarketHub, RiskManager, Telemetry"]
-        DOM["Domain (pure Decimal)\nP&L, fees, lot sizing, EMA, orderbook metrics"]
-        BRK["Brokers\nPaperBrokerAdapter | TInvestAdapter"]
+        SVC["Services: MarketHub (Push/REST), RiskEngine, ScreenerService (formulas),\nNotification Center, Reconciliation, ProxySettings, Diagnostics"]
+        DOM["Domain (pure Decimal)\nP&L, fees, lot sizing, indicators, orderbook metrics,\nscreener formula AST, exchange specs"]
+        BRK["Brokers\nPaperBrokerAdapter | TInvestAdapter | TInvestPushStream (wss/https)"]
         ML["ML Scaffold (PyTorch CPU-only)\nnever competes with LLM slot"]
     end
 
     subgraph L4["Layer 4: Local Storage & External Gateways"]
-        DPAPI["Windows Credential Manager / DPAPI\n(via keyring)"]
-        SQLITE["SQLite (SQLAlchemy 2.0)\npaper accounts, positions, trades, risk, broker metadata"]
+        DPAPI["Windows Credential Manager / DPAPI\n(via keyring: broker tokens, proxy & notification secrets)"]
+        SQLITE["SQLite (SQLAlchemy 2.0)\npaper accounts, positions, trades, risk, notifications, proxy settings, broker metadata"]
         DUCK["DuckDB + Parquet\ncandles_1d.parquet, candles_1h.parquet"]
-        MOEX["MOEX ISS Public API"]
-        TINV["T-Invest REST API\n(Sandbox / Production Read-Only)"]
+        PROXY["Outbound Proxy\nhttp/https/socks5 · loopback bypass · DPAPI credentials"]
+        MOEX["MOEX ISS Public API\n(ISS quotes, ROPD chains, ZCYC curve)"]
+        TINV["T-Invest REST API + Push streams\n(Sandbox / Read-Only / Live-confirmed)"]
+        TG["Telegram Bot API / Custom Webhook\n(SSRF-gated, strict TLS, redirects off)"]
     end
 
     WIN --> L2
+    TOP --> STATUS
     SUP -->|env TRADECURSOR_SESSION_TOKEN| AUTH
     L2 <-->|REST + WS + X-Session-Token| AUTH
     L2 <-->|Tauri IPC| IPC
@@ -50,8 +60,12 @@ flowchart TB
     SVC --> ML
     BRK --> DPAPI
     BRK --> SQLITE
-    BRK --> TINV
+    BRK --> PROXY
+    SVC --> PROXY
+    SVC --> TG
     SVC --> DUCK
+    PROXY --> MOEX
+    PROXY --> TINV
     DUCK <--> MOEX
 ```
 
@@ -84,9 +98,9 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 - **Decision:** Store broker API tokens strictly in Windows Credential Manager / DPAPI via `keyring` (never `.env`/JSON/SQLite). Inject a CSPRNG `X-Session-Token` from Tauri to FastAPI on startup.
 - **Rationale:** Prevents token leaks in files, git, or logs, and blocks cross-site/local-browser-tab access to the local HTTP/WebSocket port.
 
-### ADR-005: Hard Broker Mode Separation
-- **Decision:** Support `paper`, `tinvest_sandbox`, and `tinvest_readonly` behind a unified `BrokerAdapter` protocol.
-- **Rationale:** Default `paper` eliminates accidental real trades. In `tinvest_readonly`, mutating calls raise `ReadOnlyBrokerError` unconditionally inside the adapter.
+### ADR-005: Hard Broker Mode Separation, Live Confirmation & Push Reconciliation
+- **Decision:** Support `paper`, `tinvest_sandbox`, `tinvest_readonly`, and the explicitly opt-in `tinvest_live` behind a unified `BrokerAdapter` protocol, layered with strict-TLS push streams (`TInvestPushStream` over `wss://` or server-side `https://`) and `ReconciliationService`.
+- **Rationale:** Default `paper` eliminates accidental real trades. In `tinvest_readonly`, every mutating call raises `ReadOnlyBrokerError` unconditionally inside the adapter before any HTTP request and push streams stay read-only. `tinvest_live` requires `TRADECURSOR_ALLOW_LIVE_TRADING=true`, explicit `confirm_phrase="LIVE"`/`confirm_live`, forbids `LOCAL_TERMINAL` stop protection and automatic bot execution, and keeps the `AI-to-Money` wall (AI/bots/plugins propose `DRAFT`s only). Push recovery, mode switches and `broker_degraded` transitions trigger read-only reconciliation (`ORPHAN_BROKER_ORDER` / `MISSING_LOCAL_ORDER` / `POSITION_DRIFT`) that never re-submits orders, and push failures degrade honestly to adaptive REST polling with a truthful `fallback_reason`.
 
 ### ADR-006: Single-Slot `Model Hub` & CPU-First PyTorch
 - **Decision:** Design the telemetry and AI panel around a single active LLM slot, paired with a CPU-only PyTorch diagnostic scaffold.
@@ -96,7 +110,7 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 - **Decision:** Compute prices, averages, commissions, P&L, and EMA in Python `Decimal` and serialize cleanly as JSON strings/numbers without JS arithmetic. UI formats `null → —`, preserves `0`, applies `tabular-nums`, and uses Russian comma decimals.
 - **Rationale:** Eliminates IEEE-754 rounding bugs in financial figures and enforces consistent Russian terminal ergonomics.
 
-## 4. Roadmap (Stages 1–20B)
+## 4. Roadmap (Stages 1–22-3A)
 
 | Stage | Scope | Status |
 |---|---|---|
@@ -119,6 +133,21 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 | **Stage 19C** | Native read-only AI advisory surfaces: Pre-Trade Coach, journal comparison, Daily Brief, bounded context, and no execution controls. | **Done** |
 | **Stage 20A** | Agent-rule/context hygiene, secondary-screen bundle code-splitting, clean Clippy/mypy gates, and live Stage 19B/19C visual acceptance at `1280×720` and `1440×900`. | **Done** |
 | **Stage 20B** | Exact broker-account/margin contracts, Push/REST/Paper transport status, MOEX/FORTS price limits and discrete-auction risk checks; lazy Desktop account/margin UI, StatusBar telemetry, DOM planки, exact `PRICE_LIMIT_BREACH` / `DISCRETE_AUCTION` labels, and page-local `ОИ / Δ ОИ` sorting. | **Done** |
+| **Stage 20C** | Chart workflow and calendar: guarded LIMIT replacement, persistent annotations and indicator presets, multi-chart window linking, portfolio calendar with server-side Open Interest sorting before pagination, lazy Desktop surfaces. | **Done** |
+| **Stage 21A** | Server-side Decimal chart indicators, VPVR/compare analytics, extended tape/clusters, guarded close/reverse/bracket contracts and Desktop guarded position-action UI. | **Done** |
+| **Stage 21B-1** | Execution capacity (`MaxLotsView`), `DAY|IOC|FOK|POST_ONLY` TIF contracts and strict-Decimal bond `price-from-ytm` endpoints. | **Done** |
+| **Stage 21B-2** | Desktop `MaxLotsView`, visible TIF selection, debounced bond YTM entry and optional screener `dlong`/`dshort` columns without TypeScript financial math. | **Done** |
+| **Stage 21B-3** | Guarded stop lifecycle (place-new-then-cancel-old trailing take-profit), filtered cancellation and partial-failure-safe `Flatten All`; `tinvest_readonly`/`tinvest_live` guards preserved. | **Done** |
+| **Stage 21B-4** | Desktop guarded execution surfaces, preview-only chart/DOM dragging, lazy modal workflows, explicit Vite `manualChunks` and the `1000 kB` chunk warning policy. | **Done** |
+| **Stage 21C-1** | Unified durable notifications, DPAPI-only Telegram/webhook secrets, SSRF-gated strict-TLS delivery, hotkeys and schema-v1 sanitized config export/import. | **Done** |
+| **Stage 21C-2** | Desktop notification center and portable preferences surfaces (abortable clients, write-only secrets, dry-run config import). | **Done** |
+| **Stage 21C-3** | Classic chart analytics (SMA/Ichimoku/ADX/PSAR/Stochastic/OBV/Donchian), candle/indicator CSV export, Transaction Pocket, cross-ticker local conditional stops. | **Done** |
+| **Stage 21C-4** | Desktop metadata-driven indicators, ruler, chart CSV/PNG export, Transaction Pocket UI and cross-ticker stop UX; zero backend changes. | **Done** |
+| **Stage 22-1** | T-Invest strict-TLS push streaming transport (`wss://`/`https://`), Decimal frame parsing, bounded subscriptions, backoff + read-only reconciliation on recovery, truthful Push/REST telemetry. | **Done** |
+| **Stage 22-2A** | Closed-AST screener formulas with presets/conditional formatting, DPAPI-backed outbound proxy settings + strict-TLS probe, diagnostics ZIP bundle. | **Done** |
+| **Stage 22-2B** | Desktop screener formula bar/preset/format-rule managers, ticker drag-and-drop, proxy and diagnostics surfaces, transport StatusBar updates. | **Done** |
+| **Stage 22-QA** | Playwright live acceptance for Stages 21B-1 … 22-2B at three viewports (`TopBar <= 40px`, `StatusBar 24px`, zero console/network errors). | **Done** |
+| **Stage 22-3A** | Master `antitilt_enabled` toggle (audited `antitilt_toggled`; `RiskEngine` + Pre-Trade Coach bypass only), complete outbound proxy coverage (ROPD, ZCYC, Telegram/webhook, `wss://` push) and documentation sync. | **Done** |
 
 ### Stage 20B UI boundary
 - Financial and margin values remain backend `Decimal` strings; Desktop only performs locale formatting (`null → —`, zero preserved, Russian decimal comma, tabular numerals).

@@ -32,7 +32,11 @@ import httpx
 from websockets.asyncio.client import connect
 
 from src.core.logging import redact_secrets
-from src.core.proxy import outbound_proxy_kwargs
+from src.core.proxy import (
+    ProxyConfigurationError,
+    outbound_proxy_kwargs,
+    outbound_websocket_proxy_kwargs,
+)
 from src.core.tls import create_ssl_context
 from src.domain.models import (
     ZERO,
@@ -80,6 +84,10 @@ class _StreamStaleError(RuntimeError):
 
 class _ResubscribeReconnect(RuntimeError):
     """HTTPS server-side streaming must reconnect to change its subscription."""
+
+
+class _StreamProxyUnsupportedError(RuntimeError):
+    """Configured outbound proxy cannot be used for a ``wss://`` stream (fail closed)."""
 
 
 class _InboxError:
@@ -574,6 +582,21 @@ class TInvestPushStream:
             except _ResubscribeReconnect:
                 self._mark_disconnected(kind, None)
                 continue
+            except _StreamProxyUnsupportedError as exc:
+                # Never fall back to a direct socket: stay on proxied HTTPS/REST polling.
+                self._mark_disconnected(kind, "WSS_PROXY_UNSUPPORTED")
+                attempt += 1
+                self.reconnect_count += 1
+                self._record_failure(kind, "WSS_PROXY_UNSUPPORTED", exc)
+                delay = self._backoff_delay(attempt)
+                logger.warning(
+                    "T-Invest %s wss stream proxy unsupported (%s, attempt=%d): %s",
+                    kind,
+                    "WSS_PROXY_UNSUPPORTED",
+                    attempt,
+                    self._safe_error(exc),
+                )
+                await self._sleep(delay)
             except Exception as exc:  # noqa: BLE001
                 self._mark_disconnected(kind, fallback_code)
                 attempt += 1
@@ -729,6 +752,10 @@ class TInvestPushStream:
             async with self._open_https_channel(url, initial) as channel:
                 yield channel
             return
+        try:
+            proxy_kwargs = outbound_websocket_proxy_kwargs(url)
+        except ProxyConfigurationError as exc:
+            raise _StreamProxyUnsupportedError(str(exc)) from exc
         ssl_context = create_ssl_context()
         async with self._connect(
             url,
@@ -739,6 +766,7 @@ class TInvestPushStream:
             open_timeout=10,
             ping_interval=20,
             ping_timeout=20,
+            **proxy_kwargs,
         ) as websocket:
             yield _WebSocketChannel(websocket)
 
