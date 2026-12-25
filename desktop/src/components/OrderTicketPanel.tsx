@@ -70,18 +70,27 @@ export function OrderTicketPanel({
   const exchangeAbortRef = useRef<AbortController | null>(null);
   const ytmAbortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const previousTickerRef = useRef<string>(ticker);
   const isBond = exchangeSpec?.board === "TQOB" || exchangeSpec?.board === "TQCB";
   const isReadOnly = brokerMode === "tinvest_readonly";
 
   useEffect(() => {
+    const tickerChanged = previousTickerRef.current !== ticker;
+    previousTickerRef.current = ticker;
+    if (!tickerChanged) {
+      // Stage 22-QA: live quote ticks must never wipe operator input — only prefill an empty price.
+      if (referencePrice) {
+        const formatted = referencePrice.replace(".", ",");
+        setLimitPriceInput((prev) => (prev.trim() ? prev : formatted));
+      }
+      return;
+    }
     setPreviewDiff(null);
     setError(null);
     setBondMode("price");
     setYtmInput("");
     setYtmPricing(null);
-    if (referencePrice) {
-      setLimitPriceInput(referencePrice.replace(".", ","));
-    }
+    setLimitPriceInput(referencePrice ? referencePrice.replace(".", ",") : "");
   }, [ticker, referencePrice]);
 
   useEffect(() => {

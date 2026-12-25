@@ -432,6 +432,29 @@ describe("CandleChart Stage 6 Zone UX & zoom presets", () => {
     expect(screen.queryByTestId("zone-pointer-overlay")).not.toBeInTheDocument();
   });
 
+  it("disarms the chart ruler tool when Escape is pressed (Stage 22-QA regression)", () => {
+    render(
+      <CandleChart
+        ticker="SBER"
+        quote={SAMPLE_QUOTE}
+        timeframe="5m"
+        candles={INTRADAY_CANDLES}
+        loading={false}
+        error={null}
+        onChangeTimeframe={vi.fn()}
+      />,
+    );
+
+    const rulerBtn = screen.getByTestId("chart-ruler-btn");
+    fireEvent.click(rulerBtn);
+    expect(rulerBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("chart-ruler-overlay")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(rulerBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("chart-ruler-overlay")).not.toBeInTheDocument();
+  });
+
   it("activates pointer overlay while Shift is held and restores panning on keyup", () => {
     function ControlledChart() {
       const [selection, setSelection] = useState<ChartSelection | null>(null);

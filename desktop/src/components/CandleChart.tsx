@@ -911,6 +911,9 @@ export function CandleChart({
         setActiveNewsPopup(null);
         setLayersOpen(false);
         setDrawMode((prev) => (prev !== "none" ? "none" : prev));
+        // Stage 22-QA: Escape must also disarm the chart ruler tool.
+        setRulerActive(false);
+        setRulerPoints([]);
       }
     };
 

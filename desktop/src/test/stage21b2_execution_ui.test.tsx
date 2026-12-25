@@ -188,4 +188,73 @@ describe("Stage 21B-2 desktop execution contracts", () => {
     expect(screen.getByTestId("screener-dlong-SBER")).toHaveTextContent("—");
     expect(screen.getByTestId("screener-dshort-SBER")).toHaveTextContent("0,0000");
   });
+
+  it("keeps typed limit price and bond YTM entry across live reference-price ticks (Stage 22-QA regression)", async () => {
+    exchangeMocks.fetchExchangeSpec.mockResolvedValue(
+      exchangeSpec({ ticker: "SU26248RMFS3", board: "TQOB", asset_class: "bond" }),
+    );
+    bondMocks.priceBondFromYtm.mockResolvedValue({
+      price_pct: "87.4321",
+      clean_price_rub: "874.32",
+      nkd_rub: "21.40",
+      dirty_price_rub: "895.72",
+      total_cost_rub: "896.17",
+      estimated_fee_rub: "0.45",
+    });
+
+    const { rerender } = render(
+      <OrderTicketPanel
+        ticker="SU26248RMFS3"
+        referencePrice="87.55"
+        tradingHalted={false}
+        onApproveDiff={vi.fn()}
+        onRejectDiff={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("ticket-type-limit"));
+    fireEvent.click(await screen.findByTestId("bond-mode-ytm"));
+    fireEvent.change(screen.getByTestId("ticket-ytm-input"), { target: { value: "15,80" } });
+    await waitFor(() => expect(bondMocks.priceBondFromYtm).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    expect(await screen.findByTestId("bond-ytm-result")).toHaveTextContent("87,4321");
+
+    // A live quote tick must not drop the operator's YTM entry or its server pricing.
+    rerender(
+      <OrderTicketPanel
+        ticker="SU26248RMFS3"
+        referencePrice="87.90"
+        tradingHalted={false}
+        onApproveDiff={vi.fn()}
+        onRejectDiff={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("ticket-ytm-input")).toHaveValue("15,80");
+    expect(screen.getByTestId("bond-ytm-result")).toHaveTextContent("87,4321");
+    expect(bondMocks.priceBondFromYtm).toHaveBeenCalledTimes(1);
+
+    // Price mode: typed limit price survives ticks, only an empty field is prefilled.
+    fireEvent.click(screen.getByTestId("bond-mode-price"));
+    fireEvent.change(screen.getByTestId("ticket-limit-price-input"), { target: { value: "86,50" } });
+    rerender(
+      <OrderTicketPanel
+        ticker="SU26248RMFS3"
+        referencePrice="88.10"
+        tradingHalted={false}
+        onApproveDiff={vi.fn()}
+        onRejectDiff={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("ticket-limit-price-input")).toHaveValue("86,50");
+
+    fireEvent.change(screen.getByTestId("ticket-limit-price-input"), { target: { value: "" } });
+    rerender(
+      <OrderTicketPanel
+        ticker="SU26248RMFS3"
+        referencePrice="88.25"
+        tradingHalted={false}
+        onApproveDiff={vi.fn()}
+        onRejectDiff={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("ticket-limit-price-input")).toHaveValue("88,25");
+  });
 });

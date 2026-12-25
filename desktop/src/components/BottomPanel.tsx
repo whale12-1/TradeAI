@@ -1181,7 +1181,14 @@ export function BottomPanel({
                 variant={domProOpen ? "secondary" : "ghost"}
                 size="xs"
                 data-testid="toggle-dom-pro-btn"
-                onClick={() => setDomProOpen((prev) => !prev)}
+                onClick={() => {
+                  const next = !domProOpen;
+                  setDomProOpen(next);
+                  // Stage 22-QA: DOM Pro needs vertical room for its bid/ask ladder.
+                  if (next) {
+                    setExpanded(true);
+                  }
+                }}
                 title="Переключить QUIK DOM Pro (1R, Auto SL/TP, 1-Click Sandbox/Paper)"
                 className="h-[22px] px-2 text-[10.5px]"
               >

@@ -425,7 +425,7 @@ export function DomProPanel({
     >
       <TickerDropOverlay visible={tickerDrop.dragging} ticker={tickerDrop.hoverTicker} />
       {/* DOM Pro Quick Controls Bar */}
-      <div className="shrink-0 px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+      <div className="shrink-0 max-h-[58%] overflow-y-auto px-2.5 py-1.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded border border-[var(--border-subtle)]">{(["book", "clusters", "prints"] as const).map((value) => <button key={value} type="button" data-testid={`dom-view-${value}`} onClick={() => setDomView(value)} className={`h-5 px-2 text-[10px] ${domView === value ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}>{value === "book" ? "Стакан" : value === "clusters" ? "Кластеры" : "Принты"}</button>)}</div>
           {position && position.quantity !== 0 && onPositionAction && <Button data-testid="dom-position-actions" size="xs" variant="secondary" onClick={() => onPositionAction(position)}>Позиция · действия</Button>}
