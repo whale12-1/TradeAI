@@ -32,6 +32,7 @@ import httpx
 from websockets.asyncio.client import connect
 
 from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.domain.models import (
     ZERO,
@@ -750,6 +751,7 @@ class TInvestPushStream:
             verify=create_ssl_context(),
             timeout=httpx.Timeout(self._http_timeout_sec, read=None),
             follow_redirects=False,
+            **outbound_proxy_kwargs(url),
         )
         stream_cm: Any = client.stream("POST", url, json=initial_payload)
         response = await stream_cm.__aenter__()

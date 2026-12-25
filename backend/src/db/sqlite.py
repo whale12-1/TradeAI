@@ -18,6 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    inspect,
     text,
 )
 from sqlalchemy.engine.interfaces import Dialect
@@ -689,6 +690,58 @@ class UserHotkeyRecord(Base):
     )
 
 
+class ScreenerFilterPresetRecord(Base):
+    """Saved safe-Decimal screener formula filter preset (Stage 22-2A)."""
+
+    __tablename__ = "screener_filter_presets"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    expr: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class ScreenerFormatRuleRecord(Base):
+    """Server-side screener conditional formatting rule using an Obsidian tone."""
+
+    __tablename__ = "screener_format_rules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    target_column: Mapped[str] = mapped_column(String(48), nullable=False, default="*")
+    expr: Mapped[str] = mapped_column(Text, nullable=False)
+    tone: Mapped[str] = mapped_column(String(16), nullable=False, default="neutral")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class ProxySettingsRecord(Base):
+    """Non-secret outbound proxy settings; credentials live only in the DPAPI vault."""
+
+    __tablename__ = "proxy_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scheme: Mapped[str] = mapped_column(String(16), nullable=False, default="http")
+    host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    port: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    no_proxy_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -765,6 +818,47 @@ def _migrate_existing_tables(engine: Engine) -> None:
         )
 
 
+def _ensure_stage22_tables(engine: Engine) -> None:
+    """Idempotently add Stage 22-2A columns/indexes to pre-existing SQLite tables."""
+    inspector = inspect(engine)
+    table_names = set(inspector.get_table_names())
+    column_specs: dict[str, tuple[tuple[str, str], ...]] = {
+        "screener_filter_presets": (
+            ("name", "VARCHAR(120) NOT NULL DEFAULT ''"),
+            ("expr", "TEXT NOT NULL DEFAULT ''"),
+        ),
+        "screener_format_rules": (
+            ("name", "VARCHAR(120) NOT NULL DEFAULT ''"),
+            ("enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("target_column", "VARCHAR(48) NOT NULL DEFAULT '*'"),
+            ("expr", "TEXT NOT NULL DEFAULT ''"),
+            ("tone", "VARCHAR(16) NOT NULL DEFAULT 'neutral'"),
+            ("priority", "INTEGER NOT NULL DEFAULT 100"),
+        ),
+        "proxy_settings": (
+            ("enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("scheme", "VARCHAR(16) NOT NULL DEFAULT 'http'"),
+            ("host", "VARCHAR(255) NOT NULL DEFAULT ''"),
+            ("port", "INTEGER NOT NULL DEFAULT 0"),
+            ("no_proxy_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ),
+    }
+    with engine.begin() as conn:
+        for table_name, columns in column_specs.items():
+            if table_name not in table_names:
+                continue
+            existing = {col["name"] for col in inspector.get_columns(table_name)}
+            for col_name, col_def in columns:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_screener_format_rules_enabled_priority "
+                "ON screener_format_rules (enabled, priority)"
+            )
+        )
+
+
 def init_sqlite_db(engine: Engine) -> None:
     """Create all operational SQLite tables and apply idempotent column migrations."""
     # Ensure Stage 4 journal & Copilot feedback models are registered on Base.metadata.
@@ -772,6 +866,7 @@ def init_sqlite_db(engine: Engine) -> None:
 
     Base.metadata.create_all(engine)
     _migrate_existing_tables(engine)
+    _ensure_stage22_tables(engine)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

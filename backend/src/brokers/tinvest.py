@@ -36,6 +36,7 @@ from src.brokers.base import (
     StopOrderResult,
 )
 from src.core.logging import mask_token, redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.domain.instruments import get_instrument_spec
 from src.domain.margin_limits import MarginLimitsView
@@ -636,12 +637,16 @@ class TInvestAdapter:
     def _make_client(self) -> httpx.AsyncClient:
         verify: ssl.SSLContext | bool = create_ssl_context() if self._transport is None else True
         use_http2 = _H2_AVAILABLE and self._transport is None
+        proxy_kwargs: dict[str, Any] = (
+            outbound_proxy_kwargs(self.base_url) if self._transport is None else {}
+        )
         return httpx.AsyncClient(
             timeout=self._timeout,
             transport=self._transport,
             headers=_build_headers(self._token),
             verify=verify,
             http2=use_http2,
+            **proxy_kwargs,
         )
 
     async def _post_json(
@@ -700,11 +705,13 @@ class TInvestAdapter:
         async def _probe(base: str, endpoint: str) -> dict[str, Any]:
             url = f"{base.rstrip('/')}/{_SVC_PREFIX}{endpoint}"
             verify: ssl.SSLContext | bool = create_ssl_context() if transport is None else True
+            proxy_kwargs: dict[str, Any] = outbound_proxy_kwargs(url) if transport is None else {}
             async with httpx.AsyncClient(
                 timeout=timeout,
                 transport=transport,
                 headers=headers,
                 verify=verify,
+                **proxy_kwargs,
             ) as client:
                 response = await client.post(url, json={})
             if response.status_code in (401, 403):

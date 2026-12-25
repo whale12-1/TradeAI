@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.db.market_store import MarketStore
 from src.db.sqlite import NewsItemRecord, NewsSourceRecord, utc_now
@@ -651,6 +652,9 @@ class NewsRadarService:
         }
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
+        else:
+            probe_url = source_specs[0][3] if source_specs else f"{self._moex_base_url}/iss"
+            client_kwargs.update(outbound_proxy_kwargs(probe_url))
 
         async with httpx.AsyncClient(**client_kwargs) as client:
             for src_id, src_name, src_type, src_url in source_specs:

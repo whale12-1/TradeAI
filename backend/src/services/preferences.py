@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,10 +24,16 @@ from src.db.sqlite import (
     IndicatorPresetRecord,
     ModuleStateRecord,
     NotificationSettingsRecord,
+    ScreenerFilterPresetRecord,
+    ScreenerFormatRuleRecord,
     UserHotkeyRecord,
     UserWorkspaceRecord,
     utc_now,
 )
+from src.domain.screener_formula import ScreenerTone, normalize_target_column
+from src.services.screener_presets import validate_formula_expr
+
+logger = logging.getLogger(__name__)
 
 CONFIG_SCHEMA_VERSION = 1
 CONFIG_MAX_BYTES = 1024 * 1024
@@ -95,6 +110,41 @@ class NotificationConfig(StrictModel):
     quiet_mode: bool = False
 
 
+class ScreenerFilterPresetConfig(StrictModel):
+    """Portable saved screener filter preset (formula re-validated on import)."""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    expr: str = Field(min_length=1, max_length=512)
+
+    @field_validator("expr")
+    @classmethod
+    def _validate_expr(cls, value: str) -> str:
+        return validate_formula_expr(value)
+
+
+class ScreenerFormatRuleConfig(StrictModel):
+    """Portable screener conditional formatting rule (Obsidian semantic tones only)."""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    enabled: bool = True
+    target_column: str = Field(default="*", min_length=1, max_length=48)
+    expr: str = Field(min_length=1, max_length=512)
+    tone: ScreenerTone = "neutral"
+    priority: int = Field(default=100, ge=0, le=1000)
+
+    @field_validator("target_column")
+    @classmethod
+    def _validate_target(cls, value: str) -> str:
+        return normalize_target_column(value)
+
+    @field_validator("expr")
+    @classmethod
+    def _validate_expr(cls, value: str) -> str:
+        return validate_formula_expr(value)
+
+
 class ConfigBundleV1(StrictModel):
     schema_version: Literal[1]
     exported_at: datetime
@@ -103,6 +153,12 @@ class ConfigBundleV1(StrictModel):
     indicator_presets: list[IndicatorPresetConfig] = Field(default_factory=list, max_length=100)
     notifications: NotificationConfig
     hotkeys: dict[str, str]
+    screener_filter_presets: list[ScreenerFilterPresetConfig] = Field(
+        default_factory=list, max_length=100
+    )
+    screener_format_rules: list[ScreenerFormatRuleConfig] = Field(
+        default_factory=list, max_length=100
+    )
 
     @field_validator("hotkeys")
     @classmethod
@@ -115,6 +171,8 @@ class ConfigBundleV1(StrictModel):
             ("modules", self.modules),
             ("workspaces", self.workspaces),
             ("indicator_presets", self.indicator_presets),
+            ("screener_filter_presets", self.screener_filter_presets),
+            ("screener_format_rules", self.screener_format_rules),
         ):
             ids = [item.id for item in items]
             if len(ids) != len(set(ids)):
@@ -228,6 +286,20 @@ class PreferencesService:
             )
             settings = session.get(NotificationSettingsRecord, 1)
             hotkey_rows = session.execute(select(UserHotkeyRecord)).scalars().all()
+            screener_filters = (
+                session.execute(
+                    select(ScreenerFilterPresetRecord).order_by(ScreenerFilterPresetRecord.id.asc())
+                )
+                .scalars()
+                .all()
+            )
+            screener_rules = (
+                session.execute(
+                    select(ScreenerFormatRuleRecord).order_by(ScreenerFormatRuleRecord.id.asc())
+                )
+                .scalars()
+                .all()
+            )
         bundle = ConfigBundleV1(
             schema_version=1,
             exported_at=utc_now(),
@@ -265,6 +337,8 @@ class PreferencesService:
             hotkeys=validate_hotkeys(
                 {**HOTKEY_DEFAULTS, **{row.action_id: row.key_combo for row in hotkey_rows}}
             ),
+            screener_filter_presets=_screener_filter_configs(screener_filters),
+            screener_format_rules=_screener_rule_configs(screener_rules),
         )
         self._validate_size(bundle)
         return bundle
@@ -301,12 +375,20 @@ class PreferencesService:
                     session.execute(select(IndicatorPresetRecord.id)).scalars()
                 ),
                 "hotkeys": set(session.execute(select(UserHotkeyRecord.action_id)).scalars()),
+                "screener_filter_presets": set(
+                    session.execute(select(ScreenerFilterPresetRecord.id)).scalars()
+                ),
+                "screener_format_rules": set(
+                    session.execute(select(ScreenerFormatRuleRecord.id)).scalars()
+                ),
             }
         incoming = {
             "modules": {item.id for item in bundle.modules},
             "workspaces": {item.id for item in bundle.workspaces},
             "indicator_presets": {item.id for item in bundle.indicator_presets},
             "hotkeys": set(bundle.hotkeys),
+            "screener_filter_presets": {item.id for item in bundle.screener_filter_presets},
+            "screener_format_rules": {item.id for item in bundle.screener_format_rules},
         }
         result: dict[str, dict[str, int]] = {}
         for section in incoming:
@@ -329,6 +411,8 @@ class PreferencesService:
             session.execute(delete(UserWorkspaceRecord))
             session.execute(delete(IndicatorPresetRecord))
             session.execute(delete(UserHotkeyRecord))
+            session.execute(delete(ScreenerFilterPresetRecord))
+            session.execute(delete(ScreenerFormatRuleRecord))
         now = utc_now()
         for module_item in bundle.modules:
             module_row = session.get(ModuleStateRecord, module_item.id)
@@ -394,6 +478,44 @@ class PreferencesService:
             else:
                 hotkey_row.key_combo = combo
                 hotkey_row.updated_at = now
+        for filter_item in bundle.screener_filter_presets:
+            filter_row = session.get(ScreenerFilterPresetRecord, filter_item.id)
+            if filter_row is None:
+                filter_row = ScreenerFilterPresetRecord(
+                    id=filter_item.id,
+                    name=filter_item.name,
+                    expr=filter_item.expr,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(filter_row)
+            else:
+                filter_row.name = filter_item.name
+                filter_row.expr = filter_item.expr
+                filter_row.updated_at = now
+        for rule_item in bundle.screener_format_rules:
+            rule_row = session.get(ScreenerFormatRuleRecord, rule_item.id)
+            if rule_row is None:
+                rule_row = ScreenerFormatRuleRecord(
+                    id=rule_item.id,
+                    name=rule_item.name,
+                    enabled=rule_item.enabled,
+                    target_column=rule_item.target_column,
+                    expr=rule_item.expr,
+                    tone=rule_item.tone,
+                    priority=rule_item.priority,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(rule_row)
+            else:
+                rule_row.name = rule_item.name
+                rule_row.enabled = rule_item.enabled
+                rule_row.target_column = rule_item.target_column
+                rule_row.expr = rule_item.expr
+                rule_row.tone = rule_item.tone
+                rule_row.priority = rule_item.priority
+                rule_row.updated_at = now
 
 
 def _load_object(raw: str) -> dict[str, Any]:
@@ -412,6 +534,46 @@ def _load_list(raw: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         return []
     return value
+
+
+def _screener_filter_configs(
+    rows: Sequence[ScreenerFilterPresetRecord],
+) -> list[ScreenerFilterPresetConfig]:
+    configs: list[ScreenerFilterPresetConfig] = []
+    for row in rows:
+        try:
+            configs.append(ScreenerFilterPresetConfig(id=row.id, name=row.name, expr=row.expr))
+        except ValidationError:
+            logger.warning("Skipping invalid screener filter preset %s during export.", row.id)
+    return configs
+
+
+def _screener_rule_configs(
+    rows: Sequence[ScreenerFormatRuleRecord],
+) -> list[ScreenerFormatRuleConfig]:
+    configs: list[ScreenerFormatRuleConfig] = []
+    for row in rows:
+        try:
+            configs.append(
+                ScreenerFormatRuleConfig(
+                    id=row.id,
+                    name=row.name,
+                    enabled=bool(row.enabled),
+                    target_column=row.target_column,
+                    expr=row.expr,
+                    tone=_coerce_tone(row.tone),
+                    priority=int(row.priority),
+                )
+            )
+        except ValidationError:
+            logger.warning("Skipping invalid screener format rule %s during export.", row.id)
+    return configs
+
+
+def _coerce_tone(raw: str) -> ScreenerTone:
+    if raw in ("positive", "negative", "warning", "accent", "neutral"):
+        return raw  # type: ignore[return-value]
+    return "neutral"
 
 
 def _notification_config(row: NotificationSettingsRecord | None) -> NotificationConfig:

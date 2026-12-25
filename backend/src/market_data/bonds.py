@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import configure_windows_truststore, create_ssl_context
 from src.domain.bonds import (
     DEFAULT_BOND_COMMISSION_PCT,
@@ -1034,6 +1035,8 @@ class BondsService:
         }
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
+        else:
+            client_kwargs.update(outbound_proxy_kwargs(self.moex_base_url))
 
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:

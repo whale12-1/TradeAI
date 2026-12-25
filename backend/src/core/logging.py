@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+from collections import deque
 
 _TOKEN_PATTERNS = (
     re.compile(r"(t\.[A-Za-z0-9_\-]{12,})"),
@@ -15,6 +17,15 @@ _TOKEN_PATTERNS = (
     re.compile(r"(bot\d{6,}:[A-Za-z0-9_-]{20,})", re.IGNORECASE),
     re.compile(
         r"((?:webhook[_-]?(?:secret|url)|telegram[_-]?token)['\"]?\s*[:=]\s*['\"]?)[^\s,'\"]+",
+        re.IGNORECASE,
+    ),
+    # Stage 22-2A: inline credentials inside any URL (proxy `user:pass@host`).
+    re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@"),
+    # Stage 22-2A: keyed password / credential pairs in logs or JSON fragments.
+    # The lookbehind keeps explicit presence flags such as ``has_credentials`` intact.
+    re.compile(
+        r"(?<![\w-])((?:(?:proxy[_-]?)?pass(?:word|wd)?|credentials?)['\"]?\s*[:=]\s*['\"]?)"
+        r"[^\s,'\"}]+",
         re.IGNORECASE,
     ),
 )
@@ -31,6 +42,8 @@ def redact_secrets(text: str) -> str:
     result = _TOKEN_PATTERNS[5].sub(r"\1[REDACTED]", result)
     result = _TOKEN_PATTERNS[6].sub("[REDACTED_TELEGRAM_TOKEN]", result)
     result = _TOKEN_PATTERNS[7].sub(r"\1[REDACTED]", result)
+    result = _TOKEN_PATTERNS[8].sub(r"\1[REDACTED]@", result)
+    result = _TOKEN_PATTERNS[9].sub(r"\1[REDACTED]", result)
     return result
 
 
@@ -42,6 +55,60 @@ def mask_token(token: str | None) -> str:
     if len(clean) <= 8:
         return "***"
     return f"{clean[:4]}…{clean[-4:]}"
+
+
+class RingLogHandler(logging.Handler):
+    """Bounded in-memory log ring used by the sanitized diagnostics bundle."""
+
+    def __init__(self, max_lines: int = 2000) -> None:
+        super().__init__()
+        self._buffer: deque[str] = deque(maxlen=max(1, int(max_lines)))
+        self._lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = self.format(record)
+        except Exception:  # noqa: BLE001 - logging must never crash the app
+            return
+        with self._lock:
+            self._buffer.append(redact_secrets(line))
+
+    def tail(self, limit: int = 1000) -> list[str]:
+        with self._lock:
+            lines = list(self._buffer)
+        eff = max(1, int(limit))
+        return lines[-eff:]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buffer.clear()
+
+
+_RING_HANDLER: RingLogHandler | None = None
+_RING_HANDLER_LOCK = threading.Lock()
+_RING_FORMATTER = logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+
+
+def get_ring_log_handler() -> RingLogHandler:
+    """Return the process-wide bounded ring handler, creating it on first use."""
+    global _RING_HANDLER
+    with _RING_HANDLER_LOCK:
+        if _RING_HANDLER is None:
+            handler = RingLogHandler()
+            handler.setFormatter(_RING_FORMATTER)
+            handler.addFilter(SecretRedactingFilter())
+            _RING_HANDLER = handler
+        return _RING_HANDLER
+
+
+def get_log_tail(limit: int = 1000) -> list[str]:
+    """Return the most recent bounded, already-redacted backend log lines."""
+    return [redact_secrets(line) for line in get_ring_log_handler().tail(limit)]
+
+
+def reset_log_ring() -> None:
+    """Clear the in-memory log ring (used by deterministic tests)."""
+    get_ring_log_handler().clear()
 
 
 class SecretRedactingFilter(logging.Filter):
@@ -71,3 +138,6 @@ def configure_logging(level: int = logging.INFO) -> None:
     for existing in root.handlers:
         if not any(isinstance(f, SecretRedactingFilter) for f in existing.filters):
             existing.addFilter(redactor)
+    ring = get_ring_log_handler()
+    if ring not in root.handlers:
+        root.addHandler(ring)

@@ -48,6 +48,14 @@ def vault_key_for_notification_secret(name: str) -> str:
     return f"notifications:{clean}"
 
 
+def vault_key_for_proxy_credential(part: str) -> str:
+    """Return a stable keyring entry for outbound HTTP/SOCKS5 proxy credentials."""
+    clean = part.strip().lower()
+    if clean not in {"username", "password"}:
+        raise ValueError("Unknown proxy credential key.")
+    return f"proxy:{clean}"
+
+
 class KeyringVault:
     """Windows Credential Manager / DPAPI vault backed by ``keyring``."""
 

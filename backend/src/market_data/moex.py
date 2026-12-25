@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from src.core.logging import redact_secrets
+from src.core.proxy import outbound_proxy_kwargs
 from src.core.tls import create_ssl_context
 from src.domain.models import (
     AssetClass,
@@ -404,6 +405,7 @@ class MoexIssClient:
                 timeout=self.timeout,
                 headers={"User-Agent": "TradeCursor/0.1 (MOEX ISS client)"},
                 verify=create_ssl_context(),
+                **outbound_proxy_kwargs(self.base_url),
             )
         return self
 
@@ -424,6 +426,7 @@ class MoexIssClient:
             timeout=self.timeout,
             headers={"User-Agent": "TradeCursor/0.1 (MOEX ISS client)"},
             verify=create_ssl_context(),
+            **outbound_proxy_kwargs(url),
         ) as temp_client:
             return await self._request_with_retry(temp_client, url, params)
 

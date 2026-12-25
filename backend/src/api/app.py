@@ -33,6 +33,7 @@ from src.api.routers.broker import create_broker_router
 from src.api.routers.calendar import create_calendar_router
 from src.api.routers.chart import create_chart_router
 from src.api.routers.copilot import create_copilot_router
+from src.api.routers.diagnostics import create_diagnostics_router
 from src.api.routers.dom import create_dom_router
 from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
@@ -45,6 +46,7 @@ from src.api.routers.notifications import create_notifications_router
 from src.api.routers.options import create_options_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.pocket import create_pocket_router
+from src.api.routers.proxy_settings import create_proxy_settings_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.replay import create_replay_router
 from src.api.routers.risk_orders import create_risk_orders_router
@@ -54,6 +56,7 @@ from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError,
 from src.core.config import Settings, get_settings
 from src.core.logging import configure_logging, redact_secrets
 from src.core.modules import ModuleRegistry
+from src.core.proxy import clear_proxy_endpoint_provider, set_proxy_endpoint_provider
 from src.core.storage import StorageManager
 from src.core.tls import configure_windows_truststore
 from src.core.vault import KeyringVault, TokenVault, VaultError
@@ -79,6 +82,7 @@ from src.services.bootstrap import BootstrapService
 from src.services.calendar import CalendarService
 from src.services.chart import ChartService
 from src.services.conditional_orders import ConditionalOrderService
+from src.services.diagnostics_bundle import DiagnosticsBundleService
 from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
 from src.services.journal_unified import UnifiedJournalService
@@ -88,10 +92,12 @@ from src.services.notifications import NotificationService
 from src.services.orders import OrderDiffService
 from src.services.post_trade import PostTradeService
 from src.services.preferences import PreferencesService
+from src.services.proxy_settings import ProxySettingsService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
 from src.services.screener import ScreenerService
+from src.services.screener_presets import ScreenerPresetService
 from src.services.transaction_pocket import TransactionPocketService
 from src.services.xray import XrayService
 
@@ -214,6 +220,12 @@ def create_app(
         allow_insecure_http_fallback=cfg.moex_allow_http_fallback,
     )
     resolved_vault = vault or KeyringVault(service_name="TradeCursor")
+    proxy_settings_service = ProxySettingsService(
+        session_factory,
+        resolved_vault,
+        moex_base_url=cfg.moex_base_url,
+    )
+    set_proxy_endpoint_provider(proxy_settings_service.get_endpoint)
 
     hub = MarketHub(
         settings=cfg,
@@ -344,6 +356,7 @@ def create_app(
         session_factory, hub, order_service, notification_service
     )
     preferences_service = PreferencesService(session_factory)
+    screener_presets_service = ScreenerPresetService(session_factory)
 
     def _options_iv_provider(symbol: str) -> Decimal | None:
         sym = symbol.upper().strip()
@@ -780,6 +793,39 @@ def create_app(
         app_version=APP_VERSION,
     )
 
+    def _diagnostics_module_states() -> list[dict[str, Any]]:
+        status = module_registry.list_status()
+        modules = status.get("modules") if isinstance(status, dict) else []
+        states: list[dict[str, Any]] = []
+        for item in modules or []:
+            if not isinstance(item, dict):
+                continue
+            states.append(
+                {
+                    "id": item.get("id"),
+                    "enabled": bool(item.get("enabled")),
+                    "retention_days": item.get("retention_days"),
+                }
+            )
+        return states
+
+    def _diagnostics_hardware() -> dict[str, Any]:
+        return hardware_service.get_cached_sync().model_dump(mode="json")
+
+    diagnostics_bundle_service = DiagnosticsBundleService(
+        engine=engine,
+        preferences_service=preferences_service,
+        broker_mode_provider=lambda: hub.active_mode.value,
+        transport_provider=hub.get_transport_status,
+        hardware_provider=_diagnostics_hardware,
+        module_states_provider=_diagnostics_module_states,
+        proxy_summary_provider=lambda: proxy_settings_service.get_settings().model_dump(
+            mode="json"
+        ),
+        app_version=APP_VERSION,
+        stage="22-2A",
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         main_loop_holder["loop"] = asyncio.get_running_loop()
@@ -822,6 +868,7 @@ def create_app(
             await hub.aclose()
             model_hub.shutdown()
             await resolved_moex.aclose()
+            clear_proxy_endpoint_provider()
             engine.dispose()
 
     application = FastAPI(
@@ -855,6 +902,9 @@ def create_app(
     application.state.alert_service = alert_service
     application.state.notification_service = notification_service
     application.state.preferences_service = preferences_service
+    application.state.screener_presets_service = screener_presets_service
+    application.state.proxy_settings_service = proxy_settings_service
+    application.state.diagnostics_bundle_service = diagnostics_bundle_service
     application.state.pocket_service = pocket_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
@@ -925,8 +975,11 @@ def create_app(
             bonds_service,
             conditional_service,
             bonds_analytics_service=bonds_analytics_service,
+            screener_presets_service=screener_presets_service,
         )
     )
+    application.include_router(create_proxy_settings_router(proxy_settings_service))
+    application.include_router(create_diagnostics_router(diagnostics_bundle_service))
     application.include_router(create_alerts_router(alert_service))
     application.include_router(
         create_notifications_router(notification_service, preferences_service)

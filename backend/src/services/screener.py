@@ -14,6 +14,7 @@ from pydantic import Field
 
 from src.core.logging import redact_secrets
 from src.domain.models import HUNDRED, ZERO, DecimalModel, Timeframe, q2
+from src.domain.screener_formula import parse_screener_formula
 from src.domain.screener_rules import ScreenerRuleQuery
 from src.ml.regimes import RegimeId, classify_ticker_regime
 
@@ -34,6 +35,7 @@ class ScreenerRow(DecimalModel):
     last_price: Decimal | None = None
     change_pct: Decimal | None = None
     turnover_rub: Decimal | None = None
+    volume: Decimal | None = None
     spread_bps: int | None = None
     rvol: Decimal | None = None
     vwap_dist_pct: Decimal | None = None
@@ -406,6 +408,7 @@ class ScreenerService:
                     last_price=last_price,
                     change_pct=getattr(q, "change_pct", None),
                     turnover_rub=turnover_rub,
+                    volume=vol,
                     spread_bps=spread_bps,
                     rvol=rvol,
                     vwap_dist_pct=vwap_dist_pct,
@@ -538,10 +541,15 @@ class ScreenerService:
         sort_dir: str = "desc",
         search: str | None = None,
         min_turnover_rub: Decimal | None = None,
+        filter_expr: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[ScreenerRow], int, dict[str, int]]:
-        """Build, filter, sort, and paginate screener rows returning (page, total, counts)."""
+        """Build, filter, sort, and paginate screener rows returning (page, total, counts).
+
+        ``filter_expr`` is an optional safe ``Decimal`` formula evaluated
+        server-side BEFORE sorting and pagination so ``total`` stays accurate.
+        """
         rows, universe_counts = await self._build_rows()
 
         # Filters
@@ -567,6 +575,10 @@ class ScreenerService:
         if search and search.strip():
             needle = search.strip().lower()
             rows = [r for r in rows if needle in r.ticker.lower() or needle in r.name.lower()]
+
+        if filter_expr is not None and filter_expr.strip():
+            compiled = parse_screener_formula(filter_expr)
+            rows = [r for r in rows if compiled.evaluate(r)]
 
         # Sort with None values always at the end regardless of direction.
         reverse = sort_dir.strip().lower() != "asc"
@@ -621,6 +633,7 @@ class ScreenerService:
         sort_dir: str = "desc",
         search: str | None = None,
         min_turnover_rub: Decimal | None = None,
+        filter_expr: str | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[ScreenerRow]:
@@ -633,6 +646,7 @@ class ScreenerService:
             sort_dir=sort_dir,
             search=search,
             min_turnover_rub=min_turnover_rub,
+            filter_expr=filter_expr,
             limit=eff_limit,
             offset=offset,
         )

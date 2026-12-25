@@ -22,10 +22,17 @@ from src.domain.conditional_orders import (
 )
 from src.domain.models import OrderSide
 from src.domain.risk_engine import parse_strict_decimal
+from src.domain.screener_formula import ScreenerFormulaError, parse_screener_formula
 from src.services.conditional_orders import (
     ConditionalOrderBlockedError,
     ConditionalOrderConflictError,
     ConditionalOrderNotFoundError,
+)
+from src.services.screener_presets import (
+    ScreenerFilterPresetCreate,
+    ScreenerFilterPresetUpdate,
+    ScreenerFormatRuleUpsert,
+    ScreenerPresetNotFoundError,
 )
 
 
@@ -131,6 +138,14 @@ class MoveConditionalPriceRequest(BaseModel):
     trigger_price: str = Field(min_length=1, max_length=64)
 
 
+class ScreenerFormulaValidateRequest(BaseModel):
+    expr: str = Field(min_length=1, max_length=512)
+
+
+def _preset_conflict_status(exc: ValueError) -> int:
+    return 409 if "already exists" in str(exc) else 422
+
+
 class StopActionRequest(BaseModel):
     confirm: bool
     idempotency_key: str = Field(min_length=1, max_length=64)
@@ -154,9 +169,37 @@ def create_quik_router(
     bonds_service: Any,
     conditional_service: Any,
     bonds_analytics_service: Any = None,
+    screener_presets_service: Any = None,
 ) -> APIRouter:
     """Create APIRouter under /api/v1 exposing QUIK screener, bonds, and conditional orders."""
     router = APIRouter(prefix="/api/v1")
+
+    def _require_presets() -> Any:
+        if screener_presets_service is None:
+            raise HTTPException(status_code=503, detail="Пресеты скринера недоступны.")
+        return screener_presets_service
+
+    def _resolve_filter_expression(
+        filter_expr: str | None, filter_preset_id: str | None
+    ) -> str | None:
+        if filter_expr is None and filter_preset_id is None:
+            return None
+        if filter_preset_id is not None and screener_presets_service is None:
+            raise HTTPException(status_code=503, detail="Пресеты скринера недоступны.")
+        try:
+            if screener_presets_service is not None:
+                return str(
+                    screener_presets_service.resolve_filter_expr(
+                        filter_expr=filter_expr, filter_preset_id=filter_preset_id
+                    )
+                )
+            if filter_expr is None:
+                return None
+            return parse_screener_formula(filter_expr).expr
+        except ScreenerPresetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ScreenerFormulaError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
 
     @router.get("/quik/screener")
     async def get_screener(
@@ -166,25 +209,31 @@ def create_quik_router(
         sort_dir: str = Query(default="desc"),
         search: str | None = Query(default=None),
         min_turnover_rub: str | None = Query(default=None),
+        filter_expr: str | None = Query(default=None),
+        filter_preset_id: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         if screener_service is None:
             raise HTTPException(status_code=503, detail="Модуль скринера недоступен.")
         min_turnover_dec = _parse_decimal(min_turnover_rub, "min_turnover_rub")
+        resolved_filter = _resolve_filter_expression(filter_expr, filter_preset_id)
         try:
             get_page = getattr(screener_service, "get_screener_page", None)
             if callable(get_page):
-                rows, total_count, universe_counts = await get_page(
-                    asset_class=asset_class,
-                    preset=preset,
-                    sort_by=sort_by,
-                    sort_dir=sort_dir,
-                    search=search,
-                    min_turnover_rub=min_turnover_dec,
-                    limit=limit,
-                    offset=offset,
-                )
+                page_kwargs: dict[str, Any] = {
+                    "asset_class": asset_class,
+                    "preset": preset,
+                    "sort_by": sort_by,
+                    "sort_dir": sort_dir,
+                    "search": search,
+                    "min_turnover_rub": min_turnover_dec,
+                    "limit": limit,
+                    "offset": offset,
+                }
+                if resolved_filter is not None:
+                    page_kwargs["filter_expr"] = resolved_filter
+                rows, total_count, universe_counts = await get_page(**page_kwargs)
             else:
                 all_rows = await screener_service.get_screener(
                     asset_class=asset_class,
@@ -193,6 +242,9 @@ def create_quik_router(
                     sort_dir=sort_dir,
                     search=search,
                 )
+                if resolved_filter is not None:
+                    compiled = parse_screener_formula(resolved_filter)
+                    all_rows = [r for r in all_rows if compiled.evaluate(r)]
                 universe_counts = {
                     "stocks": sum(1 for r in all_rows if r.asset_class == "stock"),
                     "futures": sum(1 for r in all_rows if r.asset_class == "futures"),
@@ -200,9 +252,18 @@ def create_quik_router(
                 }
                 total_count = len(all_rows)
                 rows = all_rows[offset : offset + limit]
+            payload_rows = [r.model_dump(mode="json") for r in rows]
+            tone_maps: list[dict[str, Any]]
+            if screener_presets_service is not None:
+                tone_maps = list(screener_presets_service.evaluate_tones(rows))
+            else:
+                tone_maps = [{"row_tone": None, "cell_tones": {}} for _ in rows]
+            for row_payload, tone_map in zip(payload_rows, tone_maps, strict=True):
+                row_payload["row_tone"] = tone_map.get("row_tone")
+                row_payload["cell_tones"] = dict(tone_map.get("cell_tones") or {})
             return {
-                "rows": [r.model_dump(mode="json") for r in rows],
-                "count": len(rows),
+                "rows": payload_rows,
+                "count": len(payload_rows),
                 "total_count": total_count,
                 "limit": limit,
                 "offset": offset,
@@ -211,7 +272,10 @@ def create_quik_router(
                 "preset": preset,
                 "sort_by": sort_by,
                 "sort_dir": sort_dir,
+                "filter_expr": resolved_filter,
             }
+        except ScreenerFormulaError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
@@ -290,6 +354,106 @@ def create_quik_router(
                 "X-Export-Rows": str(len(rows)),
             },
         )
+
+    @router.get("/quik/screener/filters")
+    async def list_screener_filters() -> dict[str, Any]:
+        service = _require_presets()
+        presets = service.list_filter_presets()
+        return {
+            "filters": [preset.model_dump(mode="json") for preset in presets],
+            "count": len(presets),
+        }
+
+    @router.post("/quik/screener/filters")
+    async def create_screener_filter(body: ScreenerFilterPresetCreate) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            created = service.create_filter_preset(body)
+            return {"filter": created.model_dump(mode="json")}
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=_preset_conflict_status(exc), detail=redact_secrets(str(exc))
+            ) from None
+
+    @router.put("/quik/screener/filters/{filter_id}")
+    async def update_screener_filter(
+        filter_id: str, body: ScreenerFilterPresetUpdate
+    ) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            updated = service.update_filter_preset(filter_id, body)
+            return {"filter": updated.model_dump(mode="json")}
+        except ScreenerPresetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=_preset_conflict_status(exc), detail=redact_secrets(str(exc))
+            ) from None
+
+    @router.delete("/quik/screener/filters/{filter_id}")
+    async def delete_screener_filter(filter_id: str) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            service.delete_filter_preset(filter_id)
+            return {"deleted": True, "id": filter_id}
+        except ScreenerPresetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/quik/screener/filters/validate")
+    async def validate_screener_filter(body: ScreenerFormulaValidateRequest) -> dict[str, Any]:
+        try:
+            compiled = parse_screener_formula(body.expr)
+        except ScreenerFormulaError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+        return {
+            "valid": True,
+            "expr": compiled.expr,
+            "fields_used": list(compiled.fields_used),
+            "node_count": compiled.node_count,
+            "max_depth": compiled.max_depth,
+        }
+
+    @router.get("/quik/screener/format-rules")
+    async def list_format_rules() -> dict[str, Any]:
+        service = _require_presets()
+        rules = service.list_format_rules()
+        return {
+            "rules": [rule.model_dump(mode="json") for rule in rules],
+            "count": len(rules),
+        }
+
+    @router.post("/quik/screener/format-rules")
+    async def create_format_rule(body: ScreenerFormatRuleUpsert) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            created = service.create_format_rule(body)
+            return {"rule": created.model_dump(mode="json")}
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=_preset_conflict_status(exc), detail=redact_secrets(str(exc))
+            ) from None
+
+    @router.put("/quik/screener/format-rules/{rule_id}")
+    async def update_format_rule(rule_id: str, body: ScreenerFormatRuleUpsert) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            updated = service.update_format_rule(rule_id, body)
+            return {"rule": updated.model_dump(mode="json")}
+        except ScreenerPresetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=_preset_conflict_status(exc), detail=redact_secrets(str(exc))
+            ) from None
+
+    @router.delete("/quik/screener/format-rules/{rule_id}")
+    async def delete_format_rule(rule_id: str) -> dict[str, Any]:
+        service = _require_presets()
+        try:
+            service.delete_format_rule(rule_id)
+            return {"deleted": True, "id": rule_id}
+        except ScreenerPresetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
 
     @router.get("/bonds")
     async def list_bonds(
