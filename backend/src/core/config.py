@@ -64,6 +64,10 @@ class Settings(BaseSettings):
         "wss://invest-public-api.tinkoff.ru/ws/tinkoff.public.invest.api.contract.v1."
         "OrdersStreamService/OrderStateStream"
     )
+    # Optional sandbox push endpoints. Empty by default so tinvest_sandbox stays on
+    # adaptive REST polling unless explicitly configured with its own strict-TLS URLs.
+    tinvest_sandbox_market_stream_url: str = ""
+    tinvest_sandbox_orders_stream_url: str = ""
 
     # WebSocket tick cadence (seconds).
     ws_tick_interval_sec: float = 2.0

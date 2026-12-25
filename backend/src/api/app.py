@@ -329,6 +329,7 @@ def create_app(
         vault=resolved_vault,
         market_hub=hub,
     )
+    hub.set_notification_service(notification_service)
     conditional_service = ConditionalOrderService(
         session_factory=session_factory,
         market_hub=hub,

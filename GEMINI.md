@@ -1,5 +1,13 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
+## Stage 22-1 — T-Invest push streaming transport (backend)
+
+- `brokers/tinvest_stream.py` supervises strict-TLS server-push streams for market data (last prices, orderbook depth, trade tape) and order/trade state (`OrderStateStream` / `orderTrade`). Endpoints accept only `wss://` (websockets) or `https://` (`httpx.AsyncClient.stream`) with `create_ssl_context()` (OS `truststore`, zero `verify=False`, no `grpcio` C-extensions).
+- Frames parse via `parse_strict_decimal` into exact `Decimal` domain models (`OrderPushEvent`, `Orderbook`, `TapePrint`, quotes) serialized as plain strings; zero floats in financial math. Watched/chart/DOM tickers form a bounded subscription set with subscribe/unsubscribe deltas and FIFO eviction; no synthetic ticks are fabricated while the exchange is closed.
+- Reconnect uses bounded exponential backoff (`1s -> 30s` with jitter), read-idle/heartbeat stale detection (suppressed while the exchange is closed), and clean task cancellation on mode switch, `aclose`, and FastAPI `lifespan` shutdown. Repeated failures degrade to the existing adaptive REST polling path with truthful `broker_degraded` / `fallback_reason` telemetry; push recovery triggers `ReconciliationService` automatically (read-only, never re-submitting orders).
+- Push order/trade events feed `/ws/market` `order_update(s)` and Stage 21C-1 `NotificationService` (`ORDER_FILLED`, `ORDER_PARTIAL_FILL`, `ORDER_REJECTED`) with strict dedup across duplicate push frames and REST polling. `tinvest_readonly` consumes read-only streams only (mutations remain blocked pre-network); `tinvest_sandbox` stays REST-only unless explicit sandbox stream URLs are configured. Tokens come from DPAPI `keyring` and are redacted from all logs and telemetry, even on stream errors.
+- `GET /api/v1/market/status` keeps Stage 20B fields (`transport_mode`, `stream_connected`, `stream_reconnects`, `last_fallback_reason`, `feed_status`, `session`) and adds `market_stream_connected`, `orders_stream_connected`, `last_push_ts_utc`, `reconnect_count`, `fallback_reason`, `broker_degraded`; paper keeps `paper_sim` while T-Invest reports `push` / `rest`.
+
 ## Stage 21C-2 — desktop notification and portable preferences surfaces
 
 - Desktop mirrors the Stage 21C-1 notification, hotkey, and schema-v1 config contracts with abortable clients. `/ws/market` notification envelopes are deduplicated by notification id; sound and native Windows toast delivery apply only to newly arrived live notifications and obey `quiet_mode` plus channel toggles.

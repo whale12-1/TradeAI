@@ -43,7 +43,7 @@ class OrderSide(StrEnum):
 
 
 OrderType = Literal["MARKET", "LIMIT"]
-ActiveOrderStatus = Literal["ACTIVE", "FILLED", "CANCELLED"]
+ActiveOrderStatus = Literal["ACTIVE", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED"]
 
 
 def _serialize_decimals_plain(value: Any) -> Any:
@@ -178,7 +178,7 @@ class ActiveOrder(DecimalModel):
 class OrderUpdateEvent(DecimalModel):
     """Real-time order lifecycle event broadcast over /ws/market."""
 
-    event: Literal["PLACED", "FILLED", "CANCELLED"]
+    event: Literal["PLACED", "PARTIAL", "FILLED", "CANCELLED", "REJECTED"]
     order_id: str
     ticker: str
     side: OrderSide
@@ -189,6 +189,50 @@ class OrderUpdateEvent(DecimalModel):
     status: ActiveOrderStatus
     ts: datetime
     message: str | None = None
+
+
+OrderPushStatus = Literal["ACTIVE", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED"]
+OrderPushUpdateType = Literal["PLACED", "PARTIAL", "FILLED", "CANCELLED", "REJECTED"]
+
+
+class OrderPushEvent(DecimalModel):
+    """Normalised T-Invest order/trade push event parsed strictly into ``Decimal``."""
+
+    order_id: str
+    ticker: str
+    side: OrderSide
+    order_type: OrderType = "LIMIT"
+    lots: int = 0
+    lots_executed: int = 0
+    price: Decimal = ZERO
+    status: OrderPushStatus
+    ts: datetime
+    account_id: str | None = None
+    trade_id: str | None = None
+    execution_status: str | None = None
+    message: str | None = None
+
+    def dedup_key(self) -> str:
+        """Stable dedup key so duplicate push frames and REST polls never re-alert."""
+        if self.status == "PARTIALLY_FILLED":
+            return f"order:{self.order_id}:{self.status}:{self.lots_executed}"
+        return f"order:{self.order_id}:{self.status}"
+
+    @property
+    def update_event(self) -> OrderPushUpdateType:
+        if self.status == "ACTIVE":
+            return "PLACED"
+        if self.status == "PARTIALLY_FILLED":
+            return "PARTIAL"
+        if self.status == "FILLED":
+            return "FILLED"
+        if self.status == "CANCELLED":
+            return "CANCELLED"
+        return "REJECTED"
+
+    @property
+    def update_status(self) -> ActiveOrderStatus:
+        return self.status
 
 
 class Position(DecimalModel):

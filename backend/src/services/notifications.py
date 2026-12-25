@@ -30,7 +30,7 @@ from src.db.sqlite import (
     OrderDiffRecord,
     utc_now,
 )
-from src.domain.models import DecimalModel
+from src.domain.models import DecimalModel, OrderPushEvent
 from src.news.sources import validate_news_source_url
 
 logger = logging.getLogger(__name__)
@@ -257,6 +257,135 @@ class NotificationService:
             cooldown_sec=0,
         )
 
+    def emit_order_stream_event(self, event: OrderPushEvent) -> NotificationView | None:
+        """Emit deduplicated execution notifications for pushed order/trade state."""
+        if event.status == "FILLED":
+            event_type = "ORDER_FILLED"
+            severity: Severity = "INFO"
+        elif event.status == "PARTIALLY_FILLED":
+            event_type = "ORDER_PARTIAL_FILL"
+            severity = "WARN"
+        elif event.status == "REJECTED":
+            event_type = "ORDER_REJECTED"
+            severity = "WARN"
+        else:
+            return None
+        lots_for_dedup = event.lots_executed if event.status == "PARTIALLY_FILLED" else None
+        if self._order_already_notified(event.order_id, event_type, lots_executed=lots_for_dedup):
+            return None
+        if event.status == "PARTIALLY_FILLED":
+            dedup_key = f"order-stream:{event.order_id}:PARTIALLY_FILLED:{event.lots_executed}"
+        elif event.status == "FILLED":
+            dedup_key = f"order-stream:{event.order_id}:FILLED"
+        else:
+            dedup_key = f"order-stream:{event.order_id}:REJECTED"
+        side_label = event.side.value.upper()
+        price_text = format(event.price, "f")
+        if event_type == "ORDER_FILLED":
+            title = f"Order filled: {event.ticker}"
+            message = f"{side_label} {event.lots} lot(s) at {price_text}."
+        elif event_type == "ORDER_PARTIAL_FILL":
+            title = f"Order partially filled: {event.ticker}"
+            message = f"{side_label} {event.lots_executed}/{event.lots} lot(s) at {price_text}."
+        else:
+            title = f"Order rejected: {event.ticker}"
+            message = event.message or f"Order {event.order_id} rejected by broker."
+        return self.emit(
+            event_type=event_type,
+            severity=severity,
+            category="EXECUTION",
+            title=title,
+            message=message,
+            ticker=event.ticker,
+            payload={
+                "order_id": event.order_id,
+                "ticker": event.ticker,
+                "side": event.side.value,
+                "order_type": event.order_type,
+                "lots": event.lots,
+                "lots_executed": event.lots_executed,
+                "price": event.price,
+                "status": event.status,
+                "trade_id": event.trade_id,
+                "execution_status": event.execution_status,
+            },
+            dedup_key=dedup_key,
+            cooldown_sec=0,
+            created_at=event.ts,
+        )
+
+    def _order_already_notified(
+        self,
+        order_id: str,
+        event_type: str,
+        *,
+        lots_executed: int | None = None,
+    ) -> bool:
+        """Return True when a matching execution notification already exists."""
+        clean_id = order_id.strip()
+        if not clean_id:
+            return False
+        with self._session_factory() as session:
+            rows = (
+                session.execute(
+                    select(NotificationRecord)
+                    .where(
+                        NotificationRecord.category == "EXECUTION",
+                        NotificationRecord.event_type == event_type,
+                    )
+                    .order_by(NotificationRecord.created_at.desc())
+                    .limit(200)
+                )
+                .scalars()
+                .all()
+            )
+        for row in rows:
+            try:
+                payload = json.loads(row.payload_json or "{}")
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if str(payload.get("order_id") or "") != clean_id:
+                continue
+            if lots_executed is not None:
+                raw_lots = payload.get("lots_executed", payload.get("lots"))
+                try:
+                    existing_lots = int(str(raw_lots))
+                except (TypeError, ValueError):
+                    existing_lots = 0
+                if existing_lots != lots_executed:
+                    continue
+            return True
+        return False
+
+    def _recent_push_notification(
+        self,
+        event_type: str,
+        ticker: str,
+        *,
+        window_sec: int = 300,
+    ) -> bool:
+        """Return True when a push-originated notification already covers this ticker."""
+        clean_ticker = ticker.upper().strip()
+        cutoff = _utc(self._clock()) - timedelta(seconds=window_sec)
+        with self._session_factory() as session:
+            rows = (
+                session.execute(
+                    select(NotificationRecord)
+                    .where(
+                        NotificationRecord.event_type == event_type,
+                        NotificationRecord.ticker == clean_ticker,
+                        NotificationRecord.created_at >= cutoff,
+                    )
+                    .order_by(NotificationRecord.created_at.desc())
+                    .limit(20)
+                )
+                .scalars()
+                .all()
+            )
+        return any(row.dedup_key and row.dedup_key.startswith("order-stream:") for row in rows)
+
     def _enqueue(self, view: NotificationView) -> None:
         try:
             self._queue.put_nowait(view)
@@ -447,6 +576,8 @@ class NotificationService:
         for row in rows:
             self._last_order_updated_at = max(self._last_order_updated_at, _utc(row.updated_at))
             if row.status == "REJECTED":
+                if self._recent_push_notification("ORDER_REJECTED", row.ticker):
+                    continue
                 self.emit(
                     event_type="ORDER_REJECTED",
                     severity="WARN",
@@ -467,6 +598,11 @@ class NotificationService:
                 continue
             status = result.status.upper()
             event_type = "ORDER_PARTIAL_FILL" if "PART" in status else "ORDER_FILLED"
+            partial_lots = result.lots if event_type == "ORDER_PARTIAL_FILL" else None
+            if self._order_already_notified(
+                result.order_id, event_type, lots_executed=partial_lots
+            ):
+                continue
             severity: Severity = "WARN" if event_type == "ORDER_PARTIAL_FILL" else "INFO"
             fill_label = "partially filled" if event_type.endswith("PARTIAL_FILL") else "filled"
             fill_message = (

@@ -56,6 +56,7 @@ from src.domain.models import (
     BrokerMode,
     Candle,
     Orderbook,
+    OrderPushEvent,
     OrderUpdateEvent,
     PortfolioSummary,
     Quote,
@@ -358,6 +359,10 @@ class TInvestAdaptiveStreamProvider:
             return []
 
     async def fetch_last_prices(self, tickers: list[str]) -> dict[str, Decimal]:
+        if self._push_stream is not None:
+            streamed = self._push_stream.get_last_prices(tickers)
+            if streamed:
+                return streamed
         now = time.monotonic()
         if (
             self._prices_cache is not None
@@ -390,6 +395,9 @@ class MarketHub:
         tinvest_transport: httpx.AsyncBaseTransport | None = None,
         allow_live_moex: bool = True,
         clock: Callable[[], datetime] | None = None,
+        push_stream_factory: Callable[[BrokerMode, TInvestAdapter, str], TInvestPushStream]
+        | None = None,
+        push_connect_factory: Any | None = None,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory
@@ -400,6 +408,13 @@ class MarketHub:
         self._allow_live_moex = allow_live_moex
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(tz=UTC))
         self._simulator_enabled: bool = False
+        self._push_stream_factory = push_stream_factory
+        self._push_connect_factory = push_connect_factory
+        self._notification_service: Any | None = None
+        self._pending_stream_closes: set[asyncio.Task[None]] = set()
+        self._push_order_seen: dict[str, None] = {}
+        self._push_order_seen_order: deque[str] = deque()
+        self._push_recovery_count: int = 0
 
         self._paper = PaperBrokerAdapter(session_factory, market_store)
         self._paper_stream = PaperMarketStreamProvider(self._paper)
@@ -519,22 +534,167 @@ class MarketHub:
         }
 
     def get_transport_status(self) -> dict[str, Any]:
+        """Return truthful Stage 22 push/REST telemetry merged with Stage 20B fields."""
         if self._active_mode == BrokerMode.PAPER:
             return {
                 "transport_mode": "paper_sim",
                 "stream_connected": False,
                 "stream_reconnects": 0,
                 "last_fallback_reason": None,
+                "market_stream_connected": False,
+                "orders_stream_connected": False,
+                "last_push_ts_utc": None,
+                "reconnect_count": 0,
+                "fallback_reason": None,
+                "broker_degraded": bool(self._was_broker_degraded),
             }
         push = self._tinvest_push_streams.get(self._active_mode)
         if push is None:
             return {
-                "transport_mode": "rest_polling",
+                "transport_mode": "rest",
                 "stream_connected": False,
                 "stream_reconnects": 0,
                 "last_fallback_reason": "STREAM_NOT_STARTED",
+                "market_stream_connected": False,
+                "orders_stream_connected": False,
+                "last_push_ts_utc": None,
+                "reconnect_count": 0,
+                "fallback_reason": "STREAM_NOT_STARTED",
+                "broker_degraded": bool(self._was_broker_degraded),
             }
-        return push.status()
+        telemetry = push.telemetry()
+        market_ok = bool(telemetry.get("market_stream_connected"))
+        return {
+            "transport_mode": "push" if market_ok else "rest",
+            "stream_connected": market_ok,
+            "stream_reconnects": int(telemetry.get("reconnect_count") or 0),
+            "last_fallback_reason": telemetry.get("fallback_reason"),
+            "market_stream_connected": market_ok,
+            "orders_stream_connected": bool(telemetry.get("orders_stream_connected")),
+            "last_push_ts_utc": telemetry.get("last_push_ts_utc"),
+            "reconnect_count": int(telemetry.get("reconnect_count") or 0),
+            "fallback_reason": telemetry.get("fallback_reason"),
+            "broker_degraded": bool(self._was_broker_degraded or telemetry.get("broker_degraded")),
+        }
+
+    def set_notification_service(self, service: Any | None) -> None:
+        """Bind the Stage 21C-1 NotificationService for push execution events."""
+        self._notification_service = service
+
+    def apply_push_last_price(
+        self, ticker: str, price: Decimal, ts: datetime | None = None
+    ) -> None:
+        """Fan out a streamed last price into the shared quote cache (no fabrication)."""
+        symbol = ticker.upper().strip()
+        if not symbol or price <= ZERO:
+            return
+        updated_at = ts if ts is not None else self._clock()
+        existing = self._quote_cache.get(symbol)
+        if existing is None:
+            meta = DEFAULT_TICKER_META.get(symbol)
+            if meta is None:
+                return
+            change_abs, change_pct = compute_change(price, price)
+            quote = Quote(
+                ticker=symbol,
+                name=meta.name,
+                sector=meta.sector,
+                lot_size=meta.lot_size,
+                last_price=price,
+                prev_close=price,
+                change_abs=change_abs,
+                change_pct=change_pct,
+                volume=ZERO,
+                updated_at=updated_at,
+                is_index=meta.is_index,
+                asset_class=meta.asset_class,
+                board=meta.board,
+                short_allowed=meta.short_allowed,
+                default_commission_pct=meta.default_commission_pct,
+            )
+            _bounded_set(self._quote_cache, symbol, quote)
+            return
+        change_abs, change_pct = compute_change(price, existing.prev_close)
+        _bounded_set(
+            self._quote_cache,
+            symbol,
+            existing.model_copy(
+                update={
+                    "last_price": price,
+                    "change_abs": change_abs,
+                    "change_pct": change_pct,
+                    "updated_at": updated_at,
+                }
+            ),
+        )
+
+    def handle_push_order_event(self, event: OrderPushEvent) -> None:
+        """Deliver a pushed order/trade event to /ws/market and notifications once."""
+        key = event.dedup_key()
+        if key in self._push_order_seen:
+            return
+        self._remember_push_order_key(key)
+        self.push_order_update(self._order_update_from_push(event))
+        self._emit_push_order_notification(event)
+
+    def _remember_push_order_key(self, key: str) -> None:
+        self._push_order_seen[key] = None
+        self._push_order_seen_order.append(key)
+        while len(self._push_order_seen_order) > 4096:
+            oldest = self._push_order_seen_order.popleft()
+            self._push_order_seen.pop(oldest, None)
+
+    def _order_update_from_push(self, event: OrderPushEvent) -> OrderUpdateEvent:
+        meta = DEFAULT_TICKER_META.get(event.ticker)
+        lot_size = meta.lot_size if meta is not None else 1
+        lots = event.lots if event.lots > 0 else max(event.lots_executed, 1)
+        message = event.message
+        if message is None:
+            message = (
+                f"Push {event.status.lower()}: {event.side.value.upper()} "
+                f"{event.ticker} {event.lots_executed}/{event.lots} лот."
+            )
+        return OrderUpdateEvent(
+            event=event.update_event,
+            order_id=event.order_id,
+            ticker=event.ticker,
+            side=event.side,
+            order_type=event.order_type,
+            lots=lots,
+            quantity=lots * lot_size,
+            price=event.price,
+            status=event.update_status,
+            ts=event.ts,
+            message=message,
+        )
+
+    def _emit_push_order_notification(self, event: OrderPushEvent) -> None:
+        notifications = self._notification_service
+        if notifications is None:
+            return
+        emitter = getattr(notifications, "emit_order_stream_event", None)
+        if not callable(emitter):
+            return
+        try:
+            emitter(event)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to emit push order notification: %s", redact_secrets(str(exc)))
+
+    async def handle_push_recovered(self, reason: str = "push_recovered") -> None:
+        """Trigger automatic read-only reconciliation after push transport recovery."""
+        self._was_broker_degraded = False
+        self._push_recovery_count += 1
+        callback = self._on_broker_recovered
+        if callback is None:
+            return
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Push recovery reconciliation failed: %s", redact_secrets(str(exc)))
 
     def set_simulator_enabled(self, enabled: bool) -> dict[str, Any]:
         """Toggle closed-market micro-tick simulator and return updated feed status."""
@@ -624,29 +784,89 @@ class MarketHub:
             return provider
         return self._paper_stream
 
+    def _stream_urls_for_mode(self, mode: BrokerMode) -> tuple[str, str] | None:
+        """Resolve strict-TLS stream endpoints per broker mode (hard isolation)."""
+        if mode == BrokerMode.PAPER:
+            return None
+        if mode == BrokerMode.TINVEST_SANDBOX:
+            market_url = (self._settings.tinvest_sandbox_market_stream_url or "").strip()
+            orders_url = (self._settings.tinvest_sandbox_orders_stream_url or "").strip()
+            if not market_url or not orders_url:
+                return None
+            return market_url, orders_url
+        return (
+            self._settings.tinvest_market_stream_url,
+            self._settings.tinvest_orders_stream_url,
+        )
+
+    def _wire_push_stream(self, stream: TInvestPushStream) -> None:
+        stream.set_last_price_callback(self.apply_push_last_price)
+        stream.set_order_event_callback(self.handle_push_order_event)
+        stream.set_recovered_callback(self.handle_push_recovered)
+
     def _ensure_push_stream(
         self, mode: BrokerMode, adapter: TInvestAdapter
     ) -> TInvestPushStream | None:
-        if mode == BrokerMode.TINVEST_SANDBOX:
+        if mode == BrokerMode.PAPER:
             return None
+        urls = self._stream_urls_for_mode(mode)
+        if urls is None:
+            return None
+        market_url, orders_url = urls
         existing = self._tinvest_push_streams.get(mode)
         if existing is not None:
             return existing
-        token = self._vault.get_token(vault_key_for_mode(mode))
+        token = (self._vault.get_token(vault_key_for_mode(mode)) or "").strip()
         if not token:
             return None
-        created = TInvestPushStream(
-            token=token,
-            account_id=adapter.account_id,
-            market_url=self._settings.tinvest_market_stream_url,
-            orders_url=self._settings.tinvest_orders_stream_url,
-        )
+        if self._push_stream_factory is not None:
+            created = self._push_stream_factory(mode, adapter, token)
+        else:
+            created = TInvestPushStream(
+                token=token,
+                account_id=adapter.account_id,
+                market_url=market_url,
+                orders_url=orders_url,
+                connect_factory=self._push_connect_factory,
+                clock=self._clock,
+                market_open=lambda: self.get_session_status().is_open,
+                mode=mode,
+            )
+        self._wire_push_stream(created)
         self._tinvest_push_streams[mode] = created
         try:
-            asyncio.get_running_loop().create_task(created.start())
+            asyncio.get_running_loop().create_task(
+                created.start(), name=f"tinvest-push-start-{mode.value}"
+            )
         except RuntimeError:
             logger.debug("T-Invest push stream will start after event loop initialization.")
         return created
+
+    def _stop_push_streams_except(self, keep: BrokerMode | None) -> None:
+        """Cancel stream tasks cleanly when switching broker modes."""
+        for mode in list(self._tinvest_push_streams):
+            if mode == keep:
+                continue
+            stream = self._tinvest_push_streams.pop(mode, None)
+            if stream is not None:
+                stream.stop_now()
+        for mode in list(self._tinvest_streams):
+            if mode != keep:
+                self._tinvest_streams.pop(mode, None)
+
+    def _schedule_push_stream_close(self, stream: TInvestPushStream) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            stream.stop_now()
+            return
+
+        async def _close() -> None:
+            await stream.aclose()
+
+        task = loop.create_task(_close(), name="tinvest-push-close")
+        self._pending_stream_closes.add(task)
+        task.add_done_callback(self._pending_stream_closes.discard)
 
     def push_order_update(self, event: OrderUpdateEvent) -> None:
         """Append an order lifecycle event to the multi-client ring buffer."""
@@ -694,8 +914,13 @@ class MarketHub:
     async def aclose(self) -> None:
         """Release stream caches and adapter references cleanly during shutdown."""
         for push in self._tinvest_push_streams.values():
+            push.stop_now()
+        for push in self._tinvest_push_streams.values():
             await push.aclose()
         self._tinvest_push_streams.clear()
+        if self._pending_stream_closes:
+            await asyncio.gather(*list(self._pending_stream_closes), return_exceptions=True)
+            self._pending_stream_closes.clear()
         self._tinvest_streams.clear()
         self._tinvest_adapters.clear()
         self._last_paper_orderbooks.clear()
@@ -1042,10 +1267,7 @@ class MarketHub:
         self._tinvest_streams.pop(adapter.mode, None)
         old_push = self._tinvest_push_streams.pop(adapter.mode, None)
         if old_push is not None:
-            try:
-                asyncio.get_running_loop().create_task(old_push.aclose())
-            except RuntimeError:
-                logger.debug("Old T-Invest push stream will be released during shutdown.")
+            self._schedule_push_stream_close(old_push)
 
     def get_market_stats(self) -> dict[str, object]:
         return self._market_store.get_stats()
@@ -1176,6 +1398,10 @@ class MarketHub:
         broker = self.active_broker
         if broker.mode != BrokerMode.PAPER:
             try:
+                if isinstance(broker, TInvestAdapter):
+                    provider = self.stream_provider
+                    if isinstance(provider, TInvestAdaptiveStreamProvider):
+                        return await provider.fetch_orderbook(symbol, depth=depth)
                 return await broker.get_orderbook(symbol, depth=depth)
             except (BrokerError, BrokerAuthError) as exc:
                 logger.warning(
@@ -1406,6 +1632,8 @@ class MarketHub:
             session.commit()
 
         self._active_mode = mode
+        self._stop_push_streams_except(None if mode == BrokerMode.PAPER else mode)
+        self._was_broker_degraded = False
         if mode == BrokerMode.TINVEST_LIVE and self._on_enter_live_mode is not None:
             try:
                 self._on_enter_live_mode()
