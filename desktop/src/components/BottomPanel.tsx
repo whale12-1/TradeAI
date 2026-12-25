@@ -602,6 +602,14 @@ export function BottomPanel({
   const [limitsMessage, setLimitsMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
+  /**
+   * Stage 22-3B — master anti-tilt toggle (`PUT /api/v1/risk/settings`
+   * `antitilt_enabled` + optional audited `antitilt_reason`).
+   */
+  const [antitiltEnabled, setAntitiltEnabled] = useState(riskLimits?.antitilt_enabled !== false);
+  const [antitiltReasonInput, setAntitiltReasonInput] = useState("");
+  const [antitiltBusy, setAntitiltBusy] = useState(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     if (!newsEnabled) {
@@ -690,6 +698,9 @@ export function BottomPanel({
     if (!riskLimits) {
       return;
     }
+    if (riskLimits.antitilt_enabled !== undefined) {
+      setAntitiltEnabled(riskLimits.antitilt_enabled);
+    }
     setPerTradeInput(toRuDecimalInput(riskLimits.max_risk_per_trade_pct));
     setPositionWeightInput(
       toRuDecimalInput(riskLimits.max_position_weight_pct ?? riskLimits.max_position_pct),
@@ -733,6 +744,45 @@ export function BottomPanel({
         orderbook?.source === "moex_replay" ||
         orderbook?.source === "simulator"),
   );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleToggleAntitilt = async () => {
+    if (!onSaveRiskLimits || antitiltBusy) {
+      return;
+    }
+    const next = !antitiltEnabled;
+    const reason = antitiltReasonInput.trim().slice(0, 500);
+    const payload: RiskLimitsUpdatePayload = { antitilt_enabled: next };
+    if (reason) {
+      payload.antitilt_reason = reason;
+    }
+    setAntitiltBusy(true);
+    setLimitsMessage(null);
+    try {
+      await onSaveRiskLimits(payload);
+      if (!mountedRef.current) return;
+      setAntitiltEnabled(next);
+      setAntitiltReasonInput("");
+      setLimitsMessage({
+        kind: "ok",
+        text: next ? "Анти-тильт включён" : "Анти-тильт отключён",
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setLimitsMessage({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Не удалось переключить анти-тильт",
+      });
+    } finally {
+      if (mountedRef.current) setAntitiltBusy(false);
+    }
+  };
 
   const handleSaveLimits = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -1306,6 +1356,7 @@ export function BottomPanel({
                 onReplaceOrder={onReplaceOrder}
                 onReplaceStop={onReplaceStop}
                 onDropTicker={onDropTicker ?? onSelectTicker}
+                onStagePocket={onStagePocket}
               />
               {latestDomDraft && onApproveOrderDiff && onRejectOrderDiff && (
                 <aside
@@ -2262,11 +2313,22 @@ export function BottomPanel({
             <div className="h-[32px] shrink-0 px-3 border-b border-white/[0.05] flex items-center gap-1.5 text-[11px] font-medium text-[#FAFAFA]">
               <Shield className="h-3.5 w-3.5 text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
               <span className="truncate">Лимиты RiskEngine</span>
-              {tradingHalted && (
-                <span className="ml-auto px-1 py-px rounded border border-red-500/40 bg-red-500/15 text-[9px] font-mono text-red-300">
-                  HALT
-                </span>
-              )}
+              <span className="ml-auto inline-flex items-center gap-1 shrink-0">
+                {!antitiltEnabled && (
+                  <span
+                    data-testid="antitilt-off-badge"
+                    title="Мастер-переключатель анти-тильта отключён: дневной лимит сделок и кулдаун не применяются"
+                    className="px-1 py-px rounded bg-white/[0.06] text-[9px] font-medium text-[#71717A] whitespace-nowrap"
+                  >
+                    Анти-тильт выкл.
+                  </span>
+                )}
+                {tradingHalted && (
+                  <span className="px-1 py-px rounded border border-red-500/40 bg-red-500/15 text-[9px] font-mono text-red-300">
+                    HALT
+                  </span>
+                )}
+              </span>
             </div>
             <form
               onSubmit={(e) => void handleSaveLimits(e)}
@@ -2321,23 +2383,95 @@ export function BottomPanel({
               </label>
 
               <div className="border-t border-white/[0.06] pt-1.5 mt-0.5 space-y-1.5">
-                <label className="flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA]">
+                {/* Stage 22-3B — master anti-tilt toggle (audited PUT /api/v1/risk/settings) */}
+                <div className="space-y-1" data-testid="antitilt-block">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <span className="text-[10px] leading-tight text-[#A1A1AA]">
+                      Анти-тильт (дневной лимит сделок и кулдаун)
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={antitiltEnabled}
+                      aria-label="Анти-тильт (дневной лимит сделок и кулдаун)"
+                      data-testid="antitilt-toggle"
+                      disabled={antitiltBusy || !onSaveRiskLimits}
+                      title="Мастер-переключатель анти-тильта: дневной лимит сделок и кулдаун после серии убытков. Переключение пишется в журнал риск-событий."
+                      onClick={() => void handleToggleAntitilt()}
+                      className={`relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        antitiltEnabled ? "bg-[#22C55E]/25" : "bg-white/[0.08]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[#FAFAFA] transition-all ${
+                          antitiltEnabled ? "left-[16px]" : "left-[2px]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  {!antitiltEnabled && (
+                    <span
+                      data-testid="antitilt-disabled-badge"
+                      className="inline-block px-1 py-px rounded bg-white/[0.06] text-[9px] leading-none text-[#71717A]"
+                    >
+                      Отключено
+                    </span>
+                  )}
+                  <input
+                    type="text"
+                    value={antitiltReasonInput}
+                    onChange={(e) => {
+                      setAntitiltReasonInput(e.target.value.slice(0, 500));
+                      setLimitsMessage(null);
+                    }}
+                    placeholder="Причина изменения (необязательно)"
+                    maxLength={500}
+                    aria-label="Причина изменения анти-тильта"
+                    data-testid="antitilt-reason-input"
+                    className="w-full h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-[10px] text-[#FAFAFA] placeholder:text-[#71717A]"
+                  />
+                  {!antitiltEnabled && (
+                    <p
+                      data-testid="antitilt-off-hint"
+                      className="text-[9.5px] leading-tight text-[#71717A]"
+                    >
+                      Kill Switch и жёсткие лимиты (планки цены, дискретный аукцион, права счёта)
+                      остаются активны.
+                    </p>
+                  )}
+                </div>
+
+                <label
+                  data-testid="antitilt-max-trades-row"
+                  data-antitilt-disabled={antitiltEnabled ? "false" : "true"}
+                  className={`flex items-center justify-between gap-2 text-[10px] text-[#A1A1AA] ${
+                    antitiltEnabled ? "" : "opacity-45"
+                  }`}
+                >
                   <span className="truncate">Макс. сделок/день</span>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={maxTradesInput}
+                    disabled={!antitiltEnabled}
                     onChange={(e) => {
                       setMaxTradesInput(e.target.value);
                       setLimitsMessage(null);
                     }}
                     placeholder="10"
                     data-testid="risk-limit-max-trades"
-                    className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
+                    className="w-[64px] h-[22px] px-1.5 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA] disabled:cursor-not-allowed"
                   />
                 </label>
 
-                <div className="flex items-center justify-between gap-1 text-[10px] text-[#A1A1AA]">
+                <div
+                  data-testid="antitilt-cooldown-row"
+                  data-antitilt-disabled={antitiltEnabled ? "false" : "true"}
+                  className={`flex items-center justify-between gap-1 text-[10px] text-[#A1A1AA] ${
+                    antitiltEnabled ? "" : "opacity-45"
+                  }`}
+                >
                   <span className="truncate" title="Охлаждение: стопов подряд / минут">
                     Охлаждение: стоп / мин
                   </span>
@@ -2348,13 +2482,14 @@ export function BottomPanel({
                       aria-label="Охлаждение: стопов подряд"
                       title="Охлаждение: стопов подряд"
                       value={cooldownLossesInput}
+                      disabled={!antitiltEnabled}
                       onChange={(e) => {
                         setCooldownLossesInput(e.target.value);
                         setLimitsMessage(null);
                       }}
                       placeholder="3"
                       data-testid="risk-limit-cooldown-losses"
-                      className="w-[34px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
+                      className="w-[34px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA] disabled:cursor-not-allowed"
                     />
                     <span className="text-[#71717A]">/</span>
                     <input
@@ -2363,13 +2498,14 @@ export function BottomPanel({
                       aria-label="Охлаждение: минут"
                       title="Охлаждение: минут"
                       value={cooldownMinutesInput}
+                      disabled={!antitiltEnabled}
                       onChange={(e) => {
                         setCooldownMinutesInput(e.target.value);
                         setLimitsMessage(null);
                       }}
                       placeholder="30"
                       data-testid="risk-limit-cooldown-minutes"
-                      className="w-[40px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA]"
+                      className="w-[40px] h-[22px] px-1 rounded bg-[#09090B] border border-[#27272A] focus:border-white/[0.22] focus:outline-none text-right font-num text-[11px] text-[#FAFAFA] disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>

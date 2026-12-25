@@ -7,6 +7,20 @@ function streamState(value: boolean | undefined): string {
   return value ? "вкл" : "выкл";
 }
 
+/**
+ * Stage 22-3B — human-readable Russian hints for backend `fallback_reason` codes.
+ * The backend falls back to proxied HTTPS/REST (never to a direct socket) when a
+ * SOCKS5 proxy cannot carry the `wss://` push stream.
+ */
+const FALLBACK_REASON_HINTS: Record<string, string> = {
+  WSS_PROXY_UNSUPPORTED: "Прокси не поддерживает WSS — активен REST-фоллбэк",
+};
+
+function fallbackHintFor(reason: string | null): string | null {
+  if (!reason) return null;
+  return FALLBACK_REASON_HINTS[reason] ?? null;
+}
+
 export function MarketTransportIndicator() {
   const [transport, setTransport] = useState<MarketTransportStatus | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -54,11 +68,12 @@ export function MarketTransportIndicator() {
   const fallbackReason = transport.fallback_reason ?? transport.last_fallback_reason ?? null;
   const marketStream = transport.market_stream_connected ?? transport.stream_connected ?? false;
   const lastPush = transport.last_push_ts_utc ? formatTimeShort(transport.last_push_ts_utc) : "—";
+  const fallbackHint = fallbackHintFor(fallbackReason);
   const title = `Переподключения: ${reconnects} · Поток рынка: ${streamState(
     marketStream,
   )} · Поток заявок: ${streamState(transport.orders_stream_connected)} · Последний push: ${lastPush}${
     fallbackReason ? ` · Fallback: ${fallbackReason}` : ""
-  }${degraded ? " · Брокер деградирован" : ""}`;
+  }${fallbackHint ? ` — ${fallbackHint}` : ""}${degraded ? " · Брокер деградирован" : ""}`;
 
   return (
     <>
@@ -73,6 +88,16 @@ export function MarketTransportIndicator() {
       >
         <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
         {label}
+        {fallbackHint && (
+          <span
+            data-testid="transport-fallback-hint"
+            title={fallbackHint}
+            className="hidden xl:inline max-w-[250px] truncate text-[10px] text-[var(--text-muted)]"
+          >
+            {" · "}
+            {fallbackHint}
+          </span>
+        )}
         {degraded && (
           <span
             data-testid="transport-degraded-badge"

@@ -17,6 +17,7 @@ import type {
   OrderbookLevel,
   OrderDiffView,
   OrderSide,
+  PocketItemInput,
   Position,
   TimeInForce,
 } from "../../types/api";
@@ -43,6 +44,11 @@ export interface DomProPanelProps {
   onReplaceStop?: (stop: ConditionalOrderView, initialPrice?: string) => void;
   /** Stage 22-2B — screener ticker drop only switches the DOM instrument (never an order). */
   onDropTicker?: (ticker: string) => void;
+  /**
+   * Stage 22-3B — stage the currently selected DOM Pro parameters into the
+   * Transaction Pocket (`POST /api/v1/pocket/items`). Never submits a broker order.
+   */
+  onStagePocket?: (item: PocketItemInput) => Promise<void> | void;
 }
 
 type SizingMode = "fixed" | "one_r";
@@ -89,6 +95,7 @@ export function DomProPanel({
   onReplaceOrder,
   onReplaceStop,
   onDropTicker,
+  onStagePocket,
 }: DomProPanelProps): JSX.Element {
   const tickerDrop = useTickerDropTarget(onDropTicker);
   const [sizingMode, setSizingMode] = useState<SizingMode>("fixed");
@@ -103,6 +110,7 @@ export function DomProPanel({
   const [oneClickArmed, setOneClickArmed] = useState<boolean>(false);
   const [busyPrice, setBusyPrice] = useState<string | null>(null);
   const [execBusy, setExecBusy] = useState<"flatten" | "cancel" | null>(null);
+  const [pocketBusy, setPocketBusy] = useState<boolean>(false);
   const [hoverPreview, setHoverPreview] = useState<DomBracketPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exchangeSpec, setExchangeSpec] = useState<ExchangeSpecView | null>(null);
@@ -116,6 +124,7 @@ export function DomProPanel({
   const exchangeAbortRef = useRef<AbortController | null>(null);
   const maxLotsAbortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef<boolean>(true);
 
   const isLiveOrReadonly = brokerMode === "tinvest_live" || brokerMode === "tinvest_readonly";
 
@@ -126,7 +135,9 @@ export function DomProPanel({
   }, [isLiveOrReadonly, oneClickArmed]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       previewAbortRef.current?.abort();
       maxLotsAbortRef.current?.abort();
       submitAbortRef.current?.abort();
@@ -357,6 +368,40 @@ export function DomProPanel({
       tradingHalted,
     ],
   );
+
+  /**
+   * Stage 22-3B — «В карман» mirrors `OrderTicketPanel`: it only stages the selected
+   * DOM Pro parameters into Transaction Pocket (`POST /api/v1/pocket/items`) and never
+   * touches the order diff / broker execution paths.
+   */
+  const handleStagePocket = useCallback(async () => {
+    if (!onStagePocket) return;
+    setError(null);
+    if (!Number.isSafeInteger(lots) || lots < 1) {
+      setError("Проверьте количество лотов перед добавлением в карман.");
+      return;
+    }
+    const price = bids[0]?.price ?? asks[0]?.price ?? null;
+    const payload: PocketItemInput = {
+      ticker,
+      side: "buy",
+      order_type: price ? "LIMIT" : "MARKET",
+      lots: String(lots),
+      price,
+      time_in_force: timeInForce,
+      note: "DOM Pro",
+    };
+    setPocketBusy(true);
+    try {
+      await onStagePocket(payload);
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Не удалось добавить в карман");
+      }
+    } finally {
+      if (mountedRef.current) setPocketBusy(false);
+    }
+  }, [asks, bids, lots, onStagePocket, ticker, timeInForce]);
 
   const renderOrderBadges = (lvlPrice: string) => {
     const matchedLimits = tickerOrders.filter((o) => isSamePriceLevel(o.limit_price, lvlPrice));
@@ -650,6 +695,23 @@ export function DomProPanel({
             </button>
           </div>
 
+          {onStagePocket && (
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="dom-pro-stage-pocket"
+              disabled={pocketBusy || brokerMode === "tinvest_readonly"}
+              title={
+                brokerMode === "tinvest_readonly"
+                  ? "В режиме T-Invest Read-Only добавление в карман запрещено"
+                  : "В карман: LIMIT BUY по лучшей цене стакана в Transaction Pocket (без отправки заявки брокеру)"
+              }
+              onClick={() => void handleStagePocket()}
+              className="h-6 px-2 text-[10px]"
+            >
+              В карман
+            </Button>
+          )}
           {onFlattenPosition && (
             <Button
               variant="ghost"

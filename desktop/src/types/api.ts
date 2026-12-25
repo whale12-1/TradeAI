@@ -653,6 +653,8 @@ export interface SessionGuardStatus {
   overnight_cash_hint: string | null;
   trades_today: number;
   max_trades_per_day: number;
+  /** Stage 22-3A/22-3B — master anti-tilt toggle mirrored from `get_session_status`. */
+  antitilt_enabled?: boolean;
   cooldown_active: boolean;
   cooldown_until_utc: string | null;
   cooldown_remaining_seconds: number;

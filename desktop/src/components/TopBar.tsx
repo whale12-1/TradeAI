@@ -148,6 +148,14 @@ export function TopBar({
 
   const renderWindowControls = showWindowControls ?? isDesktopWindow();
 
+  /**
+   * Stage 22-3B — the master `antitilt_enabled` toggle bypasses only the anti-tilt
+   * guards, so the cooldown warning banner must disappear while it is OFF. The
+   * Kill Switch and hard broker/price-limit guards stay fully visible.
+   */
+  const antitiltEnabled = sessionStatus?.antitilt_enabled !== false;
+  const cooldownActive = Boolean(sessionStatus?.cooldown_active) && antitiltEnabled;
+
   useEffect(() => {
     if (!renderWindowControls) return;
     let cancelled = false;
@@ -166,14 +174,14 @@ export function TopBar({
   }, [sessionStatus?.cooldown_remaining_seconds, sessionStatus?.cooldown_until_utc]);
 
   useEffect(() => {
-    if (!sessionStatus?.cooldown_active) {
+    if (!cooldownActive) {
       return;
     }
     const timer = window.setInterval(() => {
       setRemainingSec((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [sessionStatus?.cooldown_active]);
+  }, [cooldownActive]);
 
   const equity = liveSummary?.total_equity_rub ?? portfolio?.total_equity_rub ?? null;
   const dailyPnl = liveSummary?.daily_pnl_rub ?? portfolio?.daily_pnl_rub ?? null;
@@ -323,7 +331,7 @@ export function TopBar({
 
         {/* Right: Cooldown, Preset Switcher, Tear-Off, Copilot, Kill Switch, Window Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {sessionStatus?.cooldown_active && (
+          {cooldownActive && (
             <button
               type="button"
               onClick={() => {
@@ -460,7 +468,7 @@ export function TopBar({
       </header>
 
       {/* Anti-Tilt Cooldown Mini-Modal */}
-      {cooldownModalOpen && sessionStatus && (
+      {cooldownModalOpen && cooldownActive && sessionStatus && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center px-4"
           data-testid="cooldown-modal"

@@ -26,6 +26,8 @@ export interface RiskLimits {
   stock_commission_pct?: string;
   futures_commission_pct?: string;
   block_overnight_warn?: boolean;
+  /** Stage 22-3A/22-3B — master anti-tilt toggle (verbatim `risk_settings.antitilt_enabled`). */
+  antitilt_enabled?: boolean;
   updated_at?: string | null;
 }
 
@@ -40,6 +42,9 @@ export interface RiskLimitsUpdatePayload {
   stock_commission_pct?: string;
   futures_commission_pct?: string;
   block_overnight_warn?: boolean;
+  /** Stage 22-3B — audited anti-tilt toggle and optional operator reason (max 500 chars). */
+  antitilt_enabled?: boolean;
+  antitilt_reason?: string;
 }
 
 export interface RiskCheckItem {
