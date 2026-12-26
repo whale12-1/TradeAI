@@ -55,7 +55,7 @@ export async function streamAiChat(
   handlers: AiStreamHandlers,
   signal?: AbortSignal,
 ): Promise<AiStreamDonePayload> {
-  const base = resolveApiBase();
+  const base = await resolveApiBase();
   const token = await resolveSessionToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",

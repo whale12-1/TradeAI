@@ -19,7 +19,7 @@ export async function uploadResearchDoc(
   if (file.size > MAX_RESEARCH_DOC_BYTES) {
     throw new Error("Размер файла превышает лимит 25 МиБ.");
   }
-  const base = resolveApiBase();
+  const base = await resolveApiBase();
   const token = await resolveSessionToken();
   const form = new FormData();
   form.append("file", file);
