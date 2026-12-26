@@ -73,10 +73,12 @@ class ReconciliationService:
         session_factory: sessionmaker[Session],
         market_hub: Any,
         conditional_service: Any | None = None,
+        oto_service: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._hub = market_hub
         self._conditional_service = conditional_service
+        self._oto_service = oto_service
         self._last_report: ReconciliationReport | None = None
         self._last_positions_by_account: dict[str, dict[str, tuple[int, str]]] = {}
         self._load_last_report_from_db()
@@ -440,6 +442,30 @@ class ReconciliationService:
 
             if account_id:
                 self._last_positions_by_account[account_key] = broker_pos_map
+            if self._oto_service is not None and mode != BrokerMode.PAPER:
+                active_ids = {o.id for o in broker_orders}
+                for oto in self._oto_service.list_orders(status="ARMED_WAITING_FILL", limit=100):
+                    if oto.entry_order_id and oto.entry_order_id not in active_ids:
+                        if (
+                            oto.ticker.upper() in broker_pos_map
+                            and broker_pos_map[oto.ticker.upper()][0] != 0
+                        ):
+                            await self._oto_service.on_order_update(
+                                oto.entry_order_id,
+                                status="FILLED",
+                                filled_lots=oto.entry_lots,
+                            )
+                            synced_actions.append(
+                                f"OTO {oto.oto_id} ({oto.ticker}): выставлена защита после сверки."
+                            )
+                        else:
+                            await self._oto_service.on_order_update(
+                                oto.entry_order_id, status="CANCELLED"
+                            )
+                            synced_actions.append(
+                                f"OTO {oto.oto_id} ({oto.ticker}): "
+                                "помечена CANCELLED_ENTRY (нет позиции)."
+                            )
             status = "DRIFT_DETECTED" if discrepancies else "OK"
 
         except (BrokerError, BrokerAuthError, Exception) as exc:  # noqa: BLE001

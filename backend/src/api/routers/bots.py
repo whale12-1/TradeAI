@@ -37,7 +37,11 @@ class CandidateAdoptRequest(BaseModel):
     reason: str | None = None
 
 
-def create_bots_router(bot_runner: Any) -> APIRouter:
+def create_bots_router(
+    bot_runner: Any,
+    *,
+    forward_telemetry_service: Any | None = None,
+) -> APIRouter:
     """Create APIRouter under /api/v1 exposing the bot tournament and controls."""
     router = APIRouter(prefix="/api/v1")
 
@@ -408,6 +412,15 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
             return dict(deploy_sandbox_structural_alpha_preset(bot_runner))
         except BotBlockedError as exc:
             raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/autopilot/forward-telemetry")
+    async def get_forward_telemetry() -> dict[str, Any]:
+        if forward_telemetry_service is None:
+            raise HTTPException(status_code=503, detail="Телеметрия форвард-теста недоступна.")
+        try:
+            return dict(forward_telemetry_service.get_forward_telemetry())
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 

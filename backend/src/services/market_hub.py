@@ -456,6 +456,8 @@ class MarketHub:
         self._tick_seq: int = 0
         self._conditional_evaluator: Callable[[str, Decimal], Any] | None = None
         self._conditional_cancel_all: Callable[[], int] | None = None
+        self._oto_order_callback: Callable[..., Any] | None = None
+        self._oto_disarm_all: Callable[..., int] | None = None
         self._module_enabled_check: Callable[[str], bool] | None = None
         self._wide_feed: Any | None = None
         self._reconciliation_status: dict[str, Any] = {
@@ -493,6 +495,40 @@ class MarketHub:
     def set_conditional_cancel_all(self, canceller: Callable[[], int] | None) -> None:
         """Register callback to cancel all ACTIVE conditional orders on Kill Switch / Cancel All."""
         self._conditional_cancel_all = canceller
+
+    def set_oto_order_callback(self, callback: Callable[..., Any] | None) -> None:
+        """Register Stage 28B callback invoked on order fills/cancels for OTO orders."""
+        self._oto_order_callback = callback
+
+    def set_oto_disarm_all(self, disarmer: Callable[..., int] | None) -> None:
+        """Register Stage 28B callback to disarm ARMED_WAITING_FILL OTO orders."""
+        self._oto_disarm_all = disarmer
+
+    def _schedule_oto_order_update(
+        self,
+        order_id: str,
+        *,
+        status: str,
+        filled_lots: int | None = None,
+        fill_price: Decimal | None = None,
+    ) -> None:
+        cb = self._oto_order_callback
+        if cb is None:
+            return
+        try:
+            res = cb(order_id, status=status, filled_lots=filled_lots, fill_price=fill_price)
+            if inspect.isawaitable(res):
+                try:
+                    loop = asyncio.get_running_loop()
+
+                    async def _await_oto(awaitable: Any) -> None:
+                        await awaitable
+
+                    loop.create_task(_await_oto(res), name="oto-order-update")
+                except RuntimeError:
+                    logger.debug("OTO order update skipped (no running loop).")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("OTO order update hook failed: %s", redact_secrets(str(exc)))
 
     def set_module_enabled_check(self, checker: Callable[[str], bool] | None) -> None:
         """Register Stage 8 module checker so disabled modules skip optional work (e.g. tape)."""
@@ -667,6 +703,13 @@ class MarketHub:
             update_fn = getattr(self._transaction_service, "update_transaction_fill", None)
             if callable(update_fn):
                 update_fn(event.order_id, event.price, status="FILLED")
+        if event.update_event in ("FILLED", "PARTIAL", "CANCELLED", "REJECTED"):
+            self._schedule_oto_order_update(
+                event.order_id,
+                status=event.update_event,
+                filled_lots=event.lots_executed if event.lots_executed > 0 else None,
+                fill_price=event.price,
+            )
 
     def _remember_push_order_key(self, key: str) -> None:
         self._push_order_seen[key] = None
@@ -1086,6 +1129,13 @@ class MarketHub:
                     message=f"Заявка {cancelled.id} ({cancelled.ticker}) отменена.",
                 )
             )
+            if self._oto_order_callback is not None:
+                try:
+                    oto_res = self._oto_order_callback(cancelled.id, status="CANCELLED")
+                    if inspect.isawaitable(oto_res):
+                        await oto_res
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("OTO cancel hook failed: %s", redact_secrets(str(exc)))
         return cancelled
 
     async def cancel_all_orders_breakdown(
@@ -1139,12 +1189,22 @@ class MarketHub:
                     "Failed to cancel conditional orders in cancel_all_orders: %s",
                     redact_secrets(str(exc)),
                 )
-        total = active_cancelled + stops_cancelled + conditional_cancelled
+        oto_disarmed = 0
+        if include_conditional and self._oto_disarm_all is not None:
+            try:
+                oto_disarmed = int(self._oto_disarm_all(reason="cancel_all", kill_switch=False))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to disarm OTO orders in cancel_all_orders: %s",
+                    redact_secrets(str(exc)),
+                )
+        total = active_cancelled + stops_cancelled + conditional_cancelled + oto_disarmed
         return {
             "cancelled_count": total,
             "active_orders_cancelled": active_cancelled,
             "broker_stops_cancelled": stops_cancelled,
             "conditional_orders_cancelled": conditional_cancelled,
+            "oto_orders_disarmed": oto_disarmed,
         }
 
     async def cancel_all_orders(self, *, include_conditional: bool = True) -> int:
@@ -1710,6 +1770,7 @@ class MarketHub:
         cancelled = 0
         broker_stops_cancelled = 0
         conditional_cancelled = 0
+        oto_disarmed = 0
         notice: str | None = None
         if active:
             if self._conditional_cancel_all is not None:
@@ -1718,6 +1779,14 @@ class MarketHub:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Failed to cancel conditional orders on Kill Switch: %s",
+                        redact_secrets(str(exc)),
+                    )
+            if self._oto_disarm_all is not None:
+                try:
+                    oto_disarmed = int(self._oto_disarm_all(reason="kill_switch", kill_switch=True))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Failed to disarm OTO orders on Kill Switch: %s",
                         redact_secrets(str(exc)),
                     )
             try:
@@ -1736,12 +1805,16 @@ class MarketHub:
                             "Failed to cancel broker stop orders on Kill Switch: %s",
                             redact_secrets(str(stop_exc)),
                         )
-                total_cancelled = cancelled + broker_stops_cancelled + conditional_cancelled
+                total_cancelled = (
+                    cancelled + broker_stops_cancelled + conditional_cancelled + oto_disarmed
+                )
                 parts = [f"активных: {cancelled}"]
                 if broker_stops_cancelled > 0:
                     parts.append(f"серверных стопов: {broker_stops_cancelled}")
                 if conditional_cancelled > 0:
                     parts.append(f"локальных условных: {conditional_cancelled}")
+                if oto_disarmed > 0:
+                    parts.append(f"OTO снято: {oto_disarmed}")
                 notice = f"Отменено заявок ({total_cancelled}): " + ", ".join(parts) + "."
             except ReadOnlyBrokerError:
                 cancelled = 0
@@ -1750,8 +1823,9 @@ class MarketHub:
                     "Торговля остановлена локально. "
                     "В режиме T-Invest Read-Only отмена заявок у брокера заблокирована"
                     + (
-                        f" (отменено локальных условных: {conditional_cancelled})."
-                        if conditional_cancelled > 0
+                        f" (отменено локальных условных: {conditional_cancelled}, "
+                        f"OTO снято: {oto_disarmed})."
+                        if (conditional_cancelled > 0 or oto_disarmed > 0)
                         else "."
                     )
                 )
@@ -1762,7 +1836,7 @@ class MarketHub:
                     "Торговля остановлена локально, но отмена заявок у брокера "
                     f"завершилась ошибкой: {redact_secrets(str(exc))}"
                 )
-            cancelled += broker_stops_cancelled + conditional_cancelled
+            cancelled += broker_stops_cancelled + conditional_cancelled + oto_disarmed
         else:
             notice = "Блокировка торговли снята пользователем."
 
@@ -1980,6 +2054,18 @@ class MarketHub:
                 update_fn = getattr(self._transaction_service, "update_transaction_fill", None)
                 if callable(update_fn):
                     update_fn(fill_ev.order_id, fill_ev.price, status="FILLED")
+            if fill_ev.event in ("FILLED", "PARTIAL") and self._oto_order_callback is not None:
+                try:
+                    oto_res = self._oto_order_callback(
+                        fill_ev.order_id,
+                        status=fill_ev.event,
+                        filled_lots=fill_ev.lots,
+                        fill_price=fill_ev.price,
+                    )
+                    if inspect.isawaitable(oto_res):
+                        await oto_res
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("OTO fill hook failed: %s", redact_secrets(str(exc)))
 
         all_order_events = self._drain_order_updates(client_id=client_id)
         serialized_events = [ev.model_dump(mode="json") for ev in all_order_events]

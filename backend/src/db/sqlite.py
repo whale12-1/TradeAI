@@ -907,6 +907,49 @@ class BrokerTransactionRecord(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
+class OtoLinkedOrderRecord(Base):
+    """Stage 28B OTO ('По исполнению') linked entry-limit + protective broker-server SL/TP."""
+
+    __tablename__ = "oto_linked_orders"
+    __table_args__ = (
+        Index("ix_oto_linked_orders_status_ticker", "status", "ticker"),
+        Index("ix_oto_linked_orders_entry_order_id", "entry_order_id"),
+    )
+
+    oto_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+    broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    entry_side: Mapped[str] = mapped_column(String(8), nullable=False)
+    entry_lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    entry_price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
+    time_in_force: Mapped[str] = mapped_column(String(16), nullable=False, default="DAY")
+    entry_order_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    sl_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    tp_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    protective_spread_pct: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("0.20")
+    )
+    trigger_venue: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="LOCAL_TERMINAL_ON_FILL"
+    )
+    protection_venue: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="BROKER_SERVER"
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ARMED_WAITING_FILL")
+    filled_lots: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sl_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tp_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -1081,6 +1124,18 @@ def _ensure_stage28_tables(engine: Engine) -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_broker_transactions_broker_order_id "
                 "ON broker_transactions (broker_order_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_oto_linked_orders_status_ticker "
+                "ON oto_linked_orders (status, ticker)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_oto_linked_orders_entry_order_id "
+                "ON oto_linked_orders (entry_order_id)"
             )
         )
 

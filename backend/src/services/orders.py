@@ -351,6 +351,7 @@ class OrderDiffService:
         self._news_radar = news_radar
         self._conditional_service: Any | None = None
         self._transaction_service: Any | None = None
+        self._oto_service: Any | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
 
@@ -359,6 +360,9 @@ class OrderDiffService:
 
     def set_transaction_service(self, service: Any | None) -> None:
         self._transaction_service = service
+
+    def set_oto_service(self, service: Any | None) -> None:
+        self._oto_service = service
 
     def _log_tx(self, **kwargs: Any) -> None:
         if self._transaction_service is None:
@@ -2351,6 +2355,21 @@ class OrderDiffService:
                         {
                             "stage": "cancel_local_stop",
                             "id": stop.id,
+                            "error": redact_secrets(str(exc)),
+                        }
+                    )
+            if self._oto_service is not None:
+                try:
+                    disarm_fn = getattr(self._oto_service, "disarm_all", None)
+                    if callable(disarm_fn):
+                        report["disarmed_oto_count"] = int(
+                            disarm_fn(reason="flatten_all", kill_switch=False)
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    report["failed"].append(
+                        {
+                            "stage": "disarm_oto",
+                            "id": "all",
                             "error": redact_secrets(str(exc)),
                         }
                     )

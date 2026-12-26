@@ -47,6 +47,7 @@ from src.api.routers.modules import create_modules_router
 from src.api.routers.news import create_news_router
 from src.api.routers.notifications import create_notifications_router
 from src.api.routers.options import create_options_router
+from src.api.routers.oto import create_oto_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.pocket import create_pocket_router
 from src.api.routers.proxy_settings import create_proxy_settings_router
@@ -92,6 +93,7 @@ from src.services.calendar import CalendarService
 from src.services.chart import ChartService
 from src.services.conditional_orders import ConditionalOrderService
 from src.services.diagnostics_bundle import DiagnosticsBundleService
+from src.services.forward_telemetry import ForwardTestTelemetryService
 from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
 from src.services.journal_unified import UnifiedJournalService
@@ -99,6 +101,7 @@ from src.services.market_hub import MarketHub
 from src.services.news_radar import NewsRadarService
 from src.services.notifications import NotificationService
 from src.services.orders import OrderDiffService
+from src.services.oto_orders import OtoOrderService
 from src.services.post_trade import PostTradeService
 from src.services.preferences import PreferencesService
 from src.services.proxy_settings import ProxySettingsService
@@ -372,6 +375,17 @@ def create_app(
     order_service.set_conditional_service(conditional_service)
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
+    oto_service = OtoOrderService(
+        session_factory=session_factory,
+        market_hub=hub,
+        order_service=order_service,
+        transaction_service=transaction_service,
+        notification_service=notification_service,
+    )
+    order_service.set_oto_service(oto_service)
+    hub.set_oto_order_callback(oto_service.on_order_update)
+    hub.set_oto_disarm_all(oto_service.disarm_all)
+    forward_telemetry_service = ForwardTestTelemetryService(session_factory)
     pocket_service = TransactionPocketService(
         session_factory, hub, order_service, notification_service
     )
@@ -410,6 +424,7 @@ def create_app(
         session_factory=session_factory,
         market_hub=hub,
         conditional_service=conditional_service,
+        oto_service=oto_service,
     )
     hub.set_on_broker_recovered(
         lambda: reconciliation_service.reconcile(trigger="broker_recovered")
@@ -970,6 +985,8 @@ def create_app(
     application.state.diagnostics_bundle_service = diagnostics_bundle_service
     application.state.pocket_service = pocket_service
     application.state.transaction_service = transaction_service
+    application.state.oto_service = oto_service
+    application.state.forward_telemetry_service = forward_telemetry_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
     application.state.replay_service = replay_service
@@ -1007,6 +1024,7 @@ def create_app(
     application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
     application.include_router(create_transactions_router(transaction_service))
+    application.include_router(create_oto_router(oto_service))
     application.include_router(create_pocket_router(pocket_service))
     application.include_router(create_chart_router(chart_service))
     application.include_router(create_calendar_router(calendar_service))
@@ -1080,7 +1098,12 @@ def create_app(
     )
     application.include_router(create_plugins_router(plugin_manager))
     application.include_router(create_replay_router(replay_service))
-    application.include_router(create_bots_router(bot_runner))
+    application.include_router(
+        create_bots_router(
+            bot_runner,
+            forward_telemetry_service=forward_telemetry_service,
+        )
+    )
     application.include_router(
         create_options_router(
             options_chain_service,
