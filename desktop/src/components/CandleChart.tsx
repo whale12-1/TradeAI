@@ -1,5 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { patchChartAnnotation, type ChartAnnotationView } from "../lib/chartApi";
+import {
+  createChartAnnotation,
+  deleteChartAnnotation,
+  listChartAnnotations,
+  patchChartAnnotation,
+  type ChartAnnotationPatchPayload,
+  type ChartAnnotationView,
+} from "../lib/chartApi";
+import {
+  ChartDrawingOverlay,
+  type DrawingAnchorPoint,
+  type DrawingToolKind,
+} from "./chart/ChartDrawingOverlay";
 import type { ChartAnalyticsState } from "./chart/ChartToolsLayer";
 import { Bell, Camera, ExternalLink, Layers, Loader2, Minus, Newspaper, Scissors, Shield, Sparkles, X } from "lucide-react";
 import {
@@ -575,6 +587,12 @@ export function CandleChart({
   const [rulerActive, setRulerActive] = useState(false);
   const [rulerPoints, setRulerPoints] = useState<Array<{ time: number; price: string }>>([]);
   const rulerResult = rulerPoints.length === 2 ? { start: rulerPoints[0]!, end: rulerPoints[1]! } : null;
+  const [activeDrawingTool, setActiveDrawingTool] = useState<DrawingToolKind | null>(null);
+  const [drawingPendingPoints, setDrawingPendingPoints] = useState<DrawingAnchorPoint[]>([]);
+  const [drawingPreviewPoint, setDrawingPreviewPoint] = useState<{ x: number; y: number } | null>(null);
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [drawingSyncVersion, setDrawingSyncVersion] = useState(0);
+  const [drawingError, setDrawingError] = useState<string | null>(null);
   const [internalShowOrb, setInternalShowOrb] = useState(true);
   const [internalShowNews, setInternalShowNews] = useState(true);
   const [layersOpen, setLayersOpen] = useState(false);
@@ -909,9 +927,58 @@ export function CandleChart({
     setRulerActive(false);
     setRulerPoints([]);
     setLineDrag(null);
+    setActiveDrawingTool(null);
+    setDrawingPendingPoints([]);
+    setDrawingPreviewPoint(null);
+    setSelectedAnnotationId(null);
+    setDrawingError(null);
     annotationPatchAbortRef.current?.abort();
     setActiveZoomPreset(isIntradayTimeframe(timeframe) ? "1d" : "all");
   }, [ticker, timeframe]);
+
+  // Load persisted chart drawings on mount and on ticker/timeframe switch.
+  useEffect(() => {
+    const controller = new AbortController();
+    const targetTicker = ticker;
+    void listChartAnnotations(ticker, timeframe, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted && activeTickerRef.current === targetTicker) {
+          setPersistedAnnotations(items);
+        }
+      })
+      .catch(() => {
+        // Keep chart usable when annotations endpoint is unavailable in offline/mocked modes.
+      });
+    return () => controller.abort();
+  }, [ticker, timeframe]);
+
+  // Delete selected drawing via Delete / Backspace outside editable fields.
+  useEffect(() => {
+    if (!selectedAnnotationId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const id = selectedAnnotationId;
+      setSelectedAnnotationId(null);
+      void deleteChartAnnotation(id)
+        .then(() => {
+          setPersistedAnnotations((current) => current.filter((item) => item.id !== id));
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedAnnotationId]);
 
   useEffect(() => {
     setActiveNewsPopup(null);
@@ -935,6 +1002,11 @@ export function CandleChart({
         setChartToolsOpen(false);
         setRiskFirstOpen(false);
         setLineDrag(null);
+        setActiveDrawingTool(null);
+        setDrawingPendingPoints([]);
+        setDrawingPreviewPoint(null);
+        setSelectedAnnotationId(null);
+        setDrawingError(null);
         setDrawMode((prev) => (prev !== "none" ? "none" : prev));
         // Stage 22-QA: Escape must also disarm the chart ruler tool.
         setRulerActive(false);
@@ -984,9 +1056,11 @@ export function CandleChart({
       return;
     }
     chart.applyOptions({
-      handleScroll: { pressedMouseMove: !zoneCaptureActive && !lineDragActive },
+      handleScroll: {
+        pressedMouseMove: !zoneCaptureActive && !lineDragActive && activeDrawingTool === null,
+      },
     });
-  }, [zoneCaptureActive, lineDragActive]);
+  }, [zoneCaptureActive, lineDragActive, activeDrawingTool]);
 
   // Recompute translucent zone overlay & news marker coordinates when inputs change
   useEffect(() => {
@@ -1142,6 +1216,7 @@ export function CandleChart({
       }
       try {
         computeOverlayRect.current();
+        setDrawingSyncVersion((v) => v + 1);
       } catch {
         // Ignore disposed chart notifications during unmount
       }
@@ -1856,6 +1931,7 @@ export function CandleChart({
     const colors = { accent: "#A78BFA", positive: "#22C55E", negative: "#EF4444", warning: "#F59E0B", muted: "#71717A" } as const;
     const styles = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted } as const;
     for (const item of persistedAnnotations) {
+      if (item.type !== "horizontal_level" && item.type !== "price_zone") continue;
       const start = toChartNumber(item.price);
       if (start !== undefined) persistedAnnotationLinesRef.current.push(series.createPriceLine({ price: start, color: colors[item.color], lineWidth: 1, lineStyle: styles[item.style], axisLabelVisible: true, title: item.label || item.type }));
       const end = toChartNumber(item.price_end);
@@ -2659,7 +2735,17 @@ export function CandleChart({
               setPendingRangeAnchor(null);
               setDragRect(null);
               dragStateRef.current = null;
-              setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
+              setDrawMode((prev) => {
+                const next = prev === "select_range" ? "none" : "select_range";
+                if (next === "select_range") {
+                  setRulerActive(false);
+                  setRulerPoints([]);
+                  setActiveDrawingTool(null);
+                  setDrawingPendingPoints([]);
+                  setDrawingPreviewPoint(null);
+                }
+                return next;
+              });
             }}
             title="Выделить зону: Shift + мышь или 2 клика по свечам"
             className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
@@ -2673,7 +2759,7 @@ export function CandleChart({
             <span aria-hidden="true">Зона</span>
           </button>
 
-          <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => !v); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
+          <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => { const next = !v; if (next) { setDrawMode("none"); setActiveDrawingTool(null); setDrawingPendingPoints([]); setDrawingPreviewPoint(null); } return next; }); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
           <button type="button" data-testid="chart-tools-btn" aria-expanded={chartToolsOpen} onClick={() => setChartToolsOpen((v) => !v)} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">Рисовалка</button>
           <button type="button" data-testid="chart-export-png" onClick={handleDownloadPng} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">PNG</button>
 
@@ -3032,7 +3118,13 @@ export function CandleChart({
       {/* Canvas area */}
       <div
         ref={canvasWrapRef}
-        className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" || shiftHeld ? "cursor-crosshair" : ""}`}
+        onWheel={() => setDrawingSyncVersion((v) => v + 1)}
+        onPointerMove={(e) => {
+          if (e.buttons === 1 && !activeDrawingTool && !zoneCaptureActive && !lineDragActive) {
+            setDrawingSyncVersion((v) => v + 1);
+          }
+        }}
+        className={`flex-1 min-h-0 relative overflow-hidden ${drawMode !== "none" || shiftHeld || activeDrawingTool !== null ? "cursor-crosshair" : ""}`}
       >
         <div ref={containerRef} className="w-full h-full" data-testid="candle-chart-canvas" />
 
@@ -3099,7 +3191,216 @@ export function CandleChart({
           return <button key={`annotation-drag-${item.id}`} type="button" data-testid={`annotation-drag-${item.id}`} aria-label={`Перетащить уровень ${item.id}`} style={{ top: Math.max(0, Number(coordinate) - 7) }} className="absolute left-2 z-20 h-4 w-5 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px]" onPointerDown={(e) => startLineDrag("annotation", item.id, item.price, e)} onPointerMove={(e) => moveLineDrag(item.price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>↕</button>;
         })}
 
-        {(chartToolsOpen || chartAnalytics.indicators || chartAnalytics.vpvr || chartAnalytics.compare) && <Suspense fallback={null}><ChartToolsLayer ticker={ticker} timeframe={timeframe} controlsOpen={chartToolsOpen} onClose={() => setChartToolsOpen(false)} onAnnotations={setPersistedAnnotations} onAnalytics={setChartAnalytics} /></Suspense>}
+        <ChartDrawingOverlay
+          annotations={persistedAnnotations}
+          chart={chartRef.current}
+          series={candleSeriesRef.current}
+          candles={normalizedCandles}
+          containerWidth={canvasWrapRef.current?.clientWidth || containerRef.current?.clientWidth || 640}
+          containerHeight={canvasWrapRef.current?.clientHeight || containerRef.current?.clientHeight || 360}
+          syncVersion={drawingSyncVersion}
+          interactive={!rulerActive && !zoneCaptureActive && !lineDragActive}
+          activeTool={activeDrawingTool}
+          pendingPoints={drawingPendingPoints}
+          previewPoint={drawingPreviewPoint}
+          selectedId={selectedAnnotationId}
+          onSelect={setSelectedAnnotationId}
+          onPatch={async (id: string, patch: ChartAnnotationPatchPayload) => {
+            const targetTicker = ticker;
+            annotationPatchAbortRef.current?.abort();
+            const controller = new AbortController();
+            annotationPatchAbortRef.current = controller;
+            try {
+              const updated = await patchChartAnnotation(id, patch, controller.signal);
+              if (!controller.signal.aborted && activeTickerRef.current === targetTicker) {
+                setPersistedAnnotations((current) =>
+                  current.map((item) => (item.id === updated.id ? updated : item)),
+                );
+              }
+            } catch (err) {
+              if (!controller.signal.aborted) {
+                setDrawingError(err instanceof Error ? err.message : "Не удалось обновить фигуру");
+              }
+            }
+          }}
+          onDelete={async (id: string) => {
+            try {
+              await deleteChartAnnotation(id);
+              setPersistedAnnotations((current) => current.filter((item) => item.id !== id));
+              setSelectedAnnotationId((curr) => (curr === id ? null : curr));
+            } catch (err) {
+              setDrawingError(err instanceof Error ? err.message : "Не удалось удалить фигуру");
+            }
+          }}
+          resolveAnchorFromClient={(clientX, clientY) => {
+            const wrap = canvasWrapRef.current;
+            const series = candleSeriesRef.current;
+            if (!wrap || !series) return null;
+            const rect = wrap.getBoundingClientRect();
+            const relX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+            const relY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+            const snappedCandle = resolveCandleAtClientX(clientX);
+            const rawPrice =
+              typeof series.coordinateToPrice === "function"
+                ? series.coordinateToPrice(relY)
+                : null;
+            const fallbackPrice = toChartNumber(quote?.last_price ?? normalizedCandles[normalizedCandles.length - 1]?.candle.close);
+            const effPrice =
+              rawPrice !== null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) > 0
+                ? Number(rawPrice)
+                : fallbackPrice;
+            if (effPrice === undefined || effPrice <= 0) return null;
+            const snappedPrice = snapCanvasPriceToStep(effPrice, priceStepRef.current);
+            const tsSec = snappedCandle
+              ? Number(snappedCandle.time)
+              : normalizedCandles[normalizedCandles.length - 1]
+                ? Number(normalizedCandles[normalizedCandles.length - 1]!.time)
+                : Math.floor(Date.now() / 1000);
+            return {
+              x: relX,
+              y: relY,
+              tsIso: new Date(tsSec * 1000).toISOString(),
+              price: snappedPrice,
+            };
+          }}
+        />
+
+        {activeDrawingTool && (
+          <>
+            <div
+              data-testid="chart-drawing-status"
+              className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-2.5 py-1 text-[10.5px] text-[var(--text-primary)] shadow"
+            >
+              {activeDrawingTool === "horizontal_level" && "Уровень: кликните цену · Esc — отмена"}
+              {activeDrawingTool === "trendline" && `Тренд (${drawingPendingPoints.length + 1}/2) · Esc — отмена`}
+              {activeDrawingTool === "parallel_channel" && `Канал (${drawingPendingPoints.length + 1}/3) · Esc — отмена`}
+              {activeDrawingTool === "rectangle" && `Прямоугольник (${drawingPendingPoints.length + 1}/2) · Esc — отмена`}
+              {activeDrawingTool === "fib_retracement" && `Фибоначчи (${drawingPendingPoints.length + 1}/2) · Esc — отмена`}
+            </div>
+            <div
+              data-testid="chart-drawing-capture"
+              role="presentation"
+              className="absolute inset-0 z-[18] cursor-crosshair bg-transparent"
+              onPointerMove={(e) => {
+                const wrap = canvasWrapRef.current;
+                if (!wrap) return;
+                const rect = wrap.getBoundingClientRect();
+                setDrawingPreviewPoint({
+                  x: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
+                  y: Math.max(0, Math.min(rect.height, e.clientY - rect.top)),
+                });
+              }}
+              onClick={async (e) => {
+                e.stopPropagation();
+                const wrap = canvasWrapRef.current;
+                const series = candleSeriesRef.current;
+                if (!wrap || !series) return;
+                const rect = wrap.getBoundingClientRect();
+                const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                const relY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                const snappedCandle = resolveCandleAtClientX(e.clientX);
+                const rawPrice =
+                  typeof series.coordinateToPrice === "function"
+                    ? series.coordinateToPrice(relY)
+                    : null;
+                const fallbackPrice = toChartNumber(quote?.last_price ?? normalizedCandles[normalizedCandles.length - 1]?.candle.close);
+                const effPrice =
+                  rawPrice !== null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) > 0
+                    ? Number(rawPrice)
+                    : fallbackPrice;
+                if (effPrice === undefined || effPrice <= 0) return;
+                const snappedPrice = snapCanvasPriceToStep(effPrice, priceStepRef.current);
+                const tsSec = snappedCandle
+                  ? Number(snappedCandle.time)
+                  : normalizedCandles[normalizedCandles.length - 1]
+                    ? Number(normalizedCandles[normalizedCandles.length - 1]!.time)
+                    : Math.floor(Date.now() / 1000);
+                const anchor: DrawingAnchorPoint = {
+                  x: relX,
+                  y: relY,
+                  tsIso: new Date(tsSec * 1000).toISOString(),
+                  price: snappedPrice,
+                };
+                const required =
+                  activeDrawingTool === "horizontal_level"
+                    ? 1
+                    : activeDrawingTool === "parallel_channel"
+                      ? 3
+                      : 2;
+                const nextPoints = [...drawingPendingPoints, anchor];
+                if (nextPoints.length < required) {
+                  setDrawingPendingPoints(nextPoints);
+                  return;
+                }
+                const tool = activeDrawingTool;
+                setActiveDrawingTool(null);
+                setDrawingPendingPoints([]);
+                setDrawingPreviewPoint(null);
+                setDrawingError(null);
+                try {
+                  const p1 = nextPoints[0]!;
+                  const p2 = nextPoints[1] ?? null;
+                  const p3 = nextPoints[2] ?? null;
+                  const created = await createChartAnnotation({
+                    ticker,
+                    timeframe,
+                    type: tool,
+                    price: p1.price,
+                    price_end: tool === "horizontal_level" ? null : (p2?.price ?? null),
+                    price_channel: tool === "parallel_channel" ? (p3?.price ?? null) : null,
+                    ts_start: tool === "horizontal_level" ? null : p1.tsIso,
+                    ts_end: tool === "horizontal_level" ? null : (p2?.tsIso ?? null),
+                    ts_channel: tool === "parallel_channel" ? (p3?.tsIso ?? null) : null,
+                    label: null,
+                    style: "solid",
+                    color: "accent",
+                    locked: false,
+                  });
+                  setPersistedAnnotations((curr) => [...curr, created]);
+                  setSelectedAnnotationId(created.id);
+                } catch (err) {
+                  setDrawingError(err instanceof Error ? err.message : "Не удалось сохранить фигуру");
+                }
+              }}
+            />
+          </>
+        )}
+
+        {drawingError && (
+          <div
+            data-testid="chart-drawing-error"
+            className="absolute bottom-2 right-2 z-30 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[10px] text-[var(--color-down)]"
+          >
+            {drawingError}
+          </div>
+        )}
+
+        {(chartToolsOpen || chartAnalytics.indicators || chartAnalytics.vpvr || chartAnalytics.compare) && (
+          <Suspense fallback={null}>
+            <ChartToolsLayer
+              ticker={ticker}
+              timeframe={timeframe}
+              controlsOpen={chartToolsOpen}
+              annotations={persistedAnnotations}
+              activeDrawingTool={activeDrawingTool}
+              onSelectDrawingTool={(tool) => {
+                setActiveDrawingTool(tool);
+                setDrawingPendingPoints([]);
+                setDrawingPreviewPoint(null);
+                setDrawingError(null);
+                if (tool !== null) {
+                  setRulerActive(false);
+                  setRulerPoints([]);
+                  setDrawMode("none");
+                  setChartToolsOpen(false);
+                }
+              }}
+              onClose={() => setChartToolsOpen(false)}
+              onAnnotations={setPersistedAnnotations}
+              onAnalytics={setChartAnalytics}
+            />
+          </Suspense>
+        )}
         {presetMissing.length > 0 && <div data-testid="preset-missing-series" className="absolute bottom-8 left-2 z-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">Нет серверных данных: {presetMissing.join(", ")}</div>}
         {rulerActive && <button type="button" data-testid="chart-ruler-overlay" className="absolute inset-0 z-10 cursor-crosshair bg-transparent" onClick={() => { const indexed = normalizedCandles[rulerPoints.length === 0 ? 0 : normalizedCandles.length - 1]; if (!indexed) return; const next = [...rulerPoints, { time: Number(indexed.time) * 1000, price: indexed.candle.close }].slice(-2); setRulerPoints(next); }} aria-label="Поставить точку линейки" />}
         {rulerResult && <div data-testid="chart-ruler-result" className="absolute left-2 top-2 z-30 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-num tabular-nums">2 точки · {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.start.time))} — {new Intl.DateTimeFormat("ru-RU").format(new Date(rulerResult.end.time))} · {formatPrice(rulerResult.start.price)} → {formatPrice(rulerResult.end.price)}</div>}

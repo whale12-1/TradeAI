@@ -6,8 +6,18 @@ import type { Timeframe } from "../../types/market";
 import { toChartNumber } from "../../lib/format";
 import { Button, Input, Select } from "../ui";
 
+import type { DrawingToolKind } from "./ChartDrawingOverlay";
+
 export interface ChartAnalyticsState { indicators: IndicatorsResponse | null; vpvr: VpvrResponse | null; compare: CompareResponse | null }
-interface Props { ticker: string; timeframe: Timeframe; controlsOpen?: boolean; onClose: () => void; onAnnotations: (items: ChartAnnotationView[]) => void; onAnalytics?: (state: ChartAnalyticsState) => void; onPreset?: (available: { ema20: boolean; ema50: boolean; vwap: boolean }, missing: string[]) => void }
+interface Props { ticker: string; timeframe: Timeframe; controlsOpen?: boolean; annotations?: ChartAnnotationView[]; activeDrawingTool?: DrawingToolKind | null; onSelectDrawingTool?: (tool: DrawingToolKind | null) => void; onClose: () => void; onAnnotations: (items: ChartAnnotationView[]) => void; onAnalytics?: (state: ChartAnalyticsState) => void; onPreset?: (available: { ema20: boolean; ema50: boolean; vwap: boolean }, missing: string[]) => void }
+
+const DRAWING_TOOL_OPTIONS: Array<{ kind: DrawingToolKind; label: string }> = [
+  { kind: "horizontal_level", label: "Уровень" },
+  { kind: "trendline", label: "Тренд" },
+  { kind: "parallel_channel", label: "Канал" },
+  { kind: "rectangle", label: "Прямоугольник" },
+  { kind: "fib_retracement", label: "Фибоначчи" },
+];
 
 function IndicatorPane({ response }: { response: IndicatorsResponse }) {
   const refs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -32,18 +42,24 @@ function IndicatorPane({ response }: { response: IndicatorsResponse }) {
   return <div data-testid="indicator-subpanes" className="pointer-events-auto absolute inset-x-0 bottom-0 z-10 max-h-[34%] overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95">{paneSeries.map((item) => <div key={item.id} className="relative h-[82px] border-b border-[var(--border-subtle)]"><span className="absolute left-2 top-1 z-10 text-[9px] text-[var(--text-muted)]">{item.kind}</span><div ref={(node) => { refs.current[item.id] = node; }} className="h-full w-full" /></div>)}</div>;
 }
 
-export function ChartToolsLayer({ ticker, timeframe, controlsOpen = true, onClose, onAnnotations, onAnalytics, onPreset }: Props) {
-  const [annotations, setAnnotations] = useState<ChartAnnotationView[]>([]); const [presets, setPresets] = useState<IndicatorPresetView[]>([]); const [metadata, setMetadata] = useState<IndicatorMetadata[]>([]); const [selected, setSelected] = useState<IndicatorSpec[]>([]); const [price, setPrice] = useState(""); const [label, setLabel] = useState(""); const [global, setGlobal] = useState(false); const [error, setError] = useState<string | null>(null); const [analytics, setAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
+export function ChartToolsLayer({ ticker, timeframe, controlsOpen = true, annotations: externalAnnotations, activeDrawingTool = null, onSelectDrawingTool, onClose, onAnnotations, onAnalytics, onPreset }: Props) {
+  const [internalAnnotations, setInternalAnnotations] = useState<ChartAnnotationView[]>([]);
+  const annotations = externalAnnotations ?? internalAnnotations;
+  const setAnnotations = useCallback((next: ChartAnnotationView[]) => {
+    setInternalAnnotations(next);
+    onAnnotations(next);
+  }, [onAnnotations]);
+  const [presets, setPresets] = useState<IndicatorPresetView[]>([]); const [metadata, setMetadata] = useState<IndicatorMetadata[]>([]); const [selected, setSelected] = useState<IndicatorSpec[]>([]); const [price, setPrice] = useState(""); const [label, setLabel] = useState(""); const [global, setGlobal] = useState(false); const [error, setError] = useState<string | null>(null); const [analytics, setAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
   const [vpvrEnabled, setVpvrEnabled] = useState(false); const [compareEnabled, setCompareEnabled] = useState(false); const [benchmark, setBenchmark] = useState("IMOEX"); const [manualBenchmark, setManualBenchmark] = useState(""); const [compareMode, setCompareMode] = useState<CompareMode>("normalized_pct"); const loadController = useRef<AbortController | null>(null); const runController = useRef<AbortController | null>(null); const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; loadController.current?.abort(); runController.current?.abort(); }; }, []);
   const publish = useCallback((next: ChartAnalyticsState) => { setAnalytics(next); onAnalytics?.(next); }, [onAnalytics]);
-  const load = useCallback(async () => { loadController.current?.abort(); const c = new AbortController(); loadController.current = c; try { const [a, p, m] = await Promise.all([listChartAnnotations(ticker, timeframe, c.signal), listIndicatorPresets(c.signal), listIndicatorMetadata(c.signal)]); if (c.signal.aborted || !mountedRef.current) return; setAnnotations(a); setPresets(p); setMetadata(m); onAnnotations(a); } catch (e) { if (!c.signal.aborted && mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка загрузки"); } }, [onAnnotations, ticker, timeframe]);
+  const load = useCallback(async () => { loadController.current?.abort(); const c = new AbortController(); loadController.current = c; try { const [a, p, m] = await Promise.all([listChartAnnotations(ticker, timeframe, c.signal), listIndicatorPresets(c.signal), listIndicatorMetadata(c.signal)]); if (c.signal.aborted || !mountedRef.current) return; setAnnotations(a); setPresets(p); setMetadata(m); } catch (e) { if (!c.signal.aborted && mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка загрузки"); } }, [setAnnotations, ticker, timeframe]);
   useEffect(() => { void load(); return () => loadController.current?.abort(); }, [load]);
   useEffect(() => { publish({ indicators: null, vpvr: null, compare: null }); setVpvrEnabled(false); setCompareEnabled(false); }, [ticker, timeframe, publish]);
   const run = async (work: (signal: AbortSignal) => Promise<ChartAnalyticsState>) => { runController.current?.abort(); const c = new AbortController(); runController.current = c; setError(null); try { const next = await work(c.signal); if (!c.signal.aborted && mountedRef.current) publish(next); } catch (e) { if (!c.signal.aborted && mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка аналитики"); } };
-  const add = async () => { try { const item = await createChartAnnotation({ ticker, timeframe: global ? null : timeframe, type: "horizontal_level", price, price_end: null, ts_start: null, ts_end: null, label: label || null, style: "solid", color: "accent", locked: false }); if (!mountedRef.current) return; const next = [...annotations, item]; setAnnotations(next); onAnnotations(next); setPrice(""); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка создания уровня"); } };
-  const remove = async (id: string) => { try { await deleteChartAnnotation(id); if (!mountedRef.current) return; const next = annotations.filter((a) => a.id !== id); setAnnotations(next); onAnnotations(next); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка удаления уровня"); } };
-  const toggleLock = async (a: ChartAnnotationView) => { try { const updated = await patchChartAnnotation(a.id, { locked: !a.locked }); if (!mountedRef.current) return; const next = annotations.map((x) => x.id === updated.id ? updated : x); setAnnotations(next); onAnnotations(next); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка блокировки уровня"); } };
+  const add = async () => { try { const item = await createChartAnnotation({ ticker, timeframe: global ? null : timeframe, type: "horizontal_level", price, price_end: null, ts_start: null, ts_end: null, label: label || null, style: "solid", color: "accent", locked: false }); if (!mountedRef.current) return; setAnnotations([...annotations, item]); setPrice(""); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка создания уровня"); } };
+  const remove = async (id: string) => { try { await deleteChartAnnotation(id); if (!mountedRef.current) return; setAnnotations(annotations.filter((a) => a.id !== id)); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка удаления уровня"); } };
+  const toggleLock = async (a: ChartAnnotationView) => { try { const updated = await patchChartAnnotation(a.id, { locked: !a.locked }); if (!mountedRef.current) return; setAnnotations(annotations.map((x) => x.id === updated.id ? updated : x)); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка блокировки уровня"); } };
   const applyPreset = (id: string) => {
     if (onPreset && !onAnalytics) {
       const preset = presets.find((item) => item.id === id); if (!preset) return;
@@ -63,6 +79,22 @@ export function ChartToolsLayer({ ticker, timeframe, controlsOpen = true, onClos
     {controlsOpen && <div className="absolute right-2 top-9 z-50 w-[380px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-2xl" data-testid="chart-tools-layer">
       <div className="mb-2 flex items-center justify-between"><strong className="text-xs">Рисовалка и серверная аналитика</strong><Button size="xs" variant="ghost" onClick={onClose}>Закрыть</Button></div>
       {error && <p role="alert" className="text-[11px] text-[var(--color-negative)]">{error}</p>}
+      {onSelectDrawingTool && (
+        <div className="mb-2 flex flex-wrap gap-1" data-testid="chart-drawing-tools-bar">
+          {DRAWING_TOOL_OPTIONS.map((tool) => (
+            <Button
+              key={tool.kind}
+              size="xs"
+              data-testid={`draw-tool-${tool.kind}`}
+              aria-pressed={activeDrawingTool === tool.kind}
+              variant={activeDrawingTool === tool.kind ? "primary" : "ghost"}
+              onClick={() => onSelectDrawingTool(activeDrawingTool === tool.kind ? null : tool.kind)}
+            >
+              {tool.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {issues.length > 0 && <div data-testid="chart-data-issues" className="mb-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 text-[10px] text-[var(--color-warning)]">{issues.map((issue) => issue.code).join(" · ")}</div>}
       <div className="grid grid-cols-[1fr_1fr_auto] gap-1"><Input aria-label="Цена уровня" value={price} onChange={(e) => setPrice(e.target.value.replace(",", "."))} placeholder="Цена" className="font-num"/><Input aria-label="Подпись уровня" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Подпись уровня"/><Button data-testid="annotation-create" size="xs" onClick={() => void add()} disabled={!price}>+</Button></div>
       <label className="mt-1 flex gap-2 text-[10px] text-[var(--text-muted)]"><input type="checkbox" checked={global} onChange={(e) => setGlobal(e.target.checked)}/>Глобальный уровень</label>

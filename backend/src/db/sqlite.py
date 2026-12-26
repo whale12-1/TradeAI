@@ -286,8 +286,10 @@ class ChartAnnotationRecord(Base):
     shape_type: Mapped[str] = mapped_column(String(32), nullable=False)
     price: Mapped[Decimal] = mapped_column(ExactDecimal, nullable=False)
     price_end: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    price_channel: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
     ts_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ts_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ts_channel: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     label: Mapped[str | None] = mapped_column(String(120), nullable=True)
     style: Mapped[str] = mapped_column(String(32), nullable=False, default="solid")
     color: Mapped[str] = mapped_column(String(32), nullable=False, default="accent")
@@ -818,6 +820,18 @@ def _migrate_existing_tables(engine: Engine) -> None:
         conn.execute(
             text("CREATE INDEX IF NOT EXISTS ix_order_diffs_account_id ON order_diffs (account_id)")
         )
+
+        # Phase 2: idempotent chart_annotations columns for parallel_channel
+        ann_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(chart_annotations)")).fetchall()
+        }
+        if ann_cols:
+            if "price_channel" not in ann_cols:
+                conn.execute(
+                    text("ALTER TABLE chart_annotations ADD COLUMN price_channel VARCHAR(40)")
+                )
+            if "ts_channel" not in ann_cols:
+                conn.execute(text("ALTER TABLE chart_annotations ADD COLUMN ts_channel DATETIME"))
 
 
 def _ensure_stage22_tables(engine: Engine) -> None:

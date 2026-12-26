@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import ValidationError
 
 from src.domain.models import Timeframe
 from src.services.chart import (
@@ -39,6 +40,8 @@ def create_chart_router(service: ChartService) -> APIRouter:
             return service.create_annotation(body)
         except ChartConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @router.patch("/annotations/{annotation_id}", response_model=ChartAnnotationView)
     async def update_annotation(
@@ -48,6 +51,8 @@ def create_chart_router(service: ChartService) -> APIRouter:
             return service.update_annotation(annotation_id, body)
         except ChartNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @router.delete("/annotations/{annotation_id}", status_code=204)
     async def delete_annotation(annotation_id: str) -> Response:

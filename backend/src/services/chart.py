@@ -33,9 +33,91 @@ from src.domain.chart_indicators import (
 from src.domain.models import HUNDRED, ZERO, Candle, DecimalModel, Timeframe
 from src.domain.risk_engine import parse_strict_decimal
 
-ShapeType = Literal["horizontal_level", "trendline", "ray", "price_zone"]
+ShapeType = Literal[
+    "horizontal_level",
+    "trendline",
+    "ray",
+    "price_zone",
+    "parallel_channel",
+    "rectangle",
+    "fib_retracement",
+]
 StyleToken = Literal["solid", "dashed", "dotted"]
 ColorToken = Literal["accent", "positive", "negative", "warning", "muted"]
+FIB_RATIOS: tuple[tuple[str, Decimal], ...] = (
+    ("0", Decimal("0")),
+    ("0.236", Decimal("0.236")),
+    ("0.382", Decimal("0.382")),
+    ("0.5", Decimal("0.5")),
+    ("0.618", Decimal("0.618")),
+    ("0.786", Decimal("0.786")),
+    ("1", Decimal("1")),
+)
+_PRICE_QUANT = Decimal("0.000001")
+
+
+def _clean_decimal_price(value: Decimal) -> Decimal:
+    quantized = value.quantize(_PRICE_QUANT)
+    text = format(quantized, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return Decimal(text or "0")
+
+
+def _parse_anchor_ts(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Timestamp must not be boolean.")
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    if isinstance(value, int):
+        return datetime.fromtimestamp(value, tz=UTC)
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    raise ValueError("Invalid timestamp format.")
+
+
+def _compute_fib_levels(price_start: Decimal, price_end: Decimal) -> list[FibLevelView]:
+    span = price_start - price_end
+    return [
+        FibLevelView(ratio=label, price=_clean_decimal_price(price_end + span * ratio))
+        for label, ratio in FIB_RATIOS
+    ]
+
+
+def _compute_channel_rails(
+    *,
+    ts_start: datetime,
+    ts_end: datetime,
+    price_start: Decimal,
+    price_end: Decimal,
+    ts_channel: datetime | None,
+    price_channel: Decimal,
+) -> tuple[Decimal, Decimal]:
+    t1 = Decimal(int(ts_start.timestamp()))
+    t2 = Decimal(int(ts_end.timestamp()))
+    if t2 == t1:
+        raise ValueError("ts_end должна отличаться от ts_start.")
+    t3 = Decimal(int((ts_channel or ts_start).timestamp()))
+    baseline_at_t3 = price_start + (price_end - price_start) * (t3 - t1) / (t2 - t1)
+    delta = price_channel - baseline_at_t3
+    rail_start = _clean_decimal_price(price_start + delta)
+    rail_end = _clean_decimal_price(price_end + delta)
+    if rail_start <= ZERO or rail_end <= ZERO:
+        raise ValueError("Границы параллельного канала должны быть положительными.")
+    return rail_start, rail_end
+
+
+class FibLevelView(DecimalModel):
+    ratio: str
+    price: Decimal
+
+
 IndicatorKind = Literal[
     "SMA",
     "EMA",
@@ -70,17 +152,24 @@ class ChartAnnotationInput(DecimalModel):
     type: ShapeType
     price: Decimal
     price_end: Decimal | None = None
+    price_channel: Decimal | None = None
     ts_start: datetime | None = None
     ts_end: datetime | None = None
+    ts_channel: datetime | None = None
     label: Annotated[str | None, Field(max_length=120)] = None
     style: StyleToken = "solid"
     color: ColorToken = "accent"
     locked: bool = False
 
-    @field_validator("price", "price_end", mode="before")
+    @field_validator("price", "price_end", "price_channel", mode="before")
     @classmethod
     def _decimal(cls, value: Any, info: Any) -> Decimal | None:
         return parse_strict_decimal(value, field_name=str(info.field_name))
+
+    @field_validator("ts_start", "ts_end", "ts_channel", mode="before")
+    @classmethod
+    def _timestamp(cls, value: Any) -> datetime | None:
+        return _parse_anchor_ts(value)
 
     @model_validator(mode="after")
     def _geometry(self) -> ChartAnnotationInput:
@@ -88,16 +177,68 @@ class ChartAnnotationInput(DecimalModel):
         self.timeframe = self.timeframe.strip() if self.timeframe else None
         if not self.ticker or self.price <= 0:
             raise ValueError("ticker и положительная price обязательны.")
-        if self.type in ("trendline", "ray", "price_zone") and self.price_end is None:
+        two_price_types = (
+            "trendline",
+            "ray",
+            "price_zone",
+            "parallel_channel",
+            "rectangle",
+            "fib_retracement",
+        )
+        if self.type in two_price_types and self.price_end is None:
             raise ValueError("Для фигуры требуется price_end.")
         if self.price_end is not None and self.price_end <= 0:
             raise ValueError("price_end должна быть больше нуля.")
-        if self.type in ("trendline", "ray") and (self.ts_start is None or self.ts_end is None):
-            raise ValueError("Для линии требуются ts_start и ts_end.")
-        if self.ts_start and self.ts_end and self.ts_end <= self.ts_start:
+        if self.price_channel is not None and self.price_channel <= 0:
+            raise ValueError("price_channel должна быть больше нуля.")
+        timed_types = ("trendline", "ray", "parallel_channel", "rectangle", "fib_retracement")
+        if self.type in timed_types and (self.ts_start is None or self.ts_end is None):
+            raise ValueError("Для фигуры требуются ts_start и ts_end.")
+        if self.ts_start and self.ts_end and self.ts_start == self.ts_end:
+            raise ValueError("ts_end должна отличаться от ts_start.")
+        if self.type == "ray" and self.ts_start and self.ts_end and self.ts_end <= self.ts_start:
             raise ValueError("ts_end должна быть позже ts_start.")
+        if (
+            self.type in ("trendline", "parallel_channel")
+            and self.ts_start
+            and self.ts_end
+            and self.ts_end < self.ts_start
+            and self.price_end is not None
+        ):
+            self.ts_start, self.ts_end = self.ts_end, self.ts_start
+            self.price, self.price_end = self.price_end, self.price
         if self.type == "price_zone" and self.price_end is not None and self.price_end < self.price:
             self.price, self.price_end = self.price_end, self.price
+        if (
+            self.type == "rectangle"
+            and self.ts_start
+            and self.ts_end
+            and self.price_end is not None
+        ):
+            if self.ts_end < self.ts_start:
+                self.ts_start, self.ts_end = self.ts_end, self.ts_start
+            if self.price_end < self.price:
+                self.price, self.price_end = self.price_end, self.price
+        if self.type == "parallel_channel":
+            if self.price_channel is None:
+                raise ValueError("Для parallel_channel требуется price_channel.")
+            assert (
+                self.ts_start is not None and self.ts_end is not None and self.price_end is not None
+            )
+            _compute_channel_rails(
+                ts_start=self.ts_start,
+                ts_end=self.ts_end,
+                price_start=self.price,
+                price_end=self.price_end,
+                ts_channel=self.ts_channel,
+                price_channel=self.price_channel,
+            )
+        if (
+            self.type == "fib_retracement"
+            and self.price_end is not None
+            and self.price == self.price_end
+        ):
+            raise ValueError("Для fib_retracement требуется price != price_end.")
         return self
 
 
@@ -105,21 +246,31 @@ class ChartAnnotationPatch(DecimalModel):
     timeframe: str | None = None
     price: Decimal | None = None
     price_end: Decimal | None = None
+    price_channel: Decimal | None = None
     ts_start: datetime | None = None
     ts_end: datetime | None = None
+    ts_channel: datetime | None = None
     label: Annotated[str | None, Field(max_length=120)] = None
     style: StyleToken | None = None
     color: ColorToken | None = None
     locked: bool | None = None
 
-    @field_validator("price", "price_end", mode="before")
+    @field_validator("price", "price_end", "price_channel", mode="before")
     @classmethod
     def _decimal(cls, value: Any, info: Any) -> Decimal | None:
         return parse_strict_decimal(value, field_name=str(info.field_name))
 
+    @field_validator("ts_start", "ts_end", "ts_channel", mode="before")
+    @classmethod
+    def _timestamp(cls, value: Any) -> datetime | None:
+        return _parse_anchor_ts(value)
+
 
 class ChartAnnotationView(ChartAnnotationInput):
     id: str
+    levels: list[FibLevelView] = Field(default_factory=list)
+    channel_price_start: Decimal | None = None
+    channel_price_end: Decimal | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -490,19 +641,48 @@ class ChartService:
 
     @staticmethod
     def _annotation(row: ChartAnnotationRecord) -> ChartAnnotationView:
+        shape_type = cast(ShapeType, row.shape_type)
+        ts_start = _utc(row.ts_start) if row.ts_start else None
+        ts_end = _utc(row.ts_end) if row.ts_end else None
+        ts_channel = _utc(row.ts_channel) if row.ts_channel else None
+        levels: list[FibLevelView] = []
+        channel_start: Decimal | None = None
+        channel_end: Decimal | None = None
+        if shape_type == "fib_retracement" and row.price_end is not None:
+            levels = _compute_fib_levels(row.price, row.price_end)
+        elif (
+            shape_type == "parallel_channel"
+            and row.price_end is not None
+            and row.price_channel is not None
+            and ts_start is not None
+            and ts_end is not None
+        ):
+            channel_start, channel_end = _compute_channel_rails(
+                ts_start=ts_start,
+                ts_end=ts_end,
+                price_start=row.price,
+                price_end=row.price_end,
+                ts_channel=ts_channel,
+                price_channel=row.price_channel,
+            )
         return ChartAnnotationView(
             id=row.id,
             ticker=row.ticker,
             timeframe=row.timeframe,
-            type=cast(ShapeType, row.shape_type),
+            type=shape_type,
             price=row.price,
             price_end=row.price_end,
-            ts_start=_utc(row.ts_start) if row.ts_start else None,
-            ts_end=_utc(row.ts_end) if row.ts_end else None,
+            price_channel=row.price_channel,
+            ts_start=ts_start,
+            ts_end=ts_end,
+            ts_channel=ts_channel,
             label=row.label,
             style=cast(StyleToken, row.style),
             color=cast(ColorToken, row.color),
             locked=row.locked,
+            levels=levels,
+            channel_price_start=channel_start,
+            channel_price_end=channel_end,
             created_at=_utc(row.created_at),
             updated_at=_utc(row.updated_at),
         )
@@ -549,8 +729,10 @@ class ChartService:
                 shape_type=body.type,
                 price=body.price,
                 price_end=body.price_end,
+                price_channel=body.price_channel,
                 ts_start=body.ts_start,
                 ts_end=body.ts_end,
+                ts_channel=body.ts_channel,
                 label=body.label,
                 style=body.style,
                 color=body.color,
@@ -569,15 +751,27 @@ class ChartService:
             row = session.get(ChartAnnotationRecord, annotation_id)
             if row is None:
                 raise ChartNotFoundError(annotation_id)
-            data = self._annotation(row).model_dump()
+            existing = self._annotation(row)
+            data = existing.model_dump(
+                exclude={
+                    "id",
+                    "levels",
+                    "channel_price_start",
+                    "channel_price_end",
+                    "created_at",
+                    "updated_at",
+                }
+            )
             data.update(patch.model_dump(exclude_unset=True))
             validated = ChartAnnotationInput.model_validate(data)
             for field in (
                 "timeframe",
                 "price",
                 "price_end",
+                "price_channel",
                 "ts_start",
                 "ts_end",
+                "ts_channel",
                 "label",
                 "style",
                 "color",
