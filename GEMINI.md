@@ -1,8 +1,15 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
-## Stage Summaries (Stage 20C → Stage 25)
+## Stage Summaries (Stage 20C → Stage 26)
 
 Newest-first summaries of completed stages. Every bullet below remains an active invariant.
+
+### Stage 26 — Near-Term Market Regime Diagnostics & Anti-Ruin Tactical Sleeve (SHADOW-only)
+
+- **Live MOEX Diagnostics & Anti-Ruin Audit:** Refreshed all universes strictly over TLS through `2026-12-25` (`605,745` Parquet rows, `22` continuous `*_CONT` bundles, `499` IV snapshots, live `moex_zcyc`: `key_rate=14.00%`, `10y-1y=+2.95%`, `LQDT` `30d=14.60%`). Created pure-`Decimal` scripts `backend/scripts/research_market_regime.py` and `backend/scripts/research_tactical_near_term.py` + Russian report `docs/research/tactical_market_2026_report.md`. Proved `15m` (`0/18` TQBR, `0/4` FORTS) and `1h` EOD-flat (`18/18` runs negative) are `COST_DOMINATED`, while `TQBR` MR/momentum and `forts_parabolic_short_carry` bleed heavily in the current regime.
+- **3 New Orthogonal Tactical Strategies (`backend/src/bots/tactical_strategies.py`, `21 -> 24` registered):** Added stateless pure-`Decimal`, strictly `prefix-invariant` `tactical_dated_vol_breakout`, `tactical_asymmetric_carry_trend` (slashed perpetual funding bleed by `99.77%`, `129 ₽` vs `55,457 ₽`, `3/3` WF folds on `RU_MACRO`), and `tactical_intraday_e2c_impulse` (registered via `strategies.py` + `search.py`; frozen `runner.py` / `evaluator.py` / `Portable Alpha` untouched).
+- **Honest 3-Leg Anti-Ruin Sleeve (`SHADOW`-only):** Only `FORTS_PERP:volatility_squeeze`, `FORTS_PERP:forts_carry_trend`, and `RU_MACRO:volatility_squeeze` cleared BOTH full-history & `365d` `Stress 2× > 0` with `DD <= 6.0%`. Combined `Risk Parity + 80% LQDT`: Raw `+3.13%` / `+LQDT +14.17%`, `S2x +1.79%`, `Max DD 3.29%` (S2x `4.09%`), `p95 DD 4.46%`, `p99 DD 6.06%`, `P(DD>12%)=0.00%`, `WW=-0.83%`, `WM=-1.80%`, `5/5` positive years (`max_share=26.70%`), `ROBUST_PLATEAU`; **honest `DSR(n_trials=222)=0.6289` (`OVERFIT_RISK`)** keeps deployment strictly **`SHADOW`-only**.
+- **Guarded Preset, `/тактика` Playbook & UI:** Added `POST /api/v1/bots/presets/sandbox-tactical-near-term` (`runner_presets.py` + `routers/bots.py`, zero edits to `runner.py`; `SHADOW`-only, `risk_pct=0.35%`, `cluster<=1.50%`, `E2C>=4.0`, `daily_stop=1.50%`, `dd_throttle=3.00%`, hard-blocked in `tinvest_live` & `tinvest_readonly` + Kill Switch, preserves `pa_*` bots), 5th built-in playbook `/тактика` (`ai_playbooks.py`, read-only + pinnable `kpi_grid`), and restrained `Тактика (SHADOW)` button + `SHADOW · Анти-слив` badge in `AutopilotRiskBar.tsx` / `AutopilotView.tsx` (zero `TopBar`/`StatusBar` changes).
 
 ### Stage 25 — Agentic AI Layer (OpenBB Workspace Patterns + Dual-Era MCP `2026-07-28`)
 

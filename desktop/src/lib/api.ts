@@ -1897,6 +1897,18 @@ export async function deploySandboxGlobalMacroPreset(): Promise<DeploySandboxFor
   );
 }
 
+export async function deploySandboxTacticalNearTermPreset(
+  signal?: AbortSignal,
+): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>(
+    "/api/v1/bots/presets/sandbox-tactical-near-term",
+    {
+      method: "POST",
+      signal,
+    },
+  );
+}
+
 export async function fetchBasisRadar(
   limit = 12,
   signal?: AbortSignal,

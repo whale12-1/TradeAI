@@ -116,6 +116,18 @@ BUILTIN_PLAYBOOKS: tuple[dict[str, Any], ...] = (
         "prompt_template": "Покажи сводку по ботам, Drift Guard и кандидатам Walk-Forward.",
         "tools": ["bots_tournament", "walk_forward_latest"],
     },
+    {
+        "slug": "тактика",
+        "title": "Тактика (1–3 мес · Анти-слив)",
+        "description": (
+            "Ближайший режим MOEX/FORTS, дисциплина E2C, LQDT-защита и тактические SHADOW-боты"
+        ),
+        "prompt_template": (
+            "Покажи тактический режим рынка на ближайшие 1–3 месяца, E2C и статус "
+            "анти-слив SHADOW-ботов."
+        ),
+        "tools": ["bots_tournament", "daily_brief"],
+    },
 )
 
 
@@ -284,6 +296,13 @@ class AiPlaybookService:
                 "сводка по ботам",
                 "кандидаты walk-forward",
                 "drift guard",
+            ),
+            "тактика": (
+                "тактик",
+                "режим рынка",
+                "анти-слив",
+                "ближайшие 1-3 месяца",
+                "ближайшие 1–3 месяца",
             ),
         }
         playbooks = self.list_playbooks()
@@ -572,6 +591,103 @@ class AiPlaybookService:
                     items=[
                         KpiGridItem(label="Ботов всего", value=str(bots_count), tone="neutral"),
                         KpiGridItem(label="Активных", value=str(active_count), tone="accent"),
+                    ]
+                ).model_dump(mode="json"),
+                refresh_descriptor={"kind": "quant_summary"},
+            )
+
+        elif pb.slug == "тактика":
+            tact_total = 0
+            tact_shadow = 0
+            shadow_all = 0
+            drift_paused_or_frozen = 0
+            if self._bot_runner is not None:
+                try:
+                    tournament = self._bot_runner.get_tournament()
+                    bots = tournament.get("bots") or []
+                    for b in bots:
+                        bid = str(b.get("bot_id") or b.get("id") or "")
+                        mode = str(b.get("mode") or "")
+                        if mode == "SHADOW":
+                            shadow_all += 1
+                        if mode in ("PAUSED", "FROZEN"):
+                            drift_paused_or_frozen += 1
+                        if bid.startswith("tact_"):
+                            tact_total += 1
+                            if mode == "SHADOW":
+                                tact_shadow += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Tactical playbook tournament error: %s", exc)
+            if self._ai_advisor is not None:
+                try:
+                    brief = await self._ai_advisor.daily_brief()
+                    if brief.terminal.total_equity_rub is not None:
+                        lines.append(
+                            f"- Текущий капитал терминала: **{brief.terminal.total_equity_rub} ₽**"
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Tactical playbook daily brief error: %s", exc)
+            lines.extend(
+                [
+                    f"- Тактические боты (`tact_*`): **{tact_total}** "
+                    f"(в SHADOW: **{tact_shadow}**)",
+                    f"- Всего ботов в SHADOW: **{shadow_all}** | "
+                    f"PAUSED/FROZEN (Drift Guard): **{drift_paused_or_frozen}**",
+                    "- Дисциплина `E2C`: **15m** полностью `COST_DOMINATED` (не торговать); "
+                    "**1h EOD-flat** убыточен во всех 18/18 прогонах; предпочтительны **1d** "
+                    "срочные фьючерсы `0 б.п./день` и строгие `E2C >= 4.0`.",
+                    "- Анти-слив: риск на сделку **`<= 0.35%`**, heat **`<= 3.50%`**, "
+                    "кластер **`<= 1.50%`**, дневной стоп **`1.50%`** (3 убытка -> PAUSED, "
+                    "DD `>= 5.00%` -> FROZEN).",
+                    "- Базовая защита капитала: **`LQDT`** (~`14.6%` годовых на 30д); "
+                    "тактический рукав остаётся строго в **`SHADOW`** (`DSR(222)=0.6289`).",
+                ]
+            )
+            citations.extend(
+                [
+                    AiCitation(
+                        id="cit-tact-autopilot",
+                        label="Автопилот · SHADOW",
+                        widget_type="autopilot",
+                        as_of_utc=as_of,
+                    ),
+                    AiCitation(
+                        id="cit-tact-screener",
+                        label="Скринер · E2C",
+                        widget_type="screener",
+                        as_of_utc=as_of,
+                    ),
+                    AiCitation(
+                        id="cit-tact-bonds",
+                        label="Облигации · LQDT/ОФЗ",
+                        widget_type="bonds",
+                        as_of_utc=as_of,
+                    ),
+                ]
+            )
+            pinnable = AiWidgetSpecV1(
+                widget_id=f"aiw-tactical-{uuid.uuid4().hex[:8]}",
+                title="Тактика (1–3 мес · Анти-слив)",
+                renderer="kpi_grid",
+                subtitle="Read-only · SHADOW мониторинг",
+                updated_at_utc=as_of,
+                source_citations=citations,
+                payload=KpiGridPayload(
+                    items=[
+                        KpiGridItem(label="tact_* ботов", value=str(tact_total), tone="accent"),
+                        KpiGridItem(label="tact_* SHADOW", value=str(tact_shadow), tone="positive"),
+                        KpiGridItem(
+                            label="PAUSED/FROZEN",
+                            value=str(drift_paused_or_frozen),
+                            tone="warning" if drift_paused_or_frozen > 0 else "neutral",
+                        ),
+                        KpiGridItem(
+                            label="Макс. риск/сделка", value="0.35", unit="%", tone="neutral"
+                        ),
+                        KpiGridItem(
+                            label="Портф. heat cap", value="3.50", unit="%", tone="neutral"
+                        ),
+                        KpiGridItem(label="Кластер cap", value="1.50", unit="%", tone="neutral"),
                     ]
                 ).model_dump(mode="json"),
                 refresh_descriptor={"kind": "quant_summary"},

@@ -33,6 +33,7 @@ vi.mock("../lib/api", () => ({
   deploySandboxNeoIntradayPreset: vi.fn(),
   deploySandboxPairsPreset: vi.fn(),
   deploySandboxPortableAlphaPreset: vi.fn(),
+  deploySandboxTacticalNearTermPreset: vi.fn(),
   fetchAutopilotStatus: vi.fn(),
   fetchBasisRadar: vi.fn().mockResolvedValue({
     pairs: [],

@@ -22,6 +22,7 @@ import {
   deploySandboxNeoIntradayPreset,
   deploySandboxPairsPreset,
   deploySandboxPortableAlphaPreset,
+  deploySandboxTacticalNearTermPreset,
   fetchAutopilotStatus,
   fetchBasisRadar,
   fetchOptionsIvRadar,
@@ -48,6 +49,9 @@ import { AutopilotBotRow } from "./autopilot/AutopilotBotRow";
 import { AutopilotRiskBar } from "./autopilot/AutopilotRiskBar";
 
 const STRATEGY_OPTIONS = [
+  { id: "tactical_dated_vol_breakout", label: "Tactical Dated Vol-Breakout (1D, анти-слив)" },
+  { id: "tactical_asymmetric_carry_trend", label: "Tactical Asymmetric Carry-Trend (1D)" },
+  { id: "tactical_intraday_e2c_impulse", label: "Tactical Intraday E2C Impulse (1h, EOD)" },
   { id: "forts_tsmom_continuous", label: "FORTS TSMOM Continuous (CTA, SHADOW)" },
   { id: "forts_carry_trend", label: "FORTS Carry-Trend (асимметр.)" },
   { id: "pairs_zscore_reversion", label: "Парный Z-Score (стат-арб)" },
@@ -130,8 +134,10 @@ export function AutopilotView({
   const [botMode, setBotMode] = useState<"SHADOW" | "PAPER">("SHADOW");
 
   const isLiveBlocked = brokerMode === "tinvest_live";
+  const isReadOnlyBlocked = brokerMode === "tinvest_readonly";
 
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const tacticalAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -198,6 +204,7 @@ export function AutopilotView({
         document.removeEventListener("visibilitychange", onVisibility);
       }
       refreshAbortRef.current?.abort();
+      tacticalAbortRef.current?.abort();
     };
   }, [refresh]);
 
@@ -424,6 +431,39 @@ export function AutopilotView({
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleDeployTacticalPreset = async () => {
+    if (isLiveBlocked || isReadOnlyBlocked) return;
+    tacticalAbortRef.current?.abort();
+    const controller = new AbortController();
+    tacticalAbortRef.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxTacticalNearTermPreset(controller.signal);
+      if (controller.signal.aborted) return;
+      onEvent?.(
+        "ok",
+        `Тактика (SHADOW · Анти-слив) развёрнута (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (typeof err === "object" && err !== null && (err as { name?: string }).name === "AbortError")
+      ) {
+        return;
+      }
+      setError(
+        err instanceof Error ? err.message : "Не удалось развернуть пресет Тактика (SHADOW)",
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(false);
+      }
     }
   };
 
@@ -667,6 +707,7 @@ export function AutopilotView({
         status={status}
         busy={busy}
         isLiveBlocked={isLiveBlocked}
+        isReadOnlyBlocked={isReadOnlyBlocked}
         onSetVolTarget={(v) => void handleSetVolTarget(v)}
         onSetAllocationMode={(m) => void handleSetAllocationMode(m)}
         onToggleCashOverlay={() => void handleToggleCashOverlay()}
@@ -675,6 +716,7 @@ export function AutopilotView({
         onDeployCommoditiesPreset={() => void handleDeployCommoditiesPreset()}
         onDeployPortableAlphaPreset={() => void handleDeployPortableAlphaPreset()}
         onDeployGlobalMacroPreset={() => void handleDeployGlobalMacroPreset()}
+        onDeployTacticalPreset={() => void handleDeployTacticalPreset()}
       />
 
       {/* Stage 17D/17G/18B: Compact Basis Radar & Options IV Radar strip */}

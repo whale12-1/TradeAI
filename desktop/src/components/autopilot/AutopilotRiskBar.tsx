@@ -7,6 +7,7 @@ export interface AutopilotRiskBarProps {
   status: AutopilotStatus | null;
   busy: boolean;
   isLiveBlocked: boolean;
+  isReadOnlyBlocked?: boolean;
   onSetVolTarget: (value: string) => void;
   onSetAllocationMode: (mode: "equal" | "risk_parity") => void;
   onToggleCashOverlay: () => void;
@@ -15,12 +16,14 @@ export interface AutopilotRiskBarProps {
   onDeployCommoditiesPreset: () => void;
   onDeployPortableAlphaPreset: () => void;
   onDeployGlobalMacroPreset?: () => void;
+  onDeployTacticalPreset?: () => void;
 }
 
 export function AutopilotRiskBar({
   status,
   busy,
   isLiveBlocked,
+  isReadOnlyBlocked = false,
   onSetVolTarget,
   onSetAllocationMode,
   onToggleCashOverlay,
@@ -29,6 +32,7 @@ export function AutopilotRiskBar({
   onDeployCommoditiesPreset,
   onDeployPortableAlphaPreset,
   onDeployGlobalMacroPreset,
+  onDeployTacticalPreset,
 }: AutopilotRiskBarProps) {
   return (
     <div
@@ -190,6 +194,30 @@ export function AutopilotRiskBar({
           >
             <span>Глобал (SHADOW)</span>
           </Button>
+        )}
+        {onDeployTacticalPreset && (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="autopilot-deploy-tactical-btn"
+              onClick={onDeployTacticalPreset}
+              disabled={busy || isLiveBlocked || isReadOnlyBlocked}
+              title={
+                isLiveBlocked || isReadOnlyBlocked
+                  ? "Заблокировано в tinvest_live / tinvest_readonly (стена AI-to-Money)"
+                  : "Развернуть проверенный тактический рукав анти-слива строго в SHADOW (риск ≤ 0,35%)"
+              }
+              className="h-7 px-2 rounded-md text-[11px] font-medium text-[var(--text-primary)] hover:bg-white/[0.06] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Тактика (SHADOW)
+            </button>
+            <span
+              data-testid="tactical-shadow-badge"
+              className="px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-[var(--color-accent-tint)] text-[var(--color-accent)] whitespace-nowrap"
+            >
+              SHADOW · Анти-слив
+            </span>
+          </div>
         )}
         <Button
           variant="secondary"

@@ -385,4 +385,17 @@ def create_bots_router(bot_runner: Any) -> APIRouter:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
+    @router.post("/bots/presets/sandbox-tactical-near-term")
+    async def deploy_sandbox_tactical_near_term_route() -> dict[str, Any]:
+        if bot_runner is None:
+            raise HTTPException(status_code=503, detail="Модуль автопилота недоступен.")
+        try:
+            from src.bots.runner_presets import deploy_sandbox_tactical_near_term_preset
+
+            return dict(deploy_sandbox_tactical_near_term_preset(bot_runner))
+        except BotBlockedError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
     return router

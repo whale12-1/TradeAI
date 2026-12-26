@@ -737,3 +737,137 @@ def deploy_sandbox_global_macro_preset(self: Any) -> dict[str, Any]:
         "total_bots": len(deployed),
         "bots": deployed,
     }
+
+
+def deploy_sandbox_tactical_near_term_preset(self: Any) -> dict[str, Any]:
+    """Idempotently deploy Stage 26 verified anti-ruin tactical legs strictly in SHADOW.
+
+    Hard-blocked in BOTH ``tinvest_live`` and ``tinvest_readonly`` (``AI-to-Money`` wall)
+    and respects the global Kill Switch. Never modifies existing ``pa_*`` Portable Alpha
+    bots or portfolio-level risk config. Only the 3 honestly surviving legs from the
+    Stage 26 stress audit (``S2x > 0`` on both full & 365d, ``DD <= 6.0%``, not
+    ``COST_DOMINATED``) are included; all stay ``SHADOW`` because ``DSR(222)=0.6289``.
+    """
+    from src.bots.runner import (
+        AutopilotBotCreateRequest,
+        BotBlockedError,
+    )
+
+    if self._is_live_broker_mode() or self._is_readonly_broker_mode():
+        mode_name = "tinvest_live" if self._is_live_broker_mode() else "tinvest_readonly"
+        with self._session_factory() as session:
+            self._log_drift_event(
+                session,
+                bot_id="autopilot",
+                event_type="ai_to_money_blocked",
+                severity="BLOCK",
+                action="BLOCKED",
+                previous_mode="SHADOW",
+                new_mode="SHADOW",
+                reason_ru=(
+                    f"Стена AI-to-Money: пресет Тактика (SHADOW) заблокирован в режиме {mode_name}."
+                ),
+                metrics={"preset": "sandbox-tactical-near-term", "broker_mode": mode_name},
+                now=utc_now(),
+            )
+            session.commit()
+        raise BotBlockedError(
+            f"Стена AI-to-Money: пресет sandbox-tactical-near-term заблокирован в {mode_name}."
+        )
+
+    if self._is_global_kill_active():
+        raise BotBlockedError(
+            "Нельзя развернуть пресет Тактика (SHADOW) при активном глобальном Kill Switch."
+        )
+
+    forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
+    ru_macro_basket = ["RB_CONT", "MIX_CONT", "RI_CONT", "SI_CONT", "CR_CONT"]
+    smart_exit = ExitPolicy(
+        partial_tp_r=Decimal("1.5"),
+        partial_tp_fraction=Decimal("0.50"),
+        breakeven_r=Decimal("1.2"),
+        chandelier_atr_mult=Decimal("2.5"),
+        stagnation_bars=12,
+        stagnation_min_r=Decimal("0.30"),
+    )
+    preset_specs = [
+        AutopilotBotCreateRequest(
+            bot_id="tact_forts_vol_squeeze_1d",
+            name_ru="Тактика FORTS Vol-Squeeze 1D (SHADOW · Анти-слив)",
+            strategy_id="volatility_squeeze",
+            timeframe=Timeframe.D1,
+            tickers=forts_basket,
+            execution_mode="market_open",
+            risk_pct=Decimal("0.35"),
+            tp_atr_mult=Decimal("5.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=25,
+            ml_mode="off",
+            max_cluster_risk_pct=Decimal("1.50"),
+            dd_throttle_pct=Decimal("3.00"),
+            daily_stop_limit_rub=Decimal("15000.00"),
+            exit_policy=smart_exit,
+            min_atr_to_cost_ratio=Decimal("4.00"),
+            mode="SHADOW",
+        ),
+        AutopilotBotCreateRequest(
+            bot_id="tact_forts_carry_trend_1d",
+            name_ru="Тактика FORTS Carry-Trend 1D (SHADOW · Анти-слив)",
+            strategy_id="forts_carry_trend",
+            timeframe=Timeframe.D1,
+            tickers=forts_basket,
+            execution_mode="market_open",
+            risk_pct=Decimal("0.35"),
+            tp_atr_mult=Decimal("5.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=25,
+            ml_mode="off",
+            max_cluster_risk_pct=Decimal("1.50"),
+            dd_throttle_pct=Decimal("3.00"),
+            daily_stop_limit_rub=Decimal("15000.00"),
+            exit_policy=smart_exit,
+            min_atr_to_cost_ratio=Decimal("4.00"),
+            mode="SHADOW",
+        ),
+        AutopilotBotCreateRequest(
+            bot_id="tact_ru_macro_vol_squeeze_1d",
+            name_ru="Тактика RU Macro Vol-Squeeze 1D (SHADOW · Анти-слив)",
+            strategy_id="volatility_squeeze",
+            timeframe=Timeframe.D1,
+            tickers=ru_macro_basket,
+            execution_mode="market_open",
+            risk_pct=Decimal("0.35"),
+            tp_atr_mult=Decimal("5.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=25,
+            ml_mode="off",
+            max_cluster_risk_pct=Decimal("1.50"),
+            dd_throttle_pct=Decimal("3.00"),
+            daily_stop_limit_rub=Decimal("15000.00"),
+            exit_policy=smart_exit,
+            min_atr_to_cost_ratio=Decimal("4.00"),
+            mode="SHADOW",
+        ),
+    ]
+    deployed: list[dict[str, Any]] = []
+    created_count = 0
+    for spec in preset_specs:
+        bot_payload, created = self._upsert_preset_bot(spec)
+        deployed.append(bot_payload)
+        if created:
+            created_count += 1
+    return {
+        "preset": "sandbox-tactical-near-term",
+        "mode": "SHADOW",
+        "created_count": created_count,
+        "total_bots": len(deployed),
+        "anti_ruin": {
+            "risk_per_trade_pct": "0.35",
+            "max_portfolio_heat_pct": "3.50",
+            "max_cluster_risk_pct": "1.50",
+            "daily_stop_limit_pct": "1.50",
+            "loss_streak_pause": 3,
+            "freeze_max_dd_pct": "5.00",
+        },
+        "bots": deployed,
+    }
