@@ -143,6 +143,7 @@ class NotificationService:
         self._clock = clock or utc_now
         self._transport = http_transport
         self._queue: asyncio.Queue[NotificationView] = asyncio.Queue(maxsize=queue_maxsize)
+        self._on_drift_event: Callable[[str, str, str, str], Any] | None = None
         self._poll_task: asyncio.Task[None] | None = None
         self._dispatch_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
@@ -720,6 +721,14 @@ class NotificationService:
                 cooldown_sec=0,
                 created_at=row.created_at,
             )
+            if self._on_drift_event is not None:
+                with contextlib.suppress(Exception):
+                    self._on_drift_event(
+                        str(row.bot_id),
+                        "P0" if action == "FROZEN" or "DAILY_LOSS_LIMIT" in event_name else "P1",
+                        f"Drift Guard: {row.bot_id} {action or event_name}",
+                        row.reason_ru or "Drift Guard изменил состояние бота.",
+                    )
 
     async def _poll_margin(self) -> None:
         if self._market_hub is None:

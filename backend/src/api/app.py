@@ -101,6 +101,7 @@ from src.services.market_hub import MarketHub
 from src.services.news_intelligence import NewsIntelligenceService, has_rumor_marker
 from src.services.news_radar import NewsRadarService
 from src.services.news_sources import NewsSourceRegistryService
+from src.services.notification_center import NotificationCenterService
 from src.services.notifications import NotificationService
 from src.services.orders import OrderDiffService
 from src.services.oto_orders import OtoOrderService
@@ -303,11 +304,17 @@ def create_app(
             }
         )
 
+    notification_center_holder: dict[str, NotificationCenterService] = {}
+
     def _on_verified_story(story: dict[str, Any]) -> None:
         """Push verified high-impact stories strictly (never RUMOR_OR_OPINION) to WS shocks."""
         ver_status = str(story.get("verification_status") or "")
         if ver_status not in ("OFFICIAL", "CORROBORATED"):
             return
+        center = notification_center_holder.get("center")
+        if center is not None:
+            with contextlib.suppress(Exception):
+                center.publish_verified_news(story)
         sid = str(story.get("story_id") or "")
         if not sid or sid in seen_news_shocks:
             return
@@ -423,10 +430,31 @@ def create_app(
         vault=resolved_vault,
         market_hub=hub,
     )
+    notification_center = NotificationCenterService(
+        session_factory=session_factory,
+        market_hub=hub,
+        legacy_notifications=notification_service,
+        my_tickers_provider=_get_my_tickers,
+    )
+    notification_center_holder["center"] = notification_center
+    notification_service._on_drift_event = lambda bot_id, prio, title, body: (
+        notification_center.bridge_bot_event(
+            bot_id=bot_id,
+            title=title,
+            body=body,
+            priority="P0" if prio == "P0" else "P1",
+        )
+    )
     hub.set_notification_service(notification_service)
+
+    def _on_transaction_broadcast(tx_payload: dict[str, Any]) -> None:
+        hub.push_transaction_event(tx_payload)
+        with contextlib.suppress(Exception):
+            notification_center.bridge_transaction_event(tx_payload)
+
     transaction_service = TransactionLogService(
         session_factory,
-        broadcast_callback=hub.push_transaction_event,
+        broadcast_callback=_on_transaction_broadcast,
     )
     hub.set_transaction_service(transaction_service)
     order_service.set_transaction_service(transaction_service)
@@ -478,6 +506,8 @@ def create_app(
     def _on_alert_event(event_payload: dict[str, Any]) -> None:
         hub.push_alert_event(event_payload)
         notification_service.bridge_alert(event_payload)
+        with contextlib.suppress(Exception):
+            notification_center.bridge_alert_event(event_payload)
 
     alert_service = AlertService(
         session_factory=session_factory,
@@ -1048,6 +1078,7 @@ def create_app(
     application.state.conditional_service = conditional_service
     application.state.alert_service = alert_service
     application.state.notification_service = notification_service
+    application.state.notification_center = notification_center
     application.state.preferences_service = preferences_service
     application.state.screener_presets_service = screener_presets_service
     application.state.proxy_settings_service = proxy_settings_service
@@ -1170,7 +1201,11 @@ def create_app(
     application.include_router(create_diagnostics_router(diagnostics_bundle_service))
     application.include_router(create_alerts_router(alert_service))
     application.include_router(
-        create_notifications_router(notification_service, preferences_service)
+        create_notifications_router(
+            notification_service,
+            preferences_service,
+            notification_center=notification_center,
+        )
     )
     application.include_router(create_plugins_router(plugin_manager))
     application.include_router(create_replay_router(replay_service))
@@ -1247,6 +1282,18 @@ def create_app(
     @application.post("/api/v1/broker/reconcile")
     async def broker_reconcile() -> dict[str, Any]:
         report = await reconciliation_service.reconcile(trigger="manual")
+        if report.status in ("DRIFT", "ERROR"):
+            with contextlib.suppress(Exception):
+                notification_center.bridge_system_event(
+                    title=f"Сверка брокера: {report.status}",
+                    body=(
+                        report.error_message
+                        or f"Обнаружено расхождений: {report.discrepancies_count}."
+                    ),
+                    priority="P1",
+                    source_label="Reconciliation",
+                    dedup_key=f"reconcile:{report.status}",
+                )
         return report.model_dump(mode="json")
 
     @application.post("/api/v1/broker/mode")
@@ -1321,6 +1368,19 @@ def create_app(
         result = await hub.set_kill_switch(body.active, reason=body.reason)
         if body.active:
             result["bots_killed"] = bot_runner.on_global_kill_switch(True, body.reason)
+        with contextlib.suppress(Exception):
+            notification_center.publish(
+                category="execution",
+                priority="P0" if body.active else "P1",
+                title="Kill Switch активирован" if body.active else "Kill Switch снят",
+                body=(body.reason or "Аварийная остановка торговли.")
+                if body.active
+                else "Ограничение Kill Switch отключено оператором.",
+                source_label="RiskEngine",
+                action_target={"workspace_tab": "ws_trading", "widget_type": "orders_stops"},
+                dedup_key=f"kill-switch:{body.active}",
+                cooldown_sec=5,
+            )
         return result
 
     @application.websocket("/ws/market")
@@ -1337,8 +1397,9 @@ def create_app(
                 active_ticker, msg_type="snapshot", client_id=client_id
             )
             await websocket.send_json(snapshot)
-            # Advance transaction cursor past pre-connect rows (history loads via REST).
+            # Advance transaction & inbox notification cursors past pre-connect rows.
             hub._drain_transaction_events(client_id)
+            hub._drain_notification_inbox_events(client_id)
 
             while True:
                 try:
@@ -1377,6 +1438,8 @@ def create_app(
                     await websocket.send_json(tick)
                     for tx_ev in hub._drain_transaction_events(client_id):
                         await websocket.send_json({"type": "transaction_event", "data": tx_ev})
+                    for inb_ev in hub._drain_notification_inbox_events(client_id):
+                        await websocket.send_json({"type": "notification_event", "data": inb_ev})
         except WebSocketDisconnect:
             return
         except Exception as exc:  # noqa: BLE001

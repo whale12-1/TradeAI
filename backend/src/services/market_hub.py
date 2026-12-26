@@ -439,6 +439,9 @@ class MarketHub:
         self._transaction_event_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=256)
         self._transaction_event_seq: int = 0
         self._ws_transaction_cursors: dict[str, int] = {}
+        self._notification_inbox_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=256)
+        self._notification_inbox_seq: int = 0
+        self._ws_inbox_cursors: dict[str, int] = {}
         self._transaction_service: Any | None = None
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
@@ -637,6 +640,20 @@ class MarketHub:
             self._ws_transaction_cursors[client_id] = self._transaction_event_log[-1][0]
         else:
             self._ws_transaction_cursors[client_id] = self._transaction_event_seq
+        return events
+
+    def push_notification_inbox_event(self, event_payload: dict[str, Any]) -> None:
+        """Append a Stage 30B inbox notification event to the bounded WS ring buffer."""
+        self._notification_inbox_seq += 1
+        self._notification_inbox_log.append((self._notification_inbox_seq, event_payload))
+
+    def _drain_notification_inbox_events(self, client_id: str = "default") -> list[dict[str, Any]]:
+        cursor = self._ws_inbox_cursors.get(client_id, 0)
+        events = [event for seq, event in self._notification_inbox_log if seq > cursor]
+        if self._notification_inbox_log:
+            self._ws_inbox_cursors[client_id] = self._notification_inbox_log[-1][0]
+        else:
+            self._ws_inbox_cursors[client_id] = self._notification_inbox_seq
         return events
 
     def apply_push_last_price(
@@ -1012,6 +1029,7 @@ class MarketHub:
         self._ws_news_cursors.pop(client_id, None)
         self._ws_notification_cursors.pop(client_id, None)
         self._ws_transaction_cursors.pop(client_id, None)
+        self._ws_inbox_cursors.pop(client_id, None)
 
     def _drain_order_updates(self, client_id: str = "default") -> list[OrderUpdateEvent]:
         cursor = self._ws_client_cursors.get(client_id, 0)

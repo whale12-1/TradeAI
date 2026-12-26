@@ -1049,6 +1049,44 @@ class NewsStorySourceRecord(Base):
     )
 
 
+class NotificationInboxRecord(Base):
+    """Stage 30B unified actionable notification inbox."""
+
+    __tablename__ = "notification_inbox"
+    __table_args__ = (
+        Index("ix_notification_inbox_is_read_ts", "is_read", "ts_utc"),
+        Index("ix_notification_inbox_category_ts", "category", "ts_utc"),
+    )
+
+    notif_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ts_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    category: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    priority: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ticker: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    source_label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    verification_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    action_target_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    dedup_key: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+
+
+class NotificationPreferencesRecord(Base):
+    """Stage 30B singleton notification routing & DND preferences."""
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    dnd_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    categories_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -1203,6 +1241,24 @@ def init_sqlite_db(engine: Engine) -> None:
     _ensure_stage25_tables(engine)
     _ensure_stage28_tables(engine)
     _ensure_stage30a_tables(engine)
+    _ensure_stage30b_tables(engine)
+
+
+def _ensure_stage30b_tables(engine: Engine) -> None:
+    """Idempotently ensure Stage 30B notification inbox indexes on pre-existing DBs."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_notification_inbox_is_read_ts "
+                "ON notification_inbox (is_read, ts_utc)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_notification_inbox_category_ts "
+                "ON notification_inbox (category, ts_utc)"
+            )
+        )
 
 
 def _ensure_stage30a_tables(engine: Engine) -> None:
@@ -1311,6 +1367,8 @@ def prune_telemetry_tables(
     transaction_max_rows: int = 50_000,
     news_stories_days: int = 90,
     news_stories_max_rows: int = 10_000,
+    inbox_days: int = 90,
+    inbox_max_rows: int = 20_000,
     now_utc: datetime | None = None,
 ) -> dict[str, int]:
     """Prune high-growth telemetry tables to bounded retention windows (idempotent).
@@ -1323,6 +1381,7 @@ def prune_telemetry_tables(
     - ``quant_research_runs``: last ``quant_runs_days`` days AND at most ``quant_runs_max_rows``.
     - ``broker_transactions``: last ``transaction_days`` days AND at most ``transaction_max_rows``.
     - ``news_stories``: last ``news_stories_days`` days AND at most ``news_stories_max_rows``.
+    - ``notification_inbox``: last ``inbox_days`` days AND at most ``inbox_max_rows``.
     """
     from datetime import timedelta
 
@@ -1342,6 +1401,7 @@ def prune_telemetry_tables(
     quant_cutoff = now - timedelta(days=max(1, int(quant_runs_days)))
     tx_cutoff = now - timedelta(days=max(1, int(transaction_days)))
     news_stories_cutoff = now - timedelta(days=max(1, int(news_stories_days)))
+    inbox_cutoff = now - timedelta(days=max(1, int(inbox_days)))
 
     deleted_drift = 0
     deleted_basis = 0
@@ -1350,6 +1410,7 @@ def prune_telemetry_tables(
     deleted_quant = 0
     deleted_tx = 0
     deleted_news_stories = 0
+    deleted_inbox = 0
 
     with session_factory() as session:
         res_drift = session.execute(
@@ -1501,6 +1562,36 @@ def prune_telemetry_tables(
                 )
                 deleted_news_stories += int(getattr(res_ns_cap, "rowcount", 0) or 0)
 
+        res_inbox = session.execute(
+            delete(NotificationInboxRecord).where(NotificationInboxRecord.ts_utc < inbox_cutoff)
+        )
+        deleted_inbox += int(getattr(res_inbox, "rowcount", 0) or 0)
+        inbox_cap = max(1, int(inbox_max_rows))
+        total_inbox = int(
+            session.execute(select(func.count(NotificationInboxRecord.notif_id))).scalar() or 0
+        )
+        if total_inbox > inbox_cap:
+            excess_inb = total_inbox - inbox_cap
+            oldest_inb_ids = (
+                session.execute(
+                    select(NotificationInboxRecord.notif_id)
+                    .order_by(
+                        NotificationInboxRecord.ts_utc.asc(),
+                        NotificationInboxRecord.notif_id.asc(),
+                    )
+                    .limit(excess_inb)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_inb_ids:
+                res_inb_cap = session.execute(
+                    delete(NotificationInboxRecord).where(
+                        NotificationInboxRecord.notif_id.in_(oldest_inb_ids)
+                    )
+                )
+                deleted_inbox += int(getattr(res_inb_cap, "rowcount", 0) or 0)
+
         session.commit()
 
     return {
@@ -1511,4 +1602,5 @@ def prune_telemetry_tables(
         "quant_research_runs_deleted": deleted_quant,
         "broker_transactions_deleted": deleted_tx,
         "news_stories_deleted": deleted_news_stories,
+        "notification_inbox_deleted": deleted_inbox,
     }

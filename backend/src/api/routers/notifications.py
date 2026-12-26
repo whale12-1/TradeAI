@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,11 +56,78 @@ class MarkAllReadResponse(StrictRequest):
     updated: int
 
 
+class MarkInboxReadRequest(StrictRequest):
+    ids: list[str] | None = None
+    mark_all: bool = False
+    category: str | None = None
+
+
+class UpdateInboxPreferencesRequest(StrictRequest):
+    dnd_enabled: bool | None = None
+    categories: dict[str, dict[str, Any]] | None = None
+
+
 def create_notifications_router(
     notifications: NotificationService,
     preferences: PreferencesService,
+    *,
+    notification_center: Any | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
+
+    @router.get("/notifications/inbox")
+    def get_notification_inbox(
+        category: Annotated[str | None, Query()] = None,
+        priority: Annotated[str | None, Query()] = None,
+        unread_only: Annotated[bool, Query()] = False,
+        only_my_tickers: Annotated[bool, Query()] = False,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        if notification_center is None:
+            raise HTTPException(status_code=503, detail="Центр уведомлений недоступен.")
+        return dict(
+            notification_center.list_inbox(
+                category=category,
+                priority=priority,
+                unread_only=unread_only,
+                only_my_tickers=only_my_tickers,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    @router.post("/notifications/mark-read")
+    def mark_inbox_read(body: MarkInboxReadRequest) -> dict[str, Any]:
+        if notification_center is None:
+            raise HTTPException(status_code=503, detail="Центр уведомлений недоступен.")
+        return dict(
+            notification_center.mark_read(
+                ids=body.ids,
+                mark_all=body.mark_all,
+                category=body.category,
+            )
+        )
+
+    @router.get("/notifications/preferences")
+    def get_inbox_preferences() -> dict[str, Any]:
+        if notification_center is None:
+            raise HTTPException(status_code=503, detail="Центр уведомлений недоступен.")
+        return dict(notification_center.get_preferences())
+
+    @router.put("/notifications/preferences")
+    def update_inbox_preferences(body: UpdateInboxPreferencesRequest) -> dict[str, Any]:
+        if notification_center is None:
+            raise HTTPException(status_code=503, detail="Центр уведомлений недоступен.")
+        try:
+            return dict(
+                notification_center.update_preferences(
+                    dnd_enabled=body.dnd_enabled,
+                    categories=body.categories,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
 
     @router.get("/notifications", response_model=list[NotificationView])
     def list_notifications(

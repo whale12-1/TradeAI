@@ -246,18 +246,6 @@ class ForwardTestTelemetryService:
             else None
         )
 
-        # Active forward days span from earliest trade or transaction
-        timestamps: list[datetime] = []
-        for row in tx_rows:
-            timestamps.append(_ensure_utc(row.ts_utc))
-        for t in trades:
-            try:
-                raw_ts = t.exit_ts[:-1] + "+00:00" if t.exit_ts.endswith("Z") else t.exit_ts
-                timestamps.append(_ensure_utc(datetime.fromisoformat(raw_ts)))
-            except ValueError:
-                continue
-        distinct_days = len({ts.date() for ts in timestamps})
-
         # Index trades by bot_id
         trades_by_bot: dict[str, list[BotTradeRecord]] = {}
         for t in trades:
@@ -266,6 +254,33 @@ class ForwardTestTelemetryService:
         drift_error_bot_ids = {ev.bot_id for ev in drift_events}
         bot_state_map = {b.id: b for b in bot_states}
         all_bot_ids = sorted(set(bot_state_map.keys()) | set(bot_configs.keys()))
+
+        # Stage 30B bugfix: compute active forward-test trading days strictly from REAL
+        # forward-test sleeve activity (never from DB age, KILLED bots, or unrelated manual tx).
+        sleeve_prefixes = tuple(p for bl in SLEEVE_BASELINES for p in bl.prefixes)
+        sleeve_bot_id_set = {bid for bid in all_bot_ids if bid.startswith(sleeve_prefixes)}
+        active_sleeve_bot_ids = {
+            bid
+            for bid in sleeve_bot_id_set
+            if bid in bot_state_map and bot_state_map[bid].mode in ("SHADOW", "PAPER")
+        }
+        active_dates: set[str] = set()
+        for t in trades:
+            if t.bot_id not in sleeve_bot_id_set:
+                continue
+            state = bot_state_map.get(t.bot_id)
+            if state is not None and state.mode == "KILLED":
+                continue
+            try:
+                raw_ts = t.exit_ts[:-1] + "+00:00" if t.exit_ts.endswith("Z") else t.exit_ts
+                active_dates.add(_ensure_utc(datetime.fromisoformat(raw_ts)).date().isoformat())
+            except ValueError:
+                continue
+        for bid in active_sleeve_bot_ids:
+            state = bot_state_map[bid]
+            if state.daily_date and len(state.daily_date) >= 10:
+                active_dates.add(state.daily_date[:10])
+        distinct_days = len(active_dates)
 
         sleeves_payload: list[dict[str, Any]] = []
         total_observed_trades = 0
