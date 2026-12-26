@@ -19,6 +19,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { searchMarketInstruments } from "../lib/api";
+import { DETACHABLE_WIDGET_TYPES, MODULE_WINDOW_DEFAULTS } from "../lib/tearoff";
+import type { WidgetType } from "../lib/workspaceLayoutApi";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
 import type {
   BrokerMode,
@@ -83,6 +85,8 @@ interface CommandPaletteProps {
   onOpenPlaybooks?: () => void;
   onOpenTraderRules?: () => void;
   onOpenQuantInvestigator?: () => void;
+  /** Stage 29B — pop out any of the 15 allowlisted modules into its own native window. */
+  onPopOutModule?: (widget: WidgetType) => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -253,6 +257,7 @@ export function CommandPalette({
   onOpenPlaybooks,
   onOpenTraderRules,
   onOpenQuantInvestigator,
+  onPopOutModule,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -427,6 +432,19 @@ export function CommandPalette({
               execute: onResetLayout,
             },
           ]
+        : []),
+      ...(onPopOutModule
+        ? DETACHABLE_WIDGET_TYPES.map((widget) => {
+            const spec = MODULE_WINDOW_DEFAULTS[widget];
+            return {
+              id: `action-popout-${widget}`,
+              group: "actions" as const,
+              label: `Вынести в отдельное окно: ${spec.title}`,
+              sublabel: `Открыть «${spec.title}» в отдельном окне`,
+              keywords: `окно вынести popout detach ${widget} ${spec.title.toLowerCase()}`,
+              execute: () => onPopOutModule(widget),
+            };
+          })
         : []),
       ...(onOpenPocket ? [{ id: "action-pocket", group: "actions" as const, label: "Transaction Pocket", sublabel: "Проверить и исполнить пакет ручных заявок", keywords: "pocket карман пакет заявки", execute: onOpenPocket }] : []),
       ...(onOpenNotifications ? [{ id: "action-notifications", group: "actions" as const, label: "Центр уведомлений", keywords: "уведомления события notifications", execute: onOpenNotifications }] : []),
@@ -751,6 +769,7 @@ export function CommandPalette({
     onOpenWidgetCatalog,
     onApplyLayoutPreset,
     onResetLayout,
+    onPopOutModule,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {

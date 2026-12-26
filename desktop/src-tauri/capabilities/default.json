@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
-  "description": "Capability for the main TradeCursor window and its detached (tear-off) chart/DOM windows",
-  "windows": ["main", "detached-*"],
+  "description": "Capability for the main TradeCursor window and its detached (tear-off) module windows",
+  "windows": ["main", "detached-*", "tc-mod-*"],
   "permissions": [
     "core:default",
     "core:webview:allow-create-webview-window",

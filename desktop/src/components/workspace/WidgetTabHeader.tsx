@@ -2,7 +2,8 @@ import type { IDockviewPanelHeaderProps } from "dockview";
 import { ExternalLink, Eye, EyeOff, Maximize2, Minimize2, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { DEFAULT_WIDGET_CATALOG } from "../../lib/workspaceLayoutApi";
-import { openDetachedWindow } from "../../lib/tearoff";
+import { openDetachedModuleWindow } from "../../lib/tearoff";
+import type { Timeframe } from "../../types/api";
 import { LinkGroupPicker } from "../ui/LinkGroupPicker";
 import { useWorkspaceBridge, type DockableWidgetPanelParams } from "./WorkspaceBridgeContext";
 
@@ -31,11 +32,17 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
 
   const handleTearOff = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    const kind = widgetType === "dom_pro" ? "dom" : "chart";
-    void openDetachedWindow({
-      kind,
+    const rawAiWidgetId = cfg?.params?.ai_widget_id ?? params.params?.ai_widget_id;
+    const aiWidgetId = typeof rawAiWidgetId === "string" && rawAiWidgetId ? rawAiWidgetId : undefined;
+    const rawTf = cfg?.params?.timeframe;
+    const tf = typeof rawTf === "string" ? (rawTf as Timeframe) : bridge.activeTimeframe;
+    void openDetachedModuleWindow({
+      widget: widgetType,
+      instance: params.instanceId,
       ticker: ticker || bridge.activeTicker,
+      tf,
       link: linkGroup,
+      ...(aiWidgetId ? { aiWidgetId } : {}),
     });
   };
 
@@ -146,18 +153,16 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
           <Maximize2 className="h-3 w-3" strokeWidth={1.5} />
         )}
       </button>
-      {meta?.supports_tearoff && (
-        <button
-          type="button"
-          data-testid={`widget-tearoff-${params.instanceId}`}
-          aria-label="Вынести в отдельное окно"
-          title="Вынести в отдельное окно"
-          onClick={handleTearOff}
-          className="h-4 w-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-        >
-          <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
-        </button>
-      )}
+      <button
+        type="button"
+        data-testid={`widget-tearoff-${params.instanceId}`}
+        aria-label="Вынести в отдельное окно"
+        title="Вынести модуль в отдельное окно"
+        onClick={handleTearOff}
+        className="h-4 w-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+      >
+        <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
+      </button>
       <button
         type="button"
         data-testid={`widget-close-${params.instanceId}`}

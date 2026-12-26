@@ -8,7 +8,7 @@ import "dockview/dist/styles/dockview.css";
 import "./index.css";
 import "./styles/dockview-obsidian.css";
 import { App } from "./App";
-import { parseDetachParams } from "./lib/tearoff";
+import { parseDetachedModuleParams } from "./lib/tearoff";
 
 const DetachedWindow = lazy(() =>
   import("./components/DetachedWindow").then((module) => ({ default: module.DetachedWindow })),
@@ -19,7 +19,7 @@ if (!rootEl) {
   throw new Error("Root element #root not found");
 }
 
-const detachParams = parseDetachParams(window.location.search);
+const detachParams = parseDetachedModuleParams(window.location.search);
 
 createRoot(rootEl).render(
   <StrictMode>

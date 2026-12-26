@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { ExternalLink, Plus, X } from "lucide-react";
 import {
   DEFAULT_WIDGET_CATALOG,
   fetchWidgetCatalog,
@@ -21,6 +21,7 @@ export interface WidgetCatalogDrawerProps {
   open: boolean;
   widgetCount: number;
   onAddWidget: (item: WidgetCatalogItem, placement: "right" | "below" | "within") => void;
+  onPopOutWidget?: (item: WidgetCatalogItem) => void;
   onClose: () => void;
 }
 
@@ -28,6 +29,7 @@ export function WidgetCatalogDrawer({
   open,
   widgetCount,
   onAddWidget,
+  onPopOutWidget,
   onClose,
 }: WidgetCatalogDrawerProps) {
   const [catalog, setCatalog] = useState<WidgetCatalogItem[]>(DEFAULT_WIDGET_CATALOG);
@@ -162,17 +164,31 @@ export function WidgetCatalogDrawer({
                       {item.description}
                     </div>
                   </div>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={atCap}
-                    data-testid={`add-catalog-widget-${item.widget_type}`}
-                    onClick={() => onAddWidget(item, placement)}
-                    className="shrink-0"
-                  >
-                    <Plus className="h-3 w-3" strokeWidth={1.5} />
-                    <span>Добавить</span>
-                  </Button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onPopOutWidget && (
+                      <button
+                        type="button"
+                        data-testid={`popout-catalog-widget-${item.widget_type}`}
+                        aria-label={`Открыть ${item.label} в отдельном окне`}
+                        title="Открыть в отдельном окне"
+                        onClick={() => onPopOutWidget(item)}
+                        className="h-6 w-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                      >
+                        <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
+                      </button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={atCap}
+                      data-testid={`add-catalog-widget-${item.widget_type}`}
+                      onClick={() => onAddWidget(item, placement)}
+                      className="shrink-0"
+                    >
+                      <Plus className="h-3 w-3" strokeWidth={1.5} />
+                      <span>Добавить</span>
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>

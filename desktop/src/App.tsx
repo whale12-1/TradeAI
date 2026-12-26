@@ -84,7 +84,12 @@ import { ModularWorkspaceHost } from "./components/workspace/ModularWorkspaceHos
 import type { WorkspaceBridgeValue } from "./components/workspace/WorkspaceBridgeContext";
 import type { ModularWorkspaceLayoutV1 } from "./lib/workspaceLayoutApi";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
-import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
+import {
+  MODULE_WINDOW_DEFAULTS,
+  openDetachedModuleWindow,
+  openDetachedWindow,
+  type DetachKind,
+} from "./lib/tearoff";
 import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
 import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
 import { fetchPlaybooks, runPlaybook } from "./lib/aiWorkspaceApi";
@@ -3408,6 +3413,21 @@ export function App() {
             window.dispatchEvent(new CustomEvent("tradecursor:apply-layout-preset", { detail: { presetId } }))
           }
           onResetLayout={() => window.dispatchEvent(new Event("tradecursor:reset-layout"))}
+          onPopOutModule={(widget) => {
+            void openDetachedModuleWindow({
+              widget,
+              ticker: activeTicker,
+              tf: timeframe,
+              link: MODULE_WINDOW_DEFAULTS[widget].supportsLinkGroup ? "blue" : "none",
+            }).then((res) => {
+              if (res === "noop") {
+                pushEvent(
+                  "warn",
+                  "Не удалось открыть отдельное окно (всплывающие окна заблокированы).",
+                );
+              }
+            });
+          }}
         />
         </Suspense>
       )}

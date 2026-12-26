@@ -13,6 +13,7 @@ import {
   type WidgetType,
 } from "../../lib/workspaceLayoutApi";
 import { createAiWidget } from "../../lib/aiWorkspaceApi";
+import { openDetachedModuleWindow, subscribeRedockModule } from "../../lib/tearoff";
 import type { AiWidgetSpecV1, SecondaryWidgetContext } from "../../types/aiWorkspace";
 import type { UserWorkspace } from "../../types/api";
 import { Button } from "../ui";
@@ -566,6 +567,14 @@ export function ModularWorkspaceHost({
     };
   }, [onFocusOrOpenWidget, onPinAiWidget]);
 
+  // Listen for "Вернуть в главное окно" re-dock messages from detached module windows.
+  useEffect(() => {
+    return subscribeRedockModule((msg) => {
+      onFocusOrOpenWidget(msg.widget, msg.ticker);
+      onJournalEvent?.("info", `Модуль «${msg.widget}» возвращён в главное окно.`);
+    });
+  }, [onFocusOrOpenWidget, onJournalEvent]);
+
   const bridgeValue = useMemo<WorkspaceBridgeValue>(
     () => ({
       ...bridgeBase,
@@ -666,6 +675,15 @@ export function ModularWorkspaceHost({
           open={catalogOpen}
           widgetCount={Object.keys(widgetMap).length}
           onAddWidget={handleAddWidget}
+          onPopOutWidget={(item) => {
+            void openDetachedModuleWindow({
+              widget: item.widget_type,
+              ticker: bridgeBase.activeTicker,
+              tf: bridgeBase.activeTimeframe,
+              link: item.supports_link_group ? "blue" : "none",
+            });
+            setCatalogOpen(false);
+          }}
           onClose={() => setCatalogOpen(false)}
         />
       </div>

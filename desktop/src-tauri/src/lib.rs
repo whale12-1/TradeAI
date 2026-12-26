@@ -46,6 +46,10 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Only the main window honors minimize-to-tray; detached module windows close directly.
+                if window.label() != "main" {
+                    return;
+                }
                 let app_handle = window.app_handle();
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     if !state.quitting.load(Ordering::Relaxed)
@@ -53,6 +57,13 @@ pub fn run() {
                     {
                         api.prevent_close();
                         let _ = window.hide();
+                        return;
+                    }
+                }
+                // Main window is actually closing — close all detached module windows cleanly.
+                for (label, secondary) in app_handle.webview_windows() {
+                    if label != "main" {
+                        let _ = secondary.close();
                     }
                 }
             }
@@ -120,6 +131,11 @@ pub fn run() {
             event,
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
         ) {
+            for (label, secondary) in app_handle.webview_windows() {
+                if label != "main" {
+                    let _ = secondary.close();
+                }
+            }
             if let Some(state) = app_handle.try_state::<AppState>() {
                 if let Ok(mut guard) = state.backend.lock() {
                     guard.stop();
