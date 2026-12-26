@@ -979,6 +979,8 @@ def prune_telemetry_tables(
     iv_days: int = 90,
     notification_days: int = 30,
     notification_max_rows: int = 5_000,
+    quant_runs_days: int = 90,
+    quant_runs_max_rows: int = 500,
     now_utc: datetime | None = None,
 ) -> dict[str, int]:
     """Prune high-growth telemetry tables to bounded retention windows (idempotent).
@@ -988,6 +990,7 @@ def prune_telemetry_tables(
     - ``perpetual_basis_snapshots``: last ``basis_days`` days.
     - ``option_iv_snapshots``: last ``iv_days`` days.
     - ``notifications``: last ``notification_days`` days AND at most ``notification_max_rows`` rows.
+    - ``quant_research_runs``: last ``quant_runs_days`` days AND at most ``quant_runs_max_rows``.
     """
     from datetime import timedelta
 
@@ -1004,11 +1007,13 @@ def prune_telemetry_tables(
     basis_cutoff = now - timedelta(days=max(1, int(basis_days)))
     iv_cutoff = now - timedelta(days=max(1, int(iv_days)))
     notification_cutoff = now - timedelta(days=max(1, int(notification_days)))
+    quant_cutoff = now - timedelta(days=max(1, int(quant_runs_days)))
 
     deleted_drift = 0
     deleted_basis = 0
     deleted_iv = 0
     deleted_notifications = 0
+    deleted_quant = 0
 
     with session_factory() as session:
         res_drift = session.execute(
@@ -1074,6 +1079,36 @@ def prune_telemetry_tables(
                 )
                 deleted_notifications += int(getattr(result, "rowcount", 0) or 0)
 
+        res_quant = session.execute(
+            delete(QuantResearchRunRecord).where(QuantResearchRunRecord.created_at < quant_cutoff)
+        )
+        deleted_quant += int(getattr(res_quant, "rowcount", 0) or 0)
+        quant_cap = max(1, int(quant_runs_max_rows))
+        total_quant = int(
+            session.execute(select(func.count(QuantResearchRunRecord.id))).scalar() or 0
+        )
+        if total_quant > quant_cap:
+            excess_q = total_quant - quant_cap
+            oldest_quant_ids = (
+                session.execute(
+                    select(QuantResearchRunRecord.id)
+                    .order_by(
+                        QuantResearchRunRecord.created_at.asc(),
+                        QuantResearchRunRecord.id.asc(),
+                    )
+                    .limit(excess_q)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_quant_ids:
+                res_q_cap = session.execute(
+                    delete(QuantResearchRunRecord).where(
+                        QuantResearchRunRecord.id.in_(oldest_quant_ids)
+                    )
+                )
+                deleted_quant += int(getattr(res_q_cap, "rowcount", 0) or 0)
+
         session.commit()
 
     return {
@@ -1081,4 +1116,5 @@ def prune_telemetry_tables(
         "perpetual_basis_snapshots_deleted": deleted_basis,
         "option_iv_snapshots_deleted": deleted_iv,
         "notifications_deleted": deleted_notifications,
+        "quant_research_runs_deleted": deleted_quant,
     }

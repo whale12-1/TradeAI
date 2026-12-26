@@ -97,6 +97,11 @@ const PlaybooksManagerModal = lazy(() =>
     default: m.PlaybooksManagerModal,
   })),
 );
+const QuantInvestigatorModal = lazy(() =>
+  import("./components/ai/QuantInvestigatorModal").then((m) => ({
+    default: m.QuantInvestigatorModal,
+  })),
+);
 import {
   isTimeframe,
   type
@@ -518,6 +523,13 @@ export function App() {
   const [attachedAiWidgets, setAttachedAiWidgets] = useState<AttachedWidgetContext[]>([]);
   const [playbooksOpen, setPlaybooksOpen] = useState(false);
   const [playbooksList, setPlaybooksList] = useState<AiPlaybookView[]>([]);
+  const [quantInvestigatorOpen, setQuantInvestigatorOpen] = useState(false);
+
+  useEffect(() => {
+    const openQuant = () => setQuantInvestigatorOpen(true);
+    window.addEventListener("tradecursor:open-quant-investigator", openQuant);
+    return () => window.removeEventListener("tradecursor:open-quant-investigator", openQuant);
+  }, []);
 
   const handleToggleAttachWidgetToAi = useCallback((ctx: AttachedWidgetContext) => {
     setAttachedAiWidgets((prev) => {
@@ -3099,6 +3111,22 @@ export function App() {
         </Suspense>
       )}
 
+      {quantInvestigatorOpen && (
+        <Suspense fallback={null}>
+          <QuantInvestigatorModal
+            open={quantInvestigatorOpen}
+            brokerMode={activeBrokerMode}
+            tradingHalted={tradingHalted}
+            onClose={() => setQuantInvestigatorOpen(false)}
+            onPinWidget={(spec) => {
+              window.dispatchEvent(
+                new CustomEvent("tradecursor:pin-ai-widget", { detail: { spec } }),
+              );
+            }}
+          />
+        </Suspense>
+      )}
+
       {modelHubOpen && (
         <Suspense fallback={null}>
         <ModelHubModal
@@ -3147,6 +3175,8 @@ export function App() {
           onCreateAlert={() => setAlertsPopoverOpen(true)}
           onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
+          onOpenPlaybooks={() => setPlaybooksOpen(true)}
+          onOpenQuantInvestigator={() => setQuantInvestigatorOpen(true)}
           onOpenNotifications={() => setAlertsPopoverOpen(true)}
           onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}

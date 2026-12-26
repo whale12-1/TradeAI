@@ -52,7 +52,8 @@ export type ExtensionsHubTab =
   | "storage"
   | "sdk"
   | "proxy"
-  | "diagnostics";
+  | "diagnostics"
+  | "mcp";
 
 // Stage 22-2B secondary surfaces stay out of the hub's startup chunk.
 const ProxySettingsSection = lazy(() =>
@@ -63,6 +64,11 @@ const ProxySettingsSection = lazy(() =>
 const DiagnosticsSection = lazy(() =>
   import("./settings/DiagnosticsSection").then((module) => ({
     default: module.DiagnosticsSection,
+  })),
+);
+const McpServerSection = lazy(() =>
+  import("./settings/McpServerSection").then((module) => ({
+    default: module.McpServerSection,
   })),
 );
 
@@ -660,6 +666,7 @@ export function ExtensionsHubModal({
                 { id: "sdk", label: "Python SDK (аналог QLua)", icon: Code2 },
                 { id: "proxy", label: "Сеть и прокси", icon: Globe },
                 { id: "diagnostics", label: "Диагностика", icon: Activity },
+                { id: "mcp", label: "MCP-сервер", icon: ShieldCheck },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1346,6 +1353,15 @@ export function ExtensionsHubModal({
               fallback={<div className="text-[11.5px] text-[#71717A]">Загрузка диагностики…</div>}
             >
               <DiagnosticsSection />
+            </Suspense>
+          )}
+
+          {/* TAB 7: READ-ONLY MCP SERVER (Stage 24C) */}
+          {activeTab === "mcp" && (
+            <Suspense
+              fallback={<div className="text-[11.5px] text-[#71717A]">Загрузка MCP…</div>}
+            >
+              <McpServerSection />
             </Suspense>
           )}
         </div>

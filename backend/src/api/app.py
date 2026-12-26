@@ -40,6 +40,7 @@ from src.api.routers.dom import create_dom_router
 from src.api.routers.intraday import create_intraday_router
 from src.api.routers.journal_dataset import create_journal_dataset_router
 from src.api.routers.market import create_market_router
+from src.api.routers.mcp import create_mcp_router
 from src.api.routers.ml import create_ml_router
 from src.api.routers.models import create_models_router
 from src.api.routers.modules import create_modules_router
@@ -49,6 +50,7 @@ from src.api.routers.options import create_options_router
 from src.api.routers.plugins import create_plugins_router
 from src.api.routers.pocket import create_pocket_router
 from src.api.routers.proxy_settings import create_proxy_settings_router
+from src.api.routers.quant import create_quant_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.replay import create_replay_router
 from src.api.routers.risk_orders import create_risk_orders_router
@@ -71,6 +73,7 @@ from src.domain.models import BrokerMode, Orderbook, OrderSide, PortfolioSummary
 from src.market_data.bonds import BondsService
 from src.market_data.moex import MoexIssClient
 from src.market_data.moex_wide import WideMarketFeed
+from src.mcp.server import McpReadOnlyServer
 from src.ml.diagnostics import MlDiagnosticsService
 from src.ml.meta_model import PersonalMetaModel
 from src.options.chain_service import OptionsChainService
@@ -98,6 +101,7 @@ from src.services.orders import OrderDiffService
 from src.services.post_trade import PostTradeService
 from src.services.preferences import PreferencesService
 from src.services.proxy_settings import ProxySettingsService
+from src.services.quant_investigator import QuantInvestigatorService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
@@ -956,6 +960,16 @@ def create_app(
     application.state.ai_operator = ai_operator
     application.state.ai_widgets_service = ai_widgets_service
     application.state.ai_playbooks_service = ai_playbooks_service
+    application.state.market_store = resolved_store
+    application.state.session_factory = session_factory
+
+    quant_investigator = QuantInvestigatorService(
+        session_factory=session_factory,
+        market_store=resolved_store,
+    )
+    mcp_server = McpReadOnlyServer(application.state)
+    application.state.quant_investigator = quant_investigator
+    application.state.mcp_server = mcp_server
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -981,6 +995,8 @@ def create_app(
     application.include_router(create_ai_router(ai_advisor))
     application.include_router(create_ai_operator_router(ai_operator))
     application.include_router(create_ai_workspace_router(ai_widgets_service, ai_playbooks_service))
+    application.include_router(create_quant_router(quant_investigator))
+    application.include_router(create_mcp_router(mcp_server))
     application.include_router(
         create_ml_router(
             ml_service,

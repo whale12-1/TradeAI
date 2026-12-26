@@ -562,6 +562,14 @@ export function AutopilotView({
               )}
             </div>
           )}
+          <button
+            type="button"
+            data-testid="autopilot-quant-investigator-btn"
+            onClick={() => window.dispatchEvent(new Event("tradecursor:open-quant-investigator"))}
+            className="h-6 px-2 rounded-md bg-[var(--color-accent-tint)] hover:bg-[var(--color-accent)] text-[var(--color-accent)] hover:text-[var(--text-primary)] text-[10.5px] font-medium transition-colors cursor-pointer shrink-0"
+          >
+            Квант-исследователь
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

@@ -79,6 +79,9 @@ interface CommandPaletteProps {
   onOpenWidgetCatalog?: () => void;
   onApplyLayoutPreset?: (presetId: "classic" | "scalping" | "quad_charts" | "ai_research" | "bonds") => void;
   onResetLayout?: () => void;
+  /** Stage 24 — AI Playbooks, Quant Investigator, and Read-Only MCP Server. */
+  onOpenPlaybooks?: () => void;
+  onOpenQuantInvestigator?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -246,6 +249,8 @@ export function CommandPalette({
   onOpenWidgetCatalog,
   onApplyLayoutPreset,
   onResetLayout,
+  onOpenPlaybooks,
+  onOpenQuantInvestigator,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -426,6 +431,30 @@ export function CommandPalette({
       ...(onOpenNotificationSettings ? [{ id: "action-notification-settings", group: "actions" as const, label: "Настройки уведомлений", keywords: "telegram webhook sound toast настройки", execute: onOpenNotificationSettings }] : []),
     ...(onOpenCalendar ? [{ id: "action-calendar", group: "actions" as const, label: "Календарь событий", sublabel: "Купоны, дивиденды, погашения и экспирации", hint: "Alt+C", keywords: "календарь события купоны дивиденды", execute: onOpenCalendar }] : []),
       ...(onOpenAccountMargin ? [{ id: "action-account-margin", group: "actions" as const, label: "Счета и маржа (Ограничения)", sublabel: "Мультисчета, НПР, УДС, ГО и блокировки", keywords: "счета аккаунты маржа ограничения нпр удс го", execute: onOpenAccountMargin }] : []),
+      ...(onOpenPlaybooks
+        ? [
+            {
+              id: "action-ai-playbooks",
+              group: "actions" as const,
+              label: "Плейбуки AI (/skills)",
+              sublabel: "Утренний брифинг, разбор дня, скринер, квант",
+              keywords: "playbooks skills плейбуки утро разбор скринер квант ai",
+              execute: onOpenPlaybooks,
+            },
+          ]
+        : []),
+      ...(onOpenQuantInvestigator
+        ? [
+            {
+              id: "action-quant-investigator",
+              group: "actions" as const,
+              label: "Квант-исследователь",
+              sublabel: "Ограниченный цикл Walk-Forward (SHADOW only)",
+              keywords: "quant investigator квант исследователь walk forward shadow",
+              execute: onOpenQuantInvestigator,
+            },
+          ]
+        : []),
       ...(onOpenDailyBrief
         ? [
             {
@@ -666,6 +695,8 @@ export function CommandPalette({
     return [...actionItems, ...profileItems, ...workspaceItems, ...tfItems, ...tickerItems];
   }, [
     quotes,
+    onOpenPlaybooks,
+    onOpenQuantInvestigator,
     activeTicker,
     activeTimeframe,
     showVwap,
