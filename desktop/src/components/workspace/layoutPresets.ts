@@ -140,7 +140,7 @@ export function applyLayoutPreset(
         params: {},
       },
       { referencePanel: "chart-main", direction: "below" },
-      { initialHeight: 240 },
+      { initialHeight: 268 },
     );
     if (options.includeCopilot) {
       addPanel(

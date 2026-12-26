@@ -174,9 +174,31 @@ def test_workspace_layout_validation_rejects_bad_inputs_with_422(tmp_path: Path)
         client.patch(f"/api/v1/workspaces/{ws_id}", json={"layout": secret_grid}).status_code == 422
     )
 
-    # Nesting depth > 12
+    # Widget params nesting depth > 12 stays rejected
+    deep_widget_params: dict[str, Any] = {"leaf": 1}
+    for _ in range(13):
+        deep_widget_params = {"child": deep_widget_params}
+    too_deep_widget = _sample_layout()
+    too_deep_widget["widgets"]["chart-1"]["params"] = deep_widget_params
+    assert (
+        client.patch(f"/api/v1/workspaces/{ws_id}", json={"layout": too_deep_widget}).status_code
+        == 422
+    )
+
+    # Realistic Dockview v4 grid nesting depth (16) is allowed
+    dockview_nested: dict[str, Any] = {"leaf": 1}
+    for _ in range(15):
+        dockview_nested = {"child": dockview_nested}
+    realistic_grid = _sample_layout()
+    realistic_grid["grid"] = dockview_nested
+    assert (
+        client.patch(f"/api/v1/workspaces/{ws_id}", json={"layout": realistic_grid}).status_code
+        == 200
+    )
+
+    # Pathological grid nesting depth > 24 is rejected
     deep: dict[str, Any] = {"leaf": 1}
-    for _ in range(14):
+    for _ in range(25):
         deep = {"child": deep}
     too_deep = _sample_layout()
     too_deep["grid"] = deep

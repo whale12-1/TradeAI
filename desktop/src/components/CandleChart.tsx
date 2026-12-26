@@ -2603,20 +2603,20 @@ export function CandleChart({
 
   return (
     <section
-      className="flex-1 min-h-[200px] min-w-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden relative"
+      className="flex-1 min-h-0 min-w-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden relative"
       {...tickerDrop.bindings}
     >
       <TickerDropOverlay visible={tickerDrop.dragging} ticker={tickerDrop.hoverTicker} />
       {/* Compact Single-Row Header Bar */}
       <div className="h-9 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2.5 flex items-center gap-2 relative z-30 overflow-hidden">
         {/* Ticker & Quote */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-baseline gap-1.5 shrink-0">
             <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)] shrink-0" data-testid="chart-ticker">
               {ticker}
             </span>
             {quote?.name && (
-              <span className="text-[11px] text-[var(--text-muted)] hidden min-[1360px]:inline truncate max-w-[150px]">
+              <span className="text-[11px] text-[var(--text-muted)] hidden 2xl:inline truncate max-w-[140px]">
                 {quote.name}
               </span>
             )}
@@ -2651,7 +2651,7 @@ export function CandleChart({
         </div>
 
         {/* Center/Right Controls */}
-        <div className="ml-auto flex items-center gap-1 shrink-0">
+        <div className="ml-auto flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {/* Flat Timeframe Buttons */}
           <div
             className="flex items-center gap-0.5 shrink-0 mr-1"

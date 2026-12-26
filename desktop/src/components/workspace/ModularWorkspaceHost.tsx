@@ -52,7 +52,9 @@ export function ModularWorkspaceHost({
   const presetMenuRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
+  const localDirtyRef = useRef(false);
   const hydratedWsIdRef = useRef<string | null>(null);
+  const hydratedHadModularRef = useRef(false);
   const suppressSaveRef = useRef(false);
 
   const workspaceRef = useRef(workspace);
@@ -67,6 +69,7 @@ export function ModularWorkspaceHost({
 
   const schedulePersist = useCallback(() => {
     if (suppressSaveRef.current) return;
+    localDirtyRef.current = true;
     const api = apiRef.current;
     if (!api || workspace.id.startsWith("local_")) return;
     if (saveTimerRef.current !== null) {
@@ -144,6 +147,8 @@ export function ModularWorkspaceHost({
       apiRef.current = event.api;
       const currentWs = workspaceRef.current;
       hydratedWsIdRef.current = currentWs.id;
+      hydratedHadModularRef.current =
+        currentWs.layout_version === 1 && isModularWorkspaceLayout(currentWs.layout);
       hydrateWorkspace(event.api, currentWs);
       event.api.onDidLayoutChange(() => {
         schedulePersist();
@@ -163,8 +168,17 @@ export function ModularWorkspaceHost({
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
-    if (hydratedWsIdRef.current === workspace.id) return;
+    const isModular = workspace.layout_version === 1 && isModularWorkspaceLayout(workspace.layout);
+    const switchedWorkspace = hydratedWsIdRef.current !== workspace.id;
+    const upgradedFromFallback =
+      hydratedWsIdRef.current === workspace.id &&
+      !hydratedHadModularRef.current &&
+      isModular &&
+      !localDirtyRef.current;
+    if (!switchedWorkspace && !upgradedFromFallback) return;
     hydratedWsIdRef.current = workspace.id;
+    hydratedHadModularRef.current = isModular;
+    localDirtyRef.current = false;
     hydrateWorkspace(api, workspace);
   }, [hydrateWorkspace, workspace]);
 
@@ -219,6 +233,8 @@ export function ModularWorkspaceHost({
       if (!workspace.id.startsWith("local_")) {
         await resetWorkspaceLayout(workspace.id);
       }
+      hydratedHadModularRef.current = false;
+      localDirtyRef.current = false;
       onWorkspaceLayoutSaved?.(workspace.id, 0, null);
     } catch {
       // Proceed to rebuild default preset locally even if API is offline.

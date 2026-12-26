@@ -59,7 +59,6 @@ import {
   triggerReconciliation,
   toggleMarketSimulator,
   updateRiskSettings,
-  updateWorkspace,
 } from "./lib/api";
 import { decimalCompare, formatPrice } from "./lib/format";
 import {
@@ -74,7 +73,6 @@ import { playNotificationSound, shouldPlayNotificationSound } from "./lib/soundA
 import { shouldShowNativeToast, showNativeToast } from "./lib/nativeToast";
 import { cancelFilteredOrders } from "./lib/guardedExecutionApi";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
-import { usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { type AnyChartAnnotation } from "./components/CandleChart";
@@ -316,7 +314,6 @@ type ExtensionsTab = "profiles" | "modules" | "storage" | "sdk" | "proxy" | "dia
 export function App() {
   const [activeTicker, setActiveTicker] = useState(DEFAULT_TICKER);
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
-  const [companionTicker, setCompanionTicker] = useState("IMOEXF");
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesLoading, setCandlesLoading] = useState(false);
@@ -382,7 +379,6 @@ export function App() {
   const [clockDriftMs, setClockDriftMs] = useState<number | null>(null);
   const [chartLinkGroup, setChartLinkGroup] = useState<LinkGroup>("blue");
   const [domLinkGroup, setDomLinkGroup] = useState<LinkGroup>("blue");
-  const [companionLinkGroup, setCompanionLinkGroup] = useState<LinkGroup>("none");
   const [hotkeysModalOpen, setHotkeysModalOpen] = useState(false);
   const [hotkeyBindings, setHotkeyBindings] = useState<HotkeyBindings>(() =>
     loadHotkeyBindings(),
@@ -414,8 +410,7 @@ export function App() {
     trades: BacktestTrade[];
   } | null>(null);
 
-  // Stage 4 state — Panel Layout, Tape, Active LIMIT Orders & MOEX Refresh
-  const layout = usePanelLayout();
+  // Stage 4 state — Tape, Active LIMIT Orders & MOEX Refresh
   const [tape, setTape] = useState<TapePrint[]>([]);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
   const [refreshingMarket, setRefreshingMarket] = useState(false);
@@ -2344,61 +2339,13 @@ export function App() {
     if (isTimeframe(saved.timeframe)) {
       setTimeframe(saved.timeframe);
     }
-    if (typeof saved.companionTicker === "string" && saved.companionTicker.trim()) {
-      setCompanionTicker(saved.companionTicker.trim().toUpperCase());
-    }
     if (typeof saved.chartLinkGroup === "string") {
       setChartLinkGroup(saved.chartLinkGroup as LinkGroup);
     }
     if (typeof saved.domLinkGroup === "string") {
       setDomLinkGroup(saved.domLinkGroup as LinkGroup);
     }
-    if (typeof saved.companionLinkGroup === "string") {
-      setCompanionLinkGroup(saved.companionLinkGroup as LinkGroup);
-    }
   }, [activeWorkspaceId, workspaces]);
-
-  // Persist legacy UserWorkspace.layout (skip when Stage 23 modular layout_version === 1)
-  useEffect(() => {
-    if (!activeWorkspaceId) return;
-    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId);
-    if (currentWs?.layout_version === 1) return;
-    const layoutPayload: Record<string, unknown> = {
-      timeframe,
-      companionTicker,
-      chartLinkGroup,
-      domLinkGroup,
-      companionLinkGroup,
-      leftWidth: layout.leftWidth,
-      bottomHeight: layout.bottomHeight,
-      copilotWidth: layout.copilotWidth,
-    };
-    const timer = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(
-          `tradecursor_ws_layout_${activeWorkspaceId}`,
-          JSON.stringify(layoutPayload),
-        );
-      } catch {
-        // Ignore storage errors
-      }
-      if (workspaces.some((w) => w.id === activeWorkspaceId && !w.id.startsWith("local_") && w.layout_version !== 1)) {
-        void updateWorkspace(activeWorkspaceId, { layout: layoutPayload }).catch(() => undefined);
-      }
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [
-    activeWorkspaceId,
-    workspaces,
-    timeframe,
-    companionTicker,
-    chartLinkGroup,
-    domLinkGroup,
-    companionLinkGroup,
-    layout.leftWidth,
-    layout.bottomHeight,
-    layout.copilotWidth,
-  ]);
 
   // Customizable hotkeys with strict editable-target guard & confirm on emergency actions
   useEffect(() => {

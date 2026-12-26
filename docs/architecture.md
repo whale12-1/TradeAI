@@ -1,5 +1,11 @@
 # TradeCursor — Architecture & ADRs
 
+## Stage 23 — Autonomous Modular Workspace (`dockview` Widget OS) & Chart Drawing Tools
+
+- **Chart Drawing Tools:** `services/chart.py` and `ChartDrawingOverlay`/`ChartToolsLayer` support `horizontal_level`, `trendline`, `parallel_channel`, `rectangle`, and `fib_retracement`. All channel rail offsets and Fibonacci levels (`0 | 0.236 | 0.382 | 0.5 | 0.618 | 0.786 | 1`) are computed strictly in backend `Decimal` and serialized as plain strings.
+- **Modular Workspace Contracts (`domain/workspace_layout.py`):** 15 allowlisted `WidgetType`s, `<= 24` instances per workspace, `<= 256 KiB` JSON, recursive forbidden-key rejection, `MAX_LAYOUT_JSON_DEPTH = 12` for `widgets`, and `MAX_GRID_JSON_DEPTH = 24` for Dockview v4's opaque `grid` split tree. Persisted on `user_workspaces` (`layout_version`, `layout_json`) with `GET /api/v1/workspaces/widget-catalog`, `PATCH /api/v1/workspaces/{id}`, `POST /api/v1/workspaces/{id}/reset-layout`, and atomic `ConfigBundleV1` export/import.
+- **Desktop Dockview Shell (`desktop/src/components/workspace/`):** Obsidian-themed `dockview@4.13.1` (`styles/dockview-obsidian.css`, `vendor-dockview` manual chunk) hosts all 15 widgets via `WorkspaceBridgeContext` (keeping Dockview panel `params` strictly JSON-serializable), `WidgetTabHeader` with `12px` circular `LinkGroupPicker` wired into `windowLinking.ts`, `WidgetCatalogDrawer`, and 5 presets («Классический», «Скальпинг», «4 графика», «AI-исследование», «Облигации»). `TopBar` stays `<= 40px` with zero new standalone buttons; `StatusBar` stays `24px`.
+
 ## Stage 22-3A — master anti-tilt toggle and complete outbound proxy coverage
 
 - Backend: `risk_settings.antitilt_enabled` (idempotent `ALTER TABLE` migration) is exposed on `GET/PUT /api/v1/risk/settings`; value changes write `RiskAuditEvent(event_type="antitilt_toggled")`. When disabled, only `MAX_TRADES_PER_DAY`, `ANTITILT_COOLDOWN` and the Pre-Trade Coach `TILT_GUARD` warning are bypassed; `Kill Switch`, `PRICE_LIMIT_BREACH`, `DISCRETE_AUCTION`, `tinvest_readonly`/`tinvest_live` confirmations and the `AI-to-Money` wall are unchanged.
@@ -148,6 +154,8 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 | **Stage 22-2B** | Desktop screener formula bar/preset/format-rule managers, ticker drag-and-drop, proxy and diagnostics surfaces, transport StatusBar updates. | **Done** |
 | **Stage 22-QA** | Playwright live acceptance for Stages 21B-1 … 22-2B at three viewports (`TopBar <= 40px`, `StatusBar 24px`, zero console/network errors). | **Done** |
 | **Stage 22-3A** | Master `antitilt_enabled` toggle (audited `antitilt_toggled`; `RiskEngine` + Pre-Trade Coach bypass only), complete outbound proxy coverage (ROPD, ZCYC, Telegram/webhook, `wss://` push) and documentation sync. | **Done** |
+| **Phase 1 & 2** | Full-stack bug audit & hardening (13 backend fixes + desktop abort/readonly/escape hardening + 0 React `act()` warnings) and complete Chart Drawing Tools (`trendline`, `parallel_channel`, `rectangle`, `fib_retracement` with backend `Decimal` levels). | **Done** |
+| **Stage 23** | Autonomous Modular Workspace (`dockview@4.13.1` Widget OS): backend `ModularWorkspaceLayoutV1` contracts, widget catalog, SQLite migration, `ConfigBundleV1` integration; desktop `WidgetRegistry` (15 widgets), `WidgetTabHeader` color linking, `WidgetCatalogDrawer`, 5 built-in presets, debounced persistence/reset, and live Playwright acceptance (`ui-check-stage23.mjs`). | **Done** |
 
 ### Stage 20B UI boundary
 - Financial and margin values remain backend `Decimal` strings; Desktop only performs locale formatting (`null → —`, zero preserved, Russian decimal comma, tabular numerals).

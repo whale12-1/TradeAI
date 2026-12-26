@@ -31,6 +31,9 @@ WidgetCategory = Literal["trading", "analytics", "portfolio", "ai"]
 MAX_WORKSPACE_WIDGETS = 24
 MAX_LAYOUT_JSON_BYTES = 256 * 1024
 MAX_LAYOUT_JSON_DEPTH = 12
+# Dockview v4 split trees add ~2 levels per branch + leaf/data/views wrapper,
+# so a realistic 4-split workspace reaches depth 14–18.
+MAX_GRID_JSON_DEPTH = 24
 
 _INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 FORBIDDEN_LAYOUT_KEY_RE = re.compile(
@@ -132,7 +135,10 @@ def validate_modular_workspace_layout(raw: Any) -> ModularWorkspaceLayoutV1:
     """Validate size, nesting depth, forbidden secret keys, and ModularWorkspaceLayoutV1 schema."""
     if not isinstance(raw, dict):
         raise WorkspaceLayoutValidationError("Workspace layout must be a JSON object.")
-    check_json_depth(raw, max_depth=MAX_LAYOUT_JSON_DEPTH)
+    if "widgets" in raw:
+        check_json_depth(raw["widgets"], max_depth=MAX_LAYOUT_JSON_DEPTH)
+    if "grid" in raw:
+        check_json_depth(raw["grid"], max_depth=MAX_GRID_JSON_DEPTH)
     try:
         encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as exc:
@@ -150,7 +156,10 @@ def validate_modular_workspace_layout(raw: Any) -> ModularWorkspaceLayoutV1:
 
 def validate_legacy_workspace_layout(raw: dict[str, Any]) -> dict[str, Any]:
     """Apply basic safety bounds (size, depth, secret keys) to legacy flat workspace dicts."""
-    check_json_depth(raw, max_depth=MAX_LAYOUT_JSON_DEPTH)
+    if "widgets" in raw:
+        check_json_depth(raw["widgets"], max_depth=MAX_LAYOUT_JSON_DEPTH)
+    if "grid" in raw:
+        check_json_depth(raw["grid"], max_depth=MAX_GRID_JSON_DEPTH)
     try:
         encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as exc:
