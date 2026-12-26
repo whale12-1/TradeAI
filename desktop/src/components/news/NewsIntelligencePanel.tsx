@@ -366,7 +366,7 @@ export function NewsIntelligencePanel({
       {showSources && (
         <div
           data-testid="news-sources-panel"
-          className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 space-y-2 max-h-[190px] overflow-y-auto"
+          className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 space-y-2 max-h-[52%] min-h-[72px] overflow-y-auto"
         >
           {[1, 2, 3].map((tier) => {
             const tierSources = sources.filter((s) => s.tier === tier);
