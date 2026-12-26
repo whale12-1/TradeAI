@@ -5,13 +5,21 @@ from __future__ import annotations
 import inspect
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.core.logging import redact_secrets
+
+
+class UpdateNewsSourcesBatchRequest(BaseModel):
+    """Request payload for Stage 30A batch source toggle and Telegram slug management."""
+
+    toggles: dict[str, bool] = Field(default_factory=dict)
+    add_telegram_slugs: list[str] = Field(default_factory=list)
+    remove_telegram_slugs: list[str] = Field(default_factory=list)
 
 
 class AddNewsSourceRequest(BaseModel):
@@ -141,9 +149,53 @@ def _enrich_markers(
     return result
 
 
-def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
-    """Create APIRouter under /api/v1 exposing News Radar and Black-Box Recorder APIs."""
+def create_news_router(
+    news_radar: Any,
+    recorder: Any,
+    *,
+    news_intelligence: Any | None = None,
+    news_source_registry: Any | None = None,
+) -> APIRouter:
+    """Create APIRouter under /api/v1 exposing News Radar, Intelligence, and Black-Box APIs."""
     router = APIRouter(prefix="/api/v1")
+
+    @router.get("/news/stories")
+    async def list_news_stories(
+        ticker: str | None = Query(default=None),
+        only_my_tickers: bool = Query(default=False),
+        verification_status: str | None = Query(default=None),
+        hide_rumors: bool = Query(default=False),
+        event_type: str | None = Query(default=None),
+        min_impact: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        if news_intelligence is None:
+            raise HTTPException(status_code=503, detail="Модуль News Intelligence недоступен.")
+        parsed_min_impact: Decimal | None = None
+        if min_impact is not None and min_impact.strip():
+            try:
+                parsed_min_impact = Decimal(min_impact.strip().replace(",", "."))
+                if not parsed_min_impact.is_finite():
+                    raise ValueError("min_impact must be finite")
+            except (InvalidOperation, ValueError):
+                raise HTTPException(
+                    status_code=422, detail="Некорректное значение min_impact."
+                ) from None
+        try:
+            result = news_intelligence.list_stories(
+                ticker=ticker,
+                only_my_tickers=only_my_tickers,
+                verification_status=verification_status,
+                hide_rumors=hide_rumors,
+                event_type=event_type,
+                min_impact=parsed_min_impact,
+                limit=limit,
+                offset=offset,
+            )
+            return _to_dict(result)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 
     @router.get("/news")
     async def list_news(
@@ -205,13 +257,20 @@ def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
 
     @router.post("/news/refresh")
     async def refresh_news() -> dict[str, Any]:
-        if news_radar is None:
+        if news_radar is None and news_intelligence is None:
             raise HTTPException(status_code=503, detail="Модуль News Radar недоступен.")
         try:
-            refresh_result = _serialize_json_safe(await _maybe_await(news_radar.refresh_now()))
+            refresh_result: Any = {}
+            if news_radar is not None:
+                refresh_result = _serialize_json_safe(await _maybe_await(news_radar.refresh_now()))
+            intel_result: Any = None
+            if news_intelligence is not None:
+                intel_result = _serialize_json_safe(
+                    await _maybe_await(news_intelligence.refresh_now())
+                )
             recorded = 0
             labeling: dict[str, Any] | None = None
-            if recorder is not None:
+            if recorder is not None and news_radar is not None:
                 recent_items = list(news_radar.list_news(limit=200))
                 record_fn = getattr(recorder, "record_news_events_batch", None)
                 if callable(record_fn) and recent_items:
@@ -224,6 +283,10 @@ def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
             if isinstance(refresh_result, dict):
                 payload.update(refresh_result)
             payload["refresh"] = refresh_result
+            if intel_result is not None:
+                payload["intelligence"] = intel_result
+                if isinstance(intel_result, dict) and "source_statuses" in intel_result:
+                    payload["source_statuses"] = intel_result["source_statuses"]
             payload["recorded"] = recorded
             payload["labeling"] = labeling
             return payload
@@ -232,11 +295,17 @@ def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
 
     @router.post("/news/seed-demo")
     async def seed_demo_news() -> dict[str, Any]:
-        if news_radar is None:
+        if news_radar is None and news_intelligence is None:
             raise HTTPException(status_code=503, detail="Модуль News Radar недоступен.")
         try:
-            seed_result = _serialize_json_safe(news_radar.seed_demo_news())
-            items = list(news_radar.list_news(limit=200))
+            seed_result: Any = {}
+            items: list[Any] = []
+            if news_radar is not None:
+                seed_result = _serialize_json_safe(news_radar.seed_demo_news())
+                items = list(news_radar.list_news(limit=200))
+            intel_seed: Any = None
+            if news_intelligence is not None:
+                intel_seed = _serialize_json_safe(news_intelligence.seed_demo_stories())
             recorded = 0
             labeling: dict[str, Any] | None = None
             stats: dict[str, Any] | None = None
@@ -255,6 +324,8 @@ def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
             if isinstance(seed_result, dict):
                 payload.update(seed_result)
             payload["seed"] = seed_result
+            if intel_seed is not None:
+                payload["intelligence_seed"] = intel_seed
             payload["recorded"] = recorded
             payload["labeling"] = labeling
             payload["stats"] = stats
@@ -265,11 +336,34 @@ def create_news_router(news_radar: Any, recorder: Any) -> APIRouter:
 
     @router.get("/news/sources")
     async def list_sources() -> dict[str, Any]:
+        if news_source_registry is not None:
+            try:
+                sources = [_to_dict(src) for src in news_source_registry.list_sources()]
+                return {"sources": sources, "count": len(sources)}
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
         if news_radar is None:
             raise HTTPException(status_code=503, detail="Модуль News Radar недоступен.")
         try:
             sources = [_to_dict(src) for src in news_radar.list_sources()]
             return {"sources": sources, "count": len(sources)}
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
+
+    @router.put("/news/sources")
+    async def update_sources_batch(body: UpdateNewsSourcesBatchRequest) -> dict[str, Any]:
+        if news_source_registry is None:
+            raise HTTPException(status_code=503, detail="Модуль News Intelligence недоступен.")
+        try:
+            updated = news_source_registry.update_sources(
+                toggles=body.toggles,
+                add_telegram_slugs=body.add_telegram_slugs,
+                remove_telegram_slugs=body.remove_telegram_slugs,
+            )
+            sources = [_to_dict(src) for src in updated]
+            return {"sources": sources, "count": len(sources)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=redact_secrets(str(exc))) from None
 

@@ -950,6 +950,105 @@ class OtoLinkedOrderRecord(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class NewsSourceConfigRecord(Base):
+    """Stage 30A tiered multi-source news registry and runtime health state."""
+
+    __tablename__ = "news_source_configs"
+
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    tier: Mapped[int] = mapped_column(Integer, nullable=False, default=2, index=True)
+    trust_weight: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("0.80")
+    )
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="rss")
+    url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    telegram_slug: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    last_ok_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    items_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class NewsStoryRecord(Base):
+    """Stage 30A clustered, cross-source verified news story with Decimal impact & reaction."""
+
+    __tablename__ = "news_stories"
+    __table_args__ = (
+        Index("ix_news_stories_first_seen_impact", "first_seen_utc", "impact_score"),
+        Index("ix_news_stories_verification_first_seen", "verification_status", "first_seen_utc"),
+    )
+
+    story_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dedup_signature: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    canonical_title: Mapped[str] = mapped_column(Text, nullable=False)
+    sanitized_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    primary_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    primary_source_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    primary_source_name: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    tickers_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    sentiment: Mapped[str] = mapped_column(String(16), nullable=False, default="NEUTRAL")
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    credibility_multiplier: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("0.60")
+    )
+    novelty_multiplier: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("1.00")
+    )
+    reaction_multiplier: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("1.00")
+    )
+    taxonomy_base_score: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("30.00")
+    )
+    impact_score: Mapped[Decimal] = mapped_column(
+        ExactDecimal, nullable=False, default=Decimal("0"), index=True
+    )
+    reaction_status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")
+    reaction_ticker: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    price_delta_pct: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    price_delta_atr: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    volume_spike_ratio: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    sources_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    first_seen_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    last_seen_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+
+class NewsStorySourceRecord(Base):
+    """Stage 30A individual source observation linked to a canonical news story."""
+
+    __tablename__ = "news_story_sources"
+    __table_args__ = (
+        UniqueConstraint("story_id", "source_id", name="uq_news_story_sources_story_source"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    story_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("news_stories.story_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    tier: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ts_published_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -1103,6 +1202,30 @@ def init_sqlite_db(engine: Engine) -> None:
     _ensure_stage24_tables(engine)
     _ensure_stage25_tables(engine)
     _ensure_stage28_tables(engine)
+    _ensure_stage30a_tables(engine)
+
+
+def _ensure_stage30a_tables(engine: Engine) -> None:
+    """Idempotently ensure Stage 30A news intelligence indexes on pre-existing DBs."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_news_stories_first_seen_impact "
+                "ON news_stories (first_seen_utc, impact_score)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_news_stories_verification_first_seen "
+                "ON news_stories (verification_status, first_seen_utc)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_news_story_sources_story_id "
+                "ON news_story_sources (story_id)"
+            )
+        )
 
 
 def _ensure_stage28_tables(engine: Engine) -> None:
@@ -1186,6 +1309,8 @@ def prune_telemetry_tables(
     quant_runs_max_rows: int = 500,
     transaction_days: int = 90,
     transaction_max_rows: int = 50_000,
+    news_stories_days: int = 90,
+    news_stories_max_rows: int = 10_000,
     now_utc: datetime | None = None,
 ) -> dict[str, int]:
     """Prune high-growth telemetry tables to bounded retention windows (idempotent).
@@ -1197,6 +1322,7 @@ def prune_telemetry_tables(
     - ``notifications``: last ``notification_days`` days AND at most ``notification_max_rows`` rows.
     - ``quant_research_runs``: last ``quant_runs_days`` days AND at most ``quant_runs_max_rows``.
     - ``broker_transactions``: last ``transaction_days`` days AND at most ``transaction_max_rows``.
+    - ``news_stories``: last ``news_stories_days`` days AND at most ``news_stories_max_rows``.
     """
     from datetime import timedelta
 
@@ -1215,6 +1341,7 @@ def prune_telemetry_tables(
     notification_cutoff = now - timedelta(days=max(1, int(notification_days)))
     quant_cutoff = now - timedelta(days=max(1, int(quant_runs_days)))
     tx_cutoff = now - timedelta(days=max(1, int(transaction_days)))
+    news_stories_cutoff = now - timedelta(days=max(1, int(news_stories_days)))
 
     deleted_drift = 0
     deleted_basis = 0
@@ -1222,6 +1349,7 @@ def prune_telemetry_tables(
     deleted_notifications = 0
     deleted_quant = 0
     deleted_tx = 0
+    deleted_news_stories = 0
 
     with session_factory() as session:
         res_drift = session.execute(
@@ -1347,6 +1475,32 @@ def prune_telemetry_tables(
                 )
                 deleted_tx += int(getattr(res_tx_cap, "rowcount", 0) or 0)
 
+        res_ns = session.execute(
+            delete(NewsStoryRecord).where(NewsStoryRecord.first_seen_utc < news_stories_cutoff)
+        )
+        deleted_news_stories += int(getattr(res_ns, "rowcount", 0) or 0)
+        ns_cap = max(1, int(news_stories_max_rows))
+        total_ns = int(session.execute(select(func.count(NewsStoryRecord.story_id))).scalar() or 0)
+        if total_ns > ns_cap:
+            excess_ns = total_ns - ns_cap
+            oldest_ns_ids = (
+                session.execute(
+                    select(NewsStoryRecord.story_id)
+                    .order_by(
+                        NewsStoryRecord.first_seen_utc.asc(),
+                        NewsStoryRecord.story_id.asc(),
+                    )
+                    .limit(excess_ns)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_ns_ids:
+                res_ns_cap = session.execute(
+                    delete(NewsStoryRecord).where(NewsStoryRecord.story_id.in_(oldest_ns_ids))
+                )
+                deleted_news_stories += int(getattr(res_ns_cap, "rowcount", 0) or 0)
+
         session.commit()
 
     return {
@@ -1356,4 +1510,5 @@ def prune_telemetry_tables(
         "notifications_deleted": deleted_notifications,
         "quant_research_runs_deleted": deleted_quant,
         "broker_transactions_deleted": deleted_tx,
+        "news_stories_deleted": deleted_news_stories,
     }

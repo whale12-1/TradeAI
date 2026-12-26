@@ -152,6 +152,7 @@ def test_sqlite_retention_pruning_enforces_age_and_row_cap() -> None:
         "notifications_deleted": 0,
         "quant_research_runs_deleted": 0,
         "broker_transactions_deleted": 0,
+        "news_stories_deleted": 0,
     }
     engine.dispose()
 

@@ -98,7 +98,9 @@ from src.services.hardware import HardwareTelemetryService
 from src.services.journal import JournalService
 from src.services.journal_unified import UnifiedJournalService
 from src.services.market_hub import MarketHub
+from src.services.news_intelligence import NewsIntelligenceService, has_rumor_marker
 from src.services.news_radar import NewsRadarService
+from src.services.news_sources import NewsSourceRegistryService
 from src.services.notifications import NotificationService
 from src.services.orders import OrderDiffService
 from src.services.oto_orders import OtoOrderService
@@ -274,8 +276,10 @@ def create_app(
     seen_news_shocks_order: deque[str] = deque(maxlen=512)
 
     def _on_news_item(view: Any) -> None:
-        """Push critical (HIGH shock) news into the multi-client WS ring buffer."""
+        """Push critical (HIGH shock) non-rumor news into the multi-client WS ring buffer."""
         if getattr(view, "shock_level", "") != "HIGH" or view.id in seen_news_shocks:
+            return
+        if has_rumor_marker(str(getattr(view, "title", "")), str(getattr(view, "summary", ""))):
             return
         if len(seen_news_shocks_order) == seen_news_shocks_order.maxlen:
             evicted = seen_news_shocks_order.popleft()
@@ -294,7 +298,44 @@ def create_app(
                 "primary_source": view.primary_source,
                 "url": view.url,
                 "classified_by": view.classified_by,
+                "verification_status": "OFFICIAL",
                 "ts_published_utc": view.ts_published_utc.isoformat(),
+            }
+        )
+
+    def _on_verified_story(story: dict[str, Any]) -> None:
+        """Push verified high-impact stories strictly (never RUMOR_OR_OPINION) to WS shocks."""
+        ver_status = str(story.get("verification_status") or "")
+        if ver_status not in ("OFFICIAL", "CORROBORATED"):
+            return
+        sid = str(story.get("story_id") or "")
+        if not sid or sid in seen_news_shocks:
+            return
+        try:
+            imp = Decimal(str(story.get("impact_score") or "0"))
+        except Exception:  # noqa: BLE001
+            imp = Decimal("0")
+        if imp < Decimal("65"):
+            return
+        if len(seen_news_shocks_order) == seen_news_shocks_order.maxlen:
+            evicted = seen_news_shocks_order.popleft()
+            seen_news_shocks.discard(evicted)
+        seen_news_shocks_order.append(sid)
+        seen_news_shocks.add(sid)
+        hub.push_news_shock_event(
+            {
+                "id": sid,
+                "title": str(story.get("canonical_title") or ""),
+                "sentiment": str(story.get("sentiment") or "NEUTRAL"),
+                "impact_score": str(story.get("impact_score") or "0"),
+                "shock_level": "HIGH",
+                "category": str(story.get("event_type") or "MARKET"),
+                "tickers": list(story.get("tickers") or []),
+                "primary_source": str(story.get("primary_source_name") or ""),
+                "url": str(story.get("primary_url") or ""),
+                "classified_by": "verified_rules",
+                "verification_status": ver_status,
+                "ts_published_utc": str(story.get("first_seen_utc") or ""),
             }
         )
 
@@ -318,6 +359,31 @@ def create_app(
         llm_caller_provider=lambda: (
             _news_llm_caller if has_inference_target(news_llm_holder.get("model_hub")) else None
         ),
+    )
+    news_source_registry = NewsSourceRegistryService(
+        session_factory=session_factory,
+        resolve_dns=allow_live_moex,
+    )
+
+    def _get_my_tickers() -> set[str]:
+        tickers: set[str] = set()
+        with contextlib.suppress(Exception):
+            summary = hub.paper_broker.build_portfolio_summary()
+            for pos in summary.positions:
+                if pos.ticker:
+                    tickers.add(pos.ticker.upper())
+        with contextlib.suppress(Exception):
+            for t in getattr(hub, "_watched_tickers", ()):
+                if t:
+                    tickers.add(str(t).upper())
+        return tickers
+
+    news_intelligence = NewsIntelligenceService(
+        session_factory=session_factory,
+        source_registry=news_source_registry,
+        market_store=resolved_store,
+        my_tickers_provider=_get_my_tickers,
+        on_verified_story=_on_verified_story,
     )
     blackbox_store = BlackBoxStore(cfg.resolved_blackbox_dir)
     recorder = BlackBoxRecorder(
@@ -916,6 +982,7 @@ def create_app(
         with contextlib.suppress(Exception):
             await asyncio.to_thread(prune_telemetry_tables, session_factory)
         news_radar.ensure_builtin_sources()
+        news_source_registry.ensure_builtin_sources()
         ai_playbooks_service.ensure_builtins()
         await _maybe_autoconnect_tinvest_from_env(cfg, hub, resolved_vault)
         await bootstrap_service.start_background_warmup()
@@ -968,6 +1035,8 @@ def create_app(
     application.state.journal_service = journal_service
     application.state.dataset_builder = dataset_builder
     application.state.news_radar = news_radar
+    application.state.news_source_registry = news_source_registry
+    application.state.news_intelligence = news_intelligence
     application.state.blackbox_store = blackbox_store
     application.state.recorder = recorder
     application.state.module_registry = module_registry
@@ -1071,7 +1140,14 @@ def create_app(
         )
     )
     application.include_router(create_xray_router(xray_service, post_trade_service))
-    application.include_router(create_news_router(news_radar, recorder))
+    application.include_router(
+        create_news_router(
+            news_radar,
+            recorder,
+            news_intelligence=news_intelligence,
+            news_source_registry=news_source_registry,
+        )
+    )
     application.include_router(
         create_journal_dataset_router(
             journal_service,
