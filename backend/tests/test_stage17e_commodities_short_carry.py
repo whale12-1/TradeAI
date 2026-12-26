@@ -103,8 +103,8 @@ def _build_two_contract_gap_fixture(
 
 
 def test_commodity_specs_and_strategy_count() -> None:
-    assert len(BOT_STRATEGY_IDS) == 21
-    assert len(STRATEGIES) == 21
+    assert len(BOT_STRATEGY_IDS) == 24
+    assert len(STRATEGIES) == 24
     assert "forts_parabolic_short_carry" in BOT_STRATEGY_IDS
 
     expected_point_values = {

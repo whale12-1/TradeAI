@@ -69,6 +69,9 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "pairs_zscore_reversion",
     "forts_tsmom_continuous",
     "forts_parabolic_short_carry",
+    "tactical_dated_vol_breakout",
+    "tactical_asymmetric_carry_trend",
+    "tactical_intraday_e2c_impulse",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -1705,6 +1708,12 @@ class FortsParabolicShortCarryStrategy(BotStrategy):
         return None
 
 
+from src.bots.tactical_strategies import (  # noqa: E402
+    TacticalAsymmetricCarryTrendStrategy,
+    TacticalDatedVolBreakoutStrategy,
+    TacticalIntradayE2cImpulseStrategy,
+)
+
 STRATEGIES: tuple[BotStrategy, ...] = (
     OrbRvolStrategy(),
     VwapPullbackStrategy(),
@@ -1727,6 +1736,9 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     PairsZScoreReversionStrategy(),
     FortsTsmomContinuousStrategy(),
     FortsParabolicShortCarryStrategy(),
+    TacticalDatedVolBreakoutStrategy(),
+    TacticalAsymmetricCarryTrendStrategy(),
+    TacticalIntradayE2cImpulseStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}
