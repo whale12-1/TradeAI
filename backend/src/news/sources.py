@@ -80,14 +80,21 @@ class RawNewsItem:
 
 
 def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return bool(
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip_obj]
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        candidates.append(ip_obj.ipv4_mapped)
+    for ip in candidates:
+        if (
+            not ip.is_global
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return True
+    return False
 
 
 def _check_host_safe(host: str, port: int, *, resolve_dns: bool) -> None:

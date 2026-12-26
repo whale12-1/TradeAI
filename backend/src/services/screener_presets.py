@@ -84,6 +84,16 @@ class ScreenerFilterPresetCreate(StrictScreenerModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
     expr: str = Field(min_length=1, max_length=512)
 
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("id must not be blank.")
+        return cleaned
+
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
@@ -144,6 +154,16 @@ class ScreenerFormatRuleUpsert(StrictScreenerModel):
     expr: str = Field(min_length=1, max_length=512)
     tone: ScreenerTone = "neutral"
     priority: int = Field(default=100, ge=0, le=1000)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("id must not be blank.")
+        return cleaned
 
     @field_validator("name")
     @classmethod
@@ -208,7 +228,7 @@ class ScreenerPresetService:
             return None if row is None else _preset_view(row)
 
     def create_filter_preset(self, payload: ScreenerFilterPresetCreate) -> ScreenerFilterPresetView:
-        preset_id = (payload.id or uuid.uuid4().hex).strip()
+        preset_id = (payload.id or "").strip() or uuid.uuid4().hex
         now = self._now()
         with self._session_factory() as session:
             existing = session.get(ScreenerFilterPresetRecord, preset_id)
@@ -304,7 +324,7 @@ class ScreenerPresetService:
             return None if row is None else _rule_view(row)
 
     def create_format_rule(self, payload: ScreenerFormatRuleUpsert) -> ScreenerFormatRuleView:
-        rule_id = (payload.id or uuid.uuid4().hex).strip()
+        rule_id = (payload.id or "").strip() or uuid.uuid4().hex
         now = self._now()
         with self._session_factory() as session:
             existing = session.get(ScreenerFormatRuleRecord, rule_id)

@@ -850,6 +850,7 @@ class MarketHub:
             stream = self._tinvest_push_streams.pop(mode, None)
             if stream is not None:
                 stream.stop_now()
+                self._schedule_push_stream_close(stream)
         for mode in list(self._tinvest_streams):
             if mode != keep:
                 self._tinvest_streams.pop(mode, None)
@@ -1267,6 +1268,7 @@ class MarketHub:
         self._tinvest_streams.pop(adapter.mode, None)
         old_push = self._tinvest_push_streams.pop(adapter.mode, None)
         if old_push is not None:
+            old_push.stop_now()
             self._schedule_push_stream_close(old_push)
 
     def get_market_stats(self) -> dict[str, object]:
@@ -1562,6 +1564,8 @@ class MarketHub:
                 )
             session.commit()
 
+        self._stop_push_streams_except(None)
+        self._tinvest_streams.pop(info.mode, None)
         self._tinvest_adapters[info.mode] = TInvestAdapter(
             mode=info.mode,
             token=token.strip(),

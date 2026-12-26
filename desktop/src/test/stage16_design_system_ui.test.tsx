@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("lightweight-charts", () => ({
@@ -333,6 +333,12 @@ describe("Stage 16: Obsidian IDE Design System", () => {
     fireEvent.click(screen.getByTestId("btn-window-minimize"));
     fireEvent.click(screen.getByTestId("btn-window-maximize"));
     fireEvent.click(screen.getByTestId("btn-window-close"));
+    await waitFor(() =>
+      expect(screen.getByTestId("btn-window-maximize")).toHaveAttribute(
+        "aria-label",
+        "Восстановить окно",
+      ),
+    );
   });
 
   it("renders OrderDiffCard checks inside one compact card without individual bordered boxes", () => {

@@ -542,18 +542,22 @@ export function App() {
     }
   }, []);
 
+  const scannerSeqRef = useRef(0);
   const refreshScanner = useCallback(async (filter?: "all" | "stock" | "futures") => {
     const activeFilter = filter ?? scannerFilterRef.current;
+    const seq = ++scannerSeqRef.current;
     setScannerLoading(true);
     try {
       const rows = await fetchIntradayScanner(activeFilter);
-      if (activeFilter === scannerFilterRef.current) {
+      if (seq === scannerSeqRef.current && activeFilter === scannerFilterRef.current) {
         setScannerRows(rows);
       }
     } catch {
       // Keep previous rows or empty state silently.
     } finally {
-      setScannerLoading(false);
+      if (seq === scannerSeqRef.current) {
+        setScannerLoading(false);
+      }
     }
   }, []);
 
@@ -1263,6 +1267,7 @@ export function App() {
       fetchNotificationSettings(controller.signal),
       fetchHotkeys(controller.signal),
     ]).then(([history, settings, hotkeys]) => {
+      if (controller.signal.aborted) return;
       for (const item of history) notificationIdsRef.current.add(item.id);
       setNotifications(history);
       setNotificationSettings(settings);
@@ -1395,13 +1400,39 @@ export function App() {
     [patchOrderDiffInState, pushEvent],
   );
 
+  const riskSaveAbortRef = useRef<AbortController | null>(null);
+  const riskSaveSeqRef = useRef(0);
+  const diagnosticsAbortRef = useRef<AbortController | null>(null);
+  const pocketStageAbortRef = useRef<AbortController | null>(null);
+  const cancelFilteredAbortRef = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      riskSaveAbortRef.current?.abort();
+      diagnosticsAbortRef.current?.abort();
+      pocketStageAbortRef.current?.abort();
+      cancelFilteredAbortRef.current?.abort();
+    },
+    [],
+  );
+
   const handleSaveRiskLimits = useCallback(
     async (payload: RiskLimitsUpdatePayload) => {
-      const updated = await updateRiskSettings(payload);
+      riskSaveAbortRef.current?.abort();
+      const controller = new AbortController();
+      riskSaveAbortRef.current = controller;
+      const seq = ++riskSaveSeqRef.current;
+      const updated = await updateRiskSettings(payload, controller.signal);
+      if (controller.signal.aborted || seq !== riskSaveSeqRef.current) return;
       setRiskLimits(updated);
+      if (updated.antitilt_enabled !== undefined) {
+        setSessionStatus((prev) =>
+          prev ? { ...prev, antitilt_enabled: updated.antitilt_enabled } : prev,
+        );
+        void refreshSessionStatus();
+      }
       pushEvent("ok", "Лимиты RiskEngine сохранены");
     },
-    [pushEvent],
+    [pushEvent, refreshSessionStatus],
   );
 
   const handleCaptureChart = useCallback(
@@ -1985,14 +2016,21 @@ export function App() {
 
   // Stage 22-2B — authenticated sanitized diagnostics ZIP download (no secrets inside).
   const handleDownloadDiagnostics = useCallback(async () => {
+    diagnosticsAbortRef.current?.abort();
+    const controller = new AbortController();
+    diagnosticsAbortRef.current = controller;
     try {
-      const filename = await downloadDiagnosticsBundle();
-      pushEvent("ok", `Диагностический архив сохранён: ${filename}`);
+      const filename = await downloadDiagnosticsBundle(controller.signal);
+      if (!controller.signal.aborted) {
+        pushEvent("ok", `Диагностический архив сохранён: ${filename}`);
+      }
     } catch (err) {
-      pushEvent(
-        "warn",
-        err instanceof Error ? err.message : "Не удалось собрать диагностический архив",
-      );
+      if (!controller.signal.aborted) {
+        pushEvent(
+          "warn",
+          err instanceof Error ? err.message : "Не удалось собрать диагностический архив",
+        );
+      }
     }
   }, [pushEvent]);
 
@@ -2426,6 +2464,7 @@ export function App() {
       }
       if (e.shiftKey && e.key === "Escape") {
         e.preventDefault();
+        if (activeBrokerMode === "tinvest_readonly") return;
         if (
           activeBrokerMode !== "tinvest_live" ||
           window.confirm(`Снять все заявки по ${activeTicker}?`)
@@ -2466,11 +2505,13 @@ export function App() {
         el?.focus();
       } else if (combo === hotkeyBindings.flatten) {
         e.preventDefault();
+        if (activeBrokerMode === "tinvest_readonly") return;
         if (window.confirm(`Экстренно закрыть (Flatten) позицию по ${activeTicker}?`)) {
           void handleFlattenPosition(activeTicker);
         }
       } else if (combo === hotkeyBindings.cancelAll) {
         e.preventDefault();
+        if (activeBrokerMode === "tinvest_readonly") return;
         if (window.confirm("Отменить ВСЕ активные лимитные и условные заявки?")) {
           void handleCancelAllOrders();
         }
@@ -2845,10 +2886,23 @@ export function App() {
                   onReplaceStop={(stop, price) => setStopAction({ stop, price, action: "replace" })}
                   onForceExecuteStop={(stop) => setStopAction({ stop, action: "force" })}
                   onCancelFiltered={async (filter) => {
-                    const result = await cancelFilteredOrders({ ticker: filter.ticker, side: filter.side, include_stops: filter.includeStops, confirm: true, idempotency_key: crypto.randomUUID(), source: "manual" });
-                    pushEvent(result.failed.length > 0 ? "warn" : "ok", `Снято заявок: ${result.cancelled_order_ids.length}, стопов: ${result.cancelled_stop_ids.length}, ошибок: ${result.failed.length}`);
-                    await refreshTradingData();
-                    setConditionalOrdersRefreshKey((key) => key + 1);
+                    cancelFilteredAbortRef.current?.abort();
+                    const controller = new AbortController();
+                    cancelFilteredAbortRef.current = controller;
+                    try {
+                      const result = await cancelFilteredOrders(
+                        { ticker: filter.ticker, side: filter.side, include_stops: filter.includeStops, confirm: true, idempotency_key: crypto.randomUUID(), source: "manual" },
+                        controller.signal,
+                      );
+                      if (controller.signal.aborted) return;
+                      pushEvent(result.failed.length > 0 ? "warn" : "ok", `Снято заявок: ${result.cancelled_order_ids.length}, стопов: ${result.cancelled_stop_ids.length}, ошибок: ${result.failed.length}`);
+                      await refreshTradingData();
+                      setConditionalOrdersRefreshKey((key) => key + 1);
+                    } catch (err) {
+                      if (!controller.signal.aborted) {
+                        pushEvent("warn", err instanceof Error ? err.message : "Ошибка фильтрационной отмены заявок");
+                      }
+                    }
                   }}
                   onOpenCalendar={() => setCalendarOpen(true)}
                   onFlattenPosition={handleFlattenPosition}
@@ -2856,7 +2910,17 @@ export function App() {
                   onPositionAction={setPositionAction}
                   onOrderDiffCreated={handleManualDiffCreated}
                   pocketRefreshKey={conditionalOrdersRefreshKey}
-                  onStagePocket={async (item) => { const { createPocketItem } = await import("./lib/pocketApi"); await createPocketItem(item); setConditionalOrdersRefreshKey((key) => key + 1); pushEvent("ok", `${item.ticker} добавлен в Transaction Pocket`); }}
+                  onPocketExecuted={() => void refreshTradingData()}
+                  onStagePocket={async (item) => {
+                    pocketStageAbortRef.current?.abort();
+                    const controller = new AbortController();
+                    pocketStageAbortRef.current = controller;
+                    const { createPocketItem } = await import("./lib/pocketApi");
+                    await createPocketItem(item, controller.signal);
+                    if (controller.signal.aborted) return;
+                    setConditionalOrdersRefreshKey((key) => key + 1);
+                    pushEvent("ok", `${item.ticker} добавлен в Transaction Pocket`);
+                  }}
                   brokerError={brokerError}
                   brokerMode={activeBrokerMode}
                   activePosition={

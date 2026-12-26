@@ -14,6 +14,11 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../lib/api", () => apiMocks);
+vi.mock("../lib/aiAdvisorApi", () => ({
+  fetchPreTradeCoach: vi.fn((_req: unknown, signal?: AbortSignal) => new Promise(() => {
+    signal?.addEventListener("abort", () => undefined, { once: true });
+  })),
+}));
 
 import { AccountXrayTab } from "../components/AccountXrayTab";
 import { OrderDiffCard } from "../components/OrderDiffCard";

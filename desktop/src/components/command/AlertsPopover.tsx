@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type JSX } from "react";
+import { useEffect, useRef, useState, type FormEvent, type JSX } from "react";
 import { Bell, Check, Plus, Settings, Trash2 } from "lucide-react";
 import { createAlert, deleteAlert } from "../../lib/api";
 import { markAllNotificationsRead, markNotificationRead, mergeNotifications } from "../../lib/notificationApi";
@@ -16,7 +16,9 @@ export interface AlertsPopoverProps {
   onRefresh: () => Promise<void> | void;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
   notifications?: NotificationView[];
-  onNotificationsChange?: (items: NotificationView[]) => void;
+  onNotificationsChange?: (
+    items: NotificationView[] | ((prev: NotificationView[]) => NotificationView[]),
+  ) => void;
   onOpenNotificationSettings?: () => void;
 }
 
@@ -48,6 +50,38 @@ export function AlertsPopover({
   const [threshold, setThreshold] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onToggle();
+      }
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        onToggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [open, onToggle]);
 
   const triggeredCount = alerts.filter((a) => a.status === "TRIGGERED").length;
   const activeCount = alerts.filter((a) => a.status === "ACTIVE").length;
@@ -55,12 +89,32 @@ export function AlertsPopover({
   const visibleNotifications = notifications.filter((item) => (category === "ALL" || item.category === category) && (severity === "ALL" || item.severity === severity));
 
   const handleRead = async (id: string) => {
-    const updated = await markNotificationRead(id);
-    onNotificationsChange?.(mergeNotifications(notifications, [updated]));
+    abortRef.current?.abort();
+    const c = new AbortController();
+    abortRef.current = c;
+    try {
+      const updated = await markNotificationRead(id, c.signal);
+      if (c.signal.aborted || !mountedRef.current) return;
+      onNotificationsChange?.((prev) => mergeNotifications(prev, [updated]));
+    } catch (err) {
+      if (!c.signal.aborted && mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Ошибка обновления уведомления");
+      }
+    }
   };
   const handleReadAll = async () => {
-    await markAllNotificationsRead();
-    onNotificationsChange?.(notifications.map((item) => ({ ...item, is_read: true })));
+    abortRef.current?.abort();
+    const c = new AbortController();
+    abortRef.current = c;
+    try {
+      await markAllNotificationsRead(c.signal);
+      if (c.signal.aborted || !mountedRef.current) return;
+      onNotificationsChange?.((prev) => prev.map((item) => ({ ...item, is_read: true })));
+    } catch (err) {
+      if (!c.signal.aborted && mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Ошибка обновления уведомлений");
+      }
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -83,9 +137,11 @@ export function AlertsPopover({
       onJournalEvent?.("ok", `Алерт ${RULE_LABEL[ruleType]} ${norm} по ${activeTicker}`);
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка создания алерта");
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Ошибка создания алерта");
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -97,12 +153,12 @@ export function AlertsPopover({
     } catch {
       // keep silent
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   return (
-    <div className="relative" data-testid="alerts-popover-root">
+    <div ref={rootRef} className="relative" data-testid="alerts-popover-root">
       <IconButton
         size="sm"
         active={open}
@@ -113,7 +169,7 @@ export function AlertsPopover({
         className="relative"
       >
         <Bell className="h-3.5 w-3.5" strokeWidth={1.5} />
-        {(triggeredCount > 0 || activeCount > 0) && (
+        {(unreadCount > 0 || triggeredCount > 0 || activeCount > 0) && (
           <span
             data-testid="topbar-alerts-badge"
             className={`absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-semibold font-num flex items-center justify-center ${

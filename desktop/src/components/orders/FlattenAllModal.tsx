@@ -16,6 +16,16 @@ export function FlattenAllModal({ brokerMode, onClose, onCompleted }: { brokerMo
     void previewFlattenAll(controller.signal).then((value) => { if (!controller.signal.aborted) setPreview(value); }).catch((err) => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Предпросмотр недоступен"); }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
   const execute = async () => {
     controllerRef.current?.abort(); const controller = new AbortController(); controllerRef.current = controller;
     setBusy(true); setError(null);

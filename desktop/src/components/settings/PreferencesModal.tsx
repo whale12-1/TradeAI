@@ -45,6 +45,16 @@ export function PreferencesModal({ initialTab, hotkeys, onHotkeysChanged, onSett
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => { const c = new AbortController(); abortRef.current = c; void fetchNotificationSettings(c.signal).then(setSettings).catch(() => undefined); return () => c.abort(); }, []);
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && capturing === null) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [capturing, onClose]);
   const message = (err: unknown) => err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Неизвестная ошибка";
   const saveSettings = async (clear: Partial<NotificationSettingsUpdate> = {}) => {
     if (!settings) return;

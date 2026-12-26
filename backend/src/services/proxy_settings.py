@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal, cast
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -227,20 +228,22 @@ class ProxySettingsService:
                     "SOCKS5 proxy is unavailable: the optional 'socksio' package is not "
                     "installed. Install socksio or use an HTTP/HTTPS proxy."
                 )
-        with self._session_factory() as session:
-            row = session.get(ProxySettingsRecord, _PROXY_SETTINGS_ID)
-            if row is None:
-                row = ProxySettingsRecord(id=_PROXY_SETTINGS_ID)
-                session.add(row)
-            row.enabled = bool(payload.enabled)
-            row.scheme = payload.scheme
-            row.host = host
-            row.port = int(payload.port)
-            row.no_proxy_json = json.dumps(no_proxy)
-            row.updated_at = self._clock()
-            session.commit()
-        self._apply_credentials(payload)
-        self.invalidate_cache()
+        try:
+            with self._session_factory() as session:
+                row = session.get(ProxySettingsRecord, _PROXY_SETTINGS_ID)
+                if row is None:
+                    row = ProxySettingsRecord(id=_PROXY_SETTINGS_ID)
+                    session.add(row)
+                row.enabled = bool(payload.enabled)
+                row.scheme = payload.scheme
+                row.host = host
+                row.port = int(payload.port)
+                row.no_proxy_json = json.dumps(no_proxy)
+                row.updated_at = self._clock()
+                session.commit()
+            self._apply_credentials(payload)
+        finally:
+            self.invalidate_cache()
         return self.get_settings()
 
     def _apply_credentials(self, payload: ProxySettingsUpdate) -> None:
@@ -254,7 +257,8 @@ class ProxySettingsService:
             clean_user = payload.username.strip()
             if clean_user:
                 self._vault.set_token(username_key, clean_user)
-        if payload.password is not None and payload.password.strip():
+        existing_user = self._vault.get_token(username_key)
+        if payload.password is not None and payload.password.strip() and existing_user:
             self._vault.set_token(password_key, payload.password.strip())
 
     # -- connectivity probe ---------------------------------------------
@@ -267,14 +271,23 @@ class ProxySettingsService:
         proxy_redacted: str | None,
         error_code: str | None,
         detail: str,
+        endpoint: ProxyEndpoint | None = None,
     ) -> ProxyTestResult:
+        scrubbed = detail
+        if endpoint is not None:
+            for secret in (endpoint.password, endpoint.username):
+                if secret:
+                    scrubbed = scrubbed.replace(secret, "[REDACTED]")
+                    encoded = quote(secret, safe="")
+                    if encoded and encoded != secret:
+                        scrubbed = scrubbed.replace(encoded, "[REDACTED]")
         return ProxyTestResult(
             ok=ok,
             latency_ms=latency_ms,
             via_proxy=via_proxy,
             target_url=self._probe_url,
             proxy_redacted_url=proxy_redacted,
-            detail=redact_secrets(detail),
+            detail=redact_secrets(scrubbed),
             error_code=error_code,
         )
 
@@ -339,6 +352,7 @@ class ProxySettingsService:
                 proxy_redacted=proxy_redacted,
                 error_code="CONNECT_ERROR",
                 detail=f"{type(exc).__name__}: {exc}",
+                endpoint=endpoint,
             )
         except Exception as exc:  # noqa: BLE001 - probe must return a safe result
             logger.warning(
@@ -352,6 +366,7 @@ class ProxySettingsService:
                 proxy_redacted=proxy_redacted,
                 error_code="PROBE_ERROR",
                 detail=f"{type(exc).__name__}: {exc}",
+                endpoint=endpoint,
             )
         latency_ms = int((time.perf_counter() - started) * 1000)
         if response.status_code >= 400:

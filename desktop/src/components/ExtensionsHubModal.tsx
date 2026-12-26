@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -264,21 +264,50 @@ export function ExtensionsHubModal({
   }, [open, onClose]);
 
   const effectiveStatus = localStatus ?? modulesStatus;
+  const selectedPluginIdRef = useRef<string | null>(selectedPluginId);
+  selectedPluginIdRef.current = selectedPluginId;
+  const hasEffectiveStatus = effectiveStatus !== null;
+  const mountedRef = useRef(true);
+  const modulesAbortRef = useRef<AbortController | null>(null);
+  const storageAbortRef = useRef<AbortController | null>(null);
+  const pluginsAbortRef = useRef<AbortController | null>(null);
+  const sourceAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      modulesAbortRef.current?.abort();
+      storageAbortRef.current?.abort();
+      pluginsAbortRef.current?.abort();
+      sourceAbortRef.current?.abort();
+    };
+  }, []);
 
   const refreshModules = useCallback(async () => {
+    modulesAbortRef.current?.abort();
+    const controller = new AbortController();
+    modulesAbortRef.current = controller;
     try {
-      const next = await fetchModulesStatus();
+      const next = await fetchModulesStatus(controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setLocalStatus(next);
       onModulesChanged(next);
     } catch (err) {
-      setBannerError(extractErrorMessage(err, "Не удалось загрузить статус модулей"));
+      if (!controller.signal.aborted && mountedRef.current) {
+        setBannerError(extractErrorMessage(err, "Не удалось загрузить статус модулей"));
+      }
     }
   }, [onModulesChanged]);
 
   const loadStorage = useCallback(async () => {
+    storageAbortRef.current?.abort();
+    const controller = new AbortController();
+    storageAbortRef.current = controller;
     setStorageLoading(true);
     try {
-      const usage = await fetchStorageUsage();
+      const usage = await fetchStorageUsage(controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setStorage(usage);
       const drafts: Record<string, string> = {};
       for (const m of usage.modules) {
@@ -286,36 +315,53 @@ export function ExtensionsHubModal({
       }
       setRetentionDrafts(drafts);
     } catch (err) {
-      setBannerError(extractErrorMessage(err, "Не удалось получить статистику хранилища"));
+      if (!controller.signal.aborted && mountedRef.current) {
+        setBannerError(extractErrorMessage(err, "Не удалось получить статистику хранилища"));
+      }
     } finally {
-      setStorageLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setStorageLoading(false);
+      }
     }
   }, []);
 
   const loadPluginCode = useCallback(async (pluginId: string) => {
+    sourceAbortRef.current?.abort();
+    const controller = new AbortController();
+    sourceAbortRef.current = controller;
     setSourceLoading(true);
     setSdkConsoleError(null);
     try {
-      const src = await fetchPluginSource(pluginId);
+      const src = await fetchPluginSource(pluginId, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setEditorSource(src.source);
       setSourceAstValid(src.ast_valid);
       setSourceErrors(src.validation_errors ?? []);
     } catch (err) {
-      setSdkConsoleError(extractErrorMessage(err, "Не удалось загрузить исходный код скрипта"));
+      if (!controller.signal.aborted && mountedRef.current) {
+        setSdkConsoleError(extractErrorMessage(err, "Не удалось загрузить исходный код скрипта"));
+      }
     } finally {
-      setSourceLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setSourceLoading(false);
+      }
     }
   }, []);
 
   const loadPlugins = useCallback(async () => {
+    pluginsAbortRef.current?.abort();
+    const controller = new AbortController();
+    pluginsAbortRef.current = controller;
     setPluginsLoading(true);
     try {
-      const resp = await fetchPlugins();
+      const resp = await fetchPlugins(controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       const list = resp.plugins ?? [];
       setPlugins(list);
+      const currentSelected = selectedPluginIdRef.current;
       const nextSelected =
-        selectedPluginId && list.some((p) => p.id === selectedPluginId)
-          ? selectedPluginId
+        currentSelected && list.some((p) => p.id === currentSelected)
+          ? currentSelected
           : (list[0]?.id ?? null);
       setSelectedPluginId(nextSelected);
       if (nextSelected) {
@@ -326,25 +372,39 @@ export function ExtensionsHubModal({
         await loadPluginCode(nextSelected);
       }
     } catch (err) {
-      setSdkConsoleError(extractErrorMessage(err, "Не удалось загрузить список плагинов"));
+      if (!controller.signal.aborted && mountedRef.current) {
+        setSdkConsoleError(extractErrorMessage(err, "Не удалось загрузить список плагинов"));
+      }
     } finally {
-      setPluginsLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setPluginsLoading(false);
+      }
     }
-  }, [selectedPluginId, loadPluginCode]);
+  }, [loadPluginCode]);
+
+  useEffect(() => {
+    if (!open) {
+      modulesAbortRef.current?.abort();
+      storageAbortRef.current?.abort();
+      pluginsAbortRef.current?.abort();
+      sourceAbortRef.current?.abort();
+      return;
+    }
+    if (!hasEffectiveStatus) {
+      void refreshModules();
+    }
+  }, [open, hasEffectiveStatus, refreshModules]);
 
   useEffect(() => {
     if (!open) {
       return;
-    }
-    if (!effectiveStatus) {
-      void refreshModules();
     }
     if (activeTab === "storage") {
       void loadStorage();
     } else if (activeTab === "sdk") {
       void loadPlugins();
     }
-  }, [open, activeTab, effectiveStatus, refreshModules, loadStorage, loadPlugins]);
+  }, [open, activeTab, loadStorage, loadPlugins]);
 
   const modulesById = useMemo(() => {
     const map = new Map<string, ModuleItemStatus>();

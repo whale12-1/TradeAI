@@ -358,16 +358,51 @@ async def test_kill_switch_and_cancel_all_cancel_all_three_classes(tmp_path: Pat
     cond = ConditionalOrderService(sf, hub)
     hub.set_conditional_cancel_all(cond.cancel_all)
 
-    # Local conditional order (TRAILING_STOP -> LOCAL_TERMINAL)
-    local_draft = cond.create_draft(
-        ticker="SBER",
-        side=OrderSide.SELL,
-        order_type=ConditionalOrderType.TRAILING_STOP,
-        lots=1,
-        trail_offset_pct=Decimal("2.0"),
-        reference_price=Decimal("285.00"),
-    )[0]
-    cond.approve(local_draft.id)
+    # Creating new LOCAL_TERMINAL conditional orders in LIVE is blocked (Stage 21B-3 / Phase 1).
+    # Simulate a legacy ACTIVE local order in SQLite so cancel-all still sweeps all 3 classes.
+    from src.db.quik_store import ConditionalOrderRecord
+    from src.services.conditional_orders import ConditionalOrderBlockedError
+
+    with pytest.raises(ConditionalOrderBlockedError, match="LOCAL_TERMINAL_FORBIDDEN_IN_LIVE"):
+        cond.create_draft(
+            ticker="SBER",
+            side=OrderSide.SELL,
+            order_type=ConditionalOrderType.TRAILING_STOP,
+            lots=1,
+            trail_offset_pct=Decimal("2.0"),
+            reference_price=Decimal("285.00"),
+        )
+
+    def _seed_legacy_local(order_id: str) -> None:
+        now_ts = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)
+        with sf() as session:
+            session.add(
+                ConditionalOrderRecord(
+                    id=order_id,
+                    broker_mode=BrokerMode.PAPER.value,
+                    ticker="SBER",
+                    trigger_ticker="SBER",
+                    ticker_name="Сбербанк",
+                    side=OrderSide.SELL.value,
+                    order_type=ConditionalOrderType.TRAILING_STOP.value,
+                    status="ACTIVE",
+                    lots=1,
+                    quantity=10,
+                    lot_size=10,
+                    trigger_price=Decimal("279.30"),
+                    limit_price=Decimal("278.00"),
+                    protective_spread_pct=Decimal("0.30"),
+                    estimated_notional_rub=Decimal("2780.00"),
+                    estimated_commission_rub=Decimal("1.39"),
+                    max_slippage_rub=Decimal("13.00"),
+                    execution_venue="LOCAL_TERMINAL",
+                    created_at=now_ts,
+                    updated_at=now_ts,
+                )
+            )
+            session.commit()
+
+    _seed_legacy_local("legacy-local-1")
 
     breakdown = await hub.cancel_all_orders_breakdown(include_conditional=True)
     assert breakdown["active_orders_cancelled"] == 1
@@ -377,16 +412,8 @@ async def test_kill_switch_and_cancel_all_cancel_all_three_classes(tmp_path: Pat
     assert any(ep == "OrdersService/CancelOrder" for ep, _ in calls)
     assert any(ep == "StopOrdersService/CancelStopOrder" for ep, _ in calls)
 
-    # Re-activate a local order and test Kill Switch
-    local2 = cond.create_draft(
-        ticker="SBER",
-        side=OrderSide.SELL,
-        order_type=ConditionalOrderType.TRAILING_STOP,
-        lots=1,
-        trail_offset_pct=Decimal("2.0"),
-        reference_price=Decimal("285.00"),
-    )[0]
-    cond.approve(local2.id)
+    # Re-seed a legacy local order and test Kill Switch
+    _seed_legacy_local("legacy-local-2")
     calls.clear()
     ks = await hub.set_kill_switch(True, reason="test")
     assert ks["trading_halted"] is True

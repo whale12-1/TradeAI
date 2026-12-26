@@ -410,10 +410,12 @@ export async function fetchRiskSettings(): Promise<RiskLimits> {
 
 export async function updateRiskSettings(
   payload: RiskLimitsUpdatePayload,
+  signal?: AbortSignal,
 ): Promise<RiskLimits> {
   return requestJson<RiskLimits>("/api/v1/risk/settings", {
     method: "PUT",
     body: JSON.stringify(payload),
+    signal,
   });
 }
 
@@ -852,13 +854,16 @@ export async function clearXrayTrades(): Promise<XraySummaryResponse> {
  * Stage 7 — News Radar & Black-Box Recorder
  * ========================================================================== */
 
-export async function fetchNews(params?: {
-  ticker?: string | null;
-  shock_level?: string | null;
-  category?: string | null;
-  hours?: number | null;
-  limit?: number;
-}): Promise<NewsListResponse> {
+export async function fetchNews(
+  params?: {
+    ticker?: string | null;
+    shock_level?: string | null;
+    category?: string | null;
+    hours?: number | null;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<NewsListResponse> {
   const qs = new URLSearchParams();
   if (params?.ticker) qs.set("ticker", params.ticker);
   if (params?.shock_level) qs.set("shock_level", params.shock_level);
@@ -866,7 +871,7 @@ export async function fetchNews(params?: {
   if (params?.hours != null) qs.set("hours", String(params.hours));
   if (params?.limit != null) qs.set("limit", String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<NewsListResponse>(`/api/v1/news${suffix}`);
+  return requestJson<NewsListResponse>(`/api/v1/news${suffix}`, { signal });
 }
 
 export async function fetchNewsChartMarkers(
@@ -949,8 +954,8 @@ export async function runRecorderLabelNow(): Promise<RecorderLabelNowResponse> {
 // Stage 8: Modules, Profiles, Storage, Workspaces, QUIK, Bonds, Conditional, SDK
 // ============================================================================
 
-export async function fetchModulesStatus(): Promise<ModulesStatusResponse> {
-  return requestJson<ModulesStatusResponse>("/api/v1/modules/status");
+export async function fetchModulesStatus(signal?: AbortSignal): Promise<ModulesStatusResponse> {
+  return requestJson<ModulesStatusResponse>("/api/v1/modules/status", { signal });
 }
 
 export async function toggleModule(
@@ -1048,8 +1053,8 @@ export async function deleteReplaySession(
   );
 }
 
-export async function fetchStorageUsage(): Promise<StorageUsageResponse> {
-  return requestJson<StorageUsageResponse>("/api/v1/storage/usage");
+export async function fetchStorageUsage(signal?: AbortSignal): Promise<StorageUsageResponse> {
+  return requestJson<StorageUsageResponse>("/api/v1/storage/usage", { signal });
 }
 
 export async function purgeModuleStorage(moduleId: string): Promise<StoragePurgeResponse> {
@@ -1311,16 +1316,20 @@ export async function domPreviewBracket(
   );
 }
 
-export async function fetchConditionalOrders(params?: {
-  status?: string;
-  ticker?: string;
-}): Promise<ConditionalOrdersListResponse> {
+export async function fetchConditionalOrders(
+  params?: {
+    status?: string;
+    ticker?: string;
+  },
+  signal?: AbortSignal,
+): Promise<ConditionalOrdersListResponse> {
   const qs = new URLSearchParams();
   if (params?.status) qs.set("status", params.status);
   if (params?.ticker) qs.set("ticker", params.ticker);
   const query = qs.toString();
   return requestJson<ConditionalOrdersListResponse>(
     `/api/v1/orders/conditional${query ? `?${query}` : ""}`,
+    { signal },
   );
 }
 
@@ -1357,8 +1366,8 @@ export async function cancelAllConditionalOrders(): Promise<{ cancelled_count: n
   });
 }
 
-export async function fetchPlugins(): Promise<PluginsListResponse> {
-  return requestJson<PluginsListResponse>("/api/v1/plugins");
+export async function fetchPlugins(signal?: AbortSignal): Promise<PluginsListResponse> {
+  return requestJson<PluginsListResponse>("/api/v1/plugins", { signal });
 }
 
 export async function togglePlugin(
@@ -1381,9 +1390,13 @@ export async function runPlugin(pluginId: string, ticker = "SBER"): Promise<Plug
   );
 }
 
-export async function fetchPluginSource(pluginId: string): Promise<PluginSourceResponse> {
+export async function fetchPluginSource(
+  pluginId: string,
+  signal?: AbortSignal,
+): Promise<PluginSourceResponse> {
   return requestJson<PluginSourceResponse>(
     `/api/v1/plugins/${encodeURIComponent(pluginId)}/source`,
+    { signal },
   );
 }
 
@@ -1420,8 +1433,8 @@ export async function fetchPluginOverlays(ticker: string): Promise<PluginOverlay
 // Stage 10: trading bots tournament, replay, and QUIK CSV export
 // ---------------------------------------------------------------------------
 
-export async function fetchBotsTournament(): Promise<BotTournamentResponse> {
-  return requestJson<BotTournamentResponse>("/api/v1/bots/tournament");
+export async function fetchBotsTournament(signal?: AbortSignal): Promise<BotTournamentResponse> {
+  return requestJson<BotTournamentResponse>("/api/v1/bots/tournament", { signal });
 }
 
 export async function runBotsReplay(payload: BotReplayRequest): Promise<BotReplayResponse> {
@@ -1459,8 +1472,8 @@ export async function fetchBotTrades(
   );
 }
 
-export async function fetchBotsAnalytics(): Promise<BotAnalyticsResponse> {
-  return requestJson<BotAnalyticsResponse>("/api/v1/bots/analytics");
+export async function fetchBotsAnalytics(signal?: AbortSignal): Promise<BotAnalyticsResponse> {
+  return requestJson<BotAnalyticsResponse>("/api/v1/bots/analytics", { signal });
 }
 
 // ---------------------------------------------------------------------------
@@ -1513,8 +1526,8 @@ export async function fetchBotsSearchRun(runId: string): Promise<BotSearchRunRes
   );
 }
 
-export async function fetchLatestBotsSearch(): Promise<BotSearchRunResponse> {
-  return requestJson<BotSearchRunResponse>("/api/v1/bots/search/latest");
+export async function fetchLatestBotsSearch(signal?: AbortSignal): Promise<BotSearchRunResponse> {
+  return requestJson<BotSearchRunResponse>("/api/v1/bots/search/latest", { signal });
 }
 
 export async function adoptBotCandidate(
@@ -1577,13 +1590,16 @@ export function buildScreenerCsvExportPath(params?: ScreenerCsvExportParams): st
   return `/api/v1/quik/screener/export.csv${suffix ? `?${suffix}` : ""}`;
 }
 
-export async function downloadScreenerCsv(params?: ScreenerCsvExportParams): Promise<string> {
+export async function downloadScreenerCsv(
+  params?: ScreenerCsvExportParams,
+  signal?: AbortSignal,
+): Promise<string> {
   const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
   const headers = new Headers();
   if (token) {
     headers.set("X-Session-Token", token);
   }
-  const response = await fetch(`${base}${buildScreenerCsvExportPath(params)}`, { headers });
+  const response = await fetch(`${base}${buildScreenerCsvExportPath(params)}`, { headers, signal });
   if (!response.ok) {
     throw new ApiError(response.status, `Не удалось экспортировать CSV (${response.status})`);
   }
@@ -1607,10 +1623,14 @@ export async function downloadScreenerCsv(params?: ScreenerCsvExportParams): Pro
  * Stage 13A — Risk-First Sizing & Alerts API
  * ========================================================================== */
 
-export async function previewRiskSize(payload: RiskSizeRequest): Promise<RiskSizeResponse> {
+export async function previewRiskSize(
+  payload: RiskSizeRequest,
+  signal?: AbortSignal,
+): Promise<RiskSizeResponse> {
   return requestJson<RiskSizeResponse>("/api/v1/orders/risk-size", {
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   });
 }
 
@@ -1694,10 +1714,13 @@ export async function moveConditionalOrderPrice(
   );
 }
 
-export async function fetchRiskAudit(params?: {
-  event_type?: string;
-  limit?: number;
-}): Promise<RiskAuditResponse> {
+export async function fetchRiskAudit(
+  params?: {
+    event_type?: string;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<RiskAuditResponse> {
   const qs = new URLSearchParams();
   if (params?.event_type) {
     qs.set("event_type", params.event_type);
@@ -1706,7 +1729,9 @@ export async function fetchRiskAudit(params?: {
     qs.set("limit", String(params.limit));
   }
   const suffix = qs.toString();
-  return requestJson<RiskAuditResponse>(`/api/v1/risk/audit${suffix ? `?${suffix}` : ""}`);
+  return requestJson<RiskAuditResponse>(`/api/v1/risk/audit${suffix ? `?${suffix}` : ""}`, {
+    signal,
+  });
 }
 
 export async function downloadAuditExport(

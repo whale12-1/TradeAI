@@ -1,5 +1,6 @@
 import type { BondPriceFromYtmResult } from "../types/market";
 import { ApiError, resolveApiBase, resolveSessionToken } from "./api";
+import { extractErrorDetail } from "./apiRequest";
 
 export async function priceBondFromYtm(
   ticker: string,
@@ -22,8 +23,8 @@ export async function priceBondFromYtm(
   if (!response.ok) {
     let message = `Ошибка сервера (${response.status})`;
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) message = body.detail;
+      const body: unknown = await response.json();
+      message = extractErrorDetail(body, message);
     } catch {
       // Keep the status fallback when the body is not JSON.
     }

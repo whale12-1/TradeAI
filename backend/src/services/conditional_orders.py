@@ -126,6 +126,7 @@ class ConditionalOrderService:
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
+        self._operation_locks: dict[str, asyncio.Lock] = {}
 
         bind = session_factory.kw.get("bind")
         if isinstance(bind, Engine):
@@ -159,6 +160,9 @@ class ConditionalOrderService:
             return []
         if self._is_halted():
             return []
+        mode = self._get_mode()
+        if mode == BrokerMode.TINVEST_READONLY:
+            return []
         with self._session_factory() as session:
             active_tickers = list(
                 session.execute(
@@ -166,6 +170,7 @@ class ConditionalOrderService:
                     .where(
                         ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
                         ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
+                        ConditionalOrderRecord.broker_mode == mode.value,
                     )
                     .distinct()
                 ).all()
@@ -315,13 +320,13 @@ class ConditionalOrderService:
                     f"Тип {order_type.value} не поддерживается сервером брокера — "
                     "выберите LOCAL_TERMINAL."
                 )
-            if mode == BrokerMode.TINVEST_LIVE and resolved_venue == "LOCAL_TERMINAL":
-                raise ConditionalOrderBlockedError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
             if resolved_venue == "BROKER_SERVER" and mode == BrokerMode.PAPER:
                 raise ValueError(
                     "Серверные стоп-заявки (BROKER_SERVER) доступны только в режимах "
                     "T-Invest Sandbox / LIVE."
                 )
+        if mode == BrokerMode.TINVEST_LIVE and resolved_venue == "LOCAL_TERMINAL":
+            raise ConditionalOrderBlockedError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
         cross_ticker = trigger_symbol != symbol
         if cross_ticker and resolved_venue != "LOCAL_TERMINAL":
             raise ValueError("CROSS_TICKER_REQUIRES_LOCAL_TERMINAL")
@@ -401,7 +406,7 @@ class ConditionalOrderService:
         elif order_type == ConditionalOrderType.TRAILING_STOP:
             if trail_offset_pct is None or trail_offset_pct <= ZERO:
                 raise ValueError("Для TRAILING_STOP требуется положительный trail_offset_pct.")
-            peak = self._resolve_reference_price(symbol, reference_price or trigger_price)
+            peak = self._resolve_reference_price(trigger_symbol, reference_price or trigger_price)
             norm_trigger = compute_trailing_trigger(peak, side, trail_offset_pct)
             limit_price = compute_protective_limit_price(norm_trigger, side, protective_spread_pct)
             notional, commission, slippage = compute_conditional_estimates(
@@ -542,15 +547,22 @@ class ConditionalOrderService:
             raise ConditionalOrderBlockedError(
                 "Активация заблокирована: включён Kill Switch (торговля остановлена)."
             )
-        if self._get_mode() == BrokerMode.TINVEST_READONLY:
+        mode = self._get_mode()
+        if mode == BrokerMode.TINVEST_READONLY:
             raise ConditionalOrderBlockedError(
                 "Активация заблокирована: режим T-Invest Read-Only запрещает заявки."
             )
-        if self._get_mode() == BrokerMode.TINVEST_LIVE:
-            with self._session_factory() as session:
-                target = session.get(ConditionalOrderRecord, order_id)
-                if target is not None and (target.trigger_ticker or target.ticker) != target.ticker:
+        with self._session_factory() as session:
+            target_check = session.get(ConditionalOrderRecord, order_id)
+            if target_check is not None and mode == BrokerMode.TINVEST_LIVE:
+                if target_check.broker_mode != mode.value:
+                    raise ConditionalOrderBlockedError(
+                        "Активация заблокирована: заявка создана в другом режиме брокера."
+                    )
+                if (target_check.trigger_ticker or target_check.ticker) != target_check.ticker:
                     raise ConditionalOrderBlockedError("CROSS_TICKER_LOCAL_FORBIDDEN_IN_LIVE")
+                if target_check.execution_venue == "LOCAL_TERMINAL":
+                    raise ConditionalOrderBlockedError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
 
         now = utc_now()
         with self._session_factory() as session:
@@ -579,6 +591,8 @@ class ConditionalOrderService:
 
             for row in rows:
                 row.status = ConditionalOrderStatus.ACTIVE.value
+                if mode != BrokerMode.TINVEST_LIVE:
+                    row.broker_mode = mode.value
                 row.reason = None
                 row.updated_at = now
 
@@ -593,7 +607,8 @@ class ConditionalOrderService:
             raise ConditionalOrderBlockedError(
                 "Активация заблокирована: включён Kill Switch (торговля остановлена)."
             )
-        if self._get_mode() == BrokerMode.TINVEST_READONLY:
+        mode = self._get_mode()
+        if mode == BrokerMode.TINVEST_READONLY:
             raise ConditionalOrderBlockedError(
                 "Активация заблокирована: режим T-Invest Read-Only запрещает заявки."
             )
@@ -602,6 +617,13 @@ class ConditionalOrderService:
             target = session.get(ConditionalOrderRecord, order_id)
             if target is None:
                 raise ConditionalOrderNotFoundError(f"Условная заявка '{order_id}' не найдена.")
+            if mode == BrokerMode.TINVEST_LIVE:
+                if target.broker_mode != mode.value:
+                    raise ConditionalOrderBlockedError(
+                        "Активация заблокирована: заявка создана в другом режиме брокера."
+                    )
+                if target.execution_venue == "LOCAL_TERMINAL":
+                    raise ConditionalOrderBlockedError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
             if target.status != ConditionalOrderStatus.DRAFT.value:
                 raise ConditionalOrderConflictError(
                     f"Заявка '{order_id}' имеет статус {target.status}; активация невозможна."
@@ -696,10 +718,8 @@ class ConditionalOrderService:
         """Place replacement first, then cancel old stop and persist the accepted new ID."""
         from src.services.orders import is_human_order_source
 
-        cache_key = f"replace:{idempotency_key}"
-        if cache_key in self._operation_results:
-            return self._operation_results[cache_key]
-        if not confirm or not idempotency_key.strip():
+        clean_key = idempotency_key.strip()
+        if not confirm or not clean_key:
             raise ConditionalOrderConflictError("CONFIRMATION_AND_IDEMPOTENCY_REQUIRED")
         if not is_human_order_source(source):
             self._audit("ai_to_money_blocked", f"source={source} stop_replace", stop_id)
@@ -707,124 +727,159 @@ class ConditionalOrderService:
         mode = self._get_mode()
         if mode == BrokerMode.TINVEST_READONLY:
             raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает замену стопа.")
-        with self._session_factory() as session:
-            row = session.get(ConditionalOrderRecord, stop_id)
-            if row is None:
-                raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
-            if row.status != ConditionalOrderStatus.ACTIVE.value:
-                raise ConditionalOrderConflictError("STOP_NOT_ACTIVE")
-            if mode == BrokerMode.TINVEST_LIVE and row.execution_venue == "LOCAL_TERMINAL":
-                raise ConditionalOrderConflictError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
-            old_broker_id = row.broker_stop_order_id
-            ticker = row.ticker
-            side = OrderSide(row.side)
-            lots = int(row.lots)
-            order_type = row.order_type
-            old_price = row.trigger_price
-            venue = row.execution_venue
-        broker = self._get_broker()
-        if venue != "BROKER_SERVER" or broker is None:
-            raise ConditionalOrderConflictError("BROKER_SERVER_STOP_REQUIRED")
-        price = target_price if target_price is not None else old_price
-        try:
-            placed = await broker.post_stop_order(
-                StopOrderRequest(
-                    ticker=ticker,
-                    side=side,
-                    lots=lots,
-                    stop_order_type=(
-                        "TAKE_PROFIT"
-                        if order_type in ("TAKE_PROFIT", "TRAILING_TAKE_PROFIT")
-                        else "STOP_LOSS"
-                    ),
-                    stop_price=price,
-                    trailing_indent=trailing_indent,
-                    trailing_spread=trailing_spread,
-                    indent_type=cast(Any, indent_type),
-                    client_order_id=f"{idempotency_key}:replacement",
-                )
+        if self._is_halted():
+            raise ConditionalOrderBlockedError("KILL_SWITCH_ACTIVE")
+        cache_key = f"replace:{stop_id}:{clean_key}"
+        lock = self._operation_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            if cache_key in self._operation_results:
+                return self._operation_results[cache_key]
+            with self._session_factory() as session:
+                row = session.get(ConditionalOrderRecord, stop_id)
+                if row is None:
+                    raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
+                if row.status != ConditionalOrderStatus.ACTIVE.value:
+                    raise ConditionalOrderConflictError("STOP_NOT_ACTIVE")
+                if mode == BrokerMode.TINVEST_LIVE and row.execution_venue == "LOCAL_TERMINAL":
+                    raise ConditionalOrderConflictError("LOCAL_TERMINAL_FORBIDDEN_IN_LIVE")
+                old_broker_id = row.broker_stop_order_id
+                ticker = row.ticker
+                side = OrderSide(row.side)
+                lots = int(row.lots)
+                order_type = row.order_type
+                old_price = row.trigger_price
+                old_spread_pct = row.protective_spread_pct
+                old_trailing_indent = row.trailing_indent
+                old_trailing_spread = row.trailing_spread
+                old_indent_type = row.indent_type
+                venue = row.execution_venue
+            broker = self._get_broker()
+            if venue != "BROKER_SERVER" or broker is None:
+                raise ConditionalOrderConflictError("BROKER_SERVER_STOP_REQUIRED")
+            price = target_price if target_price is not None else old_price
+            if price is None or price <= ZERO:
+                raise ValueError("Цена замены стопа должна быть положительной.")
+            eff_trailing_indent = (
+                trailing_indent if trailing_indent is not None else old_trailing_indent
             )
-        except Exception as exc:
-            self._audit("stop_replace_failed", redact_secrets(str(exc)), stop_id)
-            raise BrokerError("NEW_STOP_PLACEMENT_FAILED_OLD_STOP_PRESERVED") from exc
-        if old_broker_id and not await broker.cancel_stop_order(old_broker_id):
-            self._audit("stop_replace_partial", "new placed; old cancellation failed", stop_id)
-            raise BrokerError("OLD_STOP_CANCEL_FAILED_NEW_STOP_REMAINS_ACTIVE")
-        now = utc_now()
-        with self._session_factory() as session:
-            persisted = session.get(ConditionalOrderRecord, stop_id)
-            if persisted is None:
-                raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
-            persisted.broker_stop_order_id = placed.stop_order_id
-            persisted.trigger_price = price
-            persisted.trailing_indent = trailing_indent
-            persisted.trailing_spread = trailing_spread
-            persisted.indent_type = indent_type
-            persisted.updated_at = now
-            session.commit()
-            session.refresh(persisted)
-            result = {
-                "status": "REPLACED",
-                "previous_stop_order_id": old_broker_id,
-                "stop": _record_to_view(persisted).model_dump(mode="json"),
-            }
-        self._audit("stop_replaced", f"{old_broker_id}->{placed.stop_order_id}", stop_id)
-        self._operation_results[cache_key] = result
-        return result
+            eff_trailing_spread = (
+                trailing_spread if trailing_spread is not None else old_trailing_spread
+            )
+            eff_indent_type = indent_type if indent_type is not None else old_indent_type
+            stop_kind: Any = (
+                "TAKE_PROFIT"
+                if order_type in ("TAKE_PROFIT", "TRAILING_TAKE_PROFIT")
+                else ("STOP_LIMIT" if order_type == "STOP_LIMIT" else "STOP_LOSS")
+            )
+            protective_limit = (
+                compute_protective_limit_price(
+                    price, side, old_spread_pct or DEFAULT_PROTECTIVE_SPREAD_PCT
+                )
+                if order_type == "STOP_LIMIT"
+                else None
+            )
+            try:
+                placed = await broker.post_stop_order(
+                    StopOrderRequest(
+                        ticker=ticker,
+                        side=side,
+                        lots=lots,
+                        stop_order_type=stop_kind,
+                        stop_price=price,
+                        price=protective_limit,
+                        trailing_indent=eff_trailing_indent,
+                        trailing_spread=eff_trailing_spread,
+                        indent_type=cast(Any, eff_indent_type),
+                        client_order_id=f"{clean_key}:replacement",
+                    )
+                )
+            except Exception as exc:
+                self._audit("stop_replace_failed", redact_secrets(str(exc)), stop_id)
+                raise BrokerError("NEW_STOP_PLACEMENT_FAILED_OLD_STOP_PRESERVED") from exc
+            if old_broker_id and not await broker.cancel_stop_order(old_broker_id):
+                self._audit("stop_replace_partial", "new placed; old cancellation failed", stop_id)
+                raise BrokerError("OLD_STOP_CANCEL_FAILED_NEW_STOP_REMAINS_ACTIVE")
+            now = utc_now()
+            with self._session_factory() as session:
+                persisted = session.get(ConditionalOrderRecord, stop_id)
+                if persisted is None:
+                    raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
+                persisted.broker_stop_order_id = placed.stop_order_id
+                persisted.trigger_price = price
+                if protective_limit is not None:
+                    persisted.limit_price = protective_limit
+                persisted.trailing_indent = eff_trailing_indent
+                persisted.trailing_spread = eff_trailing_spread
+                persisted.indent_type = eff_indent_type
+                persisted.updated_at = now
+                session.commit()
+                session.refresh(persisted)
+                result = {
+                    "status": "REPLACED",
+                    "previous_stop_order_id": old_broker_id,
+                    "stop": _record_to_view(persisted).model_dump(mode="json"),
+                }
+            self._audit("stop_replaced", f"{old_broker_id}->{placed.stop_order_id}", stop_id)
+            if len(self._operation_results) >= 512:
+                self._operation_results.pop(next(iter(self._operation_results)))
+            self._operation_results[cache_key] = result
+            return result
 
     async def force_execute(
         self, stop_id: str, *, confirm: bool, idempotency_key: str, source: str
     ) -> dict[str, Any]:
         from src.services.orders import is_human_order_source
 
-        cache_key = f"force:{idempotency_key}"
-        if cache_key in self._operation_results:
-            return self._operation_results[cache_key]
-        if not confirm or not idempotency_key.strip():
+        clean_key = idempotency_key.strip()
+        if not confirm or not clean_key:
             raise ConditionalOrderConflictError("CONFIRMATION_AND_IDEMPOTENCY_REQUIRED")
         if not is_human_order_source(source):
             self._audit("ai_to_money_blocked", f"source={source} stop_force_execute", stop_id)
             raise ConditionalOrderConflictError("AI_TO_MONEY_BLOCKED")
         if self._get_mode() == BrokerMode.TINVEST_READONLY:
             raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает исполнение стопа.")
-        with self._session_factory() as session:
-            row = session.get(ConditionalOrderRecord, stop_id)
-            if row is None:
-                raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
-            if row.status != ConditionalOrderStatus.ACTIVE.value:
-                raise ConditionalOrderConflictError("STOP_NOT_ACTIVE")
-            snapshot = (
-                row.execution_venue,
-                row.broker_stop_order_id,
-                row.ticker,
-                row.side,
-                row.lots,
+        cache_key = f"force:{stop_id}:{clean_key}"
+        lock = self._operation_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            if cache_key in self._operation_results:
+                return self._operation_results[cache_key]
+            with self._session_factory() as session:
+                row = session.get(ConditionalOrderRecord, stop_id)
+                if row is None:
+                    raise ConditionalOrderNotFoundError(f"Условная заявка '{stop_id}' не найдена.")
+                if row.status != ConditionalOrderStatus.ACTIVE.value:
+                    raise ConditionalOrderConflictError("STOP_NOT_ACTIVE")
+                snapshot = (
+                    row.execution_venue,
+                    row.broker_stop_order_id,
+                    row.ticker,
+                    row.side,
+                    row.lots,
+                )
+            broker = self._get_broker()
+            venue, broker_stop_id, ticker, side, lots = snapshot
+            if venue == "BROKER_SERVER":
+                if not broker_stop_id or not await broker.cancel_stop_order(broker_stop_id):
+                    raise BrokerError("STOP_CANCEL_FAILED_CLOSE_NOT_SUBMITTED")
+                self.cancel(stop_id)
+            else:
+                self.cancel(stop_id)
+            order = await broker.place_order(
+                OrderRequest(
+                    ticker=ticker,
+                    side=OrderSide(side),
+                    lots=lots,
+                    order_type="MARKET",
+                    client_order_id=f"{clean_key}:force-close",
+                    reduce_only=True,
+                )
             )
-        broker = self._get_broker()
-        venue, broker_stop_id, ticker, side, lots = snapshot
-        if venue == "BROKER_SERVER":
-            if not broker_stop_id or not await broker.cancel_stop_order(broker_stop_id):
-                raise BrokerError("STOP_CANCEL_FAILED_CLOSE_NOT_SUBMITTED")
-        else:
-            self.cancel(stop_id)
-        order = await broker.place_order(
-            OrderRequest(
-                ticker=ticker,
-                side=OrderSide(side),
-                lots=lots,
-                order_type="MARKET",
-                client_order_id=f"{idempotency_key}:force-close",
-                reduce_only=True,
-            )
-        )
-        if venue == "BROKER_SERVER":
-            self.cancel(stop_id)
-        result = {"status": "FORCE_EXECUTED", "stop_id": stop_id, "order_id": order.order_id}
-        self._audit(
-            "stop_force_executed", f"stop={stop_id} order={order.order_id}", idempotency_key
-        )
-        self._operation_results[cache_key] = result
-        return result
+            result = {"status": "FORCE_EXECUTED", "stop_id": stop_id, "order_id": order.order_id}
+            self._audit("stop_force_executed", f"stop={stop_id} order={order.order_id}", clean_key)
+            if len(self._operation_results) >= 512:
+                self._operation_results.pop(next(iter(self._operation_results)))
+            self._operation_results[cache_key] = result
+            return result
 
     def _audit(self, event_type: str, reason: str, previous_value: str | None) -> None:
         from src.db.sqlite import RiskAuditEvent
@@ -1050,7 +1105,10 @@ class ConditionalOrderService:
 
         now = utc_now()
         touched_ids: list[str] = []
-        orders_to_execute: list[tuple[str, str, OrderSide, int, Decimal]] = []
+        orders_to_execute: list[tuple[str, str, str, OrderSide, int, Decimal]] = []
+        current_mode = self._get_mode()
+        if current_mode == BrokerMode.TINVEST_LIVE:
+            return []
 
         with self._session_factory() as session:
             active_rows = (
@@ -1064,6 +1122,7 @@ class ConditionalOrderService:
                         ),
                         ConditionalOrderRecord.status == ConditionalOrderStatus.ACTIVE.value,
                         ConditionalOrderRecord.execution_venue == "LOCAL_TERMINAL",
+                        ConditionalOrderRecord.broker_mode == current_mode.value,
                     )
                     .order_by(ConditionalOrderRecord.created_at.asc())
                 )
@@ -1095,7 +1154,7 @@ class ConditionalOrderService:
                         protective_spread_pct=row.protective_spread_pct,
                     )
                     if ratcheted:
-                        meta = DEFAULT_TICKER_META.get(symbol)
+                        meta = DEFAULT_TICKER_META.get(row.ticker.upper())
                         comm_pct = meta.default_commission_pct if meta else Decimal("0.05")
                         notional, comm, slippage = compute_conditional_estimates(
                             new_trigger, new_limit, row.quantity, comm_pct
@@ -1143,29 +1202,55 @@ class ConditionalOrderService:
                             cancelled_by_oco_ids.add(sib.id)
                             touched_ids.append(sib.id)
 
-                    orders_to_execute.append((row.id, row.ticker, side, row.lots, row.limit_price))
+                    orders_to_execute.append(
+                        (
+                            row.id,
+                            row.ticker,
+                            (row.trigger_ticker or row.ticker).upper(),
+                            side,
+                            row.lots,
+                            row.limit_price,
+                        )
+                    )
 
             session.commit()
 
         # Execute triggered orders outside the DB transaction.
         broker = self._get_broker()
         mode = self._get_mode()
-        halted = self._is_halted()
 
-        for order_id, sym, side, lots, limit_price in orders_to_execute:
+        for order_id, sym, trig_sym, side, lots, limit_price in orders_to_execute:
             exec_now = utc_now()
+            halted = self._is_halted()
             if halted:
                 self._mark_rejected(
                     order_id, exec_now, "Kill Switch активен — исполнение отменено."
                 )
                 continue
-            if mode == BrokerMode.TINVEST_READONLY or broker is None:
+            if mode in (BrokerMode.TINVEST_READONLY, BrokerMode.TINVEST_LIVE) or broker is None:
                 self._mark_rejected(
                     order_id,
                     exec_now,
-                    "Режим Read-Only или брокер недоступен — заявка не отправлена.",
+                    "Режим Read-Only/LIVE или брокер недоступен — локальная заявка не отправлена.",
                 )
                 continue
+            is_cross_ticker = trig_sym != sym.upper()
+            exec_order_type: Any = "LIMIT"
+            exec_price: Decimal | None = limit_price
+            exec_limit_price: Decimal | None = limit_price
+            if is_cross_ticker:
+                target_quote = getattr(self._market_hub, "_quote_cache", {}).get(sym.upper())
+                target_last = getattr(target_quote, "last_price", None)
+                if not isinstance(target_last, Decimal) or target_last <= ZERO:
+                    self._mark_rejected(
+                        order_id,
+                        exec_now,
+                        f"Нет актуальной котировки целевого инструмента {sym} для cross-ticker.",
+                    )
+                    continue
+                exec_order_type = "MARKET"
+                exec_price = target_last
+                exec_limit_price = None
             try:
                 # Validate triggered order via RiskEngine so limits are never bypassed.
                 if self._order_service is not None and self._market_hub is not None:
@@ -1174,6 +1259,7 @@ class ConditionalOrderService:
                     if callable(get_portfolio) and callable(get_risk):
                         portfolio = await get_portfolio()
                         limits = get_risk()
+                        halted = self._is_halted()
                         portfolio.trading_halted = bool(halted or limits.trading_halted)
                         portfolio.broker_mode = mode
                         meta = DEFAULT_TICKER_META.get(sym.upper())
@@ -1181,16 +1267,16 @@ class ConditionalOrderService:
                             OrderDiffRequest(
                                 ticker=sym,
                                 side=side,
-                                order_type="LIMIT",
-                                limit_price=limit_price,
-                                entry_price=limit_price,
+                                order_type=exec_order_type,
+                                limit_price=exec_limit_price,
+                                entry_price=exec_price,
                                 lots=lots,
                                 source="conditional_order",
                                 reason=f"Условная заявка {order_id}",
                             ),
                             portfolio,
                             limits,
-                            resolved_entry_price=limit_price,
+                            resolved_entry_price=exec_price,
                             now_utc=exec_now,
                             short_allowed=meta.short_allowed if meta is not None else False,
                         )
@@ -1202,13 +1288,18 @@ class ConditionalOrderService:
                             self._mark_rejected(order_id, exec_now, first_block)
                             continue
 
+                if self._is_halted():
+                    self._mark_rejected(
+                        order_id, exec_now, "Kill Switch активен — исполнение отменено."
+                    )
+                    continue
                 req = OrderRequest(
                     ticker=sym,
                     side=side,
                     lots=lots,
-                    order_type="LIMIT",
-                    limit_price=limit_price,
-                    price=limit_price,
+                    order_type=exec_order_type,
+                    limit_price=exec_limit_price,
+                    price=exec_price,
                     client_order_id=f"cond-{order_id}",
                 )
                 result = await broker.place_order(req)

@@ -1,4 +1,5 @@
 import { ApiError, resolveApiBase, resolveSessionToken } from "./api";
+import { extractErrorDetail } from "./apiRequest";
 
 export type AnnotationType = "horizontal_level" | "trendline" | "ray" | "price_zone";
 export type AnnotationStyle = "solid" | "dashed" | "dotted";
@@ -13,7 +14,7 @@ export interface IndicatorMetadata { kind: IndicatorKind; label: string; pane: "
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
   const response = await fetch(`${base}${path}`, { ...init, headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...(token ? { "X-Session-Token": token } : {}), ...init.headers } });
-  if (!response.ok) { let detail = `Ошибка сервера (${response.status})`; try { const body = await response.json() as { detail?: string }; detail = body.detail || detail; } catch { /* status message */ } throw new ApiError(response.status, detail); }
+  if (!response.ok) { let detail = `Ошибка сервера (${response.status})`; try { const body: unknown = await response.json(); detail = extractErrorDetail(body, detail); } catch { /* status message */ } throw new ApiError(response.status, detail); }
   return response.status === 204 ? undefined as T : await response.json() as T;
 }
 export const listChartAnnotations = (ticker: string, timeframe: string, signal?: AbortSignal) => request<ChartAnnotationView[]>(`/api/v1/chart/annotations?ticker=${encodeURIComponent(ticker)}&timeframe=${encodeURIComponent(timeframe)}&include_global=true`, { signal });

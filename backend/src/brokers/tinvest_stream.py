@@ -172,6 +172,8 @@ def _parse_stream_time(raw: Any, fallback: datetime) -> datetime:
 class _StreamChannel(Protocol):
     """Minimal bidirectional text-frame channel used by both transports."""
 
+    needs_initial_subscribe: bool
+
     async def send_text(self, payload: str) -> None: ...
 
     def frames(self) -> AsyncIterator[str]: ...
@@ -181,6 +183,8 @@ class _StreamChannel(Protocol):
 
 class _WebSocketChannel:
     """Adapter around the ``websockets`` JSON gateway connection."""
+
+    needs_initial_subscribe: bool = True
 
     def __init__(self, websocket: Any) -> None:
         self._websocket = websocket
@@ -204,6 +208,8 @@ class _WebSocketChannel:
 
 class _HttpsStreamChannel:
     """Adapter around an ``httpx.AsyncClient.stream`` response body."""
+
+    needs_initial_subscribe: bool = False
 
     def __init__(
         self,
@@ -306,6 +312,7 @@ class TInvestPushStream:
         self._tasks: list[asyncio.Task[None]] = []
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._stopping = asyncio.Event()
+        self._closed = False
         self._subscribed_ids: set[str] = set()
         self._pending_resubscribe = False
         self._market_inbox: asyncio.Queue[object] | None = None
@@ -513,7 +520,7 @@ class TInvestPushStream:
         return result
 
     def get_orders(self) -> list[ActiveOrder] | None:
-        if not (self.orders_stream_connected or self.stream_connected):
+        if not self.orders_stream_connected:
             return None
         return list(self._orders)
 
@@ -523,9 +530,8 @@ class TInvestPushStream:
     # ------------------------------------------------------------------ lifecycle
 
     async def start(self) -> None:
-        if self._tasks:
+        if self._closed or self._stopping.is_set() or self._tasks:
             return
-        self._stopping.clear()
         self._tasks = [
             asyncio.create_task(self._supervise_market(), name="tinvest-market-stream"),
             asyncio.create_task(self._supervise_orders(), name="tinvest-orders-stream"),
@@ -533,6 +539,7 @@ class TInvestPushStream:
 
     def stop_now(self) -> None:
         """Synchronously request cancellation of every stream task (safe on mode switch)."""
+        self._closed = True
         self._stopping.set()
         for task in list(self._tasks) + list(self._bg_tasks):
             if not task.done():
@@ -550,6 +557,11 @@ class TInvestPushStream:
         self.orders_stream_connected = False
         self._market_inbox = None
         self._orders_inbox = None
+        self.on_last_price = None
+        self.on_orderbook = None
+        self.on_tape = None
+        self.on_order_event = None
+        self.on_recovered = None
 
     async def _supervise_market(self) -> None:
         await self._supervise("market", self._market_url, "MARKET_STREAM_UNAVAILABLE")
@@ -779,10 +791,15 @@ class TInvestPushStream:
             verify=create_ssl_context(),
             timeout=httpx.Timeout(self._http_timeout_sec, read=None),
             follow_redirects=False,
+            trust_env=False,
             **outbound_proxy_kwargs(url),
         )
         stream_cm: Any = client.stream("POST", url, json=initial_payload)
-        response = await stream_cm.__aenter__()
+        try:
+            response = await stream_cm.__aenter__()
+        except BaseException:
+            await client.aclose()
+            raise
         if response.status_code >= 400:
             await stream_cm.__aexit__(None, None, None)
             await client.aclose()
@@ -796,7 +813,8 @@ class TInvestPushStream:
             await channel.aclose()
 
     async def _consume_market(self, channel: _StreamChannel) -> None:
-        await channel.send_text(json.dumps(self._market_subscription()))
+        if channel.needs_initial_subscribe:
+            await channel.send_text(json.dumps(self._market_subscription()))
         self._subscribed_ids = set(self._requested.values())
         self._pending_resubscribe = False
         inbox: asyncio.Queue[object] = asyncio.Queue(maxsize=self._inbox_maxsize)
@@ -829,7 +847,7 @@ class TInvestPushStream:
                 self._market_inbox = None
 
     async def _consume_orders(self, channel: _StreamChannel) -> None:
-        if self._account_id:
+        if self._account_id and channel.needs_initial_subscribe:
             await channel.send_text(json.dumps(self._orders_subscription()))
         inbox: asyncio.Queue[object] = asyncio.Queue(maxsize=self._inbox_maxsize)
         self._orders_inbox = inbox

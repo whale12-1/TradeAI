@@ -730,7 +730,16 @@ export function CandleChart({
     if (active.kind === "order") { const order = activeOrders?.find((item) => item.id === active.id); if (order) onReplaceOrder?.(order, active.price); return; }
     if (active.kind === "stop") { const stop = conditionalOrders?.find((item) => item.id === active.id); if (stop) onReplaceStop?.(stop, active.price); return; }
     const item = persistedAnnotations.find((annotation) => annotation.id === active.id && !annotation.locked); if (!item) return;
-    try { const updated = await patchChartAnnotation(item.id, { price: active.price }); setPersistedAnnotations((current) => current.map((annotation) => annotation.id === updated.id ? updated : annotation)); } catch { /* keep server value */ }
+    const targetTicker = ticker;
+    annotationPatchAbortRef.current?.abort();
+    const controller = new AbortController();
+    annotationPatchAbortRef.current = controller;
+    try {
+      const updated = await patchChartAnnotation(item.id, { price: active.price }, controller.signal);
+      if (!controller.signal.aborted && activeTickerRef.current === targetTicker) {
+        setPersistedAnnotations((current) => current.map((annotation) => annotation.id === updated.id ? updated : annotation));
+      }
+    } catch { /* keep server value */ }
   };
 
   const computeOverlayRect = useRef<() => void>(() => {});
@@ -882,12 +891,25 @@ export function CandleChart({
     );
   };
 
-  // Reset range anchor & news popup when ticker or timeframe changes
+  // Reset range anchor, ruler, line drag & news popup when ticker or timeframe changes
+  const activeTickerRef = useRef(ticker);
+  activeTickerRef.current = ticker;
+  const annotationPatchAbortRef = useRef<AbortController | null>(null);
+  const riskDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    annotationPatchAbortRef.current?.abort();
+    riskDragCleanupRef.current?.();
+  }, []);
+
   useEffect(() => {
     setPendingRangeAnchor(null);
     setDragRect(null);
     dragStateRef.current = null;
     setDrawMode((prev) => (prev === "select_range" ? "none" : prev));
+    setRulerActive(false);
+    setRulerPoints([]);
+    setLineDrag(null);
+    annotationPatchAbortRef.current?.abort();
     setActiveZoomPreset(isIntradayTimeframe(timeframe) ? "1d" : "all");
   }, [ticker, timeframe]);
 
@@ -910,6 +932,9 @@ export function CandleChart({
         cancelPendingSelection();
         setActiveNewsPopup(null);
         setLayersOpen(false);
+        setChartToolsOpen(false);
+        setRiskFirstOpen(false);
+        setLineDrag(null);
         setDrawMode((prev) => (prev !== "none" ? "none" : prev));
         // Stage 22-QA: Escape must also disarm the chart ruler tool.
         setRulerActive(false);
@@ -2028,34 +2053,37 @@ export function CandleChart({
     if (!/^\d+(?:\.\d+)?$/.test(cleanBudget)) {
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setRiskBusy(true);
       setRiskError(null);
       try {
-        const res = await previewRiskSize({
-          ticker,
-          side: riskSide,
-          entry_price: riskPrices.entry,
-          stop_loss: riskPrices.sl,
-          take_profit: riskPrices.tp || null,
-          risk_rub: cleanBudget,
-        });
-        if (!cancelled) {
+        const res = await previewRiskSize(
+          {
+            ticker,
+            side: riskSide,
+            entry_price: riskPrices.entry,
+            stop_loss: riskPrices.sl,
+            take_profit: riskPrices.tp || null,
+            risk_rub: cleanBudget,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
           setRiskPreview(res);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setRiskError(err instanceof Error ? err.message : "Ошибка расчёта риска");
         }
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setRiskBusy(false);
         }
       }
     }, 180);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [riskFirstOpen, riskPrices, riskSide, riskBudgetRub, ticker]);
@@ -2063,6 +2091,7 @@ export function CandleChart({
   const handleRiskHandlePointerDown = (key: RiskDragKey, e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    riskDragCleanupRef.current?.();
     draggingRiskKeyRef.current = key;
     const handleMove = (ev: PointerEvent) => {
       const activeKey = draggingRiskKeyRef.current;
@@ -2080,24 +2109,31 @@ export function CandleChart({
       const snapped = snapCanvasPriceToStep(Number(rawPrice), priceStepRef.current);
       setRiskPrices((prev) => (prev ? { ...prev, [activeKey]: snapped } : prev));
     };
-    const handleUp = () => {
+    const cleanup = () => {
       draggingRiskKeyRef.current = null;
       window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (riskDragCleanupRef.current === cleanup) {
+        riskDragCleanupRef.current = null;
+      }
     };
+    riskDragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   };
 
   const handleCreateRiskOrderDiff = async () => {
-    if (!riskPrices || !riskPreview || riskPreview.lots <= 0) {
+    if (!riskPrices || !riskPreview || riskPreview.lots <= 0 || brokerMode === "tinvest_readonly") {
       return;
     }
+    const targetTicker = ticker;
     setRiskCreatingDiff(true);
     setRiskError(null);
     try {
       const diff = await createOrderDiff({
-        ticker,
+        ticker: targetTicker,
         side: riskSide,
         order_type: "LIMIT",
         limit_price: riskPrices.entry,
@@ -2108,10 +2144,13 @@ export function CandleChart({
         source: "chart_risk_first",
         reason: "Risk-First сделка с графика",
       });
+      if (activeTickerRef.current !== targetTicker) return;
       onRiskOrderCreated?.(diff);
       setRiskFirstOpen(false);
     } catch (err) {
-      setRiskError(err instanceof Error ? err.message : "Не удалось создать DRAFT OrderDiff");
+      if (activeTickerRef.current === targetTicker) {
+        setRiskError(err instanceof Error ? err.message : "Не удалось создать DRAFT OrderDiff");
+      }
     } finally {
       setRiskCreatingDiff(false);
     }
@@ -3174,7 +3213,7 @@ export function CandleChart({
               <button
                 type="button"
                 data-testid="risk-first-create-diff-btn"
-                disabled={!riskPreview || riskPreview.lots <= 0 || riskCreatingDiff}
+                disabled={!riskPreview || riskPreview.lots <= 0 || riskCreatingDiff || brokerMode === "tinvest_readonly"}
                 onClick={() => void handleCreateRiskOrderDiff()}
                 className="h-5 px-2 rounded bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-semibold cursor-pointer disabled:opacity-45"
               >

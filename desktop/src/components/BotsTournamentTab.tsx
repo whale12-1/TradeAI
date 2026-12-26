@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -501,19 +501,37 @@ export function BotsTournamentTab({
   );
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
 
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshAbortRef.current?.abort();
+    };
+  }, []);
+
   const refresh = useCallback(async () => {
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     try {
       const [tournamentRes, analyticsRes] = await Promise.all([
-        fetchBotsTournament(),
-        fetchBotsAnalytics(),
+        fetchBotsTournament(controller.signal),
+        fetchBotsAnalytics(controller.signal),
       ]);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setTournament(tournamentRes);
       setAnalytics(analyticsRes);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось загрузить турнир ботов");
+      if (!controller.signal.aborted && mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Не удалось загрузить турнир ботов");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -522,11 +540,11 @@ export function BotsTournamentTab({
   }, [refresh]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const restore = async () => {
       try {
-        const latest = await fetchLatestBotsSearch();
-        if (!cancelled && latest.has_data && latest.summary) {
+        const latest = await fetchLatestBotsSearch(controller.signal);
+        if (!controller.signal.aborted && mountedRef.current && latest.has_data && latest.summary) {
           setSearchResult((prev) => prev ?? latest);
         }
       } catch {
@@ -535,7 +553,7 @@ export function BotsTournamentTab({
     };
     void restore();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 

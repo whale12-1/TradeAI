@@ -1,5 +1,6 @@
 import type { MaxLotsView, OrderDiffCreatePayload, OrderDiffView } from "../types/orders";
 import { ApiError, resolveApiBase, resolveSessionToken } from "./api";
+import { extractErrorDetail } from "./apiRequest";
 
 async function executionRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
@@ -10,8 +11,8 @@ async function executionRequest<T>(path: string, init?: RequestInit): Promise<T>
   if (!response.ok) {
     let message = `Ошибка сервера (${response.status})`;
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) message = body.detail;
+      const body: unknown = await response.json();
+      message = extractErrorDetail(body, message);
     } catch {
       // Keep the status fallback when the body is not JSON.
     }

@@ -5,6 +5,7 @@ import type {
   PocketValidationReport,
 } from "../types/api";
 import { ApiError, resolveApiBase, resolveSessionToken } from "./api";
+import { extractErrorDetail } from "./apiRequest";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const [base, token] = await Promise.all([resolveApiBase(), resolveSessionToken()]);
@@ -15,8 +16,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     let detail = `Ошибка сервера (${response.status})`;
     try {
-      const body = await response.json() as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body: unknown = await response.json();
+      detail = extractErrorDetail(body, detail);
     } catch { /* keep status */ }
     throw new ApiError(response.status, detail);
   }

@@ -25,6 +25,16 @@ export function OrderReplaceModal({ order, brokerMode, onClose, onReplaced, init
   const live = brokerMode === "tinvest_live";
 
   useEffect(() => () => controllerRef.current?.abort(), []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
 
   const submit = async () => {
     if (busy || readOnly) return;

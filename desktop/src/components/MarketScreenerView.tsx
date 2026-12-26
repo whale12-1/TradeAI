@@ -248,21 +248,32 @@ export function MarketScreenerView({
     }
   }, [presetsLoaded, filterPresets, selectedPresetId]);
 
+  const exportAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => exportAbortRef.current?.abort(), []);
+
   const handleExportCsv = useCallback(async () => {
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExportingCsv(true);
     try {
-      await downloadScreenerCsv({
-        asset_class: assetClass,
-        preset,
-        sort_by: sortBy,
-        sort_dir: sortDir,
-        search: debouncedSearch || null,
-        min_turnover_rub: minTurnover || null,
-      });
+      await downloadScreenerCsv(
+        {
+          asset_class: assetClass,
+          preset,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          search: debouncedSearch || null,
+          min_turnover_rub: minTurnover || null,
+        },
+        controller.signal,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось экспортировать CSV");
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Не удалось экспортировать CSV");
+      }
     } finally {
-      setExportingCsv(false);
+      if (!controller.signal.aborted) setExportingCsv(false);
     }
   }, [assetClass, preset, sortBy, sortDir, debouncedSearch, minTurnover]);
 
@@ -860,7 +871,10 @@ export function MarketScreenerView({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setPresetsModalOpen(true)}
+            onClick={() => {
+              setPresetsInitialExpr("");
+              setPresetsModalOpen(true);
+            }}
             data-testid="screener-filters-btn"
           >
             <ListFilter className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -1126,6 +1140,7 @@ export function MarketScreenerView({
         <Suspense fallback={null}>
           <ScreenerFormatRulesModal
             open
+            onChanged={() => void loadRows()}
             onClose={() => setRulesModalOpen(false)}
           />
         </Suspense>

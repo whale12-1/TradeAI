@@ -155,6 +155,9 @@ describe("Stage 12B — Live Bot Signals, Portfolio Search UI & Decimal Hygiene"
     expect(screen.getByTestId("live-signal-card-sig_live_1")).toHaveTextContent("Спокойный рост");
     fireEvent.click(screen.getByTestId("accept-bot-signal-sig_live_1"));
     expect(onAccept).toHaveBeenCalledWith(MOCK_SIGNAL);
+    await waitFor(() =>
+      expect(screen.queryByText(/Загрузка турнира ботов/)).not.toBeInTheDocument(),
+    );
   });
 
   it("runs portfolio Walk-Forward search and displays shared-equity metrics", async () => {

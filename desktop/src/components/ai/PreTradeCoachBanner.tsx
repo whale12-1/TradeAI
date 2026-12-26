@@ -18,7 +18,11 @@ export function PreTradeCoachBanner({ request }: PreTradeCoachBannerProps) {
     if (!request) return;
     const controller = new AbortController();
     void fetchPreTradeCoach(request, controller.signal)
-      .then(setResult)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setResult(data);
+        }
+      })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : "AI Coach временно недоступен");

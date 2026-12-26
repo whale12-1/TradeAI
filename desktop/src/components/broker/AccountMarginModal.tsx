@@ -57,6 +57,16 @@ export function AccountMarginModal({ brokerMode, onClose, onAccountChanged, onMa
   }, [onMarginChange]);
 
   useEffect(() => { void load(); return () => controllerRef.current?.abort(); }, [load]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && switchingId === null) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, switchingId]);
 
   const switchAccount = async (account: BrokerAccount) => {
     if (account.is_active || switchingId) return;

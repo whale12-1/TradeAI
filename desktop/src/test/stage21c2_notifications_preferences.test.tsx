@@ -35,7 +35,7 @@ describe("Stage 21C-2 notifications and preferences", () => {
     const changed = vi.fn();
     render(<AlertsPopover activeTicker="SBER" alerts={[]} open onToggle={vi.fn()} onRefresh={vi.fn()} notifications={[n("1")]} onNotificationsChange={changed} />);
     fireEvent.click(screen.getByText(/События/)); fireEvent.click(screen.getByText("Title 1"));
-    await waitFor(() => expect(api.markNotificationRead).toHaveBeenCalledWith("1"));
+    await waitFor(() => expect(api.markNotificationRead).toHaveBeenCalledWith("1", expect.any(AbortSignal)));
     fireEvent.click(screen.getByTitle("Прочитать всё")); await waitFor(() => expect(api.markAllNotificationsRead).toHaveBeenCalled());
   });
 

@@ -144,6 +144,7 @@ export interface BottomPanelProps {
   onPositionAction?: (position: import("../types/api").Position) => void;
   pocketRefreshKey?: number;
   onStagePocket?: (item: import("../types/api").PocketItemInput) => Promise<void> | void;
+  onPocketExecuted?: () => void;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -389,6 +390,7 @@ export function BottomPanel({
   onPositionAction,
   pocketRefreshKey = 0,
   onStagePocket,
+  onPocketExecuted,
 }: BottomPanelProps) {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
@@ -415,7 +417,8 @@ export function BottomPanel({
   const botRunnerEnabled = allModulesEnabled || enabledModules.includes("bot_runner");
   const executionProEnabled =
     allModulesEnabled || enabledModules.includes("execution_pro");
-  const orderbookClickable = executionProEnabled && Boolean(onOrderbookPriceClick);
+  const isReadOnly = brokerMode === "tinvest_readonly";
+  const orderbookClickable = executionProEnabled && Boolean(onOrderbookPriceClick) && !isReadOnly;
 
   const visibleTabs = useMemo(() => {
     const allTabs: [BottomTab, string, string][] = [
@@ -489,10 +492,18 @@ export function BottomPanel({
     return () => window.removeEventListener("tradecursor:open-pocket", openPocket);
   }, []);
 
+  const riskAuditAbortRef = useRef<AbortController | null>(null);
+  const conditionalAbortRef = useRef<AbortController | null>(null);
+
   const loadRiskAudit = useCallback(async () => {
+    riskAuditAbortRef.current?.abort();
+    const controller = new AbortController();
+    riskAuditAbortRef.current = controller;
     try {
-      const res = await fetchRiskAudit({ limit: 150 });
-      setRiskAuditItems(res.items ?? []);
+      const res = await fetchRiskAudit({ limit: 150 }, controller.signal);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setRiskAuditItems(res.items ?? []);
+      }
     } catch {
       // Ignore transient audit load errors
     }
@@ -526,11 +537,13 @@ export function BottomPanel({
     setDiffError(null);
     try {
       const filename = await downloadAuditExport(kind, fmt);
-      onJournalEvent?.("ok", `Экспортирован журнал: ${filename}`);
+      if (mountedRef.current) onJournalEvent?.("ok", `Экспортирован журнал: ${filename}`);
     } catch (err) {
-      setDiffError(err instanceof Error ? err.message : "Ошибка экспорта журнала");
+      if (mountedRef.current) {
+        setDiffError(err instanceof Error ? err.message : "Ошибка экспорта журнала");
+      }
     } finally {
-      setExportBusy(false);
+      if (mountedRef.current) setExportBusy(false);
     }
   };
 
@@ -612,14 +625,23 @@ export function BottomPanel({
   const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      riskAuditAbortRef.current?.abort();
+      conditionalAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!newsEnabled) {
       setHighShockCount(0);
       return;
     }
-    let cancelled = false;
-    fetchNews({ shock_level: "HIGH", hours: 1, limit: 50 })
+    const controller = new AbortController();
+    fetchNews({ shock_level: "HIGH", hours: 1, limit: 50 }, controller.signal)
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && mountedRef.current) {
           setHighShockCount(res?.count ?? res?.items?.length ?? 0);
         }
       })
@@ -627,24 +649,31 @@ export function BottomPanel({
         // Ignore badge fetch errors silently so panel stays responsive offline
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [newsRefreshTick, newsEnabled]);
 
   const loadConditionalOrders = useCallback(async () => {
+    conditionalAbortRef.current?.abort();
     if (!conditionalOrdersEnabled) {
       setConditionalOrders([]);
       return;
     }
+    const controller = new AbortController();
+    conditionalAbortRef.current = controller;
     setConditionalLoading(true);
     setConditionalError(null);
     try {
-      const res = await fetchConditionalOrders();
-      setConditionalOrders(res?.orders ?? []);
+      const res = await fetchConditionalOrders(undefined, controller.signal);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setConditionalOrders(res?.orders ?? []);
+      }
     } catch {
       // Keep panel resilient offline or in partial mock test environments.
     } finally {
-      setConditionalLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setConditionalLoading(false);
+      }
     }
   }, [conditionalOrdersEnabled]);
 
@@ -668,11 +697,13 @@ export function BottomPanel({
     setConditionalError(null);
     try {
       await cancelConditionalOrder(orderId);
-      await loadConditionalOrders();
+      if (mountedRef.current) await loadConditionalOrders();
     } catch (err) {
-      setConditionalError(err instanceof Error ? err.message : "Не удалось отменить заявку");
+      if (mountedRef.current) {
+        setConditionalError(err instanceof Error ? err.message : "Не удалось отменить заявку");
+      }
     } finally {
-      setCancellingCondId(null);
+      if (mountedRef.current) setCancellingCondId(null);
     }
   };
 
@@ -681,11 +712,13 @@ export function BottomPanel({
     setConditionalError(null);
     try {
       await cancelAllConditionalOrders();
-      await loadConditionalOrders();
+      if (mountedRef.current) await loadConditionalOrders();
     } catch (err) {
-      setConditionalError(err instanceof Error ? err.message : "Не удалось отменить все заявки");
+      if (mountedRef.current) {
+        setConditionalError(err instanceof Error ? err.message : "Не удалось отменить все заявки");
+      }
     } finally {
-      setCancellingAllCond(false);
+      if (mountedRef.current) setCancellingAllCond(false);
     }
   };
 
@@ -849,12 +882,14 @@ export function BottomPanel({
     setLimitsMessage(null);
     try {
       await onSaveRiskLimits(payload);
-      setLimitsMessage({ kind: "ok", text: "Лимиты сохранены" });
+      if (mountedRef.current) setLimitsMessage({ kind: "ok", text: "Лимиты сохранены" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Ошибка сохранения";
-      setLimitsMessage({ kind: "err", text: msg });
+      if (mountedRef.current) {
+        const msg = err instanceof Error ? err.message : "Ошибка сохранения";
+        setLimitsMessage({ kind: "err", text: msg });
+      }
     } finally {
-      setSavingLimits(false);
+      if (mountedRef.current) setSavingLimits(false);
     }
   };
 
@@ -867,9 +902,11 @@ export function BottomPanel({
     try {
       await onApproveOrderDiff(diffId);
     } catch (err) {
-      setDiffError(err instanceof Error ? err.message : "Не удалось исполнить заявку");
+      if (mountedRef.current) {
+        setDiffError(err instanceof Error ? err.message : "Не удалось исполнить заявку");
+      }
     } finally {
-      setDiffBusyId(null);
+      if (mountedRef.current) setDiffBusyId(null);
     }
   };
 
@@ -995,7 +1032,7 @@ export function BottomPanel({
           <span className="hidden min-[1360px]:inline text-[var(--text-muted)] whitespace-nowrap">
             <span className="hidden 2xl:inline">{ticker} · Спред: </span>
             <span className="font-num tabular-nums text-[var(--text-primary)]">
-              {formatPrice(orderbook?.spread_abs)} ₽
+              {orderbook?.spread_abs != null ? `${formatPrice(orderbook.spread_abs)} ₽` : "—"}
             </span>{" "}
             <span className="hidden 2xl:inline font-num tabular-nums text-[var(--text-secondary)]">
               ({formatPercent(orderbook?.spread_pct, false, 4)})
@@ -1066,7 +1103,7 @@ export function BottomPanel({
                       : "bg-white/[0.04] text-[var(--text-secondary)]"
                 }`}
               >
-                CVD {microstructure?.cvd_lots ?? 0} л. · {formatSignedRub(microstructure?.cvd_rub ?? "0")}
+                CVD {microstructure?.cvd_lots != null ? `${microstructure.cvd_lots} л.` : "—"} · {formatSignedRub(microstructure?.cvd_rub)}
               </span>
 
               <span className="hidden 2xl:inline text-[var(--text-secondary)] shrink-0">
@@ -1261,10 +1298,12 @@ export function BottomPanel({
                   variant="ghost"
                   size="xs"
                   data-testid="btn-flatten-position"
-                  disabled={tradingHalted || execBusy !== null}
+                  disabled={tradingHalted || execBusy !== null || isReadOnly}
                   onClick={() => {
                     setExecBusy("flatten");
-                    Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
+                    Promise.resolve(onFlattenPosition(ticker)).finally(() => {
+                      if (mountedRef.current) setExecBusy(null);
+                    });
                   }}
                   title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
                   className="h-[22px] px-2 text-[10.5px] hover:text-[#F59E0B]"
@@ -1278,10 +1317,12 @@ export function BottomPanel({
                   variant="ghost"
                   size="xs"
                   data-testid="btn-reverse-position"
-                  disabled={tradingHalted || execBusy !== null}
+                  disabled={tradingHalted || execBusy !== null || isReadOnly}
                   onClick={() => {
                     setExecBusy("reverse");
-                    Promise.resolve(onReversePosition(ticker)).finally(() => setExecBusy(null));
+                    Promise.resolve(onReversePosition(ticker)).finally(() => {
+                      if (mountedRef.current) setExecBusy(null);
+                    });
                   }}
                   title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
                   className="h-[22px] px-2 text-[10.5px]"
@@ -1296,7 +1337,7 @@ export function BottomPanel({
                   variant="danger"
                   size="xs"
                   data-testid="btn-exec-cancel-all"
-                  disabled={cancellingAllOrders}
+                  disabled={cancellingAllOrders || isReadOnly}
                   onClick={() => void handleCancelAll()}
                   title="Отменить все активные лимитные и условные заявки"
                   className="h-[22px] px-2 text-[10.5px]"
@@ -1306,8 +1347,8 @@ export function BottomPanel({
                 </Button>
               )}
               {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
-              {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
-              {onCancelFiltered && <Button size="xs" variant="ghost" data-testid="cancel-filtered-ticker" onClick={() => void onCancelFiltered({ ticker, includeStops: true })}>Снять {ticker} + стопы</Button>}
+              {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" disabled={isReadOnly} onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
+              {onCancelFiltered && <Button size="xs" variant="ghost" data-testid="cancel-filtered-ticker" disabled={isReadOnly} onClick={() => void onCancelFiltered({ ticker, includeStops: true })}>Снять {ticker} + стопы</Button>}
 
               {brokerError && (
                 <span
@@ -1438,7 +1479,7 @@ export function BottomPanel({
                           {lvlLimits.map((ord) => (
                             <span
                               key={ord.id}
-                              draggable
+                              draggable={!isReadOnly}
                               data-testid={`dom-own-limit-${ord.id}`}
                               onClick={(e) => e.stopPropagation()}
                               onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
@@ -1452,7 +1493,7 @@ export function BottomPanel({
                           {lvlConds.map((cord) => (
                             <span
                               key={cord.id}
-                              draggable
+                              draggable={!isReadOnly}
                               data-testid={`dom-own-cond-${cord.id}`}
                               onClick={(e) => e.stopPropagation()}
                               onDragStart={() =>
@@ -1566,7 +1607,7 @@ export function BottomPanel({
                           {lvlLimits.map((ord) => (
                             <span
                               key={ord.id}
-                              draggable
+                              draggable={!isReadOnly}
                               data-testid={`dom-own-limit-${ord.id}`}
                               onClick={(e) => e.stopPropagation()}
                               onDragStart={() => setDraggingOrder({ kind: "limit", id: ord.id })}
@@ -1580,7 +1621,7 @@ export function BottomPanel({
                           {lvlConds.map((cord) => (
                             <span
                               key={cord.id}
-                              draggable
+                              draggable={!isReadOnly}
                               data-testid={`dom-own-cond-${cord.id}`}
                               onClick={(e) => e.stopPropagation()}
                               onDragStart={() =>
@@ -1749,7 +1790,7 @@ export function BottomPanel({
                 <button
                   type="button"
                   onClick={() => void handleCancelAll()}
-                  disabled={activeOrders.length === 0 || !onCancelAllOrders || cancellingAllOrders}
+                  disabled={activeOrders.length === 0 || !onCancelAllOrders || cancellingAllOrders || isReadOnly}
                   data-testid="btn-cancel-all-orders"
                   className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
                 >
@@ -1760,7 +1801,7 @@ export function BottomPanel({
                 <button
                   type="button"
                   onClick={() => void handleCancelAllConditional()}
-                  disabled={activeConditionalCount === 0 || cancellingAllCond}
+                  disabled={activeConditionalCount === 0 || cancellingAllCond || isReadOnly}
                   data-testid="cancel-all-conditional-btn"
                   className="h-[22px] px-2 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-[10.5px] font-medium text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 transition-colors whitespace-nowrap"
                 >
@@ -1831,7 +1872,7 @@ export function BottomPanel({
                             )}
                             <button
                               type="button"
-                              disabled={!onCancelOrder || isBusy}
+                              disabled={!onCancelOrder || isBusy || isReadOnly}
                               onClick={() => void handleCancelOneOrder(order.id)}
                               data-testid={`btn-cancel-order-${order.id}`}
                               className="h-[20px] px-2 rounded-md border border-white/[0.08] bg-[#18181B] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[#A1A1AA] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
@@ -1953,11 +1994,11 @@ export function BottomPanel({
                           <td className="py-1 px-2.5 text-right whitespace-nowrap">
                             {cancellable ? (
                               <span className="inline-flex gap-1">
-                              {ord.status === "ACTIVE" && ord.execution_venue === "BROKER_SERVER" && <button type="button" data-testid={`btn-replace-stop-${ord.id}`} onClick={() => onReplaceStop?.(ord)} className="h-[20px] px-2 rounded-md border border-white/[0.08] text-[10px]">Заменить</button>}
-                              {ord.status === "ACTIVE" && <button type="button" data-testid={`btn-force-stop-${ord.id}`} onClick={() => onForceExecuteStop?.(ord)} className="h-[20px] px-2 rounded-md border border-red-500/25 text-[10px] text-red-300">Исполнить</button>}
+                              {ord.status === "ACTIVE" && ord.execution_venue === "BROKER_SERVER" && <button type="button" disabled={isReadOnly} data-testid={`btn-replace-stop-${ord.id}`} onClick={() => onReplaceStop?.(ord)} className="h-[20px] px-2 rounded-md border border-white/[0.08] text-[10px] disabled:opacity-40 disabled:cursor-not-allowed">Заменить</button>}
+                              {ord.status === "ACTIVE" && <button type="button" disabled={isReadOnly} data-testid={`btn-force-stop-${ord.id}`} onClick={() => onForceExecuteStop?.(ord)} className="h-[20px] px-2 rounded-md border border-red-500/25 text-[10px] text-red-300 disabled:opacity-40 disabled:cursor-not-allowed">Исполнить</button>}
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isBusy || isReadOnly}
                                 onClick={() => void handleCancelConditional(ord.id)}
                                 data-testid={`btn-cancel-conditional-${ord.id}`}
                                 className="h-[20px] px-2 rounded-md border border-white/[0.08] bg-[#18181B] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[#A1A1AA] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
@@ -1979,7 +2020,7 @@ export function BottomPanel({
           )}
         </div>
       )}
-      {tab === "pocket" && <Suspense fallback={null}><TransactionPocketPanel brokerMode={brokerMode} refreshKey={pocketRefreshKey} /></Suspense>}
+      {tab === "pocket" && <Suspense fallback={null}><TransactionPocketPanel brokerMode={brokerMode} refreshKey={pocketRefreshKey} onChanged={onPocketExecuted} /></Suspense>}
 
       {tab === "ml" && (
         <MlDiagnosticsTab
@@ -2160,7 +2201,8 @@ export function BottomPanel({
                           !onApproveOrderDiff ||
                           isBusy ||
                           diff.verdict === "BLOCK" ||
-                          tradingHalted;
+                          tradingHalted ||
+                          isReadOnly;
                         return (
                           <tr
                             key={diff.id}

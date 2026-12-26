@@ -301,7 +301,8 @@ class DiagnosticsBundleService:
         log_lines = self._sanitized_log_lines(MAX_LOG_LINES)
         payload = self._build_zip(manifest, config, log_lines)
         while len(payload) > self._max_bundle_bytes and log_lines:
-            log_lines = log_lines[: max(0, len(log_lines) // 2)]
+            half = len(log_lines) // 2
+            log_lines = log_lines[-half:] if half > 0 else []
             payload = self._build_zip(manifest, config, log_lines)
         if len(payload) > self._max_bundle_bytes:
             raise ValueError("Diagnostics bundle exceeds the 5 MiB safety cap.")

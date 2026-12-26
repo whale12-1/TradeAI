@@ -9,6 +9,16 @@ export function PositionActionModal({ position, brokerMode, onClose, onCompleted
   const [tab, setTab] = useState<Tab>("close"); const [lots, setLots] = useState(""); const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET"); const [limitPrice, setLimitPrice] = useState(""); const [targetLots, setTargetLots] = useState(""); const [sl, setSl] = useState(""); const [tp, setTp] = useState(""); const [venue, setVenue] = useState<"BROKER_SERVER" | "LOCAL_TERMINAL">("BROKER_SERVER"); const [confirmed, setConfirmed] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [result, setResult] = useState<PositionActionResult | null>(null); const controller = useRef<AbortController | null>(null);
   const live = brokerMode === "tinvest_live"; const readonly = brokerMode === "tinvest_readonly"; const invalidBrokerOco = venue === "BROKER_SERVER" && Boolean(sl && tp); const invalidLiveLocal = live && venue === "LOCAL_TERMINAL";
   useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
   const submit = async () => { if (busy || readonly || (live && !confirmed) || invalidBrokerOco || invalidLiveLocal) return; const c = new AbortController(); controller.current = c; setBusy(true); setError(null); const common = { idempotency_key: crypto.randomUUID(), confirm_live: live }; try { const response = tab === "close" ? await closePosition(position.ticker, { lots: lots ? Number(lots) : null, order_type: orderType, limit_price: orderType === "LIMIT" ? limitPrice || null : null, ...common }, c.signal) : tab === "reverse" ? await reversePositionAction(position.ticker, { target_lots: targetLots ? Number(targetLots) : null, ...common }, c.signal) : await bracketPosition(position.ticker, { ...(sl ? { stop_loss_price: sl } : {}), ...(tp ? { take_profit_price: tp } : {}), execution_venue: venue, ...common }, c.signal); setResult(response); await onCompleted(); } catch (e) { if (!c.signal.aborted) setError(e instanceof Error ? e.message : "Действие не выполнено"); } finally { setBusy(false); } };
   return <div className="fixed inset-0 z-[92] grid place-items-center bg-black/65" role="dialog" aria-modal="true" data-testid="position-action-modal"><div className="w-[440px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-2xl"><div className="flex justify-between"><div><h2 className="text-sm font-semibold">Позиция {position.ticker}</h2><p className="text-[10px] text-[var(--text-muted)] font-num tabular-nums">{position.lots} лот. · ср. {position.avg_price.replace(".", ",")}</p></div><Button size="xs" variant="ghost" onClick={onClose}>Закрыть</Button></div>
     <div className="my-3 flex gap-1">{(["close", "reverse", "bracket"] as Tab[]).map((value) => <Button key={value} size="xs" variant={tab === value ? "primary" : "secondary"} onClick={() => { setTab(value); setResult(null); }}>{value === "close" ? "Закрыть" : value === "reverse" ? "Перевернуть" : "Защита SL/TP"}</Button>)}</div>

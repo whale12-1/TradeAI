@@ -149,15 +149,15 @@ def _tokenize(expr: str) -> list[_Token]:
         if char.isspace():
             index += 1
             continue
-        if char.isdigit():
+        if "0" <= char <= "9":
             start = index
-            while index < length and expr[index].isdigit():
+            while index < length and "0" <= expr[index] <= "9":
                 index += 1
             if index < length and expr[index] == ".":
                 index += 1
-                if index >= length or not expr[index].isdigit():
+                if index >= length or not ("0" <= expr[index] <= "9"):
                     raise ScreenerFormulaError(f"Malformed numeric literal at position {start}.")
-                while index < length and expr[index].isdigit():
+                while index < length and "0" <= expr[index] <= "9":
                     index += 1
             tokens.append(_Token(_NUMBER, expr[start:index], start))
             continue
@@ -455,7 +455,13 @@ class _Parser:
         if token.kind == _NUMBER:
             self._advance()
             self._count_node()
-            return _NumberNode(Decimal(token.value))
+            try:
+                number = Decimal(token.value)
+            except DecimalException:
+                raise ScreenerFormulaError(
+                    f"Malformed numeric literal {token.value!r} at position {token.pos}."
+                ) from None
+            return _NumberNode(number)
         if token.kind == _STRING:
             self._advance()
             self._count_node()

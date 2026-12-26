@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   Flame,
@@ -155,6 +155,26 @@ export function TopBar({
    */
   const antitiltEnabled = sessionStatus?.antitilt_enabled !== false;
   const cooldownActive = Boolean(sessionStatus?.cooldown_active) && antitiltEnabled;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cooldownModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setCooldownModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cooldownModalOpen]);
 
   useEffect(() => {
     if (!renderWindowControls) return;
@@ -217,19 +237,24 @@ export function TopBar({
     setCooldownError(null);
     try {
       await onResetCooldown(trimmedReason);
+      if (!mountedRef.current) return;
       setCooldownReason("");
       setCooldownModalOpen(false);
     } catch (err) {
-      setCooldownError(err instanceof Error ? err.message : "Не удалось сбросить охлаждение");
+      if (mountedRef.current) {
+        setCooldownError(err instanceof Error ? err.message : "Не удалось сбросить охлаждение");
+      }
     } finally {
-      setCooldownBusy(false);
+      if (mountedRef.current) setCooldownBusy(false);
     }
   };
 
   const handleToggleMaximize = () => {
     void toggleMaximizeWindow().then(async (ok) => {
+      if (!mountedRef.current) return;
       if (ok) {
-        setMaximized(await isWindowMaximized());
+        const next = await isWindowMaximized();
+        if (mountedRef.current) setMaximized(next);
       } else {
         setMaximized((prev) => !prev);
       }

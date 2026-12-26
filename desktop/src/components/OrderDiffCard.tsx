@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -137,6 +137,29 @@ export function OrderDiffCard({
   const isLimitOrder = orderType === "LIMIT";
   const statusMeta = STATUS_META[diff.status];
   const verdictMeta = VERDICT_META[diff.verdict];
+  const coachRequest = useMemo(
+    () =>
+      diff.status === "DRAFT"
+        ? {
+            ticker: diff.ticker,
+            side: diff.side,
+            quantity: String(diff.quantity),
+            entry_price: diff.entry_price,
+            stop_price: diff.stop_loss,
+            take_profit: diff.take_profit,
+            workspace: "trading" as const,
+          }
+        : null,
+    [
+      diff.status,
+      diff.ticker,
+      diff.side,
+      diff.quantity,
+      diff.entry_price,
+      diff.stop_loss,
+      diff.take_profit,
+    ],
+  );
   const isDraft = diff.status === "DRAFT";
   const isBlocked = diff.verdict === "BLOCK";
   const approveDisabled = isBlocked || tradingHalted || busy;
@@ -250,19 +273,7 @@ export function OrderDiffCard({
       </div>
 
       <div className="p-2.5 space-y-2">
-        {diff.status === "DRAFT" && (
-          <PreTradeCoachBanner
-            request={{
-              ticker: diff.ticker,
-              side: diff.side,
-              quantity: String(diff.quantity),
-              entry_price: diff.entry_price,
-              stop_price: diff.stop_loss,
-              take_profit: diff.take_profit,
-              workspace: "trading",
-            }}
-          />
-        )}
+        {coachRequest && <PreTradeCoachBanner request={coachRequest} />}
         {/* Fresh News Shock Notice (muted inline strip) */}
         {resolvedNewsShock && (
           <div

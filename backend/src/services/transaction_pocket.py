@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -14,7 +15,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import OrderRequest, ReadOnlyBrokerError, TimeInForce
 from src.core.logging import redact_secrets
-from src.db.sqlite import RiskAuditEvent, TransactionPocketItemRecord, utc_now
+from src.db.sqlite import PaperTrade, RiskAuditEvent, TransactionPocketItemRecord, utc_now
+from src.domain.exchange_spec import build_exchange_spec
 from src.domain.models import ZERO, BrokerMode, DecimalModel, OrderSide, compute_commission, q2
 from src.domain.risk_engine import OrderDiffRequest, evaluate_order_diff, parse_strict_decimal
 from src.domain.universe import DEFAULT_TICKER_META
@@ -96,6 +98,14 @@ class PocketExecuteRequest(DecimalModel):
     confirm_phrase: str | None = None
     remove_submitted: bool = False
 
+    @field_validator("idempotency_key")
+    @classmethod
+    def _validate_idempotency_key(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("idempotency_key must not be blank.")
+        return cleaned
+
 
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
@@ -113,6 +123,7 @@ class TransactionPocketService:
         self._hub = hub
         self._orders = order_service
         self._notifications = notification_service
+        self._exec_locks: dict[str, asyncio.Lock] = {}
 
     @staticmethod
     def _view(row: TransactionPocketItemRecord) -> PocketItemView:
@@ -201,7 +212,12 @@ class TransactionPocketService:
             return value
         raise ValueError("MARKET_PRICE_UNAVAILABLE")
 
-    async def validate(self, *, now_utc: datetime | None = None) -> PocketValidationReport:
+    async def validate(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        items_snapshot: list[PocketItemView] | None = None,
+    ) -> PocketValidationReport:
         now = now_utc or utc_now()
         portfolio = await self._hub.get_portfolio()
         limits = self._orders.get_risk_settings()
@@ -210,8 +226,16 @@ class TransactionPocketService:
         total_fees = ZERO
         aggregate_cash_required = ZERO
         aggregate_codes: list[str] = []
-        items = self.list_items()
+        items = list(items_snapshot) if items_snapshot is not None else self.list_items()
         item_by_id = {item.id: item for item in items}
+        trades_today = 0
+        count_trades_fn = getattr(self._orders, "_count_trades_today_msk", None)
+        if callable(count_trades_fn):
+            with self._session_factory() as session:
+                trades_today = int(count_trades_fn(session, now))
+        else:
+            with self._session_factory() as session:
+                trades_today = len(session.execute(select(PaperTrade.id)).scalars().all())
         projected_value_by_ticker = {
             position.ticker.upper(): (
                 position.market_value
@@ -220,6 +244,8 @@ class TransactionPocketService:
             )
             for position in portfolio.positions
         }
+        wide_feed = getattr(self._hub, "_wide_feed", None)
+        get_instrument = getattr(wide_feed, "get_instrument", None)
         for item in items:
             try:
                 price = self._price(item)
@@ -249,12 +275,34 @@ class TransactionPocketService:
                     resolved_entry_price=price,
                     now_utc=now,
                     short_allowed=meta.short_allowed if meta else False,
+                    trades_today_count=trades_today,
                 )
                 codes = [
                     check.code for check in evaluation.checks if check.severity in ("WARN", "BLOCK")
                 ]
+                has_block = evaluation.verdict == "BLOCK"
+                wide = get_instrument(item.ticker) if callable(get_instrument) else None
+                exchange = build_exchange_spec(item.ticker, wide)
+                supported_tif = list(exchange.supported_time_in_force)
+                if self._hub.active_mode == BrokerMode.PAPER and "POST_ONLY" not in supported_tif:
+                    supported_tif.append("POST_ONLY")
+                if item.time_in_force not in supported_tif or (
+                    item.order_type == "MARKET" and item.time_in_force != "DAY"
+                ):
+                    codes.append("UNSUPPORTED_TIF")
+                    has_block = True
+                if not exchange.market_data_stale:
+                    above = exchange.price_limit_up is not None and price > exchange.price_limit_up
+                    below = (
+                        exchange.price_limit_down is not None and price < exchange.price_limit_down
+                    )
+                    if above or below:
+                        codes.append("PRICE_LIMIT_BREACH")
+                        has_block = True
+                    if exchange.is_discrete_auction is True:
+                        codes.append("DISCRETE_AUCTION")
                 pocket_verdict: Literal["ALLOW", "WARN", "BLOCK"] = (
-                    "BLOCK" if evaluation.verdict == "BLOCK" else ("WARN" if codes else "ALLOW")
+                    "BLOCK" if has_block else ("WARN" if codes else "ALLOW")
                 )
             except (ValueError, TypeError) as exc:
                 notional = ZERO
@@ -312,29 +360,8 @@ class TransactionPocketService:
         self, body: PocketExecuteRequest, *, now_utc: datetime | None = None
     ) -> dict[str, Any]:
         key = body.idempotency_key.strip()
-        with self._session_factory() as session:
-            prior = session.execute(
-                select(RiskAuditEvent).where(
-                    RiskAuditEvent.event_type == "pocket_execution_completed",
-                    RiskAuditEvent.previous_value == key,
-                )
-            ).scalar_one_or_none()
-        if prior is not None:
-            try:
-                replay = json.loads(prior.reason)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                replay = None
-            if isinstance(replay, dict):
-                replay["replayed"] = True
-                return replay
-            return {
-                "status": "IDEMPOTENT_REPLAY",
-                "idempotency_key": key,
-                "submitted": [],
-                "skipped_blocked": [],
-                "failed": [],
-                "replayed": True,
-            }
+        if not key:
+            raise PocketConflictError("IDEMPOTENCY_KEY_REQUIRED")
         if not body.confirm:
             raise PocketConflictError("CONFIRMATION_REQUIRED")
         if not is_human_order_source(body.source):
@@ -345,70 +372,105 @@ class TransactionPocketService:
             raise ReadOnlyBrokerError("Режим T-Invest Read-Only запрещает исполнение кармана.")
         if mode == BrokerMode.TINVEST_LIVE and body.confirm_phrase != "EXECUTE_POCKET":
             raise PocketConflictError("EXECUTE_POCKET_CONFIRM_PHRASE_REQUIRED")
-        report = await self.validate(now_utc=now_utc)
-        verdict_by_id = {item.item_id: item for item in report.items}
-        submitted: list[dict[str, Any]] = []
-        skipped: list[dict[str, Any]] = []
-        failed: list[dict[str, Any]] = []
-        for item in self.list_items():
-            verdict = verdict_by_id[item.id]
-            if verdict.verdict == "BLOCK":
-                skipped.append({"item_id": item.id, "risk_codes": verdict.risk_codes})
-                continue
-            try:
-                if self._hub.is_trading_halted():
-                    skipped.append({"item_id": item.id, "risk_codes": ["KILL_SWITCH"]})
-                    continue
-                price = self._price(item)
-                result = await self._hub.active_broker.place_order(
-                    OrderRequest(
-                        ticker=item.ticker,
-                        side=item.side,
-                        lots=int(item.lots),
-                        order_type=item.order_type,
-                        limit_price=item.price,
-                        price=price,
-                        client_order_id=f"{key}:{item.id}",
-                        time_in_force=item.time_in_force,
+        lock = self._exec_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            with self._session_factory() as session:
+                prior = (
+                    session.execute(
+                        select(RiskAuditEvent)
+                        .where(
+                            RiskAuditEvent.event_type == "pocket_execution_completed",
+                            RiskAuditEvent.previous_value == key,
+                        )
+                        .order_by(RiskAuditEvent.id.desc())
                     )
+                    .scalars()
+                    .first()
                 )
-                submitted.append(
-                    {"item_id": item.id, "order_id": result.order_id, "status": result.status}
-                )
-                if body.remove_submitted:
-                    self.delete_item(item.id)
-            except Exception as exc:  # noqa: BLE001
-                failed.append({"item_id": item.id, "error": redact_secrets(str(exc))})
-        result = {
-            "status": "COMPLETED" if not failed else "PARTIAL_FAILURE",
-            "idempotency_key": key,
-            "submitted": submitted,
-            "skipped_blocked": skipped,
-            "failed": failed,
-        }
-        self._audit(
-            "pocket_execution_completed",
-            json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str),
-            key,
-        )
-        if self._notifications is not None:
-            self._notifications.emit(
-                event_type="POCKET_EXECUTED",
-                severity="WARN" if failed or skipped else "INFO",
-                category="EXECUTION",
-                title="Transaction Pocket executed",
-                message=(
-                    f"Submitted {len(submitted)}, blocked {len(skipped)}, failed {len(failed)}."
-                ),
-                payload={
-                    "submitted": len(submitted),
-                    "skipped": len(skipped),
-                    "failed": len(failed),
-                },
-                dedup_key=f"pocket:{key}",
-                cooldown_sec=0,
+            if prior is not None:
+                try:
+                    replay = json.loads(prior.reason)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    replay = None
+                if isinstance(replay, dict):
+                    replay["replayed"] = True
+                    return replay
+                return {
+                    "status": "IDEMPOTENT_REPLAY",
+                    "idempotency_key": key,
+                    "submitted": [],
+                    "skipped_blocked": [],
+                    "failed": [],
+                    "replayed": True,
+                }
+            items_snapshot = self.list_items()
+            report = await self.validate(now_utc=now_utc, items_snapshot=items_snapshot)
+            verdict_by_id = {item.item_id: item for item in report.items}
+            submitted: list[dict[str, Any]] = []
+            skipped: list[dict[str, Any]] = []
+            failed: list[dict[str, Any]] = []
+            for item in items_snapshot:
+                verdict = verdict_by_id.get(item.id)
+                if verdict is None:
+                    skipped.append({"item_id": item.id, "risk_codes": ["SNAPSHOT_MISMATCH"]})
+                    continue
+                if verdict.verdict == "BLOCK":
+                    skipped.append({"item_id": item.id, "risk_codes": verdict.risk_codes})
+                    continue
+                try:
+                    if self._hub.is_trading_halted():
+                        skipped.append({"item_id": item.id, "risk_codes": ["KILL_SWITCH"]})
+                        continue
+                    price = self._price(item)
+                    result = await self._hub.active_broker.place_order(
+                        OrderRequest(
+                            ticker=item.ticker,
+                            side=item.side,
+                            lots=int(item.lots),
+                            order_type=item.order_type,
+                            limit_price=item.price,
+                            price=price,
+                            client_order_id=f"{key}:{item.id}",
+                            time_in_force=item.time_in_force,
+                        )
+                    )
+                    submitted.append(
+                        {"item_id": item.id, "order_id": result.order_id, "status": result.status}
+                    )
+                    if body.remove_submitted:
+                        self.delete_item(item.id)
+                except Exception as exc:  # noqa: BLE001
+                    failed.append({"item_id": item.id, "error": redact_secrets(str(exc))})
+            result = {
+                "status": "COMPLETED" if not failed else "PARTIAL_FAILURE",
+                "idempotency_key": key,
+                "submitted": submitted,
+                "skipped_blocked": skipped,
+                "failed": failed,
+            }
+            self._audit(
+                "pocket_execution_completed",
+                json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str),
+                key,
             )
-        return result
+            if self._notifications is not None:
+                self._notifications.emit(
+                    event_type="POCKET_EXECUTED",
+                    severity="WARN" if failed or skipped else "INFO",
+                    category="EXECUTION",
+                    title="Transaction Pocket executed",
+                    message=(
+                        f"Submitted {len(submitted)}, blocked {len(skipped)}, failed {len(failed)}."
+                    ),
+                    payload={
+                        "submitted": len(submitted),
+                        "skipped": len(skipped),
+                        "failed": len(failed),
+                    },
+                    dedup_key=f"pocket:{key}",
+                    cooldown_sec=0,
+                )
+            return result
 
     def _audit(self, event_type: str, reason: str, key: str | None) -> None:
         with self._session_factory() as session:

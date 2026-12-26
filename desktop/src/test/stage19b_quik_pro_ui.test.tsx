@@ -233,6 +233,7 @@ describe("Stage 19B: QUIK Pro Ergonomics UI", () => {
           auto_bracket: true,
           one_click: false,
         }),
+        expect.any(AbortSignal),
       );
       expect(onDiff).toHaveBeenCalled();
     });

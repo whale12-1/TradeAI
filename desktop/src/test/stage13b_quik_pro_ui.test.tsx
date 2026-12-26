@@ -157,6 +157,10 @@ describe("Stage 13B — QUIK Pro Workspace UI", () => {
     const rowsAfter = screen.getAllByTestId("tape-row");
     expect(rowsAfter).toHaveLength(1);
     expect(rowsAfter[0]!.getAttribute("data-large-print")).toBe("true");
+    await waitFor(() => {
+      expect(api.fetchConditionalOrders).toHaveBeenCalled();
+      expect(api.fetchNews).toHaveBeenCalled();
+    });
   });
 
   it("shows RiskAuditEvent subtab and triggers CSV/JSON export", async () => {

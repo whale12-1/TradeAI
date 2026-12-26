@@ -90,6 +90,9 @@ export function OrderTicketPanel({
     setBondMode("price");
     setYtmInput("");
     setYtmPricing(null);
+    setYtmLoading(false);
+    submitAbortRef.current?.abort();
+    setSubmitting(false);
     setLimitPriceInput(referencePrice ? referencePrice.replace(".", ",") : "");
   }, [ticker, referencePrice]);
 
@@ -115,6 +118,7 @@ export function OrderTicketPanel({
   useEffect(() => {
     ytmAbortRef.current?.abort();
     setYtmPricing(null);
+    setYtmLoading(false);
     if (!isBond || bondMode !== "ytm" || document.hidden) return;
     const targetYtm = normalizeDecimalInput(ytmInput);
     const lots = Number.parseInt(lotsInput.trim(), 10);
@@ -151,6 +155,49 @@ export function OrderTicketPanel({
     },
     [],
   );
+
+  const [pocketBusy, setPocketBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleStagePocket = async () => {
+    if (!onStagePocket || isReadOnly || pocketBusy) return;
+    const lots = Number.parseInt(lotsInput, 10);
+    const price =
+      orderType === "LIMIT"
+        ? isBond && bondMode === "ytm"
+          ? ytmPricing?.price_pct ?? null
+          : normalizeDecimalInput(limitPriceInput)
+        : null;
+    if (!Number.isSafeInteger(lots) || lots < 1 || (orderType === "LIMIT" && !price)) {
+      setError("Проверьте лоты и цену перед добавлением в карман.");
+      return;
+    }
+    setError(null);
+    setPocketBusy(true);
+    try {
+      await onStagePocket({
+        ticker,
+        side,
+        order_type: orderType,
+        lots: String(lots),
+        price,
+        time_in_force: orderType === "LIMIT" ? timeInForce : "DAY",
+        note: "Ручной тикет",
+      });
+    } catch (e) {
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : "Не удалось добавить в карман");
+      }
+    } finally {
+      if (mountedRef.current) setPocketBusy(false);
+    }
+  };
 
   const handleBuildPreview = async () => {
     setError(null);
@@ -461,7 +508,17 @@ export function OrderTicketPanel({
           )}
           <span>Проверить (Order Diff)</span>
         </button>
-        {onStagePocket && <button type="button" data-testid="ticket-stage-pocket" disabled={submitting || isReadOnly} onClick={() => { const lots = Number.parseInt(lotsInput, 10); const price = orderType === "LIMIT" ? normalizeDecimalInput(limitPriceInput) : null; if (!Number.isSafeInteger(lots) || lots < 1 || (orderType === "LIMIT" && !price)) { setError("Проверьте лоты и цену перед добавлением в карман."); return; } void Promise.resolve(onStagePocket({ ticker, side, order_type: orderType, lots: String(lots), price, time_in_force: timeInForce, note: "Ручной тикет" })).catch((e) => setError(e instanceof Error ? e.message : "Не удалось добавить в карман")); }} className="h-[26px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[11px]">В карман</button>}
+        {onStagePocket && (
+          <button
+            type="button"
+            data-testid="ticket-stage-pocket"
+            disabled={submitting || pocketBusy || isReadOnly}
+            onClick={() => void handleStagePocket()}
+            className="h-[26px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[11px] disabled:opacity-45 cursor-pointer"
+          >
+            В карман
+          </button>
+        )}
       </div>
 
       {error && (

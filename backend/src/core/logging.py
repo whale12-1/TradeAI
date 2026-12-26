@@ -19,8 +19,8 @@ _TOKEN_PATTERNS = (
         r"((?:webhook[_-]?(?:secret|url)|telegram[_-]?token)['\"]?\s*[:=]\s*['\"]?)[^\s,'\"]+",
         re.IGNORECASE,
     ),
-    # Stage 22-2A: inline credentials inside any URL (proxy `user:pass@host`).
-    re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@"),
+    # Stage 22-2A: inline credentials inside any URL (proxy `user:pass@host` or `user@host`).
+    re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s@]+@"),
     # Stage 22-2A: keyed password / credential pairs in logs or JSON fragments.
     # The lookbehind keeps explicit presence flags such as ``has_credentials`` intact.
     re.compile(
@@ -60,9 +60,10 @@ def mask_token(token: str | None) -> str:
 class RingLogHandler(logging.Handler):
     """Bounded in-memory log ring used by the sanitized diagnostics bundle."""
 
-    def __init__(self, max_lines: int = 2000) -> None:
+    def __init__(self, max_lines: int = 2000, max_line_chars: int = 8192) -> None:
         super().__init__()
         self._buffer: deque[str] = deque(maxlen=max(1, int(max_lines)))
+        self._max_line_chars = max(128, int(max_line_chars))
         self._lock = threading.Lock()
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -70,8 +71,11 @@ class RingLogHandler(logging.Handler):
             line = self.format(record)
         except Exception:  # noqa: BLE001 - logging must never crash the app
             return
+        sanitized = redact_secrets(line)
+        if len(sanitized) > self._max_line_chars:
+            sanitized = f"{sanitized[: self._max_line_chars]}…[truncated]"
         with self._lock:
-            self._buffer.append(redact_secrets(line))
+            self._buffer.append(sanitized)
 
     def tail(self, limit: int = 1000) -> list[str]:
         with self._lock:
@@ -112,7 +116,9 @@ def reset_log_ring() -> None:
 
 
 class SecretRedactingFilter(logging.Filter):
-    """Logging filter that strips secrets from formatted log records."""
+    """Logging filter that strips secrets from formatted log records and tracebacks."""
+
+    _exc_formatter = logging.Formatter()
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
@@ -123,6 +129,17 @@ class SecretRedactingFilter(logging.Filter):
         if redacted != rendered or isinstance(record.msg, str):
             record.msg = redacted
             record.args = None
+        if record.exc_info:
+            try:
+                formatted_exc = self._exc_formatter.formatException(record.exc_info)
+            except Exception:  # noqa: BLE001
+                formatted_exc = ""
+            record.exc_text = redact_secrets(formatted_exc)
+            record.exc_info = None
+        elif record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text)
+        if record.stack_info:
+            record.stack_info = redact_secrets(record.stack_info)
         return True
 
 

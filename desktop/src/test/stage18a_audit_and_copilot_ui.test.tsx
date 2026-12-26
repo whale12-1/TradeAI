@@ -9,6 +9,12 @@ import { AutopilotView } from "../components/AutopilotView";
 import { CopilotPanel } from "../components/CopilotPanel";
 import type { AutopilotStatus, CopilotMessageView, OrderDiffView } from "../types/api";
 
+vi.mock("../lib/aiAdvisorApi", () => ({
+  fetchPreTradeCoach: vi.fn((_req: unknown, signal?: AbortSignal) => new Promise(() => {
+    signal?.addEventListener("abort", () => undefined, { once: true });
+  })),
+}));
+
 vi.mock("../lib/api", () => ({
   captureActiveScreen: vi.fn(),
   submitCopilotFeedback: vi.fn(),

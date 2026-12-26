@@ -233,7 +233,10 @@ async def test_transaction_pocket_execute_replay_and_per_item_kill_switch(tmp_pa
 
 @pytest.mark.asyncio
 async def test_cross_ticker_stop_triggers_target_and_guards_live_readonly(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
     hub = _Hub()
+    hub._quote_cache["SBER"] = SimpleNamespace(last_price=Decimal("280.00"))
     service = ConditionalOrderService(_factory(tmp_path), hub)
     draft = service.create_draft(
         ticker="SBER",
@@ -248,6 +251,7 @@ async def test_cross_ticker_stop_triggers_target_and_guards_live_readonly(tmp_pa
     updated = await service.evaluate_conditional_orders("GAZP", Decimal("149"))
     assert updated[0].trigger_ticker == "GAZP"
     assert hub.active_broker.placed[0].ticker == "SBER"
+    assert hub.active_broker.placed[0].price == Decimal("280.00")
 
     live = _Hub(BrokerMode.TINVEST_LIVE)
     live_service = ConditionalOrderService(_factory(tmp_path / "live"), live)

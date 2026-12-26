@@ -149,7 +149,16 @@ export function DomProPanel({
 
   useEffect(() => {
     exchangeAbortRef.current?.abort();
+    previewAbortRef.current?.abort();
+    submitAbortRef.current?.abort();
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
     setExchangeSpec(null);
+    setHoverPreview(null);
+    setBusyPrice(null);
+    setError(null);
     const controller = new AbortController();
     exchangeAbortRef.current = controller;
     void fetchExchangeSpec(ticker, controller.signal).then((value) => { if (!controller.signal.aborted) setExchangeSpec(value); }).catch(() => undefined);
@@ -272,6 +281,10 @@ export function DomProPanel({
   const handleClickLevel = useCallback(
     async (side: "BID" | "ASK", price: string) => {
       setError(null);
+      if (brokerMode === "tinvest_readonly") {
+        setError("В режиме T-Invest Read-Only выставление заявок запрещено.");
+        return;
+      }
       if (tradingHalted) {
         setError("Kill Switch активен — выставление заявок заблокировано.");
         return;
@@ -318,19 +331,23 @@ export function DomProPanel({
           }
           return;
         }
-        const res = await domClickOrder({
-          ticker,
-          side: orderSide,
-          price,
-          sizing_mode: sizingMode,
-          lots,
-          auto_bracket: autoBracket,
-          bracket_mode: bracketMode,
-          sl_value: autoBracket ? slInput.replace(",", ".") : null,
-          tp_value: autoBracket ? tpInput.replace(",", ".") : null,
-          one_click: oneClickArmed && !isLiveOrReadonly,
-          armed: oneClickArmed && !isLiveOrReadonly,
-        });
+        const res = await domClickOrder(
+          {
+            ticker,
+            side: orderSide,
+            price,
+            sizing_mode: sizingMode,
+            lots,
+            auto_bracket: autoBracket,
+            bracket_mode: bracketMode,
+            sl_value: autoBracket ? slInput.replace(",", ".") : null,
+            tp_value: autoBracket ? tpInput.replace(",", ".") : null,
+            one_click: oneClickArmed && !isLiveOrReadonly,
+            armed: oneClickArmed && !isLiveOrReadonly,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         if (res.diff) {
           onOrderDiffCreated?.(res.diff);
         }
@@ -354,6 +371,7 @@ export function DomProPanel({
     [
       autoBracket,
       bracketMode,
+      brokerMode,
       isLiveOrReadonly,
       lots,
       onJournalEvent,
@@ -388,7 +406,7 @@ export function DomProPanel({
       order_type: price ? "LIMIT" : "MARKET",
       lots: String(lots),
       price,
-      time_in_force: timeInForce,
+      time_in_force: price ? timeInForce : "DAY",
       note: "DOM Pro",
     };
     setPocketBusy(true);
@@ -418,7 +436,7 @@ export function DomProPanel({
             className="inline-flex items-center gap-0.5 px-1 rounded bg-[#3B82F6]/20 text-[#93C5FD] text-[9px] font-num"
           >
             {ord.lots}л
-            {onCancelOrder && (
+            {onCancelOrder && brokerMode !== "tinvest_readonly" && (
               <button
                 type="button"
                 aria-label={`Снять заявку ${ord.id}`}
@@ -443,7 +461,7 @@ export function DomProPanel({
             className="inline-flex items-center gap-0.5 px-1 rounded bg-amber-500/20 text-[#F59E0B] text-[9px] font-num"
           >
             {c.order_type === "STOP_LIMIT" ? "SL" : "TP"}
-            {onCancelConditionalOrder && (
+            {onCancelConditionalOrder && brokerMode !== "tinvest_readonly" && (
               <button
                 type="button"
                 aria-label={`Снять стоп ${c.id}`}
@@ -717,10 +735,12 @@ export function DomProPanel({
               variant="ghost"
               size="xs"
               data-testid="dom-pro-flatten-btn"
-              disabled={tradingHalted || execBusy !== null}
+              disabled={tradingHalted || execBusy !== null || brokerMode === "tinvest_readonly"}
               onClick={() => {
                 setExecBusy("flatten");
-                Promise.resolve(onFlattenPosition(ticker)).finally(() => setExecBusy(null));
+                Promise.resolve(onFlattenPosition(ticker)).finally(() => {
+                  if (mountedRef.current) setExecBusy(null);
+                });
               }}
               className="h-6 px-2 text-[10px]"
             >
@@ -732,10 +752,12 @@ export function DomProPanel({
               variant="danger"
               size="xs"
               data-testid="dom-pro-cancel-all-btn"
-              disabled={execBusy !== null}
+              disabled={execBusy !== null || brokerMode === "tinvest_readonly"}
               onClick={() => {
                 setExecBusy("cancel");
-                Promise.resolve(onCancelAllOrders(ticker)).finally(() => setExecBusy(null));
+                Promise.resolve(onCancelAllOrders(ticker)).finally(() => {
+                  if (mountedRef.current) setExecBusy(null);
+                });
               }}
               className="h-6 px-2 text-[10px]"
             >
@@ -816,11 +838,12 @@ export function DomProPanel({
                   key={`b-${idx}-${lvl.price}`}
                   type="button"
                   data-testid={`dom-bid-row-${idx}`}
+                  disabled={brokerMode === "tinvest_readonly"}
                   onMouseEnter={() => handleHoverLevel("BID", lvl.price)}
                   onDragOver={(event) => { if (dragged) event.preventDefault(); }}
                   onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
                   onClick={() => void handleClickLevel("BID", lvl.price)}
-                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
+                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
                   } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}
@@ -860,11 +883,12 @@ export function DomProPanel({
                   key={`a-${idx}-${lvl.price}`}
                   type="button"
                   data-testid={`dom-ask-row-${idx}`}
+                  disabled={brokerMode === "tinvest_readonly"}
                   onMouseEnter={() => handleHoverLevel("ASK", lvl.price)}
                   onDragOver={(event) => { if (dragged) event.preventDefault(); }}
                   onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
                   onClick={() => void handleClickLevel("ASK", lvl.price)}
-                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer transition-colors hover:bg-white/[0.05] ${
+                  className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_-2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
                   } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}

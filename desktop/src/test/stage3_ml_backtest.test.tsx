@@ -353,7 +353,7 @@ describe("BacktestLabTab", () => {
 });
 
 describe("BottomPanel expand toggle", () => {
-  it("toggles height between compact and expanded", () => {
+  it("toggles height between compact and expanded", async () => {
     const { container } = render(
       <BottomPanel
         ticker="SBER"
@@ -373,5 +373,7 @@ describe("BottomPanel expand toggle", () => {
 
     fireEvent.click(screen.getByTestId("bottom-panel-expand-btn"));
     expect(section?.className).toContain("h-[232px]");
+
+    await waitFor(() => expect(section).toBeInTheDocument());
   });
 });

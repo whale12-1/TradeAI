@@ -795,7 +795,11 @@ class NotificationService:
             )
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         try:
-            client_kwargs: dict[str, Any] = {"verify": create_ssl_context(), "timeout": 5.0}
+            client_kwargs: dict[str, Any] = {
+                "verify": create_ssl_context(),
+                "timeout": 5.0,
+                "trust_env": False,
+            }
             if self._transport is not None:
                 client_kwargs["transport"] = self._transport
             else:
@@ -809,6 +813,8 @@ class NotificationService:
                     },
                     follow_redirects=False,
                 )
+                if response.is_redirect:
+                    raise ValueError("Telegram redirects are not allowed.")
                 response.raise_for_status()
             return DeliveryResult(channel="telegram", success=True, detail="Delivered.")
         except Exception as exc:  # noqa: BLE001
@@ -825,6 +831,8 @@ class NotificationService:
             safe_url = await asyncio.to_thread(
                 validate_news_source_url, url, "rss", resolve_dns=True
             )
+            if not safe_url.lower().startswith("https://"):
+                raise ValueError("Webhook URL must use https://.")
         except ValueError:
             return DeliveryResult(
                 channel="webhook", success=False, detail="Webhook URL was blocked by SSRF policy."
@@ -834,7 +842,11 @@ class NotificationService:
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         try:
-            client_kwargs: dict[str, Any] = {"verify": create_ssl_context(), "timeout": 5.0}
+            client_kwargs: dict[str, Any] = {
+                "verify": create_ssl_context(),
+                "timeout": 5.0,
+                "trust_env": False,
+            }
             if self._transport is not None:
                 client_kwargs["transport"] = self._transport
             else:

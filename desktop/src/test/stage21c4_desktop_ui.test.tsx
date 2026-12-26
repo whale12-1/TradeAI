@@ -21,7 +21,7 @@ describe("Stage 21C-4 Transaction Pocket", () => {
     fireEvent.change(screen.getByTestId("pocket-confirm-phrase"), { target: { value: "EXECUTE_POCKET" } });
     fireEvent.click(execute);
     expect(await screen.findByTestId("pocket-execution-result")).toHaveTextContent("BROKER_DOWN");
-    expect(pocket.execute).toHaveBeenCalledWith(expect.objectContaining({ confirm: true, source: "manual", confirm_phrase: "EXECUTE_POCKET", idempotency_key: expect.any(String) }));
+    expect(pocket.execute).toHaveBeenCalledWith(expect.objectContaining({ confirm: true, source: "manual", confirm_phrase: "EXECUTE_POCKET", idempotency_key: expect.any(String) }), expect.any(AbortSignal));
   });
   it("stages a manual ticket without creating an Order Diff", async () => {
     const stage = vi.fn().mockResolvedValue(undefined);
