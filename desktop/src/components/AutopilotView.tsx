@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   Bot,
@@ -48,6 +48,12 @@ import { Badge, Button, type BadgeVariant } from "./ui";
 import { AutopilotBasisStrip } from "./autopilot/AutopilotBasisStrip";
 import { AutopilotBotRow } from "./autopilot/AutopilotBotRow";
 import { AutopilotRiskBar } from "./autopilot/AutopilotRiskBar";
+
+const ForwardTestTelemetryCard = lazy(() =>
+  import("./autopilot/ForwardTestTelemetryCard").then((m) => ({
+    default: m.ForwardTestTelemetryCard,
+  })),
+);
 
 const STRATEGY_OPTIONS = [
   { id: "structural_perp_short_carry_trend", label: "Structural Perp Short-Carry (1D, SHADOW)" },
@@ -762,6 +768,11 @@ export function AutopilotView({
 
       {/* Stage 17D/17G/18B: Compact Basis Radar & Options IV Radar strip */}
       <AutopilotBasisStrip basisRadar={basisRadar} ivRadar={ivRadar} status={status} />
+
+      {/* Stage 28B/28C: Lazy Forward-Test vs Model Telemetry */}
+      <Suspense fallback={null}>
+        <ForwardTestTelemetryCard />
+      </Suspense>
 
       {/* Main content stacked: Full-width Running Bots Table + Event Feed below */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

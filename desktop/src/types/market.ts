@@ -297,7 +297,17 @@ export interface WsPongMessage {
   server_ts?: string;
 }
 
-export type WsMessage = WsMarketSnapshot | WsErrorMessage | WsPongMessage | WsNotificationMessage;
+export interface WsTransactionEventMessage {
+  type: "transaction_event";
+  data: import("./orders").BrokerTransactionView;
+}
+
+export type WsMessage =
+  | WsMarketSnapshot
+  | WsErrorMessage
+  | WsPongMessage
+  | WsNotificationMessage
+  | WsTransactionEventMessage;
 
 /* ============================================================================
  * Stage 2 — RiskEngine, Order Diff, Trades Journal

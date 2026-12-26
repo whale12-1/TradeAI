@@ -418,6 +418,7 @@ function OrdersStopsWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPan
         brokerMode={bridge.brokerMode}
         activePosition={activePosition}
         liveBotSignals={bridge.botSignals}
+        liveTransactionEvents={bridge.liveTransactionEvents}
         onAcceptBotSignal={bridge.onAcceptBotSignal}
         alerts={bridge.alerts}
         alertEvents={bridge.alertEvents}

@@ -9,6 +9,7 @@ import type {
   OrderDiffView,
   OrderSide,
   OrderType,
+  OtoPreviewResponse,
   TimeInForce,
 } from "../types/api";
 import { OrderDiffCard } from "./OrderDiffCard";
@@ -67,12 +68,21 @@ export function OrderTicketPanel({
   const [ytmInput, setYtmInput] = useState("");
   const [ytmPricing, setYtmPricing] = useState<BondPriceFromYtmResult | null>(null);
   const [ytmLoading, setYtmLoading] = useState(false);
+  const [otoEnabled, setOtoEnabled] = useState(false);
+  const [otoSpreadInput, setOtoSpreadInput] = useState("0,20");
+  const [otoPreview, setOtoPreview] = useState<OtoPreviewResponse | null>(null);
+  const [otoBusy, setOtoBusy] = useState(false);
+  const [otoSuccess, setOtoSuccess] = useState<string | null>(null);
+  const [otoLiveConfirm, setOtoLiveConfirm] = useState(false);
+  const [otoLivePhrase, setOtoLivePhrase] = useState("");
+  const otoAbortRef = useRef<AbortController | null>(null);
   const exchangeAbortRef = useRef<AbortController | null>(null);
   const ytmAbortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
   const previousTickerRef = useRef<string>(ticker);
   const isBond = exchangeSpec?.board === "TQOB" || exchangeSpec?.board === "TQCB";
   const isReadOnly = brokerMode === "tinvest_readonly";
+  const isLive = brokerMode === "tinvest_live";
 
   useEffect(() => {
     const tickerChanged = previousTickerRef.current !== ticker;
@@ -86,6 +96,8 @@ export function OrderTicketPanel({
       return;
     }
     setPreviewDiff(null);
+    setOtoPreview(null);
+    setOtoSuccess(null);
     setError(null);
     setBondMode("price");
     setYtmInput("");
@@ -152,6 +164,7 @@ export function OrderTicketPanel({
       exchangeAbortRef.current?.abort();
       ytmAbortRef.current?.abort();
       submitAbortRef.current?.abort();
+      otoAbortRef.current?.abort();
     },
     [],
   );
@@ -255,6 +268,103 @@ export function OrderTicketPanel({
       setError(err instanceof Error ? err.message : "Не удалось сформировать Order Diff.");
     } finally {
       if (!controller.signal.aborted) setSubmitting(false);
+    }
+  };
+
+  const handlePreviewOto = async () => {
+    setError(null);
+    setOtoSuccess(null);
+    const parsedLots = Number.parseInt(lotsInput.trim(), 10);
+    const entryPrice =
+      isBond && bondMode === "ytm"
+        ? ytmPricing?.price_pct ?? null
+        : normalizeDecimalInput(limitPriceInput);
+    const slPrice = stopLossInput.trim() ? normalizeDecimalInput(stopLossInput) : null;
+    const tpPrice = takeProfitInput.trim() ? normalizeDecimalInput(takeProfitInput) : null;
+    const spreadPct = normalizeDecimalInput(otoSpreadInput) ?? "0.20";
+    if (!Number.isSafeInteger(parsedLots) || parsedLots < 1 || !entryPrice) {
+      setError("Для OTO укажите корректные лоты и цену лимита.");
+      return;
+    }
+    if (!slPrice && !tpPrice) {
+      setError("Для OTO укажите SL и/или TP.");
+      return;
+    }
+    otoAbortRef.current?.abort();
+    const controller = new AbortController();
+    otoAbortRef.current = controller;
+    setOtoBusy(true);
+    try {
+      const { previewOtoOrder } = await import("../lib/otoApi");
+      const result = await previewOtoOrder(
+        {
+          ticker,
+          entry_side: side,
+          entry_lots: parsedLots,
+          entry_price: entryPrice,
+          time_in_force: timeInForce,
+          sl_price: slPrice,
+          tp_price: tpPrice,
+          protective_spread_pct: spreadPct,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted && mountedRef.current) {
+        setOtoPreview(result);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted && mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Не удалось рассчитать OTO-превью.");
+      }
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current) {
+        setOtoBusy(false);
+      }
+    }
+  };
+
+  const handleSubmitOto = async () => {
+    if (!otoPreview || isReadOnly || otoBusy) return;
+    if (isLive && (!otoLiveConfirm || otoLivePhrase.trim() !== "LIVE")) {
+      setError("В режиме LIVE отметьте подтверждение и введите LIVE.");
+      return;
+    }
+    setError(null);
+    setOtoSuccess(null);
+    setOtoBusy(true);
+    try {
+      const { createOtoOrder } = await import("../lib/otoApi");
+      const key =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `oto-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const created = await createOtoOrder({
+        ticker: otoPreview.ticker,
+        entry_side: otoPreview.entry_side,
+        entry_lots: otoPreview.entry_lots,
+        entry_price: otoPreview.entry_price,
+        time_in_force: otoPreview.time_in_force,
+        sl_price: otoPreview.sl_price,
+        tp_price: otoPreview.tp_price,
+        protective_spread_pct: otoPreview.protective_spread_pct,
+        idempotency_key: key,
+        source: "manual",
+        confirm: true,
+        confirm_live: isLive ? otoLiveConfirm : false,
+        confirm_phrase: isLive ? otoLivePhrase.trim() : undefined,
+      });
+      if (!mountedRef.current) return;
+      setOtoPreview(null);
+      setOtoLiveConfirm(false);
+      setOtoLivePhrase("");
+      setOtoSuccess(`OTO выставлена: ${created.oto_id} (${created.status})`);
+      window.dispatchEvent(new Event("tradecursor:oto-updated"));
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Не удалось выставить OTO-заявку.");
+      }
+    } finally {
+      if (mountedRef.current) setOtoBusy(false);
     }
   };
 
@@ -519,7 +629,143 @@ export function OrderTicketPanel({
             В карман
           </button>
         )}
+        {orderType === "LIMIT" && (
+          <label className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-primary)] cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={otoEnabled}
+              disabled={isReadOnly}
+              data-testid="ticket-oto-toggle"
+              onChange={(e) => {
+                setOtoEnabled(e.target.checked);
+                setOtoPreview(null);
+                setOtoSuccess(null);
+              }}
+              className="accent-[#3B82F6]"
+            />
+            <span>По исполнению (OTO: SL/TP)</span>
+          </label>
+        )}
       </div>
+
+      {orderType === "LIMIT" && otoEnabled && (
+        <div
+          data-testid="ticket-oto-box"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 flex flex-col gap-2 text-[10.5px]"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span
+              data-testid="oto-venue-badge"
+              className="px-1.5 py-0.5 rounded bg-[var(--color-warn-tint)] text-[var(--color-warn)] text-[10px] font-medium"
+            >
+              Триггер: Терминал (OrdersStream) → Защита: Сервер брокера
+            </span>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                <span>Защитный спред %</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={otoSpreadInput}
+                  disabled={isReadOnly}
+                  onChange={(e) => setOtoSpreadInput(e.target.value)}
+                  data-testid="ticket-oto-spread"
+                  className="h-[22px] w-[54px] px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10.5px] font-num text-[var(--text-primary)]"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={isReadOnly || otoBusy}
+                onClick={() => void handlePreviewOto()}
+                data-testid="ticket-oto-preview-btn"
+                className="h-[22px] px-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
+              >
+                {otoBusy ? "…" : "Проверить OTO"}
+              </button>
+            </div>
+          </div>
+
+          {otoPreview && (
+            <div
+              data-testid="ticket-oto-preview"
+              className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+            >
+              <div className="flex items-center justify-between gap-3 flex-wrap font-num tabular-nums">
+                <span className="text-[var(--text-secondary)]">
+                  Вердикт:{" "}
+                  <strong
+                    className={
+                      otoPreview.verdict === "OK"
+                        ? "text-[var(--color-up)]"
+                        : otoPreview.verdict === "WARN"
+                          ? "text-[var(--color-warn)]"
+                          : "text-[var(--color-down)]"
+                    }
+                  >
+                    {otoPreview.verdict}
+                  </strong>
+                </span>
+                <span>Риск: {otoPreview.risk_rub ? `${formatRub(otoPreview.risk_rub)}` : "—"}</span>
+                <span>Прибыль: {otoPreview.reward_rub ? `${formatRub(otoPreview.reward_rub)}` : "—"}</span>
+                <span>R/R: {otoPreview.rr_ratio ? otoPreview.rr_ratio.replace(".", ",") : "—"}</span>
+              </div>
+
+              {isLive && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="inline-flex items-center gap-1 text-[var(--color-down)]">
+                    <input
+                      type="checkbox"
+                      checked={otoLiveConfirm}
+                      data-testid="ticket-oto-live-confirm"
+                      onChange={(e) => setOtoLiveConfirm(e.target.checked)}
+                    />
+                    <span>Подтверждаю LIVE OTO</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={otoLivePhrase}
+                    onChange={(e) => setOtoLivePhrase(e.target.value)}
+                    placeholder="Введите LIVE"
+                    data-testid="ticket-oto-live-phrase"
+                    className="h-[22px] w-[100px] px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10.5px] font-mono text-[var(--text-primary)]"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOtoPreview(null)}
+                  className="h-[24px] px-2.5 rounded border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  data-testid="ticket-oto-submit"
+                  disabled={
+                    isReadOnly ||
+                    otoBusy ||
+                    otoPreview.verdict === "BLOCK" ||
+                    tradingHalted ||
+                    (isLive && (!otoLiveConfirm || otoLivePhrase.trim() !== "LIVE"))
+                  }
+                  onClick={() => void handleSubmitOto()}
+                  className="h-[24px] px-3 rounded border border-[var(--color-accent)] bg-[var(--color-accent-tint)] text-[var(--text-primary)] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  Выставить OTO
+                </button>
+              </div>
+            </div>
+          )}
+
+          {otoSuccess && (
+            <div data-testid="ticket-oto-success" className="text-[var(--color-up)]">
+              {otoSuccess}
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div

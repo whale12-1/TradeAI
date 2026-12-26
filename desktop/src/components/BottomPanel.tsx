@@ -6,6 +6,7 @@ import { AlertsPanel } from "./AlertsPanel";
 import { DomProPanel } from "./dom/DomProPanel";
 const BacktestLabTab = lazy(() => import("./BacktestLabTab").then((module) => ({ default: module.BacktestLabTab })));
 const TransactionPocketPanel = lazy(() => import("./pocket/TransactionPocketPanel").then((module) => ({ default: module.TransactionPocketPanel })));
+const TransactionsLedgerPanel = lazy(() => import("./execution/TransactionsLedgerPanel").then((module) => ({ default: module.TransactionsLedgerPanel })));
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
 import { NewsRadarTab } from "./NewsRadarTab";
@@ -31,12 +32,14 @@ import {
   formatVolume,
   toChartNumber,
 } from "../lib/format";
+import { cancelOtoOrder, fetchOtoOrders } from "../lib/otoApi";
 import type {
   ActiveOrder,
   AlertEventView,
   AlertView,
   BacktestTrade,
   BotLiveSignal,
+  BrokerTransactionView,
   ChartAnnotation,
   ConditionalOrderStatus,
   ConditionalOrderView,
@@ -51,6 +54,8 @@ import type {
   Orderbook,
   OrderbookLevel,
   OrderbookWall,
+  OtoOrderStatus,
+  OtoOrderView,
   RiskAuditEventView,
   RiskCheckSeverity,
   RiskLimits,
@@ -69,9 +74,10 @@ type BottomTab =
   | "news"
   | "journal"
   | "bots"
-  | "pocket";
+  | "pocket"
+  | "transactions";
 type JournalSubTab = "trades" | "diffs" | "risk_audit" | "events";
-type OrdersSubTab = "regular" | "conditional";
+type OrdersSubTab = "regular" | "conditional" | "oto";
 
 export interface SessionEvent {
   id: number;
@@ -129,6 +135,7 @@ export interface BottomPanelProps {
   brokerMode?: import("../types/api").BrokerMode;
   activePosition?: import("../types/api").Position | null;
   liveBotSignals?: BotLiveSignal[];
+  liveTransactionEvents?: BrokerTransactionView[];
   onAcceptBotSignal?: (signal: BotLiveSignal) => void;
   alerts?: AlertView[];
   alertEvents?: AlertEventView[];
@@ -378,6 +385,7 @@ export function BottomPanel({
   brokerMode = "paper",
   activePosition = null,
   liveBotSignals = [],
+  liveTransactionEvents = [],
   onAcceptBotSignal,
   alerts = [],
   alertEvents = [],
@@ -428,6 +436,7 @@ export function BottomPanel({
       ["orderbook", "Стакан", "bottom-tab-orderbook"],
       ["orders", "Заявки", "tab-orders"],
       ["pocket", "Карман", "bottom-tab-pocket"],
+      ["transactions", "Транзакции", "bottom-tab-transactions"],
       ["alerts", "Алерты", "bottom-tab-alerts"],
       ["ml", "ML", "bottom-tab-ml"],
       ["backtest", "Бэктест", "bottom-tab-backtest"],
@@ -456,6 +465,11 @@ export function BottomPanel({
   const [conditionalError, setConditionalError] = useState<string | null>(null);
   const [cancellingCondId, setCancellingCondId] = useState<string | null>(null);
   const [cancellingAllCond, setCancellingAllCond] = useState(false);
+  const [otoOrders, setOtoOrders] = useState<OtoOrderView[]>([]);
+  const [otoLoading, setOtoLoading] = useState(false);
+  const [otoError, setOtoError] = useState<string | null>(null);
+  const [cancellingOtoId, setCancellingOtoId] = useState<string | null>(null);
+  const otoAbortRef = useRef<AbortController | null>(null);
   const [diffBusyId, setDiffBusyId] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
@@ -633,6 +647,7 @@ export function BottomPanel({
       mountedRef.current = false;
       riskAuditAbortRef.current?.abort();
       conditionalAbortRef.current?.abort();
+      otoAbortRef.current?.abort();
     };
   }, []);
 
@@ -689,6 +704,60 @@ export function BottomPanel({
       void loadConditionalOrders();
     }
   }, [tab, ordersSubTab, conditionalOrdersEnabled, loadConditionalOrders]);
+
+  const loadOtoOrders = useCallback(async () => {
+    otoAbortRef.current?.abort();
+    const controller = new AbortController();
+    otoAbortRef.current = controller;
+    setOtoLoading(true);
+    setOtoError(null);
+    try {
+      const res = await fetchOtoOrders({ limit: 100 }, controller.signal);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setOtoOrders(res?.orders ?? []);
+      }
+    } catch {
+      // Keep panel resilient offline or in partial mock test environments.
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current) {
+        setOtoLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "orders" && ordersSubTab === "oto") {
+      void loadOtoOrders();
+    }
+  }, [tab, ordersSubTab, activeOrders.length, loadOtoOrders]);
+
+  useEffect(() => {
+    const onOtoUpdated = () => {
+      void loadOtoOrders();
+    };
+    window.addEventListener("tradecursor:oto-updated", onOtoUpdated);
+    return () => window.removeEventListener("tradecursor:oto-updated", onOtoUpdated);
+  }, [loadOtoOrders]);
+
+  const activeOtoCount = useMemo(
+    () => otoOrders.filter((o) => o.status === "ARMED_WAITING_FILL").length,
+    [otoOrders],
+  );
+
+  const handleCancelOto = async (otoId: string) => {
+    setCancellingOtoId(otoId);
+    setOtoError(null);
+    try {
+      await cancelOtoOrder(otoId, true);
+      if (mountedRef.current) await loadOtoOrders();
+    } catch (err) {
+      if (mountedRef.current) {
+        setOtoError(err instanceof Error ? err.message : "Не удалось снять OTO-заявку");
+      }
+    } finally {
+      if (mountedRef.current) setCancellingOtoId(null);
+    }
+  };
 
   const activeConditionalCount = useMemo(
     () => conditionalOrders.filter((o) => isConditionalCancellable(o.status)).length,
@@ -1770,7 +1839,30 @@ export function BottomPanel({
                     </span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setOrdersSubTab("oto")}
+                  data-testid="orders-subtab-oto"
+                  title="OTO (По исполнению → защита BROKER_SERVER)"
+                  className={`h-[22px] px-2.5 rounded-lg text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-all duration-200 ease-out flex items-center gap-1 ${
+                    ordersSubTab === "oto"
+                      ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
+                      : "text-[#A1A1AA] hover:text-[#FAFAFA]"
+                  }`}
+                >
+                  <span>OTO</span>
+                  <span className="font-num tabular-nums text-[10px] opacity-80">
+                    ({activeOtoCount})
+                  </span>
+                </button>
               </div>
+
+              {otoError && ordersSubTab === "oto" && (
+                <span className="text-[10px] text-rose-300 truncate max-w-[200px]" title={otoError}>
+                  {otoError}
+                </span>
+              )}
 
               {conditionalError && ordersSubTab === "conditional" && (
                 <span className="text-[10px] text-rose-300 truncate max-w-[200px]" title={conditionalError}>
@@ -1792,7 +1884,102 @@ export function BottomPanel({
                 </button>
               )}
 
-              {ordersSubTab === "regular" ? (
+              {ordersSubTab === "oto" ? (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {otoLoading && otoOrders.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
+                  Загрузка OTO-заявок…
+                </div>
+              ) : otoOrders.length === 0 ? (
+                <div
+                  className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]"
+                  data-testid="oto-orders-empty"
+                >
+                  Связанных OTO-заявок («По исполнению») пока нет
+                </div>
+              ) : (
+                <table className="w-full text-[11px] border-collapse" data-testid="oto-orders-table">
+                  <thead className="sticky top-0 bg-[var(--bg-surface)] z-10 border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <tr>
+                      <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
+                      <th className="py-1 px-2 text-left font-medium">Сторона</th>
+                      <th className="py-1 px-2 text-right font-medium">Вход</th>
+                      <th className="py-1 px-2 text-right font-medium">SL / TP</th>
+                      <th className="py-1 px-2 text-right font-medium">Лоты</th>
+                      <th className="py-1 px-2 text-left font-medium">Контур</th>
+                      <th className="py-1 px-2 text-center font-medium">Статус</th>
+                      <th className="py-1 px-2.5 text-right font-medium">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.04] font-num tabular-nums">
+                    {otoOrders.map((oto) => {
+                      const statusCls: Record<OtoOrderStatus, string> = {
+                        ARMED_WAITING_FILL: "bg-[var(--color-accent-tint)] text-[var(--color-accent)]",
+                        TRIGGERED_PROTECTED: "bg-[var(--color-up-tint)] text-[var(--color-up)]",
+                        PARTIAL_PROTECTED: "bg-[var(--color-warn-tint)] text-[var(--color-warn)]",
+                        CANCELLED_ENTRY: "bg-white/[0.05] text-[var(--text-secondary)]",
+                        DISARMED_KILL_SWITCH: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
+                        FAILED_PROTECTION: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
+                      };
+                      const canCancel = oto.status === "ARMED_WAITING_FILL";
+                      return (
+                        <tr
+                          key={oto.oto_id}
+                          data-testid={`oto-order-row-${oto.oto_id}`}
+                          className="hover:bg-white/[0.04]"
+                        >
+                          <td className="py-1 px-2.5 font-sans font-semibold text-[var(--text-primary)]">
+                            {oto.ticker}
+                          </td>
+                          <td
+                            className={`py-1 px-2 font-sans font-medium ${
+                              oto.entry_side === "buy" ? "text-[var(--color-up)]" : "text-[var(--color-down)]"
+                            }`}
+                          >
+                            {oto.entry_side === "buy" ? "Покупка" : "Продажа"}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
+                            {formatPrice(oto.entry_price)} ₽
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">
+                            {formatPrice(oto.sl_price)} / {formatPrice(oto.tp_price)}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
+                            {oto.filled_lots}/{oto.entry_lots}
+                          </td>
+                          <td className="py-1 px-2 font-sans text-[10px] text-[var(--text-secondary)] whitespace-nowrap">
+                            OrdersStream → BROKER_SERVER
+                          </td>
+                          <td className="py-1 px-2 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-block px-1.5 py-px rounded text-[9px] font-mono ${statusCls[oto.status]}`}
+                            >
+                              {oto.status}
+                            </span>
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap">
+                            {canCancel ? (
+                              <button
+                                type="button"
+                                disabled={isReadOnly || cancellingOtoId === oto.oto_id}
+                                onClick={() => void handleCancelOto(oto.oto_id)}
+                                data-testid={`btn-cancel-oto-${oto.oto_id}`}
+                                className="h-[20px] px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
+                              >
+                                {cancellingOtoId === oto.oto_id ? "…" : "Снять"}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ) : ordersSubTab === "regular" ? (
                 <button
                   type="button"
                   onClick={() => void handleCancelAll()}
@@ -1818,7 +2005,102 @@ export function BottomPanel({
             </div>
           </div>
 
-          {ordersSubTab === "regular" ? (
+          {ordersSubTab === "oto" ? (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {otoLoading && otoOrders.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
+                  Загрузка OTO-заявок…
+                </div>
+              ) : otoOrders.length === 0 ? (
+                <div
+                  className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]"
+                  data-testid="oto-orders-empty"
+                >
+                  Связанных OTO-заявок («По исполнению») пока нет
+                </div>
+              ) : (
+                <table className="w-full text-[11px] border-collapse" data-testid="oto-orders-table">
+                  <thead className="sticky top-0 bg-[var(--bg-surface)] z-10 border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <tr>
+                      <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
+                      <th className="py-1 px-2 text-left font-medium">Сторона</th>
+                      <th className="py-1 px-2 text-right font-medium">Вход</th>
+                      <th className="py-1 px-2 text-right font-medium">SL / TP</th>
+                      <th className="py-1 px-2 text-right font-medium">Лоты</th>
+                      <th className="py-1 px-2 text-left font-medium">Контур</th>
+                      <th className="py-1 px-2 text-center font-medium">Статус</th>
+                      <th className="py-1 px-2.5 text-right font-medium">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.04] font-num tabular-nums">
+                    {otoOrders.map((oto) => {
+                      const statusCls: Record<OtoOrderStatus, string> = {
+                        ARMED_WAITING_FILL: "bg-[var(--color-accent-tint)] text-[var(--color-accent)]",
+                        TRIGGERED_PROTECTED: "bg-[var(--color-up-tint)] text-[var(--color-up)]",
+                        PARTIAL_PROTECTED: "bg-[var(--color-warn-tint)] text-[var(--color-warn)]",
+                        CANCELLED_ENTRY: "bg-white/[0.05] text-[var(--text-secondary)]",
+                        DISARMED_KILL_SWITCH: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
+                        FAILED_PROTECTION: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
+                      };
+                      const canCancel = oto.status === "ARMED_WAITING_FILL";
+                      return (
+                        <tr
+                          key={oto.oto_id}
+                          data-testid={`oto-order-row-${oto.oto_id}`}
+                          className="hover:bg-white/[0.04]"
+                        >
+                          <td className="py-1 px-2.5 font-sans font-semibold text-[var(--text-primary)]">
+                            {oto.ticker}
+                          </td>
+                          <td
+                            className={`py-1 px-2 font-sans font-medium ${
+                              oto.entry_side === "buy" ? "text-[var(--color-up)]" : "text-[var(--color-down)]"
+                            }`}
+                          >
+                            {oto.entry_side === "buy" ? "Покупка" : "Продажа"}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
+                            {formatPrice(oto.entry_price)} ₽
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">
+                            {formatPrice(oto.sl_price)} / {formatPrice(oto.tp_price)}
+                          </td>
+                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
+                            {oto.filled_lots}/{oto.entry_lots}
+                          </td>
+                          <td className="py-1 px-2 font-sans text-[10px] text-[var(--text-secondary)] whitespace-nowrap">
+                            OrdersStream → BROKER_SERVER
+                          </td>
+                          <td className="py-1 px-2 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-block px-1.5 py-px rounded text-[9px] font-mono ${statusCls[oto.status]}`}
+                            >
+                              {oto.status}
+                            </span>
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap">
+                            {canCancel ? (
+                              <button
+                                type="button"
+                                disabled={isReadOnly || cancellingOtoId === oto.oto_id}
+                                onClick={() => void handleCancelOto(oto.oto_id)}
+                                data-testid={`btn-cancel-oto-${oto.oto_id}`}
+                                className="h-[20px] px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
+                              >
+                                {cancellingOtoId === oto.oto_id ? "…" : "Снять"}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ) : ordersSubTab === "regular" ? (
             <div className="flex-1 min-h-0 overflow-y-auto">
               {activeOrders.length === 0 ? (
                 <div className="px-3 py-6 text-center text-[11px] text-[#71717A]" data-testid="orders-empty-state">
@@ -2027,6 +2309,11 @@ export function BottomPanel({
         </div>
       )}
       {tab === "pocket" && <Suspense fallback={null}><TransactionPocketPanel brokerMode={brokerMode} refreshKey={pocketRefreshKey} onChanged={onPocketExecuted} /></Suspense>}
+      {tab === "transactions" && (
+        <Suspense fallback={<div className="p-3 text-[11px] text-[var(--text-muted)]">Загрузка транзакций…</div>}>
+          <TransactionsLedgerPanel liveEvents={liveTransactionEvents} fillContainer={fillContainer} />
+        </Suspense>
+      )}
 
       {tab === "ml" && (
         <MlDiagnosticsTab

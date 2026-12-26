@@ -9,6 +9,7 @@ import type {
   BacktestTrade,
   BotLiveSignal,
   BrokerMode,
+  BrokerTransactionView,
   Candle,
   ChartAnnotation,
   ChartSelection,
@@ -78,6 +79,7 @@ export interface WorkspaceBridgeValue {
   alerts: AlertView[];
   alertEvents: AlertEventView[];
   botSignals: BotLiveSignal[];
+  liveTransactionEvents?: BrokerTransactionView[];
   enabledModules: string[] | null;
   overlays: IntradayOverlaysResponse | null;
   showVwap: boolean;

@@ -130,6 +130,7 @@ import {
   BrokerConnectionInfo,
   BrokerMode,
   BrokerStatus,
+  BrokerTransactionView,
   Candle,
   ChartAnnotation,
   ChartContext,
@@ -464,6 +465,7 @@ export function App() {
   const [sessionIsOpen, setSessionIsOpen] = useState<boolean | undefined>(undefined);
   const [brokerError, setBrokerError] = useState<string | null>(null);
   const [botSignals, setBotSignals] = useState<BotLiveSignal[]>([]);
+  const [liveTransactionEvents, setLiveTransactionEvents] = useState<BrokerTransactionView[]>([]);
   const [zoneLevelsBusy, setZoneLevelsBusy] = useState(false);
 
   // Stage 7 state — News Radar chart markers & zone related news
@@ -1120,6 +1122,22 @@ export function App() {
               const settings = notificationSettingsRef.current;
               if (settings && shouldPlayNotificationSound(settings)) playNotificationSound(item.severity);
               if (settings && shouldShowNativeToast(settings, true)) void showNativeToast(item.title, item.message);
+            }
+            return;
+          }
+          if (msg.type === "transaction_event") {
+            const tx = msg.data;
+            if (tx && tx.tx_id) {
+              setLiveTransactionEvents((prev) => {
+                const idx = prev.findIndex((row) => row.tx_id === tx.tx_id);
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = tx;
+                  return next;
+                }
+                return [tx, ...prev].slice(0, 200);
+              });
+              window.dispatchEvent(new CustomEvent("tradecursor:transaction-event", { detail: tx }));
             }
             return;
           }
@@ -2731,6 +2749,7 @@ export function App() {
     alerts,
     alertEvents,
     botSignals: replaySession ? [] : botSignals,
+    liveTransactionEvents,
     enabledModules,
     overlays: replaySession ? null : overlays,
     showVwap,

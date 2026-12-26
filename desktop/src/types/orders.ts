@@ -464,4 +464,137 @@ export interface ConditionalOrderMutationResponse {
   count: number;
 }
 
+/* ============================================================================
+ * Stage 28A/28B — Transactions Ledger & OTO Linked Orders
+ * ========================================================================== */
+
+export type BrokerTransactionStatus =
+  | "ACCEPTED"
+  | "FILLED"
+  | "PARTIAL"
+  | "REJECTED"
+  | "BLOCKED_RISK"
+  | "CANCELLED"
+  | "ERROR";
+
+export interface BrokerTransactionView {
+  tx_id: string;
+  ts_utc: string;
+  broker_mode: string;
+  account_id: string | null;
+  source: string;
+  action: string;
+  ticker: string;
+  side: "buy" | "sell" | null;
+  lots: number | null;
+  requested_price: string | null;
+  reference_price: string | null;
+  filled_price: string | null;
+  slippage_bps: string | null;
+  latency_ms: number | null;
+  status: BrokerTransactionStatus;
+  broker_order_id: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  idempotency_key: string | null;
+}
+
+export interface TransactionsSummary {
+  total: number;
+  accepted_or_filled: number;
+  rejected_or_blocked: number;
+  avg_latency_ms: string | null;
+  median_slippage_bps: string | null;
+}
+
+export interface TransactionsListResponse {
+  items: BrokerTransactionView[];
+  total_count: number;
+  summary: TransactionsSummary;
+}
+
+export interface TransactionsQueryParams {
+  ticker?: string;
+  status?: string;
+  action?: string;
+  source?: string;
+  broker_mode?: string;
+  only_errors?: boolean;
+  since?: string;
+  until?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export type OtoOrderStatus =
+  | "ARMED_WAITING_FILL"
+  | "TRIGGERED_PROTECTED"
+  | "PARTIAL_PROTECTED"
+  | "CANCELLED_ENTRY"
+  | "DISARMED_KILL_SWITCH"
+  | "FAILED_PROTECTION";
+
+export interface OtoOrderView {
+  oto_id: string;
+  created_at_utc: string;
+  updated_at_utc: string;
+  broker_mode: string;
+  account_id: string | null;
+  ticker: string;
+  entry_side: OrderSide;
+  entry_lots: number;
+  entry_price: string;
+  time_in_force: TimeInForce;
+  entry_order_id: string;
+  sl_price: string | null;
+  tp_price: string | null;
+  protective_spread_pct: string;
+  trigger_venue: string;
+  protection_venue: string;
+  status: OtoOrderStatus;
+  filled_lots: number;
+  sl_order_id: string | null;
+  tp_order_id: string | null;
+  idempotency_key: string;
+  last_error: string | null;
+}
+
+export interface OtoPreviewRequest {
+  ticker: string;
+  entry_side: OrderSide;
+  entry_lots: number;
+  entry_price: string;
+  time_in_force?: TimeInForce;
+  sl_price?: string | null;
+  tp_price?: string | null;
+  protective_spread_pct?: string;
+}
+
+export interface OtoPreviewResponse {
+  ticker: string;
+  entry_side: OrderSide;
+  entry_lots: number;
+  entry_price: string;
+  sl_price: string | null;
+  tp_price: string | null;
+  protective_spread_pct: string;
+  time_in_force: TimeInForce;
+  trigger_venue: string;
+  protection_venue: string;
+  broker_mode: string;
+  verdict: RiskCheckSeverity;
+  checks: RiskCheckItem[];
+  risk_rub: string | null;
+  reward_rub: string | null;
+  rr_ratio: string | null;
+}
+
+export interface OtoCreateRequest extends OtoPreviewRequest {
+  idempotency_key: string;
+  source?: "manual";
+  confirm: true;
+  confirm_live?: boolean;
+  confirm_phrase?: string;
+}
+
 // Python Extensions SDK

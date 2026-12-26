@@ -972,3 +972,90 @@ export interface DeploySandboxFortsPresetResponse {
   bots: AutopilotBot[];
 }
 
+/* ============================================================================
+ * Stage 28B — Forward-Test vs Model Telemetry (read-only)
+ * ========================================================================== */
+
+export type ForwardCorridorStatus =
+  | "INSUFFICIENT_SAMPLE"
+  | "ON_TRACK"
+  | "SLIPPAGE_DRIFT"
+  | "DD_WARNING"
+  | "OUT_OF_CORRIDOR";
+
+export interface ForwardSleeveCorridor {
+  p5: string | null;
+  p50: string | null;
+  p95: string | null;
+}
+
+export interface ForwardSleeveTelemetry {
+  sleeve_id: string;
+  label_ru: string;
+  target_mode: string;
+  bot_ids: string[];
+  active_bots_count: number;
+  model: {
+    expected_annual_return_pct: string | null;
+    corridor_30d: ForwardSleeveCorridor;
+    corridor_90d: ForwardSleeveCorridor;
+    max_dd_ceiling_pct: string | null;
+    modeled_slippage_bps: string | null;
+    modeled_long_funding_bps_day: string | null;
+  };
+  observed: {
+    observed_trades_count: number;
+    realized_net_pnl_rub: string | null;
+    realized_return_pct: string | null;
+    realized_max_dd_pct: string | null;
+    win_rate_pct: string | null;
+    avg_r: string | null;
+    observed_median_slippage_bps: string | null;
+    slippage_delta_bps: string | null;
+    observed_avg_latency_ms: string | null;
+    observed_perp_basis_ann_pct: string | null;
+    implied_daily_funding_bps: string | null;
+    funding_delta_bps: string | null;
+  };
+  corridor_status: ForwardCorridorStatus;
+}
+
+export interface ForwardReadinessChecklist {
+  min_forward_days: number;
+  target_forward_days: number;
+  min_forward_days_ok: boolean;
+  min_trades: number;
+  target_trades: number;
+  min_trades_ok: boolean;
+  slippage_ok: boolean;
+  drift_guard_clean: boolean;
+  ready_for_paper_review: boolean;
+  items: Array<{ key: string; label_ru: string; ok: boolean }>;
+}
+
+export interface ForwardTelemetryResponse {
+  as_of_utc: string;
+  read_only: boolean;
+  observed_forward_days: number;
+  execution_quality: {
+    transactions_count: number;
+    observed_median_slippage_bps: string | null;
+    observed_avg_latency_ms: string | null;
+    observed_perp_basis_ann_pct: string | null;
+    implied_daily_funding_bps: string | null;
+    basis_snapshots_count: number;
+  };
+  sleeves: ForwardSleeveTelemetry[];
+  per_bot: Array<{
+    bot_id: string;
+    strategy_id: string;
+    mode: string;
+    ticker: string | null;
+    observed_trades_count: number;
+    realized_net_pnl_rub: string | null;
+    avg_r: string | null;
+    has_drift_error: boolean;
+  }>;
+  readiness: ForwardReadinessChecklist;
+}
+
