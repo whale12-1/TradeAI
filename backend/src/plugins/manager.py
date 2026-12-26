@@ -926,27 +926,36 @@ class PluginManager:
                 "plugin": summary,
             }
 
-    def run_plugin(self, plugin_id: str, ticker: str = "SBER") -> PluginRunResult:
-        """Execute a plugin inside a warm spawned child process with hard kill timeout."""
-        resolved_id, path = self._resolve_plugin_path(plugin_id)
-        with self._lock:
-            if not path.exists():
-                raise PluginNotFoundError(f"Плагин '{resolved_id}' не найден.")
-            source = path.read_text(encoding="utf-8")
-
+    def _execute_source_in_worker(
+        self,
+        *,
+        plugin_id: str,
+        filename: str,
+        source: str,
+        ticker: str,
+        timeout_sec: float | None = None,
+        persist_state: bool = True,
+    ) -> PluginRunResult:
+        """Run AST-validated ``source`` in the warm spawn worker with hard kill timeout."""
         validation_errors = validate_plugin_source(source)
         if validation_errors:
             result = PluginRunResult(
-                plugin_id=resolved_id,
+                plugin_id=plugin_id,
                 status="BLOCKED",
                 elapsed_ms=0,
                 logs=[f"Блокировка AST: {err}" for err in validation_errors],
                 error="; ".join(validation_errors),
             )
-            with self._lock:
-                self._last_results[resolved_id] = result
+            if persist_state:
+                with self._lock:
+                    self._last_results[plugin_id] = result
             return result
 
+        effective_timeout = (
+            min(max(float(timeout_sec), 0.2), self._timeout_sec)
+            if timeout_sec is not None
+            else self._timeout_sec
+        )
         clean_ticker = ticker.strip().upper().lstrip("@") or "SBER"
         ext_ctx = self._build_extension_context(clean_ticker)
 
@@ -954,14 +963,14 @@ class PluginManager:
             proc, conn = self._ensure_worker_locked()
             worker_pid = proc.pid
             start = time.perf_counter()
-            deadline = time.monotonic() + self._timeout_sec
+            deadline = time.monotonic() + effective_timeout
             try:
                 _send_pipe_json(
                     conn,
                     {
                         "type": "run",
-                        "plugin_id": resolved_id,
-                        "filename": path.name,
+                        "plugin_id": plugin_id,
+                        "filename": filename,
                         "source": source,
                         "ticker": clean_ticker,
                         "extension_context": ext_ctx.to_dict(),
@@ -974,24 +983,25 @@ class PluginManager:
                         elapsed_ms = int((time.perf_counter() - start) * 1000)
                         timeout_msg = (
                             f"PLUGIN_TIMEOUT_KILLED: превышен лимит времени "
-                            f"({self._timeout_sec:.2f} с), воркер PID={worker_pid} завершён."
+                            f"({effective_timeout:.2f} с), воркер PID={worker_pid} завершён."
                         )
                         self._record_incident(
                             event_type="PLUGIN_TIMEOUT_KILLED",
-                            plugin_id=resolved_id,
+                            plugin_id=plugin_id,
                             ticker=clean_ticker,
                             pid=worker_pid,
                             reason=timeout_msg,
                         )
                         result = PluginRunResult(
-                            plugin_id=resolved_id,
+                            plugin_id=plugin_id,
                             status="TIMEOUT",
                             elapsed_ms=elapsed_ms,
                             logs=[timeout_msg],
                             error=timeout_msg,
                         )
-                        with self._lock:
-                            self._last_results[resolved_id] = result
+                        if persist_state:
+                            with self._lock:
+                                self._last_results[plugin_id] = result
                         return result
 
                     if not conn.poll(min(0.05, remaining)):
@@ -1003,14 +1013,15 @@ class PluginManager:
                                 f"(exitcode={proc.exitcode})."
                             )
                             result = PluginRunResult(
-                                plugin_id=resolved_id,
+                                plugin_id=plugin_id,
                                 status="ERROR",
                                 elapsed_ms=elapsed_ms,
                                 logs=[crash_msg],
                                 error=crash_msg,
                             )
-                            with self._lock:
-                                self._last_results[resolved_id] = result
+                            if persist_state:
+                                with self._lock:
+                                    self._last_results[plugin_id] = result
                             return result
                         continue
 
@@ -1030,7 +1041,7 @@ class PluginManager:
                         status_raw = str(msg.get("status") or "ERROR")
                         overlays = [
                             PluginOverlay(
-                                plugin_id=str(o.get("plugin_id") or resolved_id),
+                                plugin_id=str(o.get("plugin_id") or plugin_id),
                                 ticker=str(o.get("ticker") or clean_ticker),
                                 label=str(o.get("label") or ""),
                                 price=str(o.get("price") or "0"),
@@ -1042,7 +1053,7 @@ class PluginManager:
                         ]
                         badges = [
                             PluginBadge(
-                                plugin_id=str(b.get("plugin_id") or resolved_id),
+                                plugin_id=str(b.get("plugin_id") or plugin_id),
                                 ticker=str(b.get("ticker") or clean_ticker),
                                 column=str(b.get("column") or ""),
                                 value=str(b.get("value") or ""),
@@ -1063,7 +1074,7 @@ class PluginManager:
                             else None
                         )
                         result = PluginRunResult(
-                            plugin_id=resolved_id,
+                            plugin_id=plugin_id,
                             status="OK" if status_raw == "OK" else "ERROR",
                             elapsed_ms=elapsed_ms,
                             logs=logs,
@@ -1072,26 +1083,109 @@ class PluginManager:
                             draft_proposals=drafts,
                             error=err_val,
                         )
-                        with self._lock:
-                            self._last_results[resolved_id] = result
-                            if result.status == "OK":
-                                self._overlays_by_plugin[resolved_id] = list(overlays)
-                                self._badges_by_plugin[resolved_id] = list(badges)
+                        if persist_state:
+                            with self._lock:
+                                self._last_results[plugin_id] = result
+                                if result.status == "OK":
+                                    self._overlays_by_plugin[plugin_id] = list(overlays)
+                                    self._badges_by_plugin[plugin_id] = list(badges)
                         return result
             except (EOFError, OSError, ValueError) as exc:
                 self._kill_worker_locked()
                 elapsed_ms = int((time.perf_counter() - start) * 1000)
                 err_text = redact_secrets(f"Ошибка IPC песочницы плагинов: {exc}")
                 result = PluginRunResult(
-                    plugin_id=resolved_id,
+                    plugin_id=plugin_id,
                     status="ERROR",
                     elapsed_ms=elapsed_ms,
                     logs=[err_text],
                     error=err_text,
                 )
-                with self._lock:
-                    self._last_results[resolved_id] = result
+                if persist_state:
+                    with self._lock:
+                        self._last_results[plugin_id] = result
                 return result
+
+    def dry_run_source(
+        self,
+        plugin_id: str,
+        source: str,
+        *,
+        ticker: str = "SBER",
+        timeout_sec: float = 3.0,
+    ) -> PluginRunResult:
+        """AST-validate and dry-run plugin source in spawn sandbox without writing to disk."""
+        resolved_id, path = self._resolve_plugin_path(plugin_id)
+        validation_errors = validate_plugin_source(source)
+        if validation_errors:
+            return PluginRunResult(
+                plugin_id=resolved_id,
+                status="BLOCKED",
+                elapsed_ms=0,
+                logs=[f"Блокировка AST: {err}" for err in validation_errors],
+                error="; ".join(validation_errors),
+            )
+        parsed_meta = _extract_meta_ast(resolved_id, source)
+        if parsed_meta is None:
+            err = "Синтаксическая ошибка в исходном коде плагина."
+            return PluginRunResult(
+                plugin_id=resolved_id,
+                status="BLOCKED",
+                elapsed_ms=0,
+                logs=[err],
+                error=err,
+            )
+        _, has_run = parsed_meta
+        if not has_run:
+            err = "Плагин должен определять функцию run(ctx, ticker='SBER')."
+            return PluginRunResult(
+                plugin_id=resolved_id,
+                status="BLOCKED",
+                elapsed_ms=0,
+                logs=[err],
+                error=err,
+            )
+        return self._execute_source_in_worker(
+            plugin_id=resolved_id,
+            filename=path.name,
+            source=source,
+            ticker=ticker,
+            timeout_sec=min(max(float(timeout_sec), 0.2), 3.0),
+            persist_state=False,
+        )
+
+    async def dry_run_source_async(
+        self,
+        plugin_id: str,
+        source: str,
+        *,
+        ticker: str = "SBER",
+        timeout_sec: float = 3.0,
+    ) -> PluginRunResult:
+        """Async wrapper around ``dry_run_source`` running outside the event loop."""
+        return await asyncio.to_thread(
+            self.dry_run_source,
+            plugin_id,
+            source,
+            ticker=ticker,
+            timeout_sec=timeout_sec,
+        )
+
+    def run_plugin(self, plugin_id: str, ticker: str = "SBER") -> PluginRunResult:
+        """Execute a plugin inside a warm spawned child process with hard kill timeout."""
+        resolved_id, path = self._resolve_plugin_path(plugin_id)
+        with self._lock:
+            if not path.exists():
+                raise PluginNotFoundError(f"Плагин '{resolved_id}' не найден.")
+            source = path.read_text(encoding="utf-8")
+
+        return self._execute_source_in_worker(
+            plugin_id=resolved_id,
+            filename=path.name,
+            source=source,
+            ticker=ticker,
+            persist_state=True,
+        )
 
     async def run_plugin_async(self, plugin_id: str, ticker: str = "SBER") -> PluginRunResult:
         """Run a plugin in the spawn worker without blocking the FastAPI event loop."""

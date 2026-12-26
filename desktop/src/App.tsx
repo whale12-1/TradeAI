@@ -2641,6 +2641,28 @@ export function App() {
           activeToolsCount={modulesStatus?.active_copilot_tools_count}
           totalToolsCount={modulesStatus?.total_copilot_tools_count}
           workspaceAiContext={workspaceAiContext}
+          brokerMode={activeBrokerMode}
+          onArtifactApplied={(response, artifact) => {
+            pushEvent("ok", response.detail);
+            if (artifact.kind === "screener_filter") {
+              const expr = typeof artifact.payload.expr === "string" ? artifact.payload.expr : "";
+              window.dispatchEvent(
+                new CustomEvent("tradecursor:apply-screener-filter", { detail: { expr } }),
+              );
+            } else if (artifact.kind === "screener_format_rule") {
+              window.dispatchEvent(
+                new CustomEvent("tradecursor:apply-screener-filter", { detail: {} }),
+              );
+            } else if (artifact.kind === "pocket_draft_bundle") {
+              setConditionalOrdersRefreshKey((prev) => prev + 1);
+            } else if (artifact.kind === "alert_draft") {
+              void refreshAlertsData();
+            } else if (artifact.kind === "python_plugin_draft") {
+              setPluginOverlaysVersion((prev) => prev + 1);
+            } else if (artifact.kind === "chart_annotation_draft") {
+              window.dispatchEvent(new Event("tradecursor:refresh-chart-annotations"));
+            }
+          }}
         />
       </Suspense>
     ),

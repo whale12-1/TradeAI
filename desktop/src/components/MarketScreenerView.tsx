@@ -447,6 +447,23 @@ export function MarketScreenerView({
   }, [loadRows]);
 
   useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ expr?: string }>).detail;
+      if (detail?.expr) {
+        setFilterExprInput(detail.expr);
+        setSelectedPresetId("");
+        setAppliedFilter({ filter_expr: detail.expr });
+        setFilterError(null);
+        setOffset(0);
+      }
+      void loadPresets();
+      void loadRows();
+    };
+    window.addEventListener("tradecursor:apply-screener-filter", handler);
+    return () => window.removeEventListener("tradecursor:apply-screener-filter", handler);
+  }, [loadPresets, loadRows]);
+
+  useEffect(() => {
     return () => {
       rowsAbortRef.current?.abort();
     };

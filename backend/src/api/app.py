@@ -24,6 +24,7 @@ from src.ai.llm_client import chat_once, has_inference_target
 from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.ai import create_ai_router
+from src.api.routers.ai_operator import create_ai_operator_router
 from src.api.routers.alerts import create_alerts_router
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bonds import create_bonds_router
@@ -75,6 +76,7 @@ from src.options.chain_service import OptionsChainService
 from src.options.iv_collector import OptionsIvCollector
 from src.plugins.manager import PluginManager
 from src.services.ai_advisor import AiAdvisor
+from src.services.ai_operator import AiOperatorService
 from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bonds_analytics import BondsAnalyticsService
@@ -736,6 +738,17 @@ def create_app(
         hardware_provider=hardware_service.get_cached_sync,
     )
     news_llm_holder["model_hub"] = model_hub
+    ai_operator = AiOperatorService(
+        session_factory=session_factory,
+        market_hub=hub,
+        screener_presets_service=screener_presets_service,
+        alert_service=alert_service,
+        chart_service=chart_service,
+        pocket_service=pocket_service,
+        plugin_manager=plugin_manager,
+        order_service=order_service,
+        model_hub=model_hub,
+    )
     copilot_service = CopilotService(
         session_factory=session_factory,
         market_hub=hub,
@@ -751,6 +764,7 @@ def create_app(
         screener_service=screener_service,
         bonds_service=bonds_service,
         alert_service=alert_service,
+        operator_service=ai_operator,
     )
     ai_advisor = AiAdvisor(
         market_store=resolved_store,
@@ -918,6 +932,7 @@ def create_app(
     application.state.options_chain_service = options_chain_service
     application.state.options_iv_collector = options_iv_collector
     application.state.ai_advisor = ai_advisor
+    application.state.ai_operator = ai_operator
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -941,6 +956,7 @@ def create_app(
     application.include_router(create_models_router(model_hub))
     application.include_router(create_copilot_router(copilot_service))
     application.include_router(create_ai_router(ai_advisor))
+    application.include_router(create_ai_operator_router(ai_operator))
     application.include_router(
         create_ml_router(
             ml_service,

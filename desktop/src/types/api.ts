@@ -202,6 +202,7 @@ export interface CopilotMessageView {
   chart_annotations?: ChartAnnotation[];
   ml_summary?: Record<string, unknown> | null;
   backtest_summary?: BacktestResult | null;
+  artifacts?: import("./aiOperator").AiActionArtifact[];
   provider: string | null;
   created_at: string;
 }

@@ -46,6 +46,9 @@ import type {
   ToolTraceEntry,
 } from "../types/api";
 import { OrderDiffCard } from "./OrderDiffCard";
+import { AiArtifactCard } from "./ai/AiArtifactCard";
+import type { AiActionArtifact, AiOperatorApplyResponse } from "../types/aiOperator";
+import type { BrokerMode } from "../types/api";
 
 export interface CopilotPendingAttachment {
   base64: string;
@@ -83,6 +86,8 @@ export interface CopilotPanelProps {
   activeToolsCount?: number;
   totalToolsCount?: number;
   workspaceAiContext?: WorkspaceAiContext | null;
+  brokerMode?: BrokerMode;
+  onArtifactApplied?: (response: AiOperatorApplyResponse, artifact: AiActionArtifact) => void;
 }
 
 interface MentionCandidate {
@@ -337,6 +342,8 @@ export function CopilotPanel({
   activeToolsCount,
   totalToolsCount,
   workspaceAiContext = null,
+  brokerMode,
+  onArtifactApplied,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -928,6 +935,19 @@ export function CopilotPanel({
                       <span>Показать уровни на графике</span>
                     </button>
                   )}
+
+                {msg.role === "assistant" && msg.artifacts && msg.artifacts.length > 0 && (
+                  <div className="space-y-1.5" data-testid="copilot-artifacts-list">
+                    {msg.artifacts.map((art) => (
+                      <AiArtifactCard
+                        key={art.artifact_id}
+                        artifact={art}
+                        brokerMode={brokerMode}
+                        onApplied={onArtifactApplied}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.05] text-[9px] text-[#71717A]">
                   <span className="font-mono truncate">

@@ -26,6 +26,14 @@ def create_copilot_router(copilot_service: CopilotService) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
 
+    @router.post("/api/v1/ai/chat", response_model=CopilotChatResponse)
+    async def ai_chat_alias(body: CopilotChatRequest) -> CopilotChatResponse:
+        """Stage 24A alias exposing Copilot chat with artifacts under /api/v1/ai/chat."""
+        try:
+            return await copilot_service.chat(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
     @router.get("/api/v1/copilot/history", response_model=list[CopilotMessageView])
     async def copilot_history(
         limit: Annotated[int, Query(ge=1, le=500)] = 100,

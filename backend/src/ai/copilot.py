@@ -284,6 +284,7 @@ class CopilotMessageView(BaseModel):
     chart_annotations: list[ChartAnnotation] = Field(default_factory=list)
     ml_summary: dict[str, Any] | None = None
     backtest_summary: dict[str, Any] | None = None
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
     provider: str | None = None
     created_at: str
 
@@ -434,6 +435,10 @@ def _extract_order_intent(
     active_ticker: str,
 ) -> dict[str, Any] | None:
     """Detect Russian buy/sell draft intent and extract exact Decimal parameters."""
+    from src.services.ai_operator import detect_operator_intent
+
+    if detect_operator_intent(message) is not None:
+        return None
     low = message.lower().strip()
     explicit_draft_kw = bool(re.search(r"собери\s+заявк\w*|черновик\s+(?:покуп|продаж|заявк)", low))
     is_analytical_question = low.endswith("?") or bool(
@@ -1313,6 +1318,7 @@ def _row_to_view(
     chart_annotations: list[ChartAnnotation] = []
     ml_summary: dict[str, Any] | None = None
     backtest_summary: dict[str, Any] | None = None
+    artifacts: list[dict[str, Any]] = []
     if row.attachment_meta_json:
         if row.role == "assistant":
             try:
@@ -1323,6 +1329,9 @@ def _row_to_view(
                         ml_summary = envelope["ml_summary"]
                     if isinstance(envelope.get("backtest_summary"), dict):
                         backtest_summary = envelope["backtest_summary"]
+                    raw_artifacts = envelope.get("artifacts")
+                    if isinstance(raw_artifacts, list):
+                        artifacts = [a for a in raw_artifacts if isinstance(a, dict)]
             except Exception:  # noqa: BLE001
                 pass
         else:
@@ -1347,6 +1356,7 @@ def _row_to_view(
         chart_annotations=chart_annotations,
         ml_summary=ml_summary,
         backtest_summary=backtest_summary,
+        artifacts=artifacts,
         provider=row.provider,
         created_at=(
             row.created_at.replace(tzinfo=UTC)
@@ -1376,6 +1386,7 @@ class CopilotService:
         screener_service: Any | None = None,
         bonds_service: Any | None = None,
         alert_service: Any | None = None,
+        operator_service: Any | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_timeout_sec: float = 30.0,
     ) -> None:
@@ -1392,6 +1403,7 @@ class CopilotService:
         self._module_registry = module_registry
         self._screener_service = screener_service
         self._bonds_service = bonds_service
+        self._operator_service = operator_service
         self._llm_transport = llm_transport
         self._llm_timeout_sec = llm_timeout_sec
         self._tools = ToolExecutor(
@@ -1475,9 +1487,43 @@ class CopilotService:
         chart_annotations: list[ChartAnnotation]
         ml_summary: dict[str, Any] | None
         backtest_summary: dict[str, Any] | None
+        artifacts: list[dict[str, Any]] = []
         provider: str
 
-        if target is not None:
+        operator_intent = (
+            self._operator_service.detect_operator_intent(req.message)
+            if self._operator_service is not None
+            else None
+        )
+        if operator_intent is not None and self._operator_service is not None:
+            from src.services.ai_operator import AiOperatorProposeRequest
+
+            prop = await self._operator_service.propose(
+                AiOperatorProposeRequest(
+                    prompt=req.message.strip(),
+                    active_ticker=active_ticker,
+                    timeframe=req.timeframe,
+                    workspace_context=req.workspace_context,
+                )
+            )
+            assistant_content = prop.summary
+            artifacts = [art.model_dump(mode="json") for art in prop.artifacts]
+            tool_trace = [
+                ToolTraceEntry(
+                    tool="ai_operator_propose",
+                    label=f"AI Operator · {operator_intent}",
+                    status="ok",
+                    args={"intent": operator_intent, "active_ticker": active_ticker},
+                    summary=f"Сформировано артефактов: {len(artifacts)}",
+                )
+            ]
+            order_diff_dict = None
+            order_diff_id = None
+            chart_annotations = []
+            ml_summary = None
+            backtest_summary = None
+            provider = prop.provider
+        elif target is not None:
             try:
                 (
                     assistant_content,
@@ -1519,11 +1565,12 @@ class CopilotService:
             provider = "fallback_deterministic"
 
         assistant_meta_payload: dict[str, Any] | None = None
-        if chart_annotations or ml_summary is not None or backtest_summary is not None:
+        if chart_annotations or ml_summary is not None or backtest_summary is not None or artifacts:
             assistant_meta_payload = {
                 "chart_annotations": [ann.model_dump(mode="json") for ann in chart_annotations],
                 "ml_summary": ml_summary,
                 "backtest_summary": backtest_summary,
+                "artifacts": artifacts,
             }
 
         assistant_id = f"msg-{uuid.uuid4().hex[:12]}"
@@ -1573,6 +1620,7 @@ class CopilotService:
             chart_annotations=chart_annotations,
             ml_summary=ml_summary,
             backtest_summary=backtest_summary,
+            artifacts=artifacts,
             provider=provider,
             created_at=assistant_row.created_at.isoformat(),
         )
