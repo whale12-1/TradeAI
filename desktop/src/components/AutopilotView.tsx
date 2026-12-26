@@ -7,8 +7,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Rocket,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import {
@@ -688,38 +686,6 @@ export function AutopilotView({
             )}
           </Button>
           <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-neo-preset-btn"
-            onClick={() => void handleDeployNeoPreset()}
-            disabled={busy}
-            title="Развернуть Neo Intraday в безопасном режиме SHADOW"
-          >
-            <Bot className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-            <span>Neo (SHADOW)</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-bonds-preset-btn"
-            onClick={() => void handleDeployBondsPreset()}
-            disabled={busy}
-            title="Развернуть пресет ликвидных ОФЗ-ПД (bond_carry_rotation, SHADOW)"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-[#22C55E]" strokeWidth={1.5} />
-            <span>ОФЗ (Ротация)</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="autopilot-deploy-preset-btn"
-            onClick={() => void handleDeployPreset()}
-            disabled={busy}
-          >
-            <Rocket className="h-3.5 w-3.5 text-[#3B82F6]" strokeWidth={1.5} />
-            <span>Флот FORTS 1D</span>
-          </Button>
-          <Button
             variant="primary"
             size="sm"
             data-testid="autopilot-add-bot-btn"
@@ -764,6 +730,9 @@ export function AutopilotView({
         onDeployGlobalMacroPreset={() => void handleDeployGlobalMacroPreset()}
         onDeployTacticalPreset={() => void handleDeployTacticalPreset()}
         onDeployStructuralPreset={() => void handleDeployStructuralPreset()}
+        onDeployFortsPreset={() => void handleDeployPreset()}
+        onDeployNeoPreset={() => void handleDeployNeoPreset()}
+        onDeployBondsPreset={() => void handleDeployBondsPreset()}
       />
 
       {/* Stage 17D/17G/18B: Compact Basis Radar & Options IV Radar strip */}
@@ -789,8 +758,9 @@ export function AutopilotView({
               <div className="p-6 text-[12px] text-[var(--text-muted)] flex flex-col items-start gap-2">
                 <span>Активных ботов автопилота пока нет.</span>
                 <span className="text-[11px]">
-                  Нажмите «Флот FORTS 1D» для проверенного портфеля (volatility_squeeze +
-                  donchian_breakout, 1d, limit_pullback, ClusterCap 1.25%) или «+ Добавить бота».
+                  Откройте «Пресеты ботов ▾» для развёртывания проверенного портфеля
+                  (Portable Alpha, Флот FORTS 1D, Тактика или Структура SHADOW) или нажмите
+                  «Добавить бота».
                 </span>
               </div>
             ) : (

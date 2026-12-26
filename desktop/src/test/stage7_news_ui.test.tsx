@@ -174,8 +174,7 @@ describe("Stage 7 — BottomPanel News tab & badge", () => {
     expect(await screen.findByTestId("news-high-count-badge")).toHaveTextContent("3");
 
     fireEvent.click(screen.getByTestId("bottom-tab-news"));
-    expect(await screen.findByTestId("news-radar-tab")).toBeInTheDocument();
-    expect(await screen.findAllByTestId("news-item-row")).toHaveLength(2);
+    expect(await screen.findByTestId("news-intelligence-panel")).toBeInTheDocument();
   });
 });
 

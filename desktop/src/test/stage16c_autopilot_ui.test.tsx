@@ -93,6 +93,7 @@ describe("Stage 16C Autopilot UI", () => {
       expect(pauseAutopilot).toHaveBeenCalledTimes(1);
     });
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     fireEvent.click(screen.getByTestId("autopilot-deploy-preset-btn"));
     await waitFor(() => {
       expect(deploySandboxFortsPreset).toHaveBeenCalledTimes(1);

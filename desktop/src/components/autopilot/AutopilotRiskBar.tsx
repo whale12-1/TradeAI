@@ -18,6 +18,9 @@ export interface AutopilotRiskBarProps {
   onDeployGlobalMacroPreset?: () => void;
   onDeployTacticalPreset?: () => void;
   onDeployStructuralPreset?: () => void;
+  onDeployFortsPreset?: () => void;
+  onDeployNeoPreset?: () => void;
+  onDeployBondsPreset?: () => void;
 }
 
 export function AutopilotRiskBar({
@@ -35,6 +38,9 @@ export function AutopilotRiskBar({
   onDeployGlobalMacroPreset,
   onDeployTacticalPreset,
   onDeployStructuralPreset,
+  onDeployFortsPreset,
+  onDeployNeoPreset,
+  onDeployBondsPreset,
 }: AutopilotRiskBarProps) {
   const [presetsOpen, setPresetsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -300,6 +306,59 @@ export function AutopilotRiskBar({
             )}
 
             <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            {onDeployFortsPreset && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="autopilot-deploy-preset-btn"
+                onClick={() => runAndClose(onDeployFortsPreset)}
+                disabled={busy || isLiveBlocked}
+                title="Развернуть проверенный портфель Флот FORTS 1D"
+                className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] disabled:opacity-45 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                  Флот FORTS 1D
+                </span>
+                <span className="px-1.5 py-px rounded text-[9.5px] bg-[var(--color-up-tint)] text-[#86EFAC]">
+                  PAPER
+                </span>
+              </button>
+            )}
+
+            {onDeployNeoPreset && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="autopilot-deploy-neo-preset-btn"
+                onClick={() => runAndClose(onDeployNeoPreset)}
+                disabled={busy}
+                title="Развернуть Neo Intraday в безопасном режиме SHADOW"
+                className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] disabled:opacity-45 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[11px] text-[var(--text-secondary)]">Neo (SHADOW)</span>
+                <span className="px-1.5 py-px rounded text-[9.5px] bg-white/[0.06] text-[var(--text-muted)]">
+                  SHADOW
+                </span>
+              </button>
+            )}
+
+            {onDeployBondsPreset && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="autopilot-deploy-bonds-preset-btn"
+                onClick={() => runAndClose(onDeployBondsPreset)}
+                disabled={busy}
+                title="Развернуть пресет ликвидных ОФЗ-ПД (bond_carry_rotation, SHADOW)"
+                className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] disabled:opacity-45 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[11px] text-[var(--text-secondary)]">ОФЗ (Ротация)</span>
+                <span className="px-1.5 py-px rounded text-[9.5px] bg-white/[0.06] text-[var(--text-muted)]">
+                  SHADOW
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

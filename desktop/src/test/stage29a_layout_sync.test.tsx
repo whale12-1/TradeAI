@@ -180,7 +180,8 @@ describe("Stage 29A — TopBar layout, StatusBar containment & ticker-sync guard
     const header = container.querySelector("header");
     expect(header).not.toBeNull();
     expect(header?.className).toContain("h-10");
-    expect(header?.className).toContain("overflow-hidden");
+    // Stage 30C: overflow-hidden lives on the left workspace nav container so utility dropdown is never clipped.
+    expect(header?.firstElementChild?.className).toContain("overflow-hidden");
 
     const searchBtn = screen.getByTestId("open-command-palette");
     const equityBtn = screen.getByTestId("topbar-account-margin");

@@ -9,7 +9,7 @@ const TransactionPocketPanel = lazy(() => import("./pocket/TransactionPocketPane
 const TransactionsLedgerPanel = lazy(() => import("./execution/TransactionsLedgerPanel").then((module) => ({ default: module.TransactionsLedgerPanel })));
 import { BotsTournamentTab } from "./BotsTournamentTab";
 import { MlDiagnosticsTab } from "./MlDiagnosticsTab";
-import { NewsRadarTab } from "./NewsRadarTab";
+import { NewsIntelligencePanel } from "./news/NewsIntelligencePanel";
 import { OrderTicketPanel } from "./OrderTicketPanel";
 import { OrderDiffCard } from "./OrderDiffCard";
 import { TradeJournalView } from "./TradeJournalView";
@@ -2497,7 +2497,7 @@ export function BottomPanel({
       )}
 
       {tab === "news" && (
-        <NewsRadarTab
+        <NewsIntelligencePanel
           activeTicker={ticker}
           onSelectTicker={onSelectTicker}
           onAskCopilot={onAskCopilot}

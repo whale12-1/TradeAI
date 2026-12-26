@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AutopilotView } from "../components/AutopilotView";
 import * as api from "../lib/api";
@@ -106,7 +106,8 @@ describe("Stage 17A AutopilotView layers and stacked layout", () => {
     const neoLayers = screen.getByTestId("bot-layers-neo_1h_intraday_momentum");
     expect(neoLayers).toHaveTextContent("EOD");
 
-    // Both preset buttons are present
+    // Both preset buttons live inside the consolidated Presets dropdown (Stage 30C).
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     expect(screen.getByTestId("autopilot-deploy-preset-btn")).toBeInTheDocument();
     expect(screen.getByTestId("autopilot-deploy-neo-preset-btn")).toBeInTheDocument();
 

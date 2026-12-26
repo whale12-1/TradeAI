@@ -302,12 +302,18 @@ export interface WsTransactionEventMessage {
   data: import("./orders").BrokerTransactionView;
 }
 
+export interface WsNotificationEventMessage {
+  type: "notification_event";
+  data: import("../lib/notificationsInboxApi").NotificationInboxItem;
+}
+
 export type WsMessage =
   | WsMarketSnapshot
   | WsErrorMessage
   | WsPongMessage
   | WsNotificationMessage
-  | WsTransactionEventMessage;
+  | WsTransactionEventMessage
+  | WsNotificationEventMessage;
 
 /* ============================================================================
  * Stage 2 — RiskEngine, Order Diff, Trades Journal

@@ -139,7 +139,8 @@ describe("Stage 16B: Obsidian UI Kit, Viewport & Legacy Theme Purge", () => {
       />,
     );
     fireEvent.click(screen.getByTestId("toggle-left-sidebar-btn"));
-    fireEvent.click(screen.getByTestId("toggle-copilot-btn"));
+    fireEvent.click(screen.getByTestId("topbar-utility-menu-btn"));
+    fireEvent.click(screen.getByTestId("utility-toggle-copilot-btn"));
     expect(onToggleLeft).toHaveBeenCalledTimes(1);
     expect(onToggleCopilot).toHaveBeenCalledTimes(1);
   });

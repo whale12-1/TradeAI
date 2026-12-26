@@ -95,6 +95,7 @@ describe("Stage 17B AutopilotView bonds preset & telemetry", () => {
       "80.00% / 1.25 б.п.",
     );
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     const bondsBtn = screen.getByTestId("autopilot-deploy-bonds-preset-btn");
     expect(bondsBtn).toHaveTextContent("ОФЗ (Ротация)");
     fireEvent.click(bondsBtn);

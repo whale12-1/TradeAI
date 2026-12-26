@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
+  Bell,
+  Blocks,
+  Download,
+  ExternalLink,
   Flame,
   Minus,
   PanelLeftClose,
@@ -8,8 +12,10 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   X,
 } from "lucide-react";
@@ -20,6 +26,7 @@ import {
   formatRub,
   formatSignedRub,
 } from "../lib/format";
+import { readUiDensity, toggleUiDensity, type UiDensity } from "../lib/density";
 import {
   closeWindow,
   isDesktopWindow,
@@ -35,30 +42,7 @@ import type {
   WorkspaceViewType,
 } from "../types/api";
 import { WorkspaceBar } from "./WorkspaceBar";
-import { TearOffControls } from "./TearOffControls";
 import type { DetachKind } from "../lib/tearoff";
-
-const TERMINAL_PRESET_OPTIONS: Array<{
-  id: TerminalPresetId;
-  label: string;
-  title: string;
-}> = [
-  {
-    id: "pure_terminal",
-    label: "Чистый",
-    title: "Чистый терминал уровня QUIK (без AI, ботов, ML и новостей)",
-  },
-  {
-    id: "ai_pilot",
-    label: "AI",
-    title: "Трейдер + AI-пилот (Copilot, коуч, новости и умный скринер)",
-  },
-  {
-    id: "full_algo",
-    label: "Алго",
-    title: "Алго + Расширения (все 10 модулей, боты, ML, SDK и Bar Replay)",
-  },
-];
 
 export interface TopBarProps {
   portfolio: PortfolioSummary | null;
@@ -88,6 +72,7 @@ export interface TopBarProps {
     view_type: WorkspaceViewType;
   }) => Promise<void> | void;
   onDeleteWorkspace?: (workspaceId: string) => Promise<void> | void;
+  /** Kept optional for backwards-compatible callers; preset switcher removed in Stage 30C. */
   activePresetId?: string | null;
   onApplyPreset?: (presetId: TerminalPresetId) => Promise<void> | void;
   presetBusy?: boolean;
@@ -97,6 +82,12 @@ export interface TopBarProps {
   dailyBriefSlot?: React.ReactNode;
   onOpenAccountMargin?: () => void;
   marginStatus?: "CAUTION" | "MARGIN_CALL" | null;
+  unreadNotificationsCount?: number;
+  hasP0Unread?: boolean;
+  onOpenNotifications?: () => void;
+  onOpenSettings?: () => void;
+  onOpenExtensionsHub?: () => void;
+  onOpenConfigTransfer?: () => void;
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -127,35 +118,34 @@ export function TopBar({
   onSelectWorkspace,
   onCreateWorkspace,
   onDeleteWorkspace,
-  activePresetId = null,
-  onApplyPreset,
-  presetBusy = false,
   copilotAllowed = true,
   showWindowControls,
   alertsSlot,
-  dailyBriefSlot,
   onOpenAccountMargin,
   marginStatus = null,
+  unreadNotificationsCount = 0,
+  hasP0Unread = false,
+  onOpenNotifications,
+  onOpenSettings,
+  onOpenExtensionsHub,
+  onOpenConfigTransfer,
 }: TopBarProps) {
   const [cooldownModalOpen, setCooldownModalOpen] = useState(false);
   const [cooldownReason, setCooldownReason] = useState("");
   const [cooldownBusy, setCooldownBusy] = useState(false);
   const [cooldownError, setCooldownError] = useState<string | null>(null);
+  const [utilityOpen, setUtilityOpen] = useState(false);
+  const [density, setDensity] = useState<UiDensity>(() => readUiDensity());
   const [remainingSec, setRemainingSec] = useState(
     sessionStatus?.cooldown_remaining_seconds ?? 0,
   );
   const [maximized, setMaximized] = useState(false);
 
   const renderWindowControls = showWindowControls ?? isDesktopWindow();
-
-  /**
-   * Stage 22-3B — the master `antitilt_enabled` toggle bypasses only the anti-tilt
-   * guards, so the cooldown warning banner must disappear while it is OFF. The
-   * Kill Switch and hard broker/price-limit guards stay fully visible.
-   */
   const antitiltEnabled = sessionStatus?.antitilt_enabled !== false;
   const cooldownActive = Boolean(sessionStatus?.cooldown_active) && antitiltEnabled;
   const mountedRef = useRef(true);
+  const utilityRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -163,6 +153,27 @@ export function TopBar({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!utilityOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (utilityRef.current && !utilityRef.current.contains(event.target as Node)) {
+        setUtilityOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setUtilityOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [utilityOpen]);
 
   useEffect(() => {
     if (!cooldownModalOpen) return;
@@ -194,9 +205,7 @@ export function TopBar({
   }, [sessionStatus?.cooldown_remaining_seconds, sessionStatus?.cooldown_until_utc]);
 
   useEffect(() => {
-    if (!cooldownActive) {
-      return;
-    }
+    if (!cooldownActive) return;
     const timer = window.setInterval(() => {
       setRemainingSec((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
@@ -261,15 +270,23 @@ export function TopBar({
     });
   };
 
+  const showUtilityMenu = Boolean(
+    onOpenSettings ||
+      onOpenExtensionsHub ||
+      onDetachWindow ||
+      onOpenConfigTransfer ||
+      (copilotAllowed && (onToggleCopilot || onOpenCopilot)),
+  );
+
   return (
     <>
       <header
         data-tauri-drag-region
-        className={`h-10 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] pl-2 flex items-center gap-2 select-none relative z-30 min-w-0 overflow-hidden ${
+        className={`h-10 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] pl-2 flex items-center gap-2 select-none relative z-30 min-w-0 overflow-visible ${
           renderWindowControls ? "pr-0" : "pr-2"
         }`}
       >
-        {/* Left cluster: Brand + Sidebar Toggle + Workspace Tabs (shrinks cleanly with scroll) */}
+        {/* Left cluster: Brand + Sidebar Toggle + Workspace Tabs */}
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {onToggleLeftSidebar && (
             <IconButton
@@ -315,7 +332,7 @@ export function TopBar({
           )}
         </div>
 
-        {/* Right cluster: Search, Equity, Cooldown, Preset, Alerts, Brief, Tear-Off, Copilot, Kill Switch, Window Controls */}
+        {/* Right cluster: Search, Equity, Cooldown, Bell, Kill Switch, Utility ⚙, Window Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -323,7 +340,7 @@ export function TopBar({
             data-testid="open-command-palette"
             title="Палитра команд и поиск MOEX (Ctrl+P)"
             aria-label="Открыть палитру команд"
-            className="h-7 px-2 min-[1440px]:w-[200px] shrink-0 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center gap-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors whitespace-nowrap"
+            className="h-7 px-2 min-[1440px]:w-[188px] shrink-0 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center gap-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors whitespace-nowrap"
           >
             <Search className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
             <span className="text-[11.5px] truncate text-left flex-1 hidden min-[1440px]:inline">
@@ -342,7 +359,12 @@ export function TopBar({
             title={`Счета и маржа · ${formatRub(equity)} · ${formatSignedRub(dailyPnl)}${dailyPct !== null ? ` (${formatPercent(dailyPct, true)})` : ""}`}
             className="h-7 px-1.5 rounded-md hover:bg-white/[0.05] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer disabled:cursor-default"
           >
-            {marginStatus && <span data-testid="topbar-margin-alert" className={`h-1.5 w-1.5 rounded-full shrink-0 ${marginStatus === "MARGIN_CALL" ? "bg-[#EF4444] animate-pulse" : "bg-[#F59E0B]"}`} />}
+            {marginStatus && (
+              <span
+                data-testid="topbar-margin-alert"
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${marginStatus === "MARGIN_CALL" ? "bg-[#EF4444] animate-pulse" : "bg-[#F59E0B]"}`}
+              />
+            )}
             <span
               className="text-[12px] font-semibold font-num text-[var(--text-primary)]"
               data-testid="topbar-equity"
@@ -374,57 +396,29 @@ export function TopBar({
             </button>
           )}
 
-          {onApplyPreset && (
-            <div
-              data-testid="terminal-preset-switcher"
-              role="group"
-              aria-label="Режим терминала"
-              className="inline-flex items-center rounded-md bg-white/[0.04] p-0.5 gap-0.5 shrink-0"
+          {onOpenNotifications ? (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              data-testid="topbar-notifications-btn"
+              aria-label="Центр уведомлений"
+              title="Центр уведомлений (Ctrl+Shift+N)"
+              className="relative h-7 w-7 rounded-md hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 transition-colors"
             >
-              {TERMINAL_PRESET_OPTIONS.map((opt) => {
-                const isSelected = activePresetId === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={presetBusy}
-                    aria-pressed={isSelected}
-                    data-testid={`preset-btn-${opt.id}`}
-                    title={opt.title}
-                    onClick={() => void onApplyPreset(opt.id)}
-                    className={`h-6 px-2 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
-                      isSelected
-                        ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {alertsSlot}
-          {dailyBriefSlot}
-
-          {onDetachWindow && <TearOffControls onDetach={onDetachWindow} />}
-
-          {copilotAllowed && (onToggleCopilot || (!copilotOpen && onOpenCopilot)) && (
-            <IconButton
-              size="sm"
-              onClick={onToggleCopilot ?? onOpenCopilot}
-              data-testid="toggle-copilot-btn"
-              title={copilotOpen ? "Свернуть AI Copilot (Ctrl+K)" : "Открыть AI Copilot (Ctrl+K)"}
-              aria-label={copilotOpen ? "Свернуть AI Copilot" : "Открыть AI Copilot"}
-              aria-pressed={copilotOpen}
-            >
-              {copilotOpen ? (
-                <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.5} />
-              ) : (
-                <PanelRightOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <Bell className="h-3.5 w-3.5" strokeWidth={1.5} />
+              {unreadNotificationsCount > 0 && (
+                <span
+                  data-testid="topbar-notifications-badge"
+                  className={`absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-num font-semibold flex items-center justify-center text-white ${
+                    hasP0Unread ? "bg-[#EF4444]" : "bg-[#3B82F6]"
+                  }`}
+                >
+                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                </span>
               )}
-            </IconButton>
+            </button>
+          ) : (
+            alertsSlot
           )}
 
           {/* Restrained Kill Switch */}
@@ -447,11 +441,172 @@ export function TopBar({
               </>
             ) : (
               <>
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+                <ShieldCheck
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                  strokeWidth={1.5}
+                />
                 <span>Kill Switch</span>
               </>
             )}
           </button>
+
+          {/* Consolidated Utility Menu (Settings / Extensions / Density / Pop-outs / Copilot / Config) */}
+          {showUtilityMenu && (
+            <div className="relative shrink-0" ref={utilityRef}>
+              <button
+                type="button"
+                data-testid="topbar-utility-menu-btn"
+                aria-label="Утилиты и настройки"
+                aria-haspopup="menu"
+                aria-expanded={utilityOpen}
+                title="Настройки, расширения, вынос модулей и плотность"
+                onClick={() => setUtilityOpen((prev) => !prev)}
+                className="h-7 w-7 rounded-md hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+
+              {utilityOpen && (
+                <div
+                  role="menu"
+                  data-testid="topbar-utility-menu"
+                  className="absolute right-0 top-full mt-1.5 w-[250px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl shadow-black/80 p-1 z-[90] text-[11.5px]"
+                >
+                  {onOpenSettings && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUtilityOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+                      <span>Настройки уведомлений и хоткеев</span>
+                    </button>
+                  )}
+                  {onOpenExtensionsHub && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUtilityOpen(false);
+                        onOpenExtensionsHub();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <Blocks className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+                      <span>Расширения и MCP</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDensity(toggleUiDensity());
+                      setUtilityOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center justify-between gap-2 text-left text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <SlidersHorizontal
+                        className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                        strokeWidth={1.5}
+                      />
+                      <span>Плотность</span>
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      {density === "compact" ? "Компактная" : "Комфортная"}
+                    </span>
+                  </button>
+
+                  {copilotAllowed && (onToggleCopilot || onOpenCopilot) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="utility-toggle-copilot-btn"
+                      onClick={() => {
+                        setUtilityOpen(false);
+                        (onToggleCopilot ?? onOpenCopilot)?.();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {copilotOpen ? (
+                        <PanelRightClose
+                          className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                      ) : (
+                        <PanelRightOpen
+                          className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                      <span>{copilotOpen ? "Скрыть AI Copilot" : "Показать AI Copilot"}</span>
+                    </button>
+                  )}
+
+                  {onDetachWindow && (
+                    <>
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUtilityOpen(false);
+                          onDetachWindow("chart");
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <ExternalLink
+                          className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                        <span>Вынести график в окно</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUtilityOpen(false);
+                          onDetachWindow("dom");
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <ExternalLink
+                          className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                        <span>Вынести DOM в окно</span>
+                      </button>
+                    </>
+                  )}
+
+                  {onOpenConfigTransfer && (
+                    <>
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUtilityOpen(false);
+                          onOpenConfigTransfer();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-md hover:bg-white/[0.06] flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <Download
+                          className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                        <span>Экспорт / Импорт конфига</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Native Frameless Tauri Window Controls */}
           {renderWindowControls && (
@@ -529,7 +684,9 @@ export function TopBar({
             <div className="p-4 space-y-3 text-[12px]">
               <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2.5">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">Серия убытков</div>
+                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                    Серия убытков
+                  </div>
                   <div className="mt-0.5 text-[14px] font-num font-semibold text-[#FCA5A5]">
                     {sessionStatus.consecutive_losses} / {sessionStatus.cooldown_losses_trigger}
                   </div>

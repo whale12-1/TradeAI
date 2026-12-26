@@ -69,6 +69,16 @@ import {
   type HotkeyBindings,
 } from "./lib/hotkeys";
 import { playAlertChime } from "./lib/sound";
+import {
+  fetchNotificationInbox,
+  fetchNotificationPreferences,
+  markInboxRead,
+  updateNotificationPreferences,
+  type InboxCategory,
+  type InboxPriority,
+  type NotificationInboxItem,
+  type NotificationInboxPreferences,
+} from "./lib/notificationsInboxApi";
 import { fetchHotkeys, fetchNotificationSettings, fetchNotifications, mergeNotifications, updateHotkeys } from "./lib/notificationApi";
 import { playNotificationSound, shouldPlayNotificationSound } from "./lib/soundAlerts";
 import { shouldShowNativeToast, showNativeToast } from "./lib/nativeToast";
@@ -78,7 +88,7 @@ import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { type AnyChartAnnotation } from "./components/CandleChart";
 import { type SessionEvent } from "./components/BottomPanel";
-import { NewsRadarTab } from "./components/NewsRadarTab";
+import { NewsIntelligencePanel } from "./components/news/NewsIntelligencePanel";
 import { TradeJournalView } from "./components/TradeJournalView";
 import { ModularWorkspaceHost } from "./components/workspace/ModularWorkspaceHost";
 import type { WorkspaceBridgeValue } from "./components/workspace/WorkspaceBridgeContext";
@@ -225,8 +235,10 @@ const NewsShockBanner = lazy(() =>
   import("./components/NewsShockBanner").then((module) => ({ default: module.NewsShockBanner })),
 );
 const AccountMarginModal = lazy(() => import("./components/broker/AccountMarginModal").then((module) => ({ default: module.AccountMarginModal })));
-const AlertsPopover = lazy(() =>
-  import("./components/command/AlertsPopover").then((module) => ({ default: module.AlertsPopover })),
+const NotificationCenterDrawer = lazy(() =>
+  import("./components/notifications/NotificationCenterDrawer").then((module) => ({
+    default: module.NotificationCenterDrawer,
+  })),
 );
 const MarketTransportIndicator = lazy(() =>
   import("./components/market/MarketTransportIndicator").then((module) => ({
@@ -422,7 +434,7 @@ export function App() {
   const [activeOrderDiff, setActiveOrderDiff] = useState<OrderDiffView | null>(null);
   // Stage 13A state — Alerts & Conditional chart overlay
   const [alerts, setAlerts] = useState<AlertView[]>([]);
-  const [alertsPopoverOpen, setAlertsPopoverOpen] = useState(false);
+
   const [unifiedJournalOpen, setUnifiedJournalOpen] = useState(false);
   const [alertEvents, setAlertEvents] = useState<AlertEventView[]>([]);
   const [alertToasts, setAlertToasts] = useState<AlertEventView[]>([]);
@@ -450,7 +462,25 @@ export function App() {
   const [hotkeyBindings, setHotkeyBindings] = useState<HotkeyBindings>(() =>
     loadHotkeyBindings(),
   );
-  const [notifications, setNotifications] = useState<NotificationView[]>([]);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [inboxItems, setInboxItems] = useState<NotificationInboxItem[]>([]);
+  const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
+  const [inboxUnreadByCategory, setInboxUnreadByCategory] = useState<Record<InboxCategory, number>>({
+    execution: 0,
+    bots: 0,
+    alerts: 0,
+    news: 0,
+    system: 0,
+  });
+  const [inboxCategory, setInboxCategory] = useState<InboxCategory | "all">("all");
+  const [inboxOnlyMyTickers, setInboxOnlyMyTickers] = useState(false);
+  const [inboxPrefs, setInboxPrefs] = useState<NotificationInboxPreferences | null>(null);
+  const [inboxLoading, setInboxLoading] = useState(false);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const inboxIdsRef = useRef(new Set<string>());
+  const inboxPrefsRef = useRef<NotificationInboxPreferences | null>(null);
+  inboxPrefsRef.current = inboxPrefs;
+  const [, setNotifications] = useState<NotificationView[]>([]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettingsView | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [preferencesTab, setPreferencesTab] = useState<"notifications" | "hotkeys" | "config">("notifications");
@@ -1153,6 +1183,36 @@ export function App() {
             }
             return;
           }
+          if (msg.type === "notification_event") {
+            const inb = msg.data;
+            if (inb && inb.notif_id && !inboxIdsRef.current.has(inb.notif_id)) {
+              inboxIdsRef.current.add(inb.notif_id);
+              if (inboxIdsRef.current.size > 500) {
+                const first = inboxIdsRef.current.values().next().value;
+                if (first) inboxIdsRef.current.delete(first);
+              }
+              setInboxItems((prev) => [inb, ...prev.filter((x) => x.notif_id !== inb.notif_id)].slice(0, 200));
+              if (!inb.is_read) {
+                setInboxUnreadCount((c) => c + 1);
+                setInboxUnreadByCategory((prev) => ({
+                  ...prev,
+                  [inb.category]: (prev[inb.category] ?? 0) + 1,
+                }));
+              }
+              const dndOn = Boolean(inboxPrefsRef.current?.dnd_enabled);
+              const settings = notificationSettingsRef.current;
+              if (!dndOn && !inb.suppress_toast) {
+                if (settings && shouldPlayNotificationSound(settings)) {
+                  const sev = inb.priority === "P0" ? "CRITICAL" : inb.priority === "P1" ? "WARN" : "INFO";
+                  playNotificationSound(sev);
+                }
+                if (settings && shouldShowNativeToast(settings, true)) {
+                  void showNativeToast(inb.title, inb.body);
+                }
+              }
+            }
+            return;
+          }
           if (msg.type === "notification") {
             const item = msg.notification;
             if (!notificationIdsRef.current.has(item.id)) {
@@ -1445,21 +1505,122 @@ export function App() {
     }
   }, [pushEvent]);
 
+  const loadInbox = useCallback(
+    async (
+      cat: InboxCategory | "all" = inboxCategory,
+      onlyMine: boolean = inboxOnlyMyTickers,
+      signal?: AbortSignal,
+    ) => {
+      setInboxLoading(true);
+      try {
+        const res = await fetchNotificationInbox(
+          { category: cat, only_my_tickers: onlyMine, limit: 100 },
+          signal,
+        );
+        if (signal?.aborted) return;
+        for (const it of res.items) inboxIdsRef.current.add(it.notif_id);
+        setInboxItems(res.items);
+        setInboxUnreadCount(res.unread_count);
+        setInboxUnreadByCategory(res.unread_by_category);
+        setInboxError(null);
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setInboxError(err instanceof Error ? err.message : "Не удалось загрузить уведомления");
+      } finally {
+        if (!signal?.aborted) setInboxLoading(false);
+      }
+    },
+    [inboxCategory, inboxOnlyMyTickers],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     void Promise.all([
       fetchNotifications({ limit: 100 }, controller.signal),
       fetchNotificationSettings(controller.signal),
       fetchHotkeys(controller.signal),
-    ]).then(([history, settings, hotkeys]) => {
+      fetchNotificationPreferences(controller.signal),
+    ]).then(([history, settings, hotkeys, prefs]) => {
       if (controller.signal.aborted) return;
       for (const item of history) notificationIdsRef.current.add(item.id);
       setNotifications(history);
       setNotificationSettings(settings);
       setHotkeyBindings(hotkeys.bindings);
+      setInboxPrefs(prefs);
     }).catch(() => undefined);
+    void loadInbox("all", false, controller.signal);
     return () => controller.abort();
+  }, [loadInbox]);
+
+  useEffect(() => {
+    if (!notifDrawerOpen) return;
+    const controller = new AbortController();
+    void loadInbox(inboxCategory, inboxOnlyMyTickers, controller.signal);
+    return () => controller.abort();
+  }, [notifDrawerOpen, inboxCategory, inboxOnlyMyTickers, loadInbox]);
+
+  const handleMarkAllInboxRead = useCallback(() => {
+    void markInboxRead({ mark_all: true })
+      .then((res) => {
+        setInboxUnreadCount(res.unread_count);
+        setInboxUnreadByCategory(res.unread_by_category);
+        setInboxItems((prev) => prev.map((it) => ({ ...it, is_read: true })));
+      })
+      .catch(() => undefined);
   }, []);
+
+  const handleToggleInboxDnd = useCallback(() => {
+    const next = !inboxPrefs?.dnd_enabled;
+    void updateNotificationPreferences({ dnd_enabled: next })
+      .then((updated) => setInboxPrefs(updated))
+      .catch(() => undefined);
+  }, [inboxPrefs?.dnd_enabled]);
+
+  const handleUpdateInboxCatPref = useCallback(
+    (
+      category: InboxCategory,
+      patch: { in_app?: boolean; toast?: boolean; telegram?: boolean; min_priority?: InboxPriority },
+    ) => {
+      void updateNotificationPreferences({ categories: { [category]: patch } })
+        .then((updated) => setInboxPrefs(updated))
+        .catch(() => undefined);
+    },
+    [],
+  );
+
+  const handleSelectInboxItem = useCallback(
+    (item: NotificationInboxItem) => {
+      if (!item.is_read) {
+        void markInboxRead({ ids: [item.notif_id] })
+          .then((res) => {
+            setInboxUnreadCount(res.unread_count);
+            setInboxUnreadByCategory(res.unread_by_category);
+            setInboxItems((prev) =>
+              prev.map((row) => (row.notif_id === item.notif_id ? { ...row, is_read: true } : row)),
+            );
+          })
+          .catch(() => undefined);
+      }
+      const target = item.action_target || {};
+      if (target.ticker) {
+        handleSelectTickerSynced(target.ticker);
+      }
+      if (target.workspace_tab) {
+        const ws = workspaces.find((w) => w.id === target.workspace_tab);
+        if (ws) setActiveWorkspaceId(ws.id);
+      }
+      if (target.widget_type) {
+        window.dispatchEvent(
+          new CustomEvent("tradecursor:focus-widget", {
+            detail: { widgetType: target.widget_type, ticker: target.ticker ?? activeTicker },
+          }),
+        );
+      }
+      setNotifDrawerOpen(false);
+    },
+    [activeTicker, handleSelectTickerSynced, workspaces],
+  );
 
   const handleConnectBroker = useCallback(
     async (token: string, preferredMode: BrokerMode): Promise<BrokerConnectionInfo> => {
@@ -2595,6 +2756,11 @@ export function App() {
         return;
       }
       const combo = formatEventCombo(e);
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setNotifDrawerOpen((prev) => !prev);
+        return;
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         const keyLower = e.key.toLowerCase();
         if (keyLower >= "1" && keyLower <= "6") {
@@ -2613,7 +2779,7 @@ export function App() {
         }
         if (keyLower === "a") {
           e.preventDefault();
-          setAlertsPopoverOpen((prev) => !prev);
+          setNotifDrawerOpen((prev) => !prev);
           return;
         }
         if (keyLower === "i") {
@@ -3011,8 +3177,8 @@ export function App() {
       </div>
     ),
     renderNews: () => (
-      <div className="h-full w-full overflow-y-auto bg-[var(--bg-surface)]">
-        <NewsRadarTab
+      <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-[var(--bg-surface)]">
+        <NewsIntelligencePanel
           activeTicker={activeTicker}
           onSelectTicker={handleSelectTickerSynced}
           onAskCopilot={handleAskCopilotNewsPrompt}
@@ -3127,33 +3293,18 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenAccountMargin={() => setAccountMarginOpen(true)}
         marginStatus={marginStatus}
-        alertsSlot={
-          <Suspense fallback={null}>
-            <AlertsPopover
-              activeTicker={activeTicker}
-              lastPrice={activeQuote?.last_price ?? null}
-              alerts={alerts}
-              open={alertsPopoverOpen}
-              onToggle={() => setAlertsPopoverOpen((prev) => !prev)}
-              onRefresh={refreshAlertsData}
-              onJournalEvent={pushEvent}
-              notifications={notifications}
-              onNotificationsChange={setNotifications}
-              onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}
-            />
-          </Suspense>
-        }
-        dailyBriefSlot={
-          <button
-            type="button"
-            data-testid="open-daily-brief"
-            title="Утренний AI-бриф (Alt+B)"
-            onClick={() => setDailyBriefOpen(true)}
-            className="h-7 px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span className="hidden min-[1360px]:inline">AI </span>Бриф
-          </button>
-        }
+        unreadNotificationsCount={inboxUnreadCount}
+        hasP0Unread={inboxItems.some((it) => !it.is_read && it.priority === "P0")}
+        onOpenNotifications={() => setNotifDrawerOpen((prev) => !prev)}
+        onOpenSettings={() => {
+          setPreferencesTab("notifications");
+          setPreferencesOpen(true);
+        }}
+        onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
+        onOpenConfigTransfer={() => {
+          setPreferencesTab("config");
+          setPreferencesOpen(true);
+        }}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace.id}
         enabledModules={enabledModules}
@@ -3251,8 +3402,8 @@ export function App() {
         profiles={modulesStatus?.profiles ?? []}
         onOpenExtensionsHub={() => handleOpenExtensionsHub("modules")}
         onOpenHotkeysModal={() => setHotkeysModalOpen(true)}
-        unreadNotifications={notifications.filter((item) => !item.is_read).length}
-        onOpenNotifications={() => setAlertsPopoverOpen(true)}
+        unreadNotifications={inboxUnreadCount}
+        onOpenNotifications={() => setNotifDrawerOpen(true)}
         hardware={hardware}
         modelHubStatus={modelHubStatus}
         mlStatus={mlStatus}
@@ -3404,13 +3555,13 @@ export function App() {
           onSelectWorkspace={setActiveWorkspaceId}
           onOpenExtensionsHub={handleOpenExtensionsHub}
           onOpenJournal={() => setUnifiedJournalOpen(true)}
-          onCreateAlert={() => setAlertsPopoverOpen(true)}
+          onCreateAlert={() => setNotifDrawerOpen(true)}
           onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
           onOpenPlaybooks={() => setPlaybooksOpen(true)}
           onOpenTraderRules={() => setTraderRulesOpen(true)}
           onOpenQuantInvestigator={() => setQuantInvestigatorOpen(true)}
-          onOpenNotifications={() => setAlertsPopoverOpen(true)}
+          onOpenNotifications={() => setNotifDrawerOpen(true)}
           onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
           onOpenAccountMargin={() => setAccountMarginOpen(true)}
@@ -3527,6 +3678,29 @@ export function App() {
               setModulesStatus(mods); setWorkspaces(spaces.workspaces); setHotkeyBindings(hotkeys.bindings);
             }}
             onClose={() => setPreferencesOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {notifDrawerOpen && (
+        <Suspense fallback={null}>
+          <NotificationCenterDrawer
+            open={notifDrawerOpen}
+            items={inboxItems}
+            unreadCount={inboxUnreadCount}
+            unreadByCategory={inboxUnreadByCategory}
+            preferences={inboxPrefs}
+            loading={inboxLoading}
+            error={inboxError}
+            categoryFilter={inboxCategory}
+            onlyMyTickers={inboxOnlyMyTickers}
+            onChangeCategory={setInboxCategory}
+            onToggleOnlyMyTickers={() => setInboxOnlyMyTickers((v) => !v)}
+            onClose={() => setNotifDrawerOpen(false)}
+            onMarkAllRead={handleMarkAllInboxRead}
+            onSelectItem={handleSelectInboxItem}
+            onToggleDnd={handleToggleInboxDnd}
+            onUpdateCategoryPref={handleUpdateInboxCatPref}
           />
         </Suspense>
       )}

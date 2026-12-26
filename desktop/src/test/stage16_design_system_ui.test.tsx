@@ -312,8 +312,9 @@ describe("Stage 16: Obsidian IDE Design System", () => {
     expect(header.className).toContain("h-10");
     expect(screen.queryByTestId("window-controls")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("preset-btn-pure_terminal"));
-    expect(onApplyPreset).toHaveBeenCalledWith("pure_terminal");
+    // Stage 30C: legacy Чистый/AI/Алго switcher removed from TopBar.
+    expect(screen.queryByTestId("terminal-preset-switcher")).not.toBeInTheDocument();
+    expect(onApplyPreset).not.toHaveBeenCalled();
 
     rerender(
       <TopBar

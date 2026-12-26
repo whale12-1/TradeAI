@@ -11,11 +11,16 @@ interface NewsShockBannerProps {
  * Displays strictly the latest shock so Watchlist and Orderbook remain unobstructed.
  */
 export function NewsShockBanner({ events, onDismiss }: NewsShockBannerProps) {
-  if (events.length === 0) {
+  // Stage 30A hard invariant: RUMOR_OR_OPINION must NEVER trigger NewsShockBanner.
+  const verifiedEvents = events.filter(
+    (ev) =>
+      (ev as { verification_status?: string }).verification_status !== "RUMOR_OR_OPINION",
+  );
+  if (verifiedEvents.length === 0) {
     return null;
   }
-  const latest = events[0]!;
-  const extraCount = events.length - 1;
+  const latest = verifiedEvents[0]!;
+  const extraCount = verifiedEvents.length - 1;
   return (
     <div
       data-testid="news-shock-banner"
