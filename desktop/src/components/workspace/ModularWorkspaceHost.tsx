@@ -1,0 +1,486 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FunctionComponent } from "react";
+import { DockviewReact, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps, type SerializedDockview } from "dockview";
+import { LayoutGrid, Plus, RotateCcw } from "lucide-react";
+import {
+  isModularWorkspaceLayout,
+  MAX_WORKSPACE_WIDGETS,
+  resetWorkspaceLayout,
+  saveWorkspaceLayout,
+  type ModularWorkspaceLayoutV1,
+  type WidgetCatalogItem,
+  type WidgetInstanceConfig,
+} from "../../lib/workspaceLayoutApi";
+import type { UserWorkspace } from "../../types/api";
+import { Button } from "../ui";
+import {
+  applyLayoutPreset,
+  buildSingleViewLayout,
+  LAYOUT_PRESETS,
+  presetIdForViewType,
+  type LayoutPresetId,
+} from "./layoutPresets";
+import { WidgetCatalogDrawer } from "./WidgetCatalogDrawer";
+import { DOCKVIEW_COMPONENTS } from "./WidgetRegistry";
+import { WidgetTabHeader } from "./WidgetTabHeader";
+import {
+  WorkspaceBridgeProvider,
+  type DockableWidgetPanelParams,
+  type WorkspaceBridgeValue,
+} from "./WorkspaceBridgeContext";
+
+const TAB_COMPONENTS = { tc_tab: WidgetTabHeader };
+
+export interface ModularWorkspaceHostProps {
+  workspace: UserWorkspace;
+  bridgeBase: Omit<WorkspaceBridgeValue, "getWidgetConfig" | "updateWidgetConfig" | "closeWidget">;
+  onWorkspaceLayoutSaved?: (workspaceId: string, layoutVersion: number, layout: ModularWorkspaceLayoutV1 | null) => void;
+  onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+}
+
+export function ModularWorkspaceHost({
+  workspace,
+  bridgeBase,
+  onWorkspaceLayoutSaved,
+  onJournalEvent,
+}: ModularWorkspaceHostProps) {
+  const apiRef = useRef<DockviewApi | null>(null);
+  const widgetsRef = useRef<Record<string, WidgetInstanceConfig>>({});
+  const [widgetMap, setWidgetMap] = useState<Record<string, WidgetInstanceConfig>>({});
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [activePresetLabel, setActivePresetLabel] = useState("Раскладка");
+  const presetMenuRef = useRef<HTMLDivElement | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const saveAbortRef = useRef<AbortController | null>(null);
+  const hydratedWsIdRef = useRef<string | null>(null);
+  const suppressSaveRef = useRef(false);
+
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const activeTickerRef = useRef(bridgeBase.activeTicker);
+  activeTickerRef.current = bridgeBase.activeTicker;
+
+  const syncWidgetState = useCallback((next: Record<string, WidgetInstanceConfig>) => {
+    widgetsRef.current = next;
+    setWidgetMap(next);
+  }, []);
+
+  const schedulePersist = useCallback(() => {
+    if (suppressSaveRef.current) return;
+    const api = apiRef.current;
+    if (!api || workspace.id.startsWith("local_")) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      const currentApi = apiRef.current;
+      if (!currentApi) return;
+      saveAbortRef.current?.abort();
+      const controller = new AbortController();
+      saveAbortRef.current = controller;
+      let serializedGrid: Record<string, unknown>;
+      try {
+        serializedGrid = currentApi.toJSON() as unknown as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const payload: ModularWorkspaceLayoutV1 = {
+        schema_version: 1,
+        widgets: widgetsRef.current,
+        grid: serializedGrid,
+      };
+      void saveWorkspaceLayout(workspace.id, payload, controller.signal)
+        .then(() => {
+          if (!controller.signal.aborted) {
+            onWorkspaceLayoutSaved?.(workspace.id, 1, payload);
+          }
+        })
+        .catch(() => {
+          // Keep workspace responsive if backend save fails transiently.
+        });
+    }, 800);
+  }, [onWorkspaceLayoutSaved, workspace.id]);
+
+  const hydrateWorkspace = useCallback(
+    (api: DockviewApi, target: UserWorkspace) => {
+      suppressSaveRef.current = true;
+      try {
+        if (target.layout_version === 1 && isModularWorkspaceLayout(target.layout)) {
+          try {
+            api.fromJSON(target.layout.grid as unknown as SerializedDockview);
+            syncWidgetState({ ...target.layout.widgets });
+            return;
+          } catch {
+            // Fall back cleanly to preset when stored grid is corrupted.
+          }
+        }
+        let nextWidgets: Record<string, WidgetInstanceConfig>;
+        if (target.view_type === "quik_table" || target.view_type === "market_table") {
+          nextWidgets = buildSingleViewLayout(api, "screener", "Скринер (QUIK)");
+        } else if (target.view_type === "autopilot") {
+          nextWidgets = buildSingleViewLayout(api, "autopilot", "Автопилот");
+        } else if (target.view_type === "options") {
+          nextWidgets = buildSingleViewLayout(api, "options", "Опционы (ROPD)");
+        } else {
+          const preset = presetIdForViewType(target.view_type);
+          nextWidgets = applyLayoutPreset(api, preset, {
+            activeTicker: bridgeBase.activeTicker,
+            includeCopilot: bridgeBase.copilotOpen && bridgeBase.copilotAllowed,
+            includeLeftSidebar: true,
+          });
+        }
+        syncWidgetState(nextWidgets);
+      } finally {
+        window.setTimeout(() => {
+          suppressSaveRef.current = false;
+        }, 0);
+      }
+    },
+    [bridgeBase.activeTicker, bridgeBase.copilotAllowed, bridgeBase.copilotOpen, syncWidgetState],
+  );
+
+  const onReady = useCallback(
+    (event: DockviewReadyEvent) => {
+      apiRef.current = event.api;
+      const currentWs = workspaceRef.current;
+      hydratedWsIdRef.current = currentWs.id;
+      hydrateWorkspace(event.api, currentWs);
+      event.api.onDidLayoutChange(() => {
+        schedulePersist();
+      });
+      event.api.onDidRemovePanel((panel) => {
+        const next = { ...widgetsRef.current };
+        if (panel.id in next) {
+          delete next[panel.id];
+          syncWidgetState(next);
+        }
+        schedulePersist();
+      });
+    },
+    [hydrateWorkspace, schedulePersist, syncWidgetState],
+  );
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    if (hydratedWsIdRef.current === workspace.id) return;
+    hydratedWsIdRef.current = workspace.id;
+    hydrateWorkspace(api, workspace);
+  }, [hydrateWorkspace, workspace]);
+
+  useEffect(
+    () => () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      saveAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (presetMenuRef.current && !presetMenuRef.current.contains(event.target as Node)) {
+        setPresetMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPresetMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [presetMenuOpen]);
+
+  const handleApplyPreset = useCallback(
+    (presetId: LayoutPresetId) => {
+      const api = apiRef.current;
+      if (!api) return;
+      const meta = LAYOUT_PRESETS.find((p) => p.id === presetId);
+      const next = applyLayoutPreset(api, presetId, {
+        activeTicker: bridgeBase.activeTicker,
+        includeCopilot: bridgeBase.copilotAllowed,
+        includeLeftSidebar: true,
+      });
+      syncWidgetState(next);
+      setActivePresetLabel(meta?.label ?? "Раскладка");
+      setPresetMenuOpen(false);
+      schedulePersist();
+      onJournalEvent?.("ok", `Применена раскладка «${meta?.label ?? presetId}»`);
+    },
+    [bridgeBase.activeTicker, bridgeBase.copilotAllowed, onJournalEvent, schedulePersist, syncWidgetState],
+  );
+
+  const handleResetLayout = useCallback(async () => {
+    setPresetMenuOpen(false);
+    try {
+      if (!workspace.id.startsWith("local_")) {
+        await resetWorkspaceLayout(workspace.id);
+      }
+      onWorkspaceLayoutSaved?.(workspace.id, 0, null);
+    } catch {
+      // Proceed to rebuild default preset locally even if API is offline.
+    }
+    const api = apiRef.current;
+    if (!api) return;
+    const next = applyLayoutPreset(api, presetIdForViewType(workspace.view_type), {
+      activeTicker: bridgeBase.activeTicker,
+      includeCopilot: bridgeBase.copilotOpen && bridgeBase.copilotAllowed,
+      includeLeftSidebar: true,
+    });
+    syncWidgetState(next);
+    setActivePresetLabel("Раскладка");
+    onJournalEvent?.("ok", "Раскладка сброшена к умолчанию");
+  }, [
+    bridgeBase.activeTicker,
+    bridgeBase.copilotAllowed,
+    bridgeBase.copilotOpen,
+    onJournalEvent,
+    onWorkspaceLayoutSaved,
+    syncWidgetState,
+    workspace.id,
+    workspace.view_type,
+  ]);
+
+  const handleAddWidget = useCallback(
+    (item: WidgetCatalogItem, placement: "right" | "below" | "within") => {
+      const api = apiRef.current;
+      if (!api) return;
+      if (Object.keys(widgetsRef.current).length >= MAX_WORKSPACE_WIDGETS) return;
+      const id = `${item.widget_type}-${Math.random().toString(36).slice(2, 8)}`;
+      const cfg: WidgetInstanceConfig = {
+        instance_id: id,
+        widget_type: item.widget_type,
+        title: item.label,
+        link_group: item.supports_link_group ? "blue" : "none",
+        ticker: item.supports_ticker ? bridgeBase.activeTicker : null,
+        params: {},
+      };
+      const params: DockableWidgetPanelParams = {
+        instanceId: id,
+        widgetType: item.widget_type,
+        title: item.label,
+        linkGroup: cfg.link_group,
+        ticker: cfg.ticker ?? null,
+        params: {},
+      };
+      const refPanel = api.activePanel?.id ?? api.panels[0]?.id;
+      api.addPanel({
+        id,
+        component: item.widget_type,
+        tabComponent: "tc_tab",
+        title: item.label,
+        params,
+        ...(refPanel ? { position: { referencePanel: refPanel, direction: placement } } : {}),
+      });
+      syncWidgetState({ ...widgetsRef.current, [id]: cfg });
+      schedulePersist();
+      setCatalogOpen(false);
+    },
+    [bridgeBase.activeTicker, schedulePersist, syncWidgetState],
+  );
+
+  // Listen to CommandPalette / WorkspaceBar / TopBar global modular actions cleanly.
+  useEffect(() => {
+    const onOpenCatalog = () => setCatalogOpen(true);
+    const onApplyPresetEvent = (event: Event) => {
+      const id = (event as CustomEvent<{ presetId?: LayoutPresetId }>).detail?.presetId;
+      if (id) handleApplyPreset(id);
+    };
+    const onResetEvent = () => void handleResetLayout();
+    const toggleSingletonWidget = (
+      widgetType: "watchlist" | "copilot",
+      title: string,
+      direction: "left" | "right",
+      initialWidth: number,
+    ) => {
+      const api = apiRef.current;
+      if (!api) return;
+      const existing = Object.values(widgetsRef.current).find((w) => w.widget_type === widgetType);
+      if (existing) {
+        const panel = api.getPanel(existing.instance_id);
+        if (panel) {
+          api.removePanel(panel);
+          return;
+        }
+      }
+      if (Object.keys(widgetsRef.current).length >= MAX_WORKSPACE_WIDGETS) return;
+      const id = `${widgetType}-main`;
+      const cfg: WidgetInstanceConfig = {
+        instance_id: id,
+        widget_type: widgetType,
+        title,
+        link_group: "none",
+        ticker: null,
+        params: {},
+      };
+      const refPanel = api.activePanel?.id ?? api.panels[0]?.id;
+      api.addPanel({
+        id,
+        component: widgetType,
+        tabComponent: "tc_tab",
+        title,
+        initialWidth,
+        params: {
+          instanceId: id,
+          widgetType,
+          title,
+          linkGroup: "none",
+          ticker: null,
+          params: {},
+        },
+        ...(refPanel ? { position: { referencePanel: refPanel, direction } } : {}),
+      });
+      syncWidgetState({ ...widgetsRef.current, [id]: cfg });
+      schedulePersist();
+    };
+    const onToggleLeft = () => toggleSingletonWidget("watchlist", "Котировки", "left", 248);
+    const onToggleCopilot = () => {
+      if (!bridgeBase.copilotAllowed) return;
+      toggleSingletonWidget("copilot", "AI Copilot", "right", 340);
+    };
+    window.addEventListener("tradecursor:open-widget-catalog", onOpenCatalog);
+    window.addEventListener("tradecursor:apply-layout-preset", onApplyPresetEvent);
+    window.addEventListener("tradecursor:reset-layout", onResetEvent);
+    window.addEventListener("tradecursor:toggle-left-sidebar", onToggleLeft);
+    window.addEventListener("tradecursor:toggle-copilot", onToggleCopilot);
+    return () => {
+      window.removeEventListener("tradecursor:open-widget-catalog", onOpenCatalog);
+      window.removeEventListener("tradecursor:apply-layout-preset", onApplyPresetEvent);
+      window.removeEventListener("tradecursor:reset-layout", onResetEvent);
+      window.removeEventListener("tradecursor:toggle-left-sidebar", onToggleLeft);
+      window.removeEventListener("tradecursor:toggle-copilot", onToggleCopilot);
+    };
+  }, [bridgeBase.copilotAllowed, handleApplyPreset, handleResetLayout, schedulePersist, syncWidgetState]);
+
+  const getWidgetConfig = useCallback((instanceId: string) => widgetMap[instanceId], [widgetMap]);
+
+  const updateWidgetConfig = useCallback(
+    (
+      instanceId: string,
+      patch: Partial<Pick<WidgetInstanceConfig, "title" | "link_group" | "ticker" | "params">>,
+    ) => {
+      const prev = widgetsRef.current[instanceId];
+      if (!prev) return;
+      const updated: WidgetInstanceConfig = { ...prev, ...patch };
+      syncWidgetState({ ...widgetsRef.current, [instanceId]: updated });
+      schedulePersist();
+    },
+    [schedulePersist, syncWidgetState],
+  );
+
+  const closeWidget = useCallback(
+    (instanceId: string) => {
+      const api = apiRef.current;
+      const panel = api?.getPanel(instanceId);
+      if (panel) {
+        api?.removePanel(panel);
+      } else {
+        const next = { ...widgetsRef.current };
+        delete next[instanceId];
+        syncWidgetState(next);
+        schedulePersist();
+      }
+    },
+    [schedulePersist, syncWidgetState],
+  );
+
+  const bridgeValue = useMemo<WorkspaceBridgeValue>(
+    () => ({
+      ...bridgeBase,
+      getWidgetConfig,
+      updateWidgetConfig,
+      closeWidget,
+    }),
+    [bridgeBase, closeWidget, getWidgetConfig, updateWidgetConfig],
+  );
+
+  return (
+    <WorkspaceBridgeProvider value={bridgeValue}>
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        {/* Slim 28px workspace toolbar inside <main> — zero standalone buttons added to TopBar */}
+        <div
+          data-testid="modular-workspace-toolbar"
+          className="h-7 shrink-0 px-2 flex items-center justify-between gap-2 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[11px]"
+        >
+          <span className="text-[10.5px] text-[var(--text-muted)] truncate">
+            {workspace.name}
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <div ref={presetMenuRef} className="relative">
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="layout-preset-btn"
+                onClick={() => setPresetMenuOpen((v) => !v)}
+                className="h-5 px-2 text-[10.5px]"
+              >
+                <LayoutGrid className="h-3 w-3" strokeWidth={1.5} />
+                <span>{activePresetLabel}</span>
+              </Button>
+              {presetMenuOpen && (
+                <div
+                  data-testid="layout-preset-menu"
+                  className="absolute right-0 top-full mt-1 z-[85] w-[240px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-2xl"
+                >
+                  {LAYOUT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`layout-preset-${preset.id}`}
+                      onClick={() => handleApplyPreset(preset.id)}
+                      className="w-full text-left rounded px-2 py-1.5 hover:bg-white/[0.06] cursor-pointer"
+                    >
+                      <div className="font-medium text-[var(--text-primary)]">{preset.label}</div>
+                      <div className="text-[9.5px] text-[var(--text-muted)]">
+                        {preset.description}
+                      </div>
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    data-testid="layout-reset-btn"
+                    onClick={() => void handleResetLayout()}
+                    className="w-full flex items-center gap-1.5 rounded px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+                    <span>Сбросить раскладку</span>
+                  </button>
+                </div>
+              )}
+            </div>
+            <Button
+              size="xs"
+              variant="ghost"
+              data-testid="add-widget-btn"
+              onClick={() => setCatalogOpen((v) => !v)}
+              className="h-5 px-2 text-[10.5px]"
+            >
+              <Plus className="h-3 w-3" strokeWidth={1.5} />
+              <span>Виджет</span>
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
+          <DockviewReact
+            className="dockview-theme-obsidian h-full w-full"
+            components={DOCKVIEW_COMPONENTS as unknown as Record<string, FunctionComponent<IDockviewPanelProps>>}
+            tabComponents={TAB_COMPONENTS}
+            onReady={onReady}
+          />
+        </div>
+
+        <WidgetCatalogDrawer
+          open={catalogOpen}
+          widgetCount={Object.keys(widgetMap).length}
+          onAddWidget={handleAddWidget}
+          onClose={() => setCatalogOpen(false)}
+        />
+      </div>
+    </WorkspaceBridgeProvider>
+  );
+}

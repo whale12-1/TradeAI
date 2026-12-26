@@ -74,15 +74,19 @@ import { playNotificationSound, shouldPlayNotificationSound } from "./lib/soundA
 import { shouldShowNativeToast, showNativeToast } from "./lib/nativeToast";
 import { cancelFilteredOrders } from "./lib/guardedExecutionApi";
 import { useWorkspaceAiContext, type WorkspaceAiSelection } from "./lib/aiContext";
-import { PANEL_BOUNDS, usePanelLayout } from "./lib/usePanelLayout";
+import { usePanelLayout } from "./lib/usePanelLayout";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
-import { LeftSidebar } from "./components/LeftSidebar";
-import { CandleChart, type AnyChartAnnotation } from "./components/CandleChart";
-import { BottomPanel, type SessionEvent } from "./components/BottomPanel";
+import { type AnyChartAnnotation } from "./components/CandleChart";
+import { type SessionEvent } from "./components/BottomPanel";
+import { NewsRadarTab } from "./components/NewsRadarTab";
+import { TradeJournalView } from "./components/TradeJournalView";
+import { ModularWorkspaceHost } from "./components/workspace/ModularWorkspaceHost";
+import type { WorkspaceBridgeValue } from "./components/workspace/WorkspaceBridgeContext";
+import type { ModularWorkspaceLayoutV1 } from "./lib/workspaceLayoutApi";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
-import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
+import { subscribeLinkedTicker } from "./lib/windowLinking";
 import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
 import {
   isTimeframe,
@@ -177,9 +181,6 @@ const HotkeysModal = lazy(() =>
 );
 const ModelHubModal = lazy(() =>
   import("./components/ModelHubModal").then((module) => ({ default: module.ModelHubModal })),
-);
-const MultiChartView = lazy(() =>
-  import("./components/MultiChartView").then((module) => ({ default: module.MultiChartView })),
 );
 const ConnectBrokerModal = lazy(() =>
   import("./components/ConnectBrokerModal").then((module) => ({ default: module.ConnectBrokerModal })),
@@ -1904,9 +1905,7 @@ export function App() {
     () => (modulesStatus ? modulesStatus.modules.filter((m) => m.enabled).map((m) => m.id) : null),
     [modulesStatus],
   );
-  const intradayEnabled = enabledModules === null || enabledModules.includes("intraday_micro");
   const pythonSdkEnabled = enabledModules === null || enabledModules.includes("python_sdk");
-  const multiChartEnabled = enabledModules === null || enabledModules.includes("multi_chart");
   const copilotAllowed = modulesStatus?.copilot_enabled ?? true;
   const barReplayAllowed = modulesStatus?.bar_replay_enabled ?? true;
   const activeModulesCount = useMemo(
@@ -2229,12 +2228,6 @@ export function App() {
   const activeBrokerMode: BrokerMode =
     brokerStatus?.mode ?? portfolio?.broker_mode ?? health?.broker_mode ?? "paper";
 
-  const centerViewType = autopilotFallbackOpen
-    ? "autopilot"
-    : activeWorkspace.view_type === "market_table"
-      ? "quik_table"
-      : activeWorkspace.view_type;
-
   const refreshAlertsData = useCallback(async () => {
     try {
       const [rules, evs] = await Promise.all([
@@ -2326,23 +2319,7 @@ export function App() {
     return () => unsubs.forEach((fn) => fn());
   }, [chartLinkGroup, domLinkGroup]);
 
-  // Stage 13B — Color-link sync, Workspace.layout persistence, & customizable hotkeys
-  const handleSelectTickerLinked = useCallback(
-    (nextTicker: string, sourceGroup: LinkGroup = chartLinkGroup) => {
-      const sym = nextTicker.trim().toUpperCase();
-      if (!sym) return;
-      setActiveTicker(sym);
-      if (sourceGroup !== "none") {
-        publishLinkedTicker(sourceGroup, sym);
-      }
-      if (sourceGroup !== "none" && companionLinkGroup === sourceGroup) {
-        setCompanionTicker(sym);
-      }
-    },
-    [chartLinkGroup, companionLinkGroup],
-  );
-
-  // Restore UserWorkspace.layout when switching workspaces
+  // Restore legacy UserWorkspace.layout when switching workspaces (skip Stage 23 modular layouts)
   const lastRestoredWsRef = useRef<string | null>(null);
   useEffect(() => {
     const ws = workspaces.find((item) => item.id === activeWorkspaceId);
@@ -2350,7 +2327,10 @@ export function App() {
       return;
     }
     lastRestoredWsRef.current = ws.id;
-    let saved: Record<string, unknown> = ws.layout ?? {};
+    if (ws.layout_version === 1) {
+      return;
+    }
+    let saved: Record<string, unknown> = (ws.layout ?? {}) as Record<string, unknown>;
     if (!saved || Object.keys(saved).length === 0) {
       try {
         const raw = window.localStorage.getItem(`tradecursor_ws_layout_${ws.id}`);
@@ -2378,9 +2358,11 @@ export function App() {
     }
   }, [activeWorkspaceId, workspaces]);
 
-  // Persist UserWorkspace.layout (debounced) to backend SQLite + localStorage fallback
+  // Persist legacy UserWorkspace.layout (skip when Stage 23 modular layout_version === 1)
   useEffect(() => {
     if (!activeWorkspaceId) return;
+    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId);
+    if (currentWs?.layout_version === 1) return;
     const layoutPayload: Record<string, unknown> = {
       timeframe,
       companionTicker,
@@ -2400,7 +2382,7 @@ export function App() {
       } catch {
         // Ignore storage errors
       }
-      if (workspaces.some((w) => w.id === activeWorkspaceId && !w.id.startsWith("local_"))) {
+      if (workspaces.some((w) => w.id === activeWorkspaceId && !w.id.startsWith("local_") && w.layout_version !== 1)) {
         void updateWorkspace(activeWorkspaceId, { layout: layoutPayload }).catch(() => undefined);
       }
     }, 800);
@@ -2528,9 +2510,140 @@ export function App() {
     handleCancelAllOrders,
   ]);
 
-  const chartNode = (
-    <div className="flex-1 min-h-0 flex flex-col min-w-0">
-      {replayOpen && (
+  const handleWorkspaceLayoutSaved = useCallback(
+    (workspaceId: string, layoutVersion: number, savedLayout: ModularWorkspaceLayoutV1 | null) => {
+      setWorkspaces((prev) =>
+        prev.map((ws) =>
+          ws.id === workspaceId
+            ? {
+                ...ws,
+                layout_version: layoutVersion,
+                layout: savedLayout,
+              }
+            : ws,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleCancelFilteredFromBridge = useCallback(
+    async (filter: { ticker?: string; side?: "BUY" | "SELL"; includeStops: boolean }) => {
+      cancelFilteredAbortRef.current?.abort();
+      const controller = new AbortController();
+      cancelFilteredAbortRef.current = controller;
+      try {
+        const result = await cancelFilteredOrders(
+          {
+            ticker: filter.ticker,
+            side: filter.side,
+            include_stops: filter.includeStops,
+            confirm: true,
+            idempotency_key: crypto.randomUUID(),
+            source: "manual",
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        pushEvent(
+          result.failed.length > 0 ? "warn" : "ok",
+          `Снято заявок: ${result.cancelled_order_ids.length}, стопов: ${result.cancelled_stop_ids.length}, ошибок: ${result.failed.length}`,
+        );
+        await refreshTradingData();
+        setConditionalOrdersRefreshKey((key) => key + 1);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          pushEvent("warn", err instanceof Error ? err.message : "Ошибка фильтрационной отмены заявок");
+        }
+      }
+    },
+    [pushEvent, refreshTradingData],
+  );
+
+  const handleStagePocketFromBridge = useCallback(
+    async (item: import("./types/api").PocketItemInput) => {
+      pocketStageAbortRef.current?.abort();
+      const controller = new AbortController();
+      pocketStageAbortRef.current = controller;
+      const { createPocketItem } = await import("./lib/pocketApi");
+      await createPocketItem(item, controller.signal);
+      if (controller.signal.aborted) return;
+      setConditionalOrdersRefreshKey((key) => key + 1);
+      pushEvent("ok", `${item.ticker} добавлен в Transaction Pocket`);
+    },
+    [pushEvent],
+  );
+
+  const workspaceBridgeBase: Omit<
+    WorkspaceBridgeValue,
+    "getWidgetConfig" | "updateWidgetConfig" | "closeWidget"
+  > = {
+    activeTicker: replaySession ? replaySession.ticker : activeTicker,
+    activeTimeframe: replaySession ? replaySession.timeframe : timeframe,
+    brokerMode: activeBrokerMode,
+    tradingHalted,
+    quotes,
+    candles: replaySession ? replaySession.bars : candles,
+    candlesLoading: replaySession ? false : candlesLoading,
+    candlesError: replaySession ? null : candlesError,
+    orderbook,
+    microstructure,
+    tape,
+    portfolio: portfolio
+      ? replaySession
+        ? { ...portfolio, positions: replaySession.positions }
+        : portfolio
+      : null,
+    activeOrders: replaySession ? replaySession.active_orders : activeOrders,
+    conditionalOrders: replaySession ? [] : conditionalOrdersOverlay,
+    hardware,
+    mlStatus,
+    marketStats: health?.market_stats,
+    events,
+    trades,
+    orderDiffs,
+    riskLimits,
+    regimes: regimesMap,
+    alerts,
+    alertEvents,
+    botSignals: replaySession ? [] : botSignals,
+    enabledModules,
+    overlays: replaySession ? null : overlays,
+    showVwap,
+    showOrb,
+    showNewsMarkers: true,
+    newsMarkers: replaySession ? [] : newsMarkers,
+    pluginOverlays: replaySession ? [] : pluginOverlays,
+    showPluginOverlays,
+    replayMode: Boolean(replaySession) || replayOpen,
+    showReplayButton: barReplayAllowed,
+    activeOrderDiff: replaySession ? null : activeOrderDiff,
+    userLevels: activeUserLevels,
+    chartSelection,
+    aiAnnotations: activeAiAnnotations,
+    zoneAnalysis:
+      zoneAnalysisState?.ticker === activeTicker && chartSelection
+        ? zoneAnalysisState.data
+        : null,
+    zoneLevelsBusy,
+    backtestTrades: activeBacktestTrades,
+    showingBacktestTrades: Boolean(activeBacktestTrades && activeBacktestTrades.length > 0),
+    scannerRows,
+    scannerLoading,
+    scannerFilter,
+    resetBusy,
+    universeCounts,
+    brokerError,
+    feedStatus,
+    simulatorEnabled,
+    conditionalOrdersRefreshKey,
+    pocketRefreshKey: conditionalOrdersRefreshKey,
+    alertSoundEnabled,
+    copilotOpen,
+    copilotAllowed,
+    workspaceAiContext,
+    renderBarReplay: () =>
+      replayOpen ? (
         <Suspense fallback={null}>
           <BarReplayBar
             ticker={activeTicker}
@@ -2546,81 +2659,163 @@ export function App() {
             }}
           />
         </Suspense>
-      )}
-      <CandleChart
-        ticker={replaySession ? replaySession.ticker : activeTicker}
-        quote={activeQuote}
-        timeframe={replaySession ? replaySession.timeframe : timeframe}
-        candles={replaySession ? replaySession.bars : candles}
-        loading={replaySession ? false : candlesLoading}
-        error={replaySession ? null : candlesError}
-        onChangeTimeframe={setTimeframe}
-        activeOrderDiff={replaySession ? null : activeOrderDiff}
-        onCaptureChart={handleCaptureChart}
-        userLevels={activeUserLevels}
-        selection={chartSelection}
-        aiAnnotations={activeAiAnnotations}
-        backtestTrades={activeBacktestTrades}
-        onChangeUserLevels={handleChangeUserLevels}
-        onChangeSelection={(next) => {
-          setChartSelection(next);
-          if (!next) {
-            setZoneAnalysisState(null);
-          }
-        }}
-        onAnalyzeSelection={handleAnalyzeSelection}
-        onAnalyzeZoneLevels={handleAnalyzeZoneLevels}
-        zoneLevelsBusy={zoneLevelsBusy}
-        zoneAnalysis={
-          zoneAnalysisState?.ticker === activeTicker && chartSelection
-            ? zoneAnalysisState.data
-            : null
+      ) : null,
+    renderCopilot: () => (
+      <Suspense fallback={<WorkspaceLoadingFallback />}>
+        <CopilotPanel
+          open
+          activeTicker={activeTicker}
+          timeframe={timeframe}
+          hardware={hardware}
+          mlStatus={mlStatus}
+          inputRef={copilotInputRef}
+          onClose={() => {
+            setCopilotOpen(false);
+            window.dispatchEvent(new Event("tradecursor:toggle-copilot"));
+          }}
+          tickers={quotes}
+          messages={copilotMessages}
+          loading={copilotLoading}
+          tradingHalted={tradingHalted}
+          modelHubStatus={modelHubStatus}
+          pendingAttachment={pendingAttachment}
+          onClearAttachment={() => setPendingAttachment(null)}
+          onAttachScreenshot={setPendingAttachment}
+          onSendMessage={handleSendCopilotMessage}
+          onClearHistory={handleClearCopilotHistory}
+          onOpenModelHub={() => setModelHubOpen(true)}
+          onShowDiffOnChart={handleShowDiffOnChart}
+          onApproveDiff={handleApproveOrderDiff}
+          onRejectDiff={handleRejectOrderDiff}
+          diffBusyId={diffBusyId}
+          chartContext={chartContext}
+          onClearSelection={() => setChartSelection(null)}
+          onShowAnnotations={handleShowAnnotations}
+          activeToolsCount={modulesStatus?.active_copilot_tools_count}
+          totalToolsCount={modulesStatus?.total_copilot_tools_count}
+          workspaceAiContext={workspaceAiContext}
+        />
+      </Suspense>
+    ),
+    renderAutopilot: () => (
+      <Suspense fallback={<WorkspaceLoadingFallback />}>
+        <AutopilotView
+          brokerMode={activeBrokerMode}
+          killSwitchActive={tradingHalted}
+          onStatusChange={setAutopilotStatus}
+          onEvent={(kind, msg) => pushEvent(kind, msg)}
+          onAiSelectionChange={setWorkspaceAiSelection}
+        />
+      </Suspense>
+    ),
+    renderOptions: () => (
+      <Suspense fallback={<WorkspaceLoadingFallback />}>
+        <OptionsView onAiSelectionChange={setWorkspaceAiSelection} />
+      </Suspense>
+    ),
+    renderBonds: () => (
+      <Suspense fallback={<WorkspaceLoadingFallback />}>
+        <BondsScreenerView
+          onAskCopilot={handleAskCopilotScreenerPrompt}
+          onAiSelectionChange={setWorkspaceAiSelection}
+        />
+      </Suspense>
+    ),
+    renderScreener: () => (
+      <Suspense fallback={<WorkspaceLoadingFallback />}>
+        <MarketScreenerView
+          activeTicker={activeTicker}
+          onSelectTicker={(nextTicker) => {
+            setActiveTicker(nextTicker);
+          }}
+          onOpenConditionalOrder={(ticker) => handleOpenConditionalOrder(ticker)}
+          onAskCopilot={handleAskCopilotScreenerPrompt}
+        />
+      </Suspense>
+    ),
+    renderJournal: () => (
+      <div className="h-full w-full overflow-y-auto bg-[var(--bg-surface)]">
+        <TradeJournalView trades={trades} onEvent={pushEvent} />
+      </div>
+    ),
+    renderNews: () => (
+      <div className="h-full w-full overflow-y-auto bg-[var(--bg-surface)]">
+        <NewsRadarTab
+          activeTicker={activeTicker}
+          onSelectTicker={setActiveTicker}
+          onAskCopilot={handleAskCopilotNewsPrompt}
+          onNewsUpdated={handleNewsUpdated}
+        />
+      </div>
+    ),
+    onSelectTicker: setActiveTicker,
+    onSelectInstrument: handleSelectWideInstrument,
+    onChangeTimeframe: setTimeframe,
+    onToggleVwap: () => setShowVwap((v) => !v),
+    onToggleOrb: () => setShowOrb((v) => !v),
+    onTogglePluginOverlays: () => setShowPluginOverlays((v) => !v),
+    onToggleReplay: () => {
+      setReplayOpen((prev) => {
+        if (prev) {
+          setReplaySession(null);
+          setReplayReport(null);
         }
-        newsMarkers={replaySession ? [] : newsMarkers}
-        botSignals={replaySession ? [] : botSignals}
-        onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
-        regime={replaySession ? replaySession.regime : (regimesMap[activeTicker] ?? null)}
-        positions={replaySession ? replaySession.positions : portfolio?.positions}
-        activeOrders={replaySession ? replaySession.active_orders : activeOrders}
-        onReplaceOrder={replaySession ? undefined : (order, price) => { setReplaceInitialPrice(price); setReplaceOrder(order); }}
-        onReplaceStop={replaySession ? undefined : (stop, price) => setStopAction({ stop, price, action: "replace" })}
-        brokerMode={activeBrokerMode}
-        conditionalOrders={replaySession ? [] : conditionalOrdersOverlay}
-        onRiskOrderCreated={(diff) => {
-          setActiveOrderDiff(diff);
-          setOrderDiffs((prev) => [diff, ...prev.filter((d) => d.id !== diff.id)]);
-          pushEvent("ok", `Risk-First черновик OrderDiff создан: ${diff.ticker} ${diff.lots} лот.`);
-        }}
-        onQuickAlert={(tk, px) => void handleQuickAlert(tk, px)}
-        onAskCopilotNews={handleAskCopilotNewsFromChart}
-        onClearAiAnnotations={() => setAiAnnotationsState(null)}
-        onClearBacktestTrades={() => setBacktestOverlay(null)}
-        onDropTicker={
-          replaySession ? undefined : (sym) => handleSelectTickerLinked(sym, chartLinkGroup)
-        }
-        overlays={replaySession ? null : overlays}
-        showVwap={showVwap}
-        onToggleVwap={() => setShowVwap((v) => !v)}
-        showOrb={showOrb}
-        onToggleOrb={() => setShowOrb((v) => !v)}
-        intradayEnabled={intradayEnabled}
-        pluginOverlays={replaySession ? [] : pluginOverlays}
-        showPluginOverlays={showPluginOverlays}
-        onTogglePluginOverlays={() => setShowPluginOverlays((v) => !v)}
-        replayMode={Boolean(replaySession) || replayOpen}
-        showReplayButton={barReplayAllowed}
-        onToggleReplay={() => {
-          setReplayOpen((prev) => {
-            if (prev) {
-              setReplaySession(null);
-              setReplayReport(null);
-            }
-            return !prev;
-          });
-        }}
-      />
-    </div>
-  );
+        return !prev;
+      });
+    },
+    onResetPaper: () => void handleResetPaper(),
+    onScannerFilterChange: setScannerFilter,
+    onRefreshScanner: () => void refreshScanner(scannerFilter),
+    onCaptureChart: handleCaptureChart,
+    onChangeUserLevels: handleChangeUserLevels,
+    onChangeSelection: (next) => {
+      setChartSelection(next);
+      if (!next) {
+        setZoneAnalysisState(null);
+      }
+    },
+    onAnalyzeSelection: handleAnalyzeSelection,
+    onAnalyzeZoneLevels: handleAnalyzeZoneLevels,
+    onClearAiAnnotations: () => setAiAnnotationsState(null),
+    onQuickAlert: (tk, px) => void handleQuickAlert(tk, px),
+    onAskCopilotNewsFromChart: handleAskCopilotNewsFromChart,
+    onAskCopilot: handleAskCopilotNewsPrompt,
+    onOrderDiffCreated: handleManualDiffCreated,
+    onApproveOrderDiff: handleApproveOrderDiff,
+    onRejectOrderDiff: handleRejectOrderDiff,
+    onSaveRiskLimits: handleSaveRiskLimits,
+    onCancelOrder: handleCancelOrder,
+    onCancelAllOrders: handleCancelAllOrders,
+    onReplaceOrder: replaySession
+      ? undefined
+      : (order, price) => {
+          setReplaceInitialPrice(price);
+          setReplaceOrder(order);
+        },
+    onReplaceStop: replaySession
+      ? undefined
+      : (stop, price) => setStopAction({ stop, price, action: "replace" }),
+    onForceExecuteStop: (stop) => setStopAction({ stop, action: "force" }),
+    onCancelFiltered: handleCancelFilteredFromBridge,
+    onFlattenPosition: handleFlattenPosition,
+    onReversePosition: handleReversePosition,
+    onPositionAction: setPositionAction,
+    onOpenCalendar: () => setCalendarOpen(true),
+    onOpenConditionalOrderModal: handleOpenConditionalOrder,
+    onOrderbookPriceClick: handleOrderbookPriceClick,
+    onStagePocket: handleStagePocketFromBridge,
+    onPocketExecuted: () => void refreshTradingData(),
+    onAcceptBotSignal: (sig) => void handleAcceptBotSignal(sig),
+    onToggleAlertSound: handleToggleAlertSound,
+    onRefreshAlerts: refreshAlertsData,
+    onToggleSimulator: handleToggleSimulator,
+    onShowNoiseBound: handleShowAnnotations,
+    onShowOrderDiffOnChart: handleShowDiffOnChart,
+    onShowBacktestTrades: handleShowBacktestTrades,
+    onClearBacktestTrades: () => setBacktestOverlay(null),
+    onNewsUpdated: handleNewsUpdated,
+    onJournalEvent: pushEvent,
+  };
 
   return (
     <div
@@ -2633,7 +2828,10 @@ export function App() {
         tradingHalted={tradingHalted}
         killSwitchBusy={killSwitchBusy}
         leftSidebarOpen={leftSidebarOpen}
-        onToggleLeftSidebar={() => setLeftSidebarOpen((v) => !v)}
+        onToggleLeftSidebar={() => {
+          setLeftSidebarOpen((v) => !v);
+          window.dispatchEvent(new Event("tradecursor:toggle-left-sidebar"));
+        }}
         copilotOpen={copilotOpen}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
         onOpenCopilot={() => {
@@ -2647,6 +2845,7 @@ export function App() {
             }
             return !prev;
           });
+          window.dispatchEvent(new Event("tradecursor:toggle-copilot"));
         }}
         onDetachWindow={handleDetachWindow}
         sessionStatus={sessionStatus}
@@ -2710,293 +2909,25 @@ export function App() {
         </div>
       )}
 
-      {/* Flat Obsidian IDE workspace separated by 1px subtle dividers */}
+      {/* Stage 23 — Autonomous Modular Dockview Widget OS */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
-        {leftSidebarOpen && centerViewType !== "quik_table" && centerViewType !== "bonds" && (
-          <>
-            <div
-              className="h-full shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0 [&>aside]:h-full"
-              style={{ width: layout.leftWidth }}
-            >
-              <LeftSidebar
-                quotes={quotes}
-                portfolio={portfolio}
-                brokerMode={activeBrokerMode}
-                activeTicker={activeTicker}
-                resetBusy={resetBusy}
-                regimes={regimesMap}
-                onSelectTicker={setActiveTicker}
-                onSelectInstrument={handleSelectWideInstrument}
-                universeCounts={universeCounts}
-                onResetPaper={() => void handleResetPaper()}
-                scannerRows={scannerRows}
-                scannerLoading={scannerLoading}
-                scannerFilter={scannerFilter}
-                onScannerFilterChange={setScannerFilter}
-                onRefreshScanner={() => void refreshScanner(scannerFilter)}
-                intradayEnabled={intradayEnabled}
-              />
-            </div>
-
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Изменить ширину левой панели"
-              aria-valuenow={layout.leftWidth}
-              aria-valuemin={PANEL_BOUNDS.leftWidth.min}
-              aria-valuemax={PANEL_BOUNDS.leftWidth.max}
-              data-testid="splitter-left"
-              onPointerDown={(e) => layout.startDrag("left", e)}
-              onDoubleClick={() => layout.resetPanel("left")}
-              title="Перетащите для изменения ширины · двойной клик — сброс"
-              className="group relative w-px shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
-            >
-              <span className="absolute inset-y-0 -left-1 -right-1" />
-            </div>
-          </>
-        )}
-
-        <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
-          {centerViewType === "quik_table" ||
-          centerViewType === "bonds" ||
-          centerViewType === "autopilot" ||
-          centerViewType === "options" ? (
-            <Suspense fallback={<WorkspaceLoadingFallback />}>
-              {centerViewType === "quik_table" ? (
-                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-                  <MarketScreenerView
-                    activeTicker={activeTicker}
-                    onSelectTicker={(nextTicker) => {
-                      setActiveTicker(nextTicker);
-                    }}
-                    onOpenConditionalOrder={(ticker) => handleOpenConditionalOrder(ticker)}
-                    onAskCopilot={handleAskCopilotScreenerPrompt}
-                  />
-                </div>
-              ) : centerViewType === "bonds" ? (
-                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-                  <BondsScreenerView
-                    onAskCopilot={handleAskCopilotScreenerPrompt}
-                    onAiSelectionChange={setWorkspaceAiSelection}
-                  />
-                </div>
-              ) : centerViewType === "autopilot" ? (
-                <AutopilotView
-                  brokerMode={activeBrokerMode}
-                  killSwitchActive={tradingHalted}
-                  onStatusChange={setAutopilotStatus}
-                  onEvent={(kind, msg) => pushEvent(kind, msg)}
-                  onAiSelectionChange={setWorkspaceAiSelection}
-                />
-              ) : (
-                <OptionsView onAiSelectionChange={setWorkspaceAiSelection} />
-              )}
-            </Suspense>
-          ) : (
-            <>
-              {multiChartEnabled ? (
-                <Suspense fallback={<WorkspaceLoadingFallback />}>
-                  <MultiChartView
-                    ticker={activeTicker}
-                    timeframe={timeframe}
-                    companionTicker={companionTicker}
-                    linkGroup={companionLinkGroup}
-                    onChangeLinkGroup={setCompanionLinkGroup}
-                    onChangeCompanionTicker={(sym) => {
-                      setCompanionTicker(sym);
-                      if (companionLinkGroup !== "none" && chartLinkGroup === companionLinkGroup) {
-                        setActiveTicker(sym);
-                      }
-                    }}
-                    onSelectTicker={(sym) => handleSelectTickerLinked(sym, companionLinkGroup)}
-                    mainChart={chartNode}
-                  />
-                </Suspense>
-              ) : (
-                chartNode
-              )}
-
-              <div
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Изменить высоту нижней панели"
-                aria-valuenow={
-                  centerViewType === "analytics"
-                    ? Math.max(layout.bottomHeight, 340)
-                    : layout.bottomHeight
-                }
-                aria-valuemin={PANEL_BOUNDS.bottomHeight.min}
-                aria-valuemax={PANEL_BOUNDS.bottomHeight.max}
-                data-testid="splitter-bottom"
-                onPointerDown={(e) => layout.startDrag("bottom", e)}
-                onDoubleClick={() => layout.resetPanel("bottom")}
-                title="Перетащите для изменения высоты · двойной клик — сброс"
-                className="group relative h-px shrink-0 cursor-row-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
-              >
-                <span className="absolute inset-x-0 -top-1 -bottom-1" />
-              </div>
-
-              <div className="shrink-0 min-h-0 flex flex-col overflow-hidden">
-                <BottomPanel
-                  ticker={activeTicker}
-                  orderbook={orderbook}
-                  microstructure={microstructure}
-                  tape={tape}
-                  activeOrders={activeOrders}
-                  onCancelOrder={handleCancelOrder}
-                  onCancelAllOrders={handleCancelAllOrders}
-                  onJournalEvent={pushEvent}
-                  height={
-                    centerViewType === "analytics"
-                      ? Math.max(layout.bottomHeight, 340)
-                      : layout.bottomHeight
-                  }
-                  hardware={hardware}
-                  mlStatus={mlStatus}
-                  marketStats={health?.market_stats}
-                  events={events}
-                  trades={trades}
-                  orderDiffs={orderDiffs}
-                  riskLimits={riskLimits}
-                  onSaveRiskLimits={handleSaveRiskLimits}
-                  onSelectOrderDiff={handleShowDiffOnChart}
-                  onApproveOrderDiff={handleApproveOrderDiff}
-                  onRejectOrderDiff={handleRejectOrderDiff}
-                  tradingHalted={tradingHalted}
-                  regimes={regimesMap}
-                  onShowNoiseBound={handleShowAnnotations}
-                  onShowBacktestTrades={handleShowBacktestTrades}
-                  showingBacktestTrades={Boolean(activeBacktestTrades && activeBacktestTrades.length > 0)}
-                  selectionStartDate={chartSelection?.from ?? null}
-                  selectionEndDate={chartSelection?.to ?? null}
-                  feedStatus={feedStatus}
-                  simulatorEnabled={simulatorEnabled}
-                  onToggleSimulator={handleToggleSimulator}
-                  onNewsUpdated={handleNewsUpdated}
-                  onAskCopilot={handleAskCopilotNewsPrompt}
-                  onSelectTicker={setActiveTicker}
-                  onDropTicker={(sym) => handleSelectTickerLinked(sym, domLinkGroup)}
-                  enabledModules={enabledModules}
-                  onOpenConditionalOrderModal={handleOpenConditionalOrder}
-                  conditionalOrdersRefreshKey={conditionalOrdersRefreshKey}
-                  onOrderbookPriceClick={handleOrderbookPriceClick}
-                  domLinkGroup={domLinkGroup}
-                  onChangeDomLinkGroup={setDomLinkGroup}
-                  onReplaceOrder={(order, price) => { setReplaceInitialPrice(price); setReplaceOrder(order); }}
-                  onReplaceStop={(stop, price) => setStopAction({ stop, price, action: "replace" })}
-                  onForceExecuteStop={(stop) => setStopAction({ stop, action: "force" })}
-                  onCancelFiltered={async (filter) => {
-                    cancelFilteredAbortRef.current?.abort();
-                    const controller = new AbortController();
-                    cancelFilteredAbortRef.current = controller;
-                    try {
-                      const result = await cancelFilteredOrders(
-                        { ticker: filter.ticker, side: filter.side, include_stops: filter.includeStops, confirm: true, idempotency_key: crypto.randomUUID(), source: "manual" },
-                        controller.signal,
-                      );
-                      if (controller.signal.aborted) return;
-                      pushEvent(result.failed.length > 0 ? "warn" : "ok", `Снято заявок: ${result.cancelled_order_ids.length}, стопов: ${result.cancelled_stop_ids.length}, ошибок: ${result.failed.length}`);
-                      await refreshTradingData();
-                      setConditionalOrdersRefreshKey((key) => key + 1);
-                    } catch (err) {
-                      if (!controller.signal.aborted) {
-                        pushEvent("warn", err instanceof Error ? err.message : "Ошибка фильтрационной отмены заявок");
-                      }
-                    }
-                  }}
-                  onOpenCalendar={() => setCalendarOpen(true)}
-                  onFlattenPosition={handleFlattenPosition}
-                  onReversePosition={handleReversePosition}
-                  onPositionAction={setPositionAction}
-                  onOrderDiffCreated={handleManualDiffCreated}
-                  pocketRefreshKey={conditionalOrdersRefreshKey}
-                  onPocketExecuted={() => void refreshTradingData()}
-                  onStagePocket={async (item) => {
-                    pocketStageAbortRef.current?.abort();
-                    const controller = new AbortController();
-                    pocketStageAbortRef.current = controller;
-                    const { createPocketItem } = await import("./lib/pocketApi");
-                    await createPocketItem(item, controller.signal);
-                    if (controller.signal.aborted) return;
-                    setConditionalOrdersRefreshKey((key) => key + 1);
-                    pushEvent("ok", `${item.ticker} добавлен в Transaction Pocket`);
-                  }}
-                  brokerError={brokerError}
-                  brokerMode={activeBrokerMode}
-                  activePosition={
-                    portfolio?.positions.find(
-                      (p) => p.ticker.toUpperCase() === activeTicker.toUpperCase(),
-                    ) ?? null
-                  }
-                  liveBotSignals={botSignals}
-                  onAcceptBotSignal={(sig) => void handleAcceptBotSignal(sig)}
-                  alerts={alerts}
-                  alertEvents={alertEvents}
-                  lastPrice={activeQuote?.last_price ?? null}
-                  alertSoundEnabled={alertSoundEnabled}
-                  onToggleAlertSound={handleToggleAlertSound}
-                  onRefreshAlerts={refreshAlertsData}
-                />
-              </div>
-            </>
-          )}
-        </div>
-
-        {copilotOpen && copilotAllowed && (
-          <>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Изменить ширину AI Copilot"
-              aria-valuenow={layout.copilotWidth}
-              aria-valuemin={PANEL_BOUNDS.copilotWidth.min}
-              aria-valuemax={PANEL_BOUNDS.copilotWidth.max}
-              data-testid="splitter-copilot"
-              onPointerDown={(e) => layout.startDrag("copilot", e)}
-              onDoubleClick={() => layout.resetPanel("copilot")}
-              title="Перетащите для изменения ширины · двойной клик — сброс"
-              className="group relative w-px shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[var(--color-accent)] transition-colors"
-            >
-              <span className="absolute inset-y-0 -left-1 -right-1" />
-            </div>
-            <div
-              className="h-full shrink-0 flex min-h-0 overflow-hidden [&>aside]:w-full [&>aside]:min-w-0 [&>aside]:h-full"
-              style={{ width: layout.copilotWidth }}
-            >
-              <Suspense fallback={<WorkspaceLoadingFallback />}>
-                <CopilotPanel
-                    open={copilotOpen}
-                    activeTicker={activeTicker}
-                    timeframe={timeframe}
-                    hardware={hardware}
-                    mlStatus={mlStatus}
-                    inputRef={copilotInputRef}
-                    onClose={() => setCopilotOpen(false)}
-                    tickers={quotes}
-                    messages={copilotMessages}
-                    loading={copilotLoading}
-                    tradingHalted={tradingHalted}
-                    modelHubStatus={modelHubStatus}
-                    pendingAttachment={pendingAttachment}
-                    onClearAttachment={() => setPendingAttachment(null)}
-                    onAttachScreenshot={setPendingAttachment}
-                    onSendMessage={handleSendCopilotMessage}
-                    onClearHistory={handleClearCopilotHistory}
-                    onOpenModelHub={() => setModelHubOpen(true)}
-                    onShowDiffOnChart={handleShowDiffOnChart}
-                    onApproveDiff={handleApproveOrderDiff}
-                    onRejectDiff={handleRejectOrderDiff}
-                    diffBusyId={diffBusyId}
-                    chartContext={chartContext}
-                    onClearSelection={() => setChartSelection(null)}
-                    onShowAnnotations={handleShowAnnotations}
-                    activeToolsCount={modulesStatus?.active_copilot_tools_count}
-                    totalToolsCount={modulesStatus?.total_copilot_tools_count}
-                    workspaceAiContext={workspaceAiContext}
-                />
-              </Suspense>
-            </div>
-          </>
+        {autopilotFallbackOpen ? (
+          <Suspense fallback={<WorkspaceLoadingFallback />}>
+            <AutopilotView
+              brokerMode={activeBrokerMode}
+              killSwitchActive={tradingHalted}
+              onStatusChange={setAutopilotStatus}
+              onEvent={(kind, msg) => pushEvent(kind, msg)}
+              onAiSelectionChange={setWorkspaceAiSelection}
+            />
+          </Suspense>
+        ) : (
+          <ModularWorkspaceHost
+            workspace={activeWorkspace}
+            bridgeBase={workspaceBridgeBase}
+            onWorkspaceLayoutSaved={handleWorkspaceLayoutSaved}
+            onJournalEvent={pushEvent}
+          />
         )}
       </main>
 
@@ -3130,6 +3061,11 @@ export function App() {
           onOpenCalendar={() => setCalendarOpen(true)}
           onOpenPocket={() => window.dispatchEvent(new Event("tradecursor:open-pocket"))}
           onDownloadDiagnostics={() => void handleDownloadDiagnostics()}
+          onOpenWidgetCatalog={() => window.dispatchEvent(new Event("tradecursor:open-widget-catalog"))}
+          onApplyLayoutPreset={(presetId) =>
+            window.dispatchEvent(new CustomEvent("tradecursor:apply-layout-preset", { detail: { presetId } }))
+          }
+          onResetLayout={() => window.dispatchEvent(new Event("tradecursor:reset-layout"))}
         />
         </Suspense>
       )}

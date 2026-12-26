@@ -145,6 +145,8 @@ export interface BottomPanelProps {
   pocketRefreshKey?: number;
   onStagePocket?: (item: import("../types/api").PocketItemInput) => Promise<void> | void;
   onPocketExecuted?: () => void;
+  /** Fill parent Dockview pane height instead of using fixed bottom-dock pixel height. */
+  fillContainer?: boolean;
 }
 
 function calcMaxTotal(bids: OrderbookLevel[], asks: OrderbookLevel[]): number {
@@ -337,6 +339,7 @@ export function BottomPanel({
   onCancelAllOrders,
   onJournalEvent,
   height,
+  fillContainer = false,
   hardware,
   mlStatus,
   marketStats,
@@ -949,17 +952,20 @@ export function BottomPanel({
     }
   };
 
-  const panelHeightClass =
-    height !== undefined
-      ? ""
-      : `${expanded ? "h-[390px]" : "h-[232px]"} transition-[height] duration-150`;
+  const panelHeightClass = fillContainer
+    ? "flex-1 h-full min-h-0"
+    : height !== undefined
+      ? "shrink-0"
+      : `${expanded ? "h-[390px]" : "h-[232px]"} shrink-0 transition-[height] duration-150`;
   const panelStyle =
-    height !== undefined ? { height: expanded ? Math.max(height, 390) : height } : undefined;
+    !fillContainer && height !== undefined
+      ? { height: expanded ? Math.max(height, 390) : height }
+      : undefined;
 
   return (
     <section
       style={panelStyle}
-      className={`${panelHeightClass} shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden`}
+      className={`${panelHeightClass} bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden`}
     >
       {/* Flat IDE Header Tabs (VS Code / Cursor / Antigravity style) */}
       <div className="h-9 shrink-0 border-b border-[var(--border-subtle)] px-2.5 flex items-center justify-between gap-2 overflow-hidden">

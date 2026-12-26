@@ -1170,7 +1170,12 @@ export interface UserWorkspace {
   name: string;
   description: string;
   view_type: WorkspaceViewType;
-  layout: WorkspaceLayout;
+  layout_version?: number;
+  layout:
+    | import("../lib/workspaceLayoutApi").ModularWorkspaceLayoutV1
+    | WorkspaceLayout
+    | Record<string, unknown>
+    | null;
   is_default: boolean;
   sort_order: number;
   created_at: string;

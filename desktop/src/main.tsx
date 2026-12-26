@@ -4,7 +4,9 @@ import "@fontsource-variable/inter";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
+import "dockview/dist/styles/dockview.css";
 import "./index.css";
+import "./styles/dockview-obsidian.css";
 import { App } from "./App";
 import { parseDetachParams } from "./lib/tearoff";
 

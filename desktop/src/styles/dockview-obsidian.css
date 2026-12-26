@@ -1,0 +1,83 @@
+/* TradeCursor — Obsidian IDE theme overrides for Dockview v4 */
+/* Uses strictly tokens from desktop/src/styles/tokens.css (zero box-in-box clutter). */
+
+.dockview-theme-obsidian {
+  --dv-paneview-active-outline-color: var(--color-accent);
+  --dv-tabs-and-actions-container-font-size: 11px;
+  --dv-tabs-and-actions-container-height: 28px;
+  --dv-drag-over-background-color: var(--color-accent-tint);
+  --dv-drag-over-border-color: var(--color-accent);
+  --dv-tabs-container-scrollbar-color: rgba(255, 255, 255, 0.14);
+  --dv-icon-hover-background-color: var(--bg-hover);
+  --dv-floating-box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
+  --dv-overlay-z-index: 60;
+
+  --dv-group-view-background-color: var(--bg-canvas);
+  --dv-tabs-and-actions-container-background-color: var(--bg-surface);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg-canvas);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg-surface);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg-canvas);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-surface);
+  --dv-tab-divider-color: var(--border-subtle);
+  --dv-activegroup-visiblepanel-tab-color: var(--text-primary);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-separator-border: var(--border-subtle);
+  --dv-paneview-header-border-color: var(--border-subtle);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--color-accent);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.08s;
+  --dv-background-color: var(--bg-canvas);
+  --dv-color-abyss: var(--bg-canvas);
+}
+
+.dockview-theme-obsidian .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--border-subtle);
+  min-height: 28px;
+  height: 28px;
+}
+
+.dockview-theme-obsidian .dv-tab {
+  padding: 0 6px;
+  min-width: 0;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dockview-theme-obsidian .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -1.5px 0 var(--color-accent);
+}
+
+.dockview-theme-obsidian .dv-content-container {
+  background-color: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.dockview-theme-obsidian .dv-groupview {
+  border-radius: 0;
+}
+
+.dockview-theme-obsidian .dv-resize-container {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.dockview-theme-obsidian .dv-sash-container .dv-sash {
+  background-color: transparent;
+}
+
+.dockview-theme-obsidian .dv-sash-container .dv-sash:hover {
+  background-color: var(--color-accent);
+  opacity: 0.65;
+}
+
+.dockview-theme-obsidian .dv-default-tab-action {
+  display: none;
+}
+
+.dockview-theme-obsidian .dv-watermark {
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}

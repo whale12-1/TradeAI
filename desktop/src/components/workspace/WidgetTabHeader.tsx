@@ -1,0 +1,108 @@
+import type { IDockviewPanelHeaderProps } from "dockview";
+import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
+import { useState } from "react";
+import { DEFAULT_WIDGET_CATALOG } from "../../lib/workspaceLayoutApi";
+import { openDetachedWindow } from "../../lib/tearoff";
+import { LinkGroupPicker } from "../ui/LinkGroupPicker";
+import { useWorkspaceBridge, type DockableWidgetPanelParams } from "./WorkspaceBridgeContext";
+
+const CATALOG_BY_TYPE = new Map(DEFAULT_WIDGET_CATALOG.map((item) => [item.widget_type, item]));
+
+export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHeaderProps<DockableWidgetPanelParams>) {
+  const bridge = useWorkspaceBridge();
+  const cfg = bridge.getWidgetConfig(params.instanceId);
+  const widgetType = cfg?.widget_type ?? params.widgetType;
+  const meta = CATALOG_BY_TYPE.get(widgetType);
+  const title = cfg?.title || params.title || meta?.label || widgetType;
+  const linkGroup = cfg?.link_group ?? params.linkGroup ?? "none";
+  const ticker = cfg?.ticker ?? params.ticker ?? null;
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  const toggleMaximize = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (containerApi.hasMaximizedGroup()) {
+      containerApi.exitMaximizedGroup();
+      setIsMaximized(false);
+    } else {
+      api.group?.api.maximize();
+      setIsMaximized(true);
+    }
+  };
+
+  const handleTearOff = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const kind = widgetType === "dom_pro" ? "dom" : "chart";
+    void openDetachedWindow({
+      kind,
+      ticker: ticker || bridge.activeTicker,
+      link: linkGroup,
+    });
+  };
+
+  const handleClose = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    bridge.closeWidget(params.instanceId);
+  };
+
+  return (
+    <div
+      data-testid={`widget-tab-${params.instanceId}`}
+      className="flex h-full items-center gap-1.5 px-1 text-[11px] select-none min-w-0"
+    >
+      <span className="truncate font-medium text-[var(--text-primary)]">{title}</span>
+      {meta?.supports_ticker && ticker && (
+        <span className="shrink-0 rounded bg-white/[0.06] px-1 text-[9.5px] font-medium text-[var(--text-secondary)]">
+          {ticker}
+        </span>
+      )}
+      {meta?.supports_link_group && (
+        <span
+          className="shrink-0 flex items-center"
+          onClick={(e) => e.stopPropagation()}
+          data-testid={`widget-link-${params.instanceId}`}
+        >
+          <LinkGroupPicker
+            value={linkGroup}
+            onChange={(next) => bridge.updateWidgetConfig(params.instanceId, { link_group: next })}
+          />
+        </span>
+      )}
+      <button
+        type="button"
+        data-testid={`widget-maximize-${params.instanceId}`}
+        aria-label={isMaximized ? "Восстановить панель" : "Развернуть панель"}
+        title={isMaximized ? "Восстановить" : "Развернуть"}
+        onClick={toggleMaximize}
+        className="h-4 w-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+      >
+        {isMaximized ? (
+          <Minimize2 className="h-3 w-3" strokeWidth={1.5} />
+        ) : (
+          <Maximize2 className="h-3 w-3" strokeWidth={1.5} />
+        )}
+      </button>
+      {meta?.supports_tearoff && (
+        <button
+          type="button"
+          data-testid={`widget-tearoff-${params.instanceId}`}
+          aria-label="Вынести в отдельное окно"
+          title="Вынести в отдельное окно"
+          onClick={handleTearOff}
+          className="h-4 w-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+        >
+          <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
+        </button>
+      )}
+      <button
+        type="button"
+        data-testid={`widget-close-${params.instanceId}`}
+        aria-label="Закрыть виджет"
+        title="Закрыть"
+        onClick={handleClose}
+        className="h-4 w-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--color-down)] cursor-pointer shrink-0"
+      >
+        <X className="h-3 w-3" strokeWidth={1.5} />
+      </button>
+    </div>
+  );
+}

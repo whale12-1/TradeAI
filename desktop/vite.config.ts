@@ -35,6 +35,7 @@ export default defineConfig({
           "vendor-react": ["react", "react-dom"],
           "vendor-charts": ["lightweight-charts"],
           "vendor-icons": ["lucide-react"],
+          "vendor-dockview": ["dockview", "dockview-core"],
         },
       },
     },

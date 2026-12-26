@@ -75,6 +75,10 @@ interface CommandPaletteProps {
   onOpenPocket?: () => void;
   /** Stage 22-2B — authenticated sanitized diagnostics ZIP download. */
   onDownloadDiagnostics?: () => void;
+  /** Stage 23 — modular workspace catalog, presets, and reset. */
+  onOpenWidgetCatalog?: () => void;
+  onApplyLayoutPreset?: (presetId: "classic" | "scalping" | "quad_charts" | "ai_research" | "bonds") => void;
+  onResetLayout?: () => void;
 }
 
 type CommandGroup = "actions" | "profiles" | "workspaces" | "timeframes" | "tickers" | "remote";
@@ -239,6 +243,9 @@ export function CommandPalette({
   onOpenNotificationSettings,
   onOpenPocket,
   onDownloadDiagnostics,
+  onOpenWidgetCatalog,
+  onApplyLayoutPreset,
+  onResetLayout,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -347,6 +354,73 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      ...(onOpenWidgetCatalog
+        ? [
+            {
+              id: "action-open-widget-catalog",
+              group: "actions" as const,
+              label: "+ Виджет (каталог модулей)",
+              sublabel: "Добавить график, DOM Pro, скринер, новости или AI-виджет",
+              keywords: "widget виджет добавить каталог модуль dockview",
+              execute: onOpenWidgetCatalog,
+            },
+          ]
+        : []),
+      ...(onApplyLayoutPreset
+        ? [
+            {
+              id: "action-preset-classic",
+              group: "actions" as const,
+              label: "Раскладка: Классический",
+              keywords: "layout preset раскладка классический classic",
+              execute: () => onApplyLayoutPreset("classic"),
+            },
+            {
+              id: "action-preset-scalping",
+              group: "actions" as const,
+              label: "Раскладка: Скальпинг",
+              sublabel: "2 графика + 2 DOM Pro + заявки и карман",
+              keywords: "layout preset раскладка скальпинг scalping dom",
+              execute: () => onApplyLayoutPreset("scalping"),
+            },
+            {
+              id: "action-preset-quad-charts",
+              group: "actions" as const,
+              label: "Раскладка: 4 графика",
+              sublabel: "Сетка 2×2 с независимыми инструментами",
+              keywords: "layout preset раскладка 4 графика quad charts",
+              execute: () => onApplyLayoutPreset("quad_charts"),
+            },
+            {
+              id: "action-preset-ai-research",
+              group: "actions" as const,
+              label: "Раскладка: AI-исследование",
+              sublabel: "График, скринер, новости и широкий Copilot",
+              keywords: "layout preset раскладка ai исследование research",
+              execute: () => onApplyLayoutPreset("ai_research"),
+            },
+            {
+              id: "action-preset-bonds",
+              group: "actions" as const,
+              label: "Раскладка: Облигации",
+              sublabel: "ОФЗ/ВДО, график, портфель и карман",
+              keywords: "layout preset раскладка облигации bonds офз",
+              execute: () => onApplyLayoutPreset("bonds"),
+            },
+          ]
+        : []),
+      ...(onResetLayout
+        ? [
+            {
+              id: "action-reset-layout",
+              group: "actions" as const,
+              label: "Сбросить раскладку",
+              sublabel: "Вернуть текущий рабочий стол к стандартной сетке",
+              keywords: "reset layout сбросить раскладка сетка",
+              execute: onResetLayout,
+            },
+          ]
+        : []),
       ...(onOpenPocket ? [{ id: "action-pocket", group: "actions" as const, label: "Transaction Pocket", sublabel: "Проверить и исполнить пакет ручных заявок", keywords: "pocket карман пакет заявки", execute: onOpenPocket }] : []),
       ...(onOpenNotifications ? [{ id: "action-notifications", group: "actions" as const, label: "Центр уведомлений", keywords: "уведомления события notifications", execute: onOpenNotifications }] : []),
       ...(onOpenNotificationSettings ? [{ id: "action-notification-settings", group: "actions" as const, label: "Настройки уведомлений", keywords: "telegram webhook sound toast настройки", execute: onOpenNotificationSettings }] : []),
@@ -628,6 +702,9 @@ export function CommandPalette({
     onOpenNotificationSettings,
     onOpenPocket,
     onDownloadDiagnostics,
+    onOpenWidgetCatalog,
+    onApplyLayoutPreset,
+    onResetLayout,
   ]);
 
   const remotePaletteItems = useMemo<PaletteItem[]>(() => {
