@@ -819,8 +819,8 @@ class AiOperatorService:
             ".quantize(Decimal('0.01'))\n"
             "    last_close = closes[-1]\n"
             '    tone = "positive" if last_close >= avg_price else "negative"\n'
-            '    ctx.add_overlay(ticker, label="AI SMA20", price=str(avg_price), '
-            'color="#3B82F6", style="dashed")\n'
+            '    ctx.add_overlay(label="AI SMA20", price=str(avg_price), '
+            'color="#3B82F6", style="dashed", ticker=ticker)\n'
             '    ctx.set_screener_badge(ticker, "AI SMA", str(avg_price), tone=tone)\n'
             '    ctx.log(ticker + ": AI SMA20 = " + str(avg_price))\n'
         )

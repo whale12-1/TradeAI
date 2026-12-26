@@ -1,5 +1,12 @@
 # TradeCursor — Architecture & ADRs
 
+## Stage 24 — Mature AI Layer ("Cursor for Traders")
+
+- **AI Operator (`services/ai_operator.py`, `api/routers/ai_operator.py`):** Converts natural-language requests into 6 strictly validated workspace artifact kinds (`screener_filter`, `screener_format_rule`, `alert_draft`, `chart_annotation_draft`, `pocket_draft_bundle`, `python_plugin_draft`). Plugin drafts pass both static AST validation and bounded `spawn` sandbox dry-runs (`PluginManager.dry_run_source_async`, zero disk writes). Proposals are read-only; applying requires explicit human `confirm=True` and `source="manual"` (`ai_to_money_blocked` audit on non-human sources, `tinvest_readonly` block on pocket staging, zero broker order submissions). Exposed via `/api/v1/ai/operator/*`, `/api/v1/copilot/chat`, and `/api/v1/ai/chat`.
+- **Widget Context, Citations, Live `ai_widget` & Playbooks (`domain/ai_widgets.py`, `services/ai_widgets.py`, `services/ai_playbooks.py`, `api/routers/ai_workspace.py`):** Persistent declarative read-only AI widgets (`kpi_grid | data_table | comparison_table | brief_card`, strict float/HTML/script/secret-key rejection, `<= 64 KiB`), clickable widget citations (`[DOM Pro · SBER]`, etc.), `+ В ИИ` tab context attachment, and 4 built-in + custom `/skills` playbooks (`/утро`, `/разбор-дня`, `/скринер`, `/квант`). Integrated backwards-compatibly into `ConfigBundleV1` export/import and live Dockview reload persistence (`AiWidgetPanel.tsx`, `PlaybooksManagerModal.tsx`).
+- **Iterative Quant Investigator (`services/quant_investigator.py`, `api/routers/quant.py`):** Bounded `<= 3` iteration research loop calling `bots/search.py` and `bots/robustness.py` (frozen `runner.py`/`evaluator.py` untouched) with deterministic `SignalFunnel` bottleneck diagnosis, honest verdicts (`SHADOW_CANDIDATE_FOUND | WATCH_ONLY | NO_ROBUST_EDGE`), `prune_telemetry_tables` retention, pinnable comparison table widget, and explicit SHADOW-only human adoption.
+- **Local Read-Only MCP Server (`mcp/server.py`, `api/routers/mcp.py`):** JSON-RPC 2.0 Streamable HTTP endpoint (`POST /api/v1/mcp` + `GET /api/v1/mcp/info`) guarded by `X-Session-Token` (401) and unconditional loopback restriction (403). Exposes 12 strict read-only tools with exact `Decimal` string serialization and `redact_secrets`; mutating/unknown tool calls return `-32601` and log `ai_to_money_blocked`. Settings UI (`McpServerSection.tsx`) shows only `<TRADECURSOR_SESSION_TOKEN>`.
+
 ## Stage 23 — Autonomous Modular Workspace (`dockview` Widget OS) & Chart Drawing Tools
 
 - **Chart Drawing Tools:** `services/chart.py` and `ChartDrawingOverlay`/`ChartToolsLayer` support `horizontal_level`, `trendline`, `parallel_channel`, `rectangle`, and `fib_retracement`. All channel rail offsets and Fibonacci levels (`0 | 0.236 | 0.382 | 0.5 | 0.618 | 0.786 | 1`) are computed strictly in backend `Decimal` and serialized as plain strings.
@@ -39,7 +46,8 @@ flowchart TB
     subgraph L3["Layer 3: Local Backend Service (FastAPI / Python 3.12 / uv)"]
         AUTH["Session Auth Middleware\nX-Session-Token + loopback CORS"]
         API["REST /api/v1/* + WS /ws/market"]
-        SVC["Services: MarketHub (Push/REST), RiskEngine, ScreenerService (formulas),\nNotification Center, Reconciliation, ProxySettings, Diagnostics"]
+        SVC["Services: MarketHub (Push/REST), RiskEngine, ScreenerService (formulas),\nAI Operator, AiWidget/Playbooks, Quant Investigator, Notification Center, Reconciliation, ProxySettings, Diagnostics"]
+        MCP["Local Read-Only MCP Server\nPOST /api/v1/mcp (JSON-RPC 2.0 · 12 RO tools · loopback + X-Session-Token)"]
         DOM["Domain (pure Decimal)\nP&L, fees, lot sizing, indicators, orderbook metrics,\nscreener formula AST, exchange specs"]
         BRK["Brokers\nPaperBrokerAdapter | TInvestAdapter | TInvestPushStream (wss/https)"]
         ML["ML Scaffold (PyTorch CPU-only)\nnever competes with LLM slot"]
@@ -61,6 +69,7 @@ flowchart TB
     L2 <-->|REST + WS + X-Session-Token| AUTH
     L2 <-->|Tauri IPC| IPC
     AUTH --> API --> SVC
+    AUTH --> MCP --> SVC
     SVC --> DOM
     SVC --> BRK
     SVC --> ML
@@ -156,6 +165,7 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 | **Stage 22-3A** | Master `antitilt_enabled` toggle (audited `antitilt_toggled`; `RiskEngine` + Pre-Trade Coach bypass only), complete outbound proxy coverage (ROPD, ZCYC, Telegram/webhook, `wss://` push) and documentation sync. | **Done** |
 | **Phase 1 & 2** | Full-stack bug audit & hardening (13 backend fixes + desktop abort/readonly/escape hardening + 0 React `act()` warnings) and complete Chart Drawing Tools (`trendline`, `parallel_channel`, `rectangle`, `fib_retracement` with backend `Decimal` levels). | **Done** |
 | **Stage 23** | Autonomous Modular Workspace (`dockview@4.13.1` Widget OS): backend `ModularWorkspaceLayoutV1` contracts, widget catalog, SQLite migration, `ConfigBundleV1` integration; desktop `WidgetRegistry` (15 widgets), `WidgetTabHeader` color linking, `WidgetCatalogDrawer`, 5 built-in presets, debounced persistence/reset, and live Playwright acceptance (`ui-check-stage23.mjs`). | **Done** |
+| **Stage 24** | Mature AI Layer ("Cursor for Traders"): **24A** AI Operator (6 validated artifact kinds, AST + `spawn` sandbox plugin dry-run, manual-only apply, `AiArtifactCard`); **24B** `+ В ИИ` widget context, clickable citations, live declarative `ai_widget`, 4 built-in + custom `/skills` playbooks, `ConfigBundleV1`; **24C** Iterative Quant Investigator (SHADOW-only adoption, frozen bots untouched) + Local Read-Only MCP Server (12 RO tools, loopback + `X-Session-Token`); **24D** live Playwright acceptance (`ui-check-stage24.mjs`) across 3 viewports + UX/sandbox fixes. | **Done** |
 
 ### Stage 20B UI boundary
 - Financial and margin values remain backend `Decimal` strings; Desktop only performs locale formatting (`null → —`, zero preserved, Russian decimal comma, tabular numerals).

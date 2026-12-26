@@ -150,6 +150,7 @@ def test_sqlite_retention_pruning_enforces_age_and_row_cap() -> None:
         "perpetual_basis_snapshots_deleted": 0,
         "option_iv_snapshots_deleted": 0,
         "notifications_deleted": 0,
+        "quant_research_runs_deleted": 0,
     }
     engine.dispose()
 
