@@ -88,7 +88,7 @@ def _make_app(
 
 
 def test_tactical_strategies_registered_and_prefix_invariant() -> None:
-    assert len(BOT_STRATEGY_IDS) == 24
+    assert len(BOT_STRATEGY_IDS) == 28
     for sid in TACTICAL_STRATEGY_IDS:
         assert sid in BOT_STRATEGY_IDS
         assert sid in STRATEGIES_BY_ID

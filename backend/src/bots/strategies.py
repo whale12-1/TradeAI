@@ -72,6 +72,10 @@ BOT_STRATEGY_IDS: tuple[str, ...] = (
     "tactical_dated_vol_breakout",
     "tactical_asymmetric_carry_trend",
     "tactical_intraday_e2c_impulse",
+    "structural_ofz_curve_rotation",
+    "structural_vdo_carry_shield",
+    "structural_perp_short_carry_trend",
+    "structural_cross_asset_dispersion",
 )
 
 SESSION_BUCKETS: tuple[SessionBucket, ...] = ("morning", "main", "evening")
@@ -1708,6 +1712,12 @@ class FortsParabolicShortCarryStrategy(BotStrategy):
         return None
 
 
+from src.bots.structural_strategies import (  # noqa: E402
+    StructuralCrossAssetDispersionStrategy,
+    StructuralOfzCurveRotationStrategy,
+    StructuralPerpShortCarryTrendStrategy,
+    StructuralVdoCarryShieldStrategy,
+)
 from src.bots.tactical_strategies import (  # noqa: E402
     TacticalAsymmetricCarryTrendStrategy,
     TacticalDatedVolBreakoutStrategy,
@@ -1739,6 +1749,10 @@ STRATEGIES: tuple[BotStrategy, ...] = (
     TacticalDatedVolBreakoutStrategy(),
     TacticalAsymmetricCarryTrendStrategy(),
     TacticalIntradayE2cImpulseStrategy(),
+    StructuralOfzCurveRotationStrategy(),
+    StructuralVdoCarryShieldStrategy(),
+    StructuralPerpShortCarryTrendStrategy(),
+    StructuralCrossAssetDispersionStrategy(),
 )
 
 STRATEGIES_BY_ID: dict[str, BotStrategy] = {s.id: s for s in STRATEGIES}

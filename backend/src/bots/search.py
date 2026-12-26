@@ -771,6 +771,10 @@ def build_strategy(params: CandidateParams) -> BotStrategy:
         "tactical_dated_vol_breakout",
         "tactical_asymmetric_carry_trend",
         "tactical_intraday_e2c_impulse",
+        "structural_ofz_curve_rotation",
+        "structural_vdo_carry_shield",
+        "structural_perp_short_carry_trend",
+        "structural_cross_asset_dispersion",
     ):
         return STRATEGIES_BY_ID[strategy_id]
     raise ValueError(f"Неизвестная стратегия бота: {strategy_id}")

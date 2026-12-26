@@ -737,7 +737,7 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
     runner, engine, _ = _build_runner(tmp_path, _orb_loss_candles())
     try:
         tournament = runner.get_tournament()
-        assert tournament["total_bots"] == 24
+        assert tournament["total_bots"] == 28
         assert {
             "orb_rvol",
             "vwap_pullback",
@@ -763,10 +763,14 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
             "tactical_dated_vol_breakout",
             "tactical_asymmetric_carry_trend",
             "tactical_intraday_e2c_impulse",
+            "structural_ofz_curve_rotation",
+            "structural_vdo_carry_shield",
+            "structural_perp_short_carry_trend",
+            "structural_cross_asset_dispersion",
         } == {b["bot_id"] for b in tournament["bots"]}
         assert all(b["mode"] == "STOPPED" for b in tournament["bots"])
         assert tournament["global_kill_switch"] is False
-        assert len(tournament["strategies"]) == 24
+        assert len(tournament["strategies"]) == 28
 
         # Enable SHADOW with a tiny per-bot daily stop-limit before replay.
         shadow = runner.set_mode(
@@ -835,10 +839,10 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
             )
         )
         full = runner.get_analytics()
-        assert len(full["bots"]) == 24
+        assert len(full["bots"]) == 28
         matrix = full["correlation"]["matrix"]
-        assert len(matrix) == 24
-        assert all(len(row) == 24 for row in matrix)
+        assert len(matrix) == 28
+        assert all(len(row) == 28 for row in matrix)
         assert matrix[0][0] == "1.00"
         assert full["correlation"]["bot_ids"] == [
             "orb_rvol",
@@ -865,6 +869,10 @@ def test_runner_tournament_replay_modes_and_daily_stop_limit(tmp_path: Path) -> 
             "tactical_dated_vol_breakout",
             "tactical_asymmetric_carry_trend",
             "tactical_intraday_e2c_impulse",
+            "structural_ofz_curve_rotation",
+            "structural_vdo_carry_shield",
+            "structural_perp_short_carry_trend",
+            "structural_cross_asset_dispersion",
         ]
     finally:
         engine.dispose()
@@ -931,7 +939,7 @@ def test_bots_router_end_to_end(tmp_path: Path) -> None:
         r = client.get("/api/v1/bots/tournament")
         assert r.status_code == 200
         data = r.json()
-        assert data["total_bots"] == 24
+        assert data["total_bots"] == 28
         assert data["global_kill_switch"] is False
 
         r = client.post(
