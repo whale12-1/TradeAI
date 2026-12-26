@@ -95,3 +95,50 @@ export interface PlaybookRunResponse {
   provider: string;
   as_of_utc: string;
 }
+
+export type ReasoningStepType = "INFO" | "SUCCESS" | "WARNING" | "ERROR";
+
+export interface ReasoningStepEvent {
+  step_id: string;
+  event_type: ReasoningStepType;
+  message: string;
+  details?: Record<string, unknown> | null;
+  ts_utc: string;
+}
+
+export interface SecondaryWidgetContext {
+  instance_id: string;
+  widget_type: WidgetType;
+  title: string;
+  ticker?: string | null;
+  ai_visible: boolean;
+}
+
+export interface TraderRulesView {
+  content_markdown: string;
+  updated_at?: string | null;
+  byte_length: number;
+  max_bytes: number;
+  rules_count: number;
+  checklist: string[];
+}
+
+export interface AiStructuredFeedbackPayload {
+  trace_id: string;
+  vote: "thumbs_up" | "thumbs_down";
+  tags?: string[];
+  comment?: string;
+  message_id?: string | null;
+  corrected_answer?: string | null;
+}
+
+export interface AiStructuredFeedbackView {
+  id: number;
+  trace_id: string;
+  message_id?: string | null;
+  vote: "thumbs_up" | "thumbs_down";
+  tags: string[];
+  comment: string;
+  created_at: string;
+  updated_at: string;
+}

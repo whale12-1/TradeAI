@@ -79,8 +79,9 @@ interface CommandPaletteProps {
   onOpenWidgetCatalog?: () => void;
   onApplyLayoutPreset?: (presetId: "classic" | "scalping" | "quad_charts" | "ai_research" | "bonds") => void;
   onResetLayout?: () => void;
-  /** Stage 24 — AI Playbooks, Quant Investigator, and Read-Only MCP Server. */
+  /** Stage 24/25 — AI Playbooks, Trader Rules, Quant Investigator, and Read-Only MCP Server. */
   onOpenPlaybooks?: () => void;
+  onOpenTraderRules?: () => void;
   onOpenQuantInvestigator?: () => void;
 }
 
@@ -250,6 +251,7 @@ export function CommandPalette({
   onApplyLayoutPreset,
   onResetLayout,
   onOpenPlaybooks,
+  onOpenTraderRules,
   onOpenQuantInvestigator,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -440,6 +442,18 @@ export function CommandPalette({
               sublabel: "Утренний брифинг, разбор дня, скринер, квант",
               keywords: "playbooks skills плейбуки утро разбор скринер квант ai",
               execute: onOpenPlaybooks,
+            },
+          ]
+        : []),
+      ...(onOpenTraderRules
+        ? [
+            {
+              id: "action-trader-rules",
+              group: "actions" as const,
+              label: "Правила трейдера (.traderules)",
+              sublabel: "Персональные Markdown-правила для AI Copilot и Pre-Trade Coach",
+              keywords: "traderules rules правила трейдера markdown coach ai",
+              execute: onOpenTraderRules,
             },
           ]
         : []),
@@ -696,6 +710,7 @@ export function CommandPalette({
   }, [
     quotes,
     onOpenPlaybooks,
+    onOpenTraderRules,
     onOpenQuantInvestigator,
     activeTicker,
     activeTimeframe,

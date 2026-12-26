@@ -95,6 +95,7 @@ class PreTradeCoachResponse(DecimalModel):
     execution_blocked: Literal[True] = True
     as_of: datetime
     data_issues: list[DataIssue] = Field(default_factory=list)
+    rule_checklist: list[str] = Field(default_factory=list)
 
 
 class JournalReviewRequest(BaseModel):
@@ -128,6 +129,7 @@ class JournalReviewResponse(DecimalModel):
     execution_blocked: Literal[True] = True
     as_of: datetime
     data_issues: list[DataIssue] = Field(default_factory=list)
+    rule_checklist: list[str] = Field(default_factory=list)
 
 
 class TerminalBrief(DecimalModel):
@@ -208,6 +210,7 @@ class DailyBriefResponse(DecimalModel):
     execution_blocked: Literal[True] = True
     as_of: datetime
     data_issues: list[DataIssue] = Field(default_factory=list)
+    rule_checklist: list[str] = Field(default_factory=list)
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -263,6 +266,7 @@ class AiAdvisor:
         model_hub: Any | None = None,
         clock: Callable[[], datetime] | None = None,
         antitilt_enabled_provider: Callable[[], bool] | None = None,
+        trader_rules_service: Any | None = None,
     ) -> None:
         self._market_store = market_store
         self._hub = hub
@@ -275,6 +279,7 @@ class AiAdvisor:
         self._model_hub = model_hub
         self._clock = clock or (lambda: datetime.now(tz=UTC))
         self._antitilt_enabled_provider = antitilt_enabled_provider
+        self._trader_rules = trader_rules_service
 
     def _antitilt_enabled(self) -> bool:
         """Resolve the master anti-tilt toggle; fail-safe to enabled on provider errors."""
@@ -476,6 +481,12 @@ class AiAdvisor:
             summary,
             {"verdict": verdict, "score": score, "warnings": [w.model_dump() for w in warnings]},
         )
+        rule_checklist: list[str] = []
+        if self._trader_rules is not None:
+            try:
+                rule_checklist = list(self._trader_rules.get_rules().checklist)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Trader rules checklist unavailable: %s", type(exc).__name__)
         return PreTradeCoachResponse(
             verdict=verdict,
             score=score,
@@ -484,6 +495,7 @@ class AiAdvisor:
             source=source,
             as_of=now,
             data_issues=issues,
+            rule_checklist=rule_checklist,
         )
 
     async def journal_review(self, req: JournalReviewRequest) -> JournalReviewResponse:

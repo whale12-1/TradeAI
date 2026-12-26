@@ -107,6 +107,7 @@ from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
 from src.services.screener import ScreenerService
 from src.services.screener_presets import ScreenerPresetService
+from src.services.trader_rules import AiFeedbackService, TraderRulesService
 from src.services.transaction_pocket import TransactionPocketService
 from src.services.xray import XrayService
 
@@ -785,6 +786,8 @@ def create_app(
         model_hub=model_hub,
         antitilt_enabled_provider=lambda: bool(order_service.get_risk_settings().antitilt_enabled),
     )
+    trader_rules_service = TraderRulesService(session_factory=session_factory)
+    ai_feedback_service = AiFeedbackService(session_factory=session_factory)
     ai_widgets_service = AiWidgetService(
         session_factory=session_factory,
         ai_advisor=ai_advisor,
@@ -802,6 +805,9 @@ def create_app(
         unified_journal_service=unified_journal_service,
         bot_runner=bot_runner,
     )
+    ai_advisor._trader_rules = trader_rules_service
+    copilot_service._playbooks_service = ai_playbooks_service
+    copilot_service._trader_rules_service = trader_rules_service
     journal_service = JournalService(
         session_factory=session_factory,
         model_hub=model_hub,
@@ -960,6 +966,8 @@ def create_app(
     application.state.ai_operator = ai_operator
     application.state.ai_widgets_service = ai_widgets_service
     application.state.ai_playbooks_service = ai_playbooks_service
+    application.state.trader_rules_service = trader_rules_service
+    application.state.ai_feedback_service = ai_feedback_service
     application.state.market_store = resolved_store
     application.state.session_factory = session_factory
 
@@ -994,7 +1002,14 @@ def create_app(
     application.include_router(create_copilot_router(copilot_service))
     application.include_router(create_ai_router(ai_advisor))
     application.include_router(create_ai_operator_router(ai_operator))
-    application.include_router(create_ai_workspace_router(ai_widgets_service, ai_playbooks_service))
+    application.include_router(
+        create_ai_workspace_router(
+            ai_widgets_service,
+            ai_playbooks_service,
+            trader_rules_service=trader_rules_service,
+            feedback_service=ai_feedback_service,
+        )
+    )
     application.include_router(create_quant_router(quant_investigator))
     application.include_router(create_mcp_router(mcp_server))
     application.include_router(

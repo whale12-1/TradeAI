@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from src.ai.copilot import (
     CopilotChatRequest,
@@ -33,6 +34,19 @@ def create_copilot_router(copilot_service: CopilotService) -> APIRouter:
             return await copilot_service.chat(body)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/api/v1/ai/stream")
+    async def ai_stream(body: CopilotChatRequest) -> StreamingResponse:
+        """Stage 25A SSE stream for reasoning steps, chunks, artifacts, citations, and done."""
+        return StreamingResponse(
+            copilot_service.stream_chat(body),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @router.get("/api/v1/copilot/history", response_model=list[CopilotMessageView])
     async def copilot_history(

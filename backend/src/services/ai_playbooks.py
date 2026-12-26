@@ -244,6 +244,70 @@ class AiPlaybookService:
             session.commit()
             return True
 
+    def get_skills_catalog(self) -> list[dict[str, str]]:
+        """Return lightweight skill catalog metadata for dynamic single-skill matching."""
+        return [
+            {"slug": pb.slug, "title": pb.title, "description": pb.description}
+            for pb in self.list_playbooks()
+        ]
+
+    def match_skill_for_prompt(self, prompt: str) -> AiPlaybookView | None:
+        """Auto-match at most ONE relevant skill when the user did not specify `/slug`."""
+        text = (prompt or "").strip()
+        if not text or text.startswith("/"):
+            return None
+        low = text.lower()
+        curated_patterns: dict[str, tuple[str, ...]] = {
+            "утро": (
+                "утренний брифинг",
+                "утреннюю сводку",
+                "перед сессией",
+                "план на утро",
+                "что перед открытием",
+                "сводка рынка",
+            ),
+            "разбор-дня": (
+                "разбор дня",
+                "итоги дня",
+                "итоги сессии",
+                "дисциплин",
+                "ошибки сделок",
+            ),
+            "скринер": (
+                "скан скринера",
+                "топ ликвидн",
+                "обзор скринера",
+                "покажи лидеров оборота",
+            ),
+            "квант": (
+                "квант-сводк",
+                "сводка по ботам",
+                "кандидаты walk-forward",
+                "drift guard",
+            ),
+        }
+        playbooks = self.list_playbooks()
+        by_slug = {pb.slug: pb for pb in playbooks}
+        for slug, cues in curated_patterns.items():
+            if slug in by_slug and any(cue in low for cue in cues):
+                return by_slug[slug]
+
+        prompt_tokens = {tok for tok in re.findall(r"[a-zа-яё0-9]{4,}", low)}
+        if not prompt_tokens:
+            return None
+        best_pb: AiPlaybookView | None = None
+        best_score = 0
+        for pb in playbooks:
+            if pb.is_builtin:
+                continue
+            hay = f"{pb.slug} {pb.title} {pb.description}".lower()
+            hay_tokens = {tok for tok in re.findall(r"[a-zа-яё0-9]{4,}", hay)}
+            overlap = len(prompt_tokens & hay_tokens)
+            if overlap >= 2 and overlap > best_score:
+                best_score = overlap
+                best_pb = pb
+        return best_pb
+
     async def run_playbook(
         self,
         slug: str,

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast
@@ -825,6 +826,44 @@ class AiOperatorService:
             '    ctx.log(ticker + ": AI SMA20 = " + str(avg_price))\n'
         )
 
+    async def _attempt_plugin_repair(
+        self,
+        source: str,
+        error_text: str,
+        attempt: int,
+        plugin_id: str,
+        plugin_name: str,
+        active_ticker: str,
+        repair_fn: Callable[[str, str, int], Awaitable[str]] | None,
+    ) -> str:
+        """Produce a repaired plugin draft using custom callback, active LLM, or safe template."""
+        if repair_fn is not None:
+            return await repair_fn(source, error_text, attempt)
+        if self._model_hub is not None and self._model_hub.get_inference_target() is not None:
+            repair_prompt = (
+                "Исправь Python SDK плагин TradeCursor по точному сообщению об ошибке. "
+                "Верни ТОЛЬКО чистый Python-код без markdown-ограждений. "
+                "Запрещены os/subprocess/open/eval/exec/сетевые вызовы. "
+                "Используй Decimal и ctx.add_overlay(label=..., price=..., ticker=...).\n"
+                f"Ошибка:\n{error_text[:1000]}\n\nИсходный код:\n{source[:4000]}"
+            )
+            repaired = await chat_once(
+                self._model_hub,
+                "Ты Python SDK инженер read-only плагинов TradeCursor.",
+                repair_prompt,
+                timeout=8.0,
+                temperature=0.1,
+            )
+            if repaired:
+                code = repaired[0].strip()
+                fence = re.search(r"```(?:python)?\s*\n(.*?)```", code, flags=re.DOTALL)
+                if fence:
+                    code = fence.group(1).strip()
+                if code:
+                    return code
+        # Deterministic safe fallback repair for common syntax/import/overlay issues.
+        return self._generate_plugin_source(plugin_id, plugin_name, active_ticker)
+
     async def _build_python_plugin_draft(
         self,
         prompt: str,
@@ -832,8 +871,15 @@ class AiOperatorService:
         *,
         custom_source: str | None = None,
         custom_plugin_id: str | None = None,
+        auto_repair: bool | None = None,
+        max_repair_attempts: int = 3,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
+        repair_fn: Callable[[str, str, int], Awaitable[str]] | None = None,
     ) -> AiActionArtifact:
-        raw_id = custom_plugin_id or f"ai_{active_ticker.strip().lower()}_{uuid.uuid4().hex[:6]}"
+        raw_id = custom_id = (
+            custom_plugin_id or f"ai_{active_ticker.strip().lower()}_{uuid.uuid4().hex[:6]}"
+        )
+        del custom_id
         plugin_id = _SAFE_PLUGIN_ID_RE.sub("_", raw_id.lower()).strip("_") or "ai_plugin_draft"
         if plugin_id.startswith("_"):
             plugin_id = f"ai{plugin_id}"
@@ -844,37 +890,112 @@ class AiOperatorService:
             if custom_source is not None
             else self._generate_plugin_source(plugin_id, plugin_name, active_ticker)
         )
+        # Preserve Stage 24A security-test invariant: explicit custom_source disables
+        # silent replacement unless auto_repair=True is explicitly requested.
+        should_repair = (custom_source is None) if auto_repair is None else bool(auto_repair)
+        max_attempts = min(max(int(max_repair_attempts), 1), 3) if should_repair else 1
 
-        ast_errors = validate_plugin_source(source)
+        ast_errors: list[str] = []
         sandbox_status = "BLOCKED"
         sandbox_elapsed_ms = 0
         sandbox_error: str | None = None
         sandbox_logs: list[str] = []
+        repair_history: list[dict[str, Any]] = []
+        attempt_used = 1
 
-        if ast_errors:
-            sandbox_error = "; ".join(ast_errors)
-        else:
-            run_res = await self._plugins.dry_run_source_async(
-                plugin_id,
-                source,
-                ticker=active_ticker,
-                timeout_sec=3.0,
+        for attempt in range(1, max_attempts + 1):
+            attempt_used = attempt
+            if on_step is not None:
+                on_step(
+                    {
+                        "event_type": "INFO",
+                        "message": (
+                            f"Проверка плагина {plugin_id} (попытка {attempt}/{max_attempts})"
+                        ),
+                        "details": {"plugin_id": plugin_id, "attempt": attempt},
+                    }
+                )
+            ast_errors = validate_plugin_source(source)
+            sandbox_status = "BLOCKED"
+            sandbox_elapsed_ms = 0
+            sandbox_error = None
+            sandbox_logs = []
+
+            if ast_errors:
+                sandbox_error = "; ".join(ast_errors)
+            else:
+                run_res = await self._plugins.dry_run_source_async(
+                    plugin_id,
+                    source,
+                    ticker=active_ticker,
+                    timeout_sec=3.0,
+                )
+                sandbox_status = run_res.status
+                sandbox_elapsed_ms = run_res.elapsed_ms
+                sandbox_error = run_res.error
+                sandbox_logs = list(run_res.logs)
+
+            if not ast_errors and sandbox_status == "OK":
+                if on_step is not None:
+                    on_step(
+                        {
+                            "event_type": "SUCCESS",
+                            "message": (
+                                f"Плагин {plugin_id} прошёл AST и spawn sandbox "
+                                f"(попытка {attempt}, {sandbox_elapsed_ms} мс)"
+                            ),
+                            "details": {
+                                "plugin_id": plugin_id,
+                                "attempt": attempt,
+                                "sandbox_status": sandbox_status,
+                                "elapsed_ms": sandbox_elapsed_ms,
+                            },
+                        }
+                    )
+                break
+
+            err_msg = sandbox_error or f"Sandbox status: {sandbox_status}"
+            repair_history.append(
+                {
+                    "attempt": attempt,
+                    "ast_errors": list(ast_errors),
+                    "sandbox_status": sandbox_status,
+                    "error": redact_secrets(err_msg)[:300],
+                }
             )
-            sandbox_status = run_res.status
-            sandbox_elapsed_ms = run_res.elapsed_ms
-            sandbox_error = run_res.error
-            sandbox_logs = list(run_res.logs)
+            if on_step is not None:
+                on_step(
+                    {
+                        "event_type": "WARNING",
+                        "message": (
+                            f"Попытка {attempt} не прошла проверку: {redact_secrets(err_msg)[:140]}"
+                        ),
+                        "details": {"plugin_id": plugin_id, "attempt": attempt},
+                    }
+                )
+            if attempt < max_attempts and should_repair:
+                source = await self._attempt_plugin_repair(
+                    source,
+                    err_msg,
+                    attempt,
+                    plugin_id,
+                    plugin_name,
+                    active_ticker,
+                    repair_fn,
+                )
 
         errors = list(ast_errors)
         if not ast_errors and sandbox_status != "OK":
             errors.append(sandbox_error or f"Sandbox status: {sandbox_status}")
 
+        retries_count = max(0, attempt_used - 1)
         return AiActionArtifact(
             artifact_id=_make_id("plg"),
             kind="python_plugin_draft",
             title=f"Python SDK плагин: {plugin_id}",
             summary=(
-                f"Read-only плагин прошёл AST-валидацию и sandbox dry-run ({sandbox_status})."
+                f"Read-only плагин прошёл AST-валидацию и sandbox dry-run ({sandbox_status})"
+                + (f" после самовосстановления ({retries_count} повт.)." if retries_count else ".")
                 if not errors
                 else f"Плагин отклонён проверкой безопасности ({sandbox_status})."
             ),
@@ -889,10 +1010,18 @@ class AiOperatorService:
                 "sandbox_status": sandbox_status,
                 "sandbox_elapsed_ms": sandbox_elapsed_ms,
                 "sandbox_logs": sandbox_logs,
+                "repair_attempts": retries_count,
+                "total_attempts": attempt_used,
+                "repair_history": repair_history,
             },
         )
 
-    async def propose(self, req: AiOperatorProposeRequest) -> AiOperatorProposeResponse:
+    async def propose(
+        self,
+        req: AiOperatorProposeRequest,
+        *,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AiOperatorProposeResponse:
         """Propose strictly validated workspace artifacts without mutating DB, disk, or broker."""
         active_ticker = req.active_ticker.strip().upper() or "SBER"
         intent = self.detect_operator_intent(req.prompt) or "screener_filter"
@@ -911,7 +1040,9 @@ class AiOperatorService:
         elif intent == "pocket_draft_bundle":
             artifacts.append(await self._build_pocket_draft_bundle(req.prompt, active_ticker))
         elif intent == "python_plugin_draft":
-            artifacts.append(await self._build_python_plugin_draft(req.prompt, active_ticker))
+            artifacts.append(
+                await self._build_python_plugin_draft(req.prompt, active_ticker, on_step=on_step)
+            )
 
         primary = artifacts[0]
         base_summary = (

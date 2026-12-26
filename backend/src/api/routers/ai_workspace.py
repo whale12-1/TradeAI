@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from src.core.logging import redact_secrets
 from src.domain.ai_widgets import AiWidgetSpecV1
@@ -14,11 +14,22 @@ from src.services.ai_playbooks import (
     PlaybookRunResponse,
 )
 from src.services.ai_widgets import AiWidgetPatchRequest, AiWidgetService
+from src.services.trader_rules import (
+    AiFeedbackService,
+    AiStructuredFeedbackRequest,
+    AiStructuredFeedbackView,
+    TraderRulesService,
+    TraderRulesUpdate,
+    TraderRulesView,
+)
 
 
 def create_ai_workspace_router(
     widgets_service: AiWidgetService,
     playbooks_service: AiPlaybookService,
+    *,
+    trader_rules_service: TraderRulesService | None = None,
+    feedback_service: AiFeedbackService | None = None,
 ) -> APIRouter:
     """Create APIRouter exposing ``/api/v1/ai/widgets*`` and ``/api/v1/ai/playbooks*``."""
     router = APIRouter(prefix="/api/v1/ai", tags=["ai-workspace"])
@@ -107,5 +118,39 @@ def create_ai_workspace_router(
             raise HTTPException(status_code=404, detail="Плейбук не найден.") from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/rules", response_model=TraderRulesView)
+    async def get_trader_rules() -> TraderRulesView:
+        if trader_rules_service is None:
+            raise HTTPException(status_code=503, detail="Сервис правил трейдера недоступен.")
+        return trader_rules_service.get_rules()
+
+    @router.put("/rules", response_model=TraderRulesView)
+    async def update_trader_rules(body: TraderRulesUpdate) -> TraderRulesView:
+        if trader_rules_service is None:
+            raise HTTPException(status_code=503, detail="Сервис правил трейдера недоступен.")
+        try:
+            return trader_rules_service.update_rules(body.content_markdown)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.post("/feedback", response_model=AiStructuredFeedbackView)
+    async def submit_structured_feedback(
+        body: AiStructuredFeedbackRequest,
+    ) -> AiStructuredFeedbackView:
+        if feedback_service is None:
+            raise HTTPException(status_code=503, detail="Сервис обратной связи недоступен.")
+        try:
+            return feedback_service.upsert_feedback(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/feedback", response_model=list[AiStructuredFeedbackView])
+    async def list_structured_feedback(
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> list[AiStructuredFeedbackView]:
+        if feedback_service is None:
+            return []
+        return feedback_service.list_feedback(limit=limit)
 
     return router

@@ -801,6 +801,37 @@ class QuantResearchRunRecord(Base):
     )
 
 
+class TraderRulesRecord(Base):
+    """Stage 25A singleton user-authored `.traderules` Markdown document."""
+
+    __tablename__ = "trader_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    content_markdown: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class AiStructuredFeedbackRecord(Base):
+    """Stage 25A structured thumbs-up/down feedback for AI traces and LoRA curation."""
+
+    __tablename__ = "ai_structured_feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trace_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    message_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    vote: Mapped[str] = mapped_column(String(16), nullable=False)
+    tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    comment: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -952,6 +983,7 @@ def init_sqlite_db(engine: Engine) -> None:
     _migrate_existing_tables(engine)
     _ensure_stage22_tables(engine)
     _ensure_stage24_tables(engine)
+    _ensure_stage25_tables(engine)
 
 
 def _ensure_stage24_tables(engine: Engine) -> None:
@@ -961,6 +993,23 @@ def _ensure_stage24_tables(engine: Engine) -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_quant_research_runs_created_at "
                 "ON quant_research_runs (created_at)"
+            )
+        )
+
+
+def _ensure_stage25_tables(engine: Engine) -> None:
+    """Idempotently ensure Stage 25 indexes on pre-existing SQLite databases."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_structured_feedback_trace_id "
+                "ON ai_structured_feedback (trace_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_structured_feedback_created_at "
+                "ON ai_structured_feedback (created_at)"
             )
         )
 

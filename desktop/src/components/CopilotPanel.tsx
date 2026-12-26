@@ -11,13 +11,17 @@ import {
 import {
   AlertTriangle,
   ArrowUp,
+  BookOpen,
   Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Globe,
   Image as ImageIcon,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   PanelRightClose,
   Scissors,
   Sparkles,
@@ -29,6 +33,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { captureActiveScreen, submitCopilotFeedback } from "../lib/api";
+import { submitAiStructuredFeedback } from "../lib/aiWorkspaceApi";
 import { formatTimeShort } from "../lib/format";
 import type { WorkspaceAiContext } from "../lib/aiContext";
 import type {
@@ -47,14 +52,25 @@ import type {
 } from "../types/api";
 import { OrderDiffCard } from "./OrderDiffCard";
 import { AiArtifactCard } from "./ai/AiArtifactCard";
+import { ReasoningStepsTimeline } from "./ai/ReasoningStepsTimeline";
 import type { AiActionArtifact, AiOperatorApplyResponse } from "../types/aiOperator";
 import type {
   AiCitation,
   AiPlaybookView,
   AiWidgetSpecV1,
   AttachedWidgetContext,
+  ReasoningStepEvent,
+  SecondaryWidgetContext,
 } from "../types/aiWorkspace";
 import type { BrokerMode } from "../types/api";
+
+const FEEDBACK_TAGS: readonly string[] = [
+  "Неточные данные",
+  "Не тот тикер",
+  "Слишком длинно",
+  "Галлюцинация",
+  "Неуместный инструмент",
+];
 
 const DEFAULT_SLASH_PLAYBOOKS: Array<{ slug: string; title: string; description: string }> = [
   { slug: "утро", title: "Утренний брифинг", description: "Daily Brief, News, IV, Basis, портфель" },
@@ -108,6 +124,14 @@ export interface CopilotPanelProps {
   playbooks?: AiPlaybookView[];
   onRunPlaybook?: (slug: string) => Promise<void> | void;
   onOpenPlaybooksManager?: () => void;
+  // Stage 25A streaming, 3-tier context, rules & full-screen
+  streamingSteps?: ReasoningStepEvent[];
+  streamingText?: string;
+  streamingActiveSkill?: string | null;
+  secondaryWidgets?: SecondaryWidgetContext[];
+  globalDataEnabled?: boolean;
+  onToggleGlobalData?: () => void;
+  onOpenTraderRules?: () => void;
 }
 
 interface MentionCandidate {
@@ -371,6 +395,13 @@ export function CopilotPanel({
   playbooks = [],
   onRunPlaybook,
   onOpenPlaybooksManager,
+  streamingSteps = [],
+  streamingText = "",
+  streamingActiveSkill = null,
+  secondaryWidgets = [],
+  globalDataEnabled = false,
+  onToggleGlobalData,
+  onOpenTraderRules,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -391,8 +422,21 @@ export function CopilotPanel({
   const [badEditorMsgId, setBadEditorMsgId] = useState<string | null>(null);
   const [badCorrectionDraft, setBadCorrectionDraft] = useState("");
   const [badNoteDraft, setBadNoteDraft] = useState("");
+  const [badTagsDraft, setBadTagsDraft] = useState<string[]>([]);
+  const [fullscreen, setFullscreen] = useState(false);
   const [expandedStaleDiffIds, setExpandedStaleDiffIds] = useState<Record<string, boolean>>({});
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [fullscreen]);
 
   useEffect(() => {
     const el = scrollEndRef.current;
@@ -620,7 +664,7 @@ export function CopilotPanel({
     }
   };
 
-  const handleFeedbackGood = async (msgId: string) => {
+  const handleFeedbackGood = async (msgId: string, traceId?: string | null) => {
     setFeedbackBusyId(msgId);
     setFeedbackErrorByMsg((prev) => {
       if (!prev[msgId]) {
@@ -631,12 +675,33 @@ export function CopilotPanel({
       return next;
     });
     try {
-      const saved = await submitCopilotFeedback(msgId, { rating: "good" });
+      let saved: CopilotFeedbackView;
+      if (traceId) {
+        await submitAiStructuredFeedback({
+          trace_id: traceId,
+          message_id: msgId,
+          vote: "thumbs_up",
+          tags: [],
+          comment: "",
+        });
+        saved = {
+          id: 0,
+          message_id: msgId,
+          rating: "good",
+          corrected_answer: null,
+          note: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      } else {
+        saved = await submitCopilotFeedback(msgId, { rating: "good" });
+      }
       setFeedbackByMsg((prev) => ({ ...prev, [msgId]: saved }));
       if (badEditorMsgId === msgId) {
         setBadEditorMsgId(null);
         setBadCorrectionDraft("");
         setBadNoteDraft("");
+        setBadTagsDraft([]);
       }
       onFeedbackSaved?.(saved);
     } catch (err) {
@@ -658,6 +723,7 @@ export function CopilotPanel({
     setBadEditorMsgId(msgId);
     setBadCorrectionDraft(existing?.corrected_answer ?? "");
     setBadNoteDraft(existing?.note ?? "");
+    setBadTagsDraft([]);
     setFeedbackErrorByMsg((prev) => {
       if (!prev[msgId]) {
         return prev;
@@ -668,7 +734,7 @@ export function CopilotPanel({
     });
   };
 
-  const handleSaveBadFeedback = async (msgId: string) => {
+  const handleSaveBadFeedback = async (msgId: string, traceId?: string | null) => {
     setFeedbackBusyId(msgId);
     setFeedbackErrorByMsg((prev) => {
       if (!prev[msgId]) {
@@ -679,15 +745,37 @@ export function CopilotPanel({
       return next;
     });
     try {
-      const saved = await submitCopilotFeedback(msgId, {
-        rating: "bad",
-        corrected_answer: badCorrectionDraft.trim() || null,
-        note: badNoteDraft.trim() || null,
-      });
+      let saved: CopilotFeedbackView;
+      if (traceId) {
+        await submitAiStructuredFeedback({
+          trace_id: traceId,
+          message_id: msgId,
+          vote: "thumbs_down",
+          tags: badTagsDraft,
+          comment: badNoteDraft.trim(),
+          corrected_answer: badCorrectionDraft.trim() || null,
+        });
+        saved = {
+          id: 0,
+          message_id: msgId,
+          rating: "bad",
+          corrected_answer: badCorrectionDraft.trim() || null,
+          note: badNoteDraft.trim() || null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      } else {
+        saved = await submitCopilotFeedback(msgId, {
+          rating: "bad",
+          corrected_answer: badCorrectionDraft.trim() || null,
+          note: badNoteDraft.trim() || null,
+        });
+      }
       setFeedbackByMsg((prev) => ({ ...prev, [msgId]: saved }));
       setBadEditorMsgId(null);
       setBadCorrectionDraft("");
       setBadNoteDraft("");
+      setBadTagsDraft([]);
       onFeedbackSaved?.(saved);
     } catch (err) {
       setFeedbackErrorByMsg((prev) => ({
@@ -727,8 +815,13 @@ export function CopilotPanel({
 
   return (
     <aside
-      className="w-[360px] shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden"
+      className={
+        fullscreen
+          ? "fixed inset-4 z-[95] rounded-xl border border-[var(--border-strong)] shadow-2xl bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden"
+          : "w-[360px] shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden"
+      }
       data-testid="copilot-panel"
+      data-fullscreen={fullscreen ? "true" : "false"}
     >
       {/* Minimal Header */}
       <div className="h-9 shrink-0 border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2">
@@ -741,6 +834,34 @@ export function CopilotPanel({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {onOpenTraderRules && (
+            <button
+              type="button"
+              onClick={onOpenTraderRules}
+              data-testid="copilot-open-rules-btn"
+              title="Правила трейдера (.traderules)"
+              aria-label="Правила трейдера"
+              className="h-6 px-1.5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <BookOpen className="h-3 w-3" strokeWidth={1.5} />
+              <span>Правила</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFullscreen((prev) => !prev)}
+            data-testid="copilot-fullscreen-btn"
+            aria-pressed={fullscreen}
+            title={fullscreen ? "Свернуть из полноэкранного режима" : "Развернуть Copilot"}
+            aria-label={fullscreen ? "Свернуть Copilot" : "Развернуть Copilot"}
+            className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            {fullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+          </button>
           {onClearHistory && (
             <button
               type="button"
@@ -907,6 +1028,12 @@ export function CopilotPanel({
           return (
             <div key={msg.id} className="space-y-1.5">
               <div className="rounded-lg bg-white/[0.025] px-3 py-2.5 space-y-2">
+                {msg.reasoning_steps && msg.reasoning_steps.length > 0 && (
+                  <ReasoningStepsTimeline
+                    steps={msg.reasoning_steps}
+                    activeSkill={msg.active_skill ?? null}
+                  />
+                )}
                 {msg.tool_trace.length > 0 && <ToolTraceBar entries={msg.tool_trace} />}
 
                 {msg.content && <FormattedMessageText text={msg.content} />}
@@ -1041,7 +1168,7 @@ export function CopilotPanel({
                       <div className="flex items-center gap-0.5">
                         <button
                           type="button"
-                          onClick={() => void handleFeedbackGood(msg.id)}
+                          onClick={() => void handleFeedbackGood(msg.id, msg.trace_id)}
                           disabled={feedbackBusyId === msg.id}
                           data-testid={`feedback-good-${msg.id}`}
                           aria-label="Полезный ответ"
@@ -1086,6 +1213,32 @@ export function CopilotPanel({
                     data-testid={`feedback-editor-${msg.id}`}
                     className="rounded-xl bg-black/30 p-2.5 space-y-1.5"
                   >
+                    <div className="flex flex-wrap gap-1" data-testid={`feedback-tags-${msg.id}`}>
+                      {FEEDBACK_TAGS.map((tag) => {
+                        const active = badTagsDraft.includes(tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              setBadTagsDraft((prev) =>
+                                prev.includes(tag)
+                                  ? prev.filter((t) => t !== tag)
+                                  : [...prev, tag],
+                              )
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer transition-colors ${
+                              active
+                                ? "bg-[var(--color-down-tint)] text-[var(--color-down)]"
+                                : "bg-white/[0.05] text-[var(--text-secondary)] hover:bg-white/[0.1]"
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <textarea
                       rows={2}
                       value={badCorrectionDraft}
@@ -1109,6 +1262,7 @@ export function CopilotPanel({
                           setBadEditorMsgId(null);
                           setBadCorrectionDraft("");
                           setBadNoteDraft("");
+                          setBadTagsDraft([]);
                         }}
                         className="h-6 px-2.5 rounded-md bg-transparent hover:bg-white/[0.06] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
                       >
@@ -1116,7 +1270,7 @@ export function CopilotPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleSaveBadFeedback(msg.id)}
+                        onClick={() => void handleSaveBadFeedback(msg.id, msg.trace_id)}
                         disabled={feedbackBusyId === msg.id}
                         data-testid={`feedback-save-${msg.id}`}
                         className="h-6 px-2.5 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[10px] font-medium text-[#09090B] cursor-pointer disabled:opacity-50"
@@ -1132,9 +1286,24 @@ export function CopilotPanel({
         })}
 
         {loading && (
-          <div className="rounded-lg bg-white/[0.03] px-3 py-2.5 flex items-center gap-2 text-[11px] text-[#A1A1AA]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
-            <span>Анализирую контекст и вызываю инструменты…</span>
+          <div
+            data-testid="copilot-streaming-message"
+            className="rounded-lg bg-white/[0.03] px-3 py-2.5 space-y-2 text-[11px] text-[#A1A1AA]"
+          >
+            {streamingSteps.length > 0 ? (
+              <ReasoningStepsTimeline
+                steps={streamingSteps}
+                streaming
+                activeSkill={streamingActiveSkill}
+                defaultExpanded
+              />
+            ) : (
+              <div className="flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
+                <span>Анализирую контекст и вызываю инструменты…</span>
+              </div>
+            )}
+            {streamingText && <FormattedMessageText text={streamingText} />}
           </div>
         )}
 
@@ -1411,7 +1580,7 @@ export function CopilotPanel({
 
           {/* Bottom toolbar inside composer (Model/RAM lives in StatusBar) */}
           <div className="flex items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
               {activeToolsCount !== undefined && totalToolsCount !== undefined && (
                 <span
                   data-testid="copilot-tools-budget-badge"
@@ -1420,6 +1589,30 @@ export function CopilotPanel({
                 >
                   {activeToolsCount}/{totalToolsCount}
                 </span>
+              )}
+              <span
+                data-testid="copilot-secondary-count"
+                title="Виджеты на доске, доступные AI (ai_visible=true)"
+                className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] text-[var(--text-secondary)] shrink-0 whitespace-nowrap"
+              >
+                Доска ({secondaryWidgets.length})
+              </span>
+              {onToggleGlobalData && (
+                <button
+                  type="button"
+                  data-testid="copilot-global-data-toggle"
+                  aria-pressed={globalDataEnabled}
+                  title="Разрешить AI запрашивать глобальный каталог данных (read-only)"
+                  onClick={onToggleGlobalData}
+                  className={`h-5 px-1.5 rounded text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    globalDataEnabled
+                      ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <Globe className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  <span>Глобал</span>
+                </button>
               )}
               {onOpenPlaybooksManager && (
                 <button

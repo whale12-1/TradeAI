@@ -18,6 +18,7 @@ const CONFIG_SECTION_LABELS: Record<string, string> = {
   screener_format_rules: "Правила подсветки скринера",
   ai_widgets: "AI-виджеты",
   ai_playbooks: "AI-плейбуки (/skills)",
+  trader_rules: "Правила трейдера (.traderules)",
 };
 type Tab = "notifications" | "hotkeys" | "config";
 

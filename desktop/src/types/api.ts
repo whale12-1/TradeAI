@@ -205,6 +205,9 @@ export interface CopilotMessageView {
   artifacts?: import("./aiOperator").AiActionArtifact[];
   citations?: import("./aiWorkspace").AiCitation[];
   pinnable_widget?: import("./aiWorkspace").AiWidgetSpecV1 | null;
+  reasoning_steps?: import("./aiWorkspace").ReasoningStepEvent[];
+  active_skill?: string | null;
+  trace_id?: string | null;
   provider: string | null;
   created_at: string;
 }
@@ -224,6 +227,9 @@ export interface CopilotChatRequest {
     selection?: Record<string, string | number | null> | null;
   } | null;
   attached_widgets?: import("./aiWorkspace").AttachedWidgetContext[];
+  primary_widgets?: import("./aiWorkspace").AttachedWidgetContext[];
+  secondary_widgets?: import("./aiWorkspace").SecondaryWidgetContext[];
+  global_data_enabled?: boolean;
 }
 
 export interface CopilotChatResponse {

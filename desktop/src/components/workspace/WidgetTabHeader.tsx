@@ -1,5 +1,5 @@
 import type { IDockviewPanelHeaderProps } from "dockview";
-import { ExternalLink, Maximize2, Minimize2, Sparkles, X } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Maximize2, Minimize2, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { DEFAULT_WIDGET_CATALOG } from "../../lib/workspaceLayoutApi";
 import { openDetachedWindow } from "../../lib/tearoff";
@@ -47,6 +47,14 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
   const isAttachedToAi = Boolean(
     bridge.attachedAiWidgets?.some((w) => w.instance_id === params.instanceId),
   );
+  const aiVisible = cfg?.params?.ai_visible !== false;
+
+  const handleToggleAiVisible = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    bridge.updateWidgetConfig(params.instanceId, {
+      params: { ...(cfg?.params ?? {}), ai_visible: !aiVisible },
+    });
+  };
 
   const handleToggleAttachAi = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -81,6 +89,31 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
             onChange={(next) => bridge.updateWidgetConfig(params.instanceId, { link_group: next })}
           />
         </span>
+      )}
+      {widgetType !== "copilot" && (
+        <button
+          type="button"
+          data-testid={`widget-ai-visible-${params.instanceId}`}
+          aria-pressed={aiVisible}
+          aria-label={aiVisible ? "Скрыть виджет от AI" : "Показать виджет для AI"}
+          title={
+            aiVisible
+              ? "Виден AI в контексте доски (нажмите, чтобы скрыть)"
+              : "Скрыт от AI (нажмите, чтобы разрешить)"
+          }
+          onClick={handleToggleAiVisible}
+          className={`h-4 w-4 rounded flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+            aiVisible
+              ? "text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)]"
+              : "text-[var(--color-warn)] bg-[var(--color-warn-tint)]"
+          }`}
+        >
+          {aiVisible ? (
+            <Eye className="h-2.5 w-2.5" strokeWidth={1.5} />
+          ) : (
+            <EyeOff className="h-2.5 w-2.5" strokeWidth={1.5} />
+          )}
+        </button>
       )}
       {widgetType !== "copilot" && bridge.onToggleAttachWidgetToAi && (
         <button

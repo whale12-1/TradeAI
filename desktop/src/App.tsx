@@ -87,14 +87,22 @@ import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
 import { subscribeLinkedTicker } from "./lib/windowLinking";
 import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
 import { fetchPlaybooks, runPlaybook } from "./lib/aiWorkspaceApi";
+import { streamAiChat } from "./lib/aiStreamApi";
 import type {
   AiPlaybookView,
   AttachedWidgetContext,
+  ReasoningStepEvent,
+  SecondaryWidgetContext,
 } from "./types/aiWorkspace";
 
 const PlaybooksManagerModal = lazy(() =>
   import("./components/ai/PlaybooksManagerModal").then((m) => ({
     default: m.PlaybooksManagerModal,
+  })),
+);
+const TraderRulesModal = lazy(() =>
+  import("./components/ai/TraderRulesModal").then((m) => ({
+    default: m.TraderRulesModal,
   })),
 );
 const QuantInvestigatorModal = lazy(() =>
@@ -521,9 +529,22 @@ export function App() {
   notificationSettingsRef.current = notificationSettings;
 
   const [attachedAiWidgets, setAttachedAiWidgets] = useState<AttachedWidgetContext[]>([]);
+  const [secondaryAiWidgets, setSecondaryAiWidgets] = useState<SecondaryWidgetContext[]>([]);
+  const [globalDataEnabled, setGlobalDataEnabled] = useState(false);
+  const [streamingSteps, setStreamingSteps] = useState<ReasoningStepEvent[]>([]);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamingActiveSkill, setStreamingActiveSkill] = useState<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const [traderRulesOpen, setTraderRulesOpen] = useState(false);
   const [playbooksOpen, setPlaybooksOpen] = useState(false);
   const [playbooksList, setPlaybooksList] = useState<AiPlaybookView[]>([]);
   const [quantInvestigatorOpen, setQuantInvestigatorOpen] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const openQuant = () => setQuantInvestigatorOpen(true);
@@ -1654,7 +1675,13 @@ export function App() {
 
   const handleSendCopilotMessage = useCallback(
     async (text: string, mentions: string[], selectionOverride?: ChartSelection) => {
+      streamAbortRef.current?.abort();
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
       setCopilotLoading(true);
+      setStreamingSteps([]);
+      setStreamingText("");
+      setStreamingActiveSkill(null);
       try {
         const effectiveContext: ChartContext = selectionOverride
           ? {
@@ -1662,7 +1689,7 @@ export function App() {
               selection: selectionOverride,
             }
           : chartContext;
-        const response = await sendCopilotChat({
+        const payload = {
           message: text,
           active_ticker: activeTicker,
           timeframe,
@@ -1677,7 +1704,32 @@ export function App() {
             selection: workspaceAiContext.selection ?? null,
           },
           attached_widgets: attachedAiWidgets,
-        });
+          primary_widgets: attachedAiWidgets,
+          secondary_widgets: secondaryAiWidgets,
+          global_data_enabled: globalDataEnabled,
+        };
+        const done = await streamAiChat(
+          payload,
+          {
+            onReasoningStep: (step) => {
+              if (controller.signal.aborted) return;
+              setStreamingSteps((prev) => [...prev, step]);
+              if (step.details && typeof step.details.skill === "string") {
+                setStreamingActiveSkill(step.details.skill);
+              }
+            },
+            onMessageChunk: (delta) => {
+              if (controller.signal.aborted) return;
+              setStreamingText((prev) => prev + delta);
+            },
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const response =
+          done.user_message && done.assistant_message
+            ? { user_message: done.user_message, assistant_message: done.assistant_message }
+            : await sendCopilotChat(payload);
         setPendingAttachment(null);
         setCopilotMessages((prev) => [
           ...prev,
@@ -1704,15 +1756,22 @@ export function App() {
           );
         }
       } finally {
-        setCopilotLoading(false);
+        if (!controller.signal.aborted) {
+          setCopilotLoading(false);
+          setStreamingSteps([]);
+          setStreamingText("");
+          setStreamingActiveSkill(null);
+        }
       }
     },
     [
       activeTicker,
       attachedAiWidgets,
       chartContext,
+      globalDataEnabled,
       pendingAttachment,
       pushEvent,
+      secondaryAiWidgets,
       timeframe,
       workspaceAiContext,
     ],
@@ -2765,6 +2824,13 @@ export function App() {
           playbooks={playbooksList}
           onRunPlaybook={handleRunPlaybook}
           onOpenPlaybooksManager={() => setPlaybooksOpen(true)}
+          streamingSteps={streamingSteps}
+          streamingText={streamingText}
+          streamingActiveSkill={streamingActiveSkill}
+          secondaryWidgets={secondaryAiWidgets}
+          globalDataEnabled={globalDataEnabled}
+          onToggleGlobalData={() => setGlobalDataEnabled((prev) => !prev)}
+          onOpenTraderRules={() => setTraderRulesOpen(true)}
           onArtifactApplied={(response, artifact) => {
             pushEvent("ok", response.detail);
             if (artifact.kind === "screener_filter") {
@@ -3021,6 +3087,7 @@ export function App() {
             bridgeBase={workspaceBridgeBase}
             onWorkspaceLayoutSaved={handleWorkspaceLayoutSaved}
             onJournalEvent={pushEvent}
+            onSecondaryWidgetsChange={setSecondaryAiWidgets}
           />
         )}
       </main>
@@ -3111,6 +3178,18 @@ export function App() {
         </Suspense>
       )}
 
+      {traderRulesOpen && (
+        <Suspense fallback={null}>
+          <TraderRulesModal
+            open={traderRulesOpen}
+            onClose={() => setTraderRulesOpen(false)}
+            onSaved={(view) =>
+              pushEvent("ok", `Правила трейдера сохранены (${view.rules_count} пунктов).`)
+            }
+          />
+        </Suspense>
+      )}
+
       {quantInvestigatorOpen && (
         <Suspense fallback={null}>
           <QuantInvestigatorModal
@@ -3176,6 +3255,7 @@ export function App() {
           onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
           onOpenHotkeys={() => setHotkeysModalOpen(true)}
           onOpenPlaybooks={() => setPlaybooksOpen(true)}
+          onOpenTraderRules={() => setTraderRulesOpen(true)}
           onOpenQuantInvestigator={() => setQuantInvestigatorOpen(true)}
           onOpenNotifications={() => setAlertsPopoverOpen(true)}
           onOpenNotificationSettings={() => { setPreferencesTab("notifications"); setPreferencesOpen(true); }}

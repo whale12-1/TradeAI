@@ -28,6 +28,7 @@ from src.db.sqlite import (
     NotificationSettingsRecord,
     ScreenerFilterPresetRecord,
     ScreenerFormatRuleRecord,
+    TraderRulesRecord,
     UserHotkeyRecord,
     UserWorkspaceRecord,
     utc_now,
@@ -42,6 +43,7 @@ from src.domain.workspace_layout import (
     validate_modular_workspace_layout,
 )
 from src.services.screener_presets import validate_formula_expr
+from src.services.trader_rules import validate_trader_rules_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +193,14 @@ class ConfigBundleV1(StrictModel):
     )
     ai_widgets: list[AiWidgetSpecV1] = Field(default_factory=list, max_length=50)
     ai_playbooks: list[AiPlaybookBundleConfig] = Field(default_factory=list, max_length=50)
+    trader_rules: str | None = Field(default=None, max_length=16384)
+
+    @field_validator("trader_rules")
+    @classmethod
+    def _validate_trader_rules(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_trader_rules_markdown(value)
 
     @field_validator("hotkeys")
     @classmethod
@@ -344,6 +354,10 @@ class PreferencesService:
                 .scalars()
                 .all()
             )
+            trader_rules_row = session.get(TraderRulesRecord, 1)
+            trader_rules_text: str | None = (
+                trader_rules_row.content_markdown if trader_rules_row is not None else None
+            )
         bundle = ConfigBundleV1(
             schema_version=1,
             exported_at=utc_now(),
@@ -393,6 +407,7 @@ class PreferencesService:
             screener_format_rules=_screener_rule_configs(screener_rules),
             ai_widgets=_ai_widget_configs(ai_widget_rows),
             ai_playbooks=_ai_playbook_configs(ai_playbook_rows),
+            trader_rules=trader_rules_text,
         )
         self._validate_size(bundle)
         return bundle
@@ -456,6 +471,18 @@ class PreferencesService:
                 "delete": len(existing[section] - incoming[section]) if mode == "replace" else 0,
             }
         result["notifications"] = {"create": 0, "update": 1, "delete": 0}
+        with self._session_factory() as session:
+            existing_rules = session.get(TraderRulesRecord, 1)
+        if bundle.trader_rules is not None:
+            result["trader_rules"] = {
+                "create": 1 if existing_rules is None else 0,
+                "update": 1 if existing_rules is not None else 0,
+                "delete": 0,
+            }
+        elif mode == "replace" and existing_rules is not None:
+            result["trader_rules"] = {"create": 0, "update": 0, "delete": 1}
+        else:
+            result["trader_rules"] = {"create": 0, "update": 0, "delete": 0}
         return result
 
     def _apply(
@@ -629,6 +656,17 @@ class PreferencesService:
                 pb_row.tools_json = json.dumps(pb_item.tools, ensure_ascii=False)
                 pb_row.is_builtin = pb_item.is_builtin
                 pb_row.updated_at = now
+        if bundle.trader_rules is not None:
+            tr_row = session.get(TraderRulesRecord, 1)
+            if tr_row is None:
+                session.add(
+                    TraderRulesRecord(id=1, content_markdown=bundle.trader_rules, updated_at=now)
+                )
+            else:
+                tr_row.content_markdown = bundle.trader_rules
+                tr_row.updated_at = now
+        elif mode == "replace":
+            session.execute(delete(TraderRulesRecord))
 
 
 def _load_object(raw: str) -> dict[str, Any]:

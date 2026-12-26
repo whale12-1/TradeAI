@@ -24,6 +24,7 @@ MAX_AI_WIDGET_JSON_BYTES = 64 * 1024
 MAX_ATTACHED_WIDGETS = 6
 MAX_ATTACHED_WIDGETS_BYTES = 8 * 1024
 MAX_ATTACHED_METRICS = 12
+MAX_SECONDARY_WIDGETS = 24
 
 _HTML_TAG_RE = re.compile(
     r"<\s*/?\s*(?:script|iframe|object|embed|svg|img|style|link|meta|form|input|a)\b"
@@ -134,6 +135,51 @@ def sanitize_attached_widgets(raw: Any) -> list[AttachedWidgetContext]:
             trimmed.append(w)
             size += chunk + 1
         return trimmed
+    return result
+
+
+class SecondaryWidgetContext(BaseModel):
+    """Stage 25A lightweight inventory entry for a mounted Dockview widget (Tier 2 context)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    instance_id: str = Field(min_length=1, max_length=64)
+    widget_type: WidgetType
+    title: str = Field(min_length=1, max_length=80)
+    ticker: str | None = Field(default=None, max_length=32)
+    ai_visible: bool = True
+
+    @model_validator(mode="after")
+    def _validate_safe(self) -> SecondaryWidgetContext:
+        _check_safe_payload(self.title, path="secondary_widget.title")
+        if self.ticker:
+            self.ticker = self.ticker.strip().upper()[:32]
+        return self
+
+
+def sanitize_secondary_widgets(raw: Any) -> list[SecondaryWidgetContext]:
+    """Validate Tier-2 mounted widget inventory and strictly exclude `ai_visible=False` items."""
+    if not isinstance(raw, list):
+        return []
+    result: list[SecondaryWidgetContext] = []
+    seen: set[str] = set()
+    for item in raw[:MAX_SECONDARY_WIDGETS]:
+        ctx: SecondaryWidgetContext | None = None
+        if isinstance(item, SecondaryWidgetContext):
+            ctx = item
+        elif isinstance(item, dict):
+            try:
+                ctx = SecondaryWidgetContext.model_validate(item)
+            except Exception:  # noqa: BLE001
+                continue
+        if ctx is None:
+            continue
+        if not ctx.ai_visible:
+            continue
+        if ctx.instance_id in seen:
+            continue
+        seen.add(ctx.instance_id)
+        result.append(ctx)
     return result
 
 

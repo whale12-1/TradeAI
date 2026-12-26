@@ -13,7 +13,7 @@ import {
   type WidgetType,
 } from "../../lib/workspaceLayoutApi";
 import { createAiWidget } from "../../lib/aiWorkspaceApi";
-import type { AiWidgetSpecV1 } from "../../types/aiWorkspace";
+import type { AiWidgetSpecV1, SecondaryWidgetContext } from "../../types/aiWorkspace";
 import type { UserWorkspace } from "../../types/api";
 import { Button } from "../ui";
 import {
@@ -46,6 +46,7 @@ export interface ModularWorkspaceHostProps {
   >;
   onWorkspaceLayoutSaved?: (workspaceId: string, layoutVersion: number, layout: ModularWorkspaceLayoutV1 | null) => void;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
+  onSecondaryWidgetsChange?: (widgets: SecondaryWidgetContext[]) => void;
 }
 
 export function ModularWorkspaceHost({
@@ -53,6 +54,7 @@ export function ModularWorkspaceHost({
   bridgeBase,
   onWorkspaceLayoutSaved,
   onJournalEvent,
+  onSecondaryWidgetsChange,
 }: ModularWorkspaceHostProps) {
   const apiRef = useRef<DockviewApi | null>(null);
   const widgetsRef = useRef<Record<string, WidgetInstanceConfig>>({});
@@ -76,7 +78,19 @@ export function ModularWorkspaceHost({
   const syncWidgetState = useCallback((next: Record<string, WidgetInstanceConfig>) => {
     widgetsRef.current = next;
     setWidgetMap(next);
-  }, []);
+    if (onSecondaryWidgetsChange) {
+      const secondary: SecondaryWidgetContext[] = Object.values(next)
+        .filter((w) => w.widget_type !== "copilot" && w.params?.ai_visible !== false)
+        .map((w) => ({
+          instance_id: w.instance_id,
+          widget_type: w.widget_type,
+          title: w.title || w.widget_type,
+          ticker: w.ticker ?? null,
+          ai_visible: true,
+        }));
+      onSecondaryWidgetsChange(secondary);
+    }
+  }, [onSecondaryWidgetsChange]);
 
   const schedulePersist = useCallback(() => {
     if (suppressSaveRef.current) return;
