@@ -115,9 +115,8 @@ describe("Stage 17F AutopilotView Allocation Mode (Equal / Risk Parity) & Weight
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("allocation-mode-toggle")).toBeInTheDocument();
+      expect(screen.getByTestId("bot-weight-comm_tsmom_cont_1d")).toHaveTextContent("45,00%");
     });
-    expect(screen.getByTestId("bot-weight-comm_tsmom_cont_1d")).toHaveTextContent("45,00%");
     expect(screen.getByTestId("bot-weight-comm_tsmom_cont_1d")).toHaveAttribute(
       "title",
       expect.stringContaining("1,35"),

@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -138,6 +139,9 @@ export interface CopilotPanelProps {
   attachedDocs?: ResearchDocView[];
   onDetachDoc?: (docId: string) => void;
   onOpenResearchDocs?: () => void;
+  // Stage 29C embedded dockview/detached mode (suppress duplicate header)
+  embedded?: boolean;
+  onPopOut?: () => void;
 }
 
 interface MentionCandidate {
@@ -411,6 +415,8 @@ export function CopilotPanel({
   attachedDocs = [],
   onDetachDoc,
   onOpenResearchDocs,
+  embedded = false,
+  onPopOut,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -433,6 +439,7 @@ export function CopilotPanel({
   const [badNoteDraft, setBadNoteDraft] = useState("");
   const [badTagsDraft, setBadTagsDraft] = useState<string[]>([]);
   const [fullscreen, setFullscreen] = useState(false);
+  const [showPromptsDrawer, setShowPromptsDrawer] = useState(false);
   const [previewDocCit, setPreviewDocCit] = useState<AiCitation | null>(null);
   const [expandedStaleDiffIds, setExpandedStaleDiffIds] = useState<Record<string, boolean>>({});
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
@@ -833,15 +840,27 @@ export function CopilotPanel({
       data-testid="copilot-panel"
       data-fullscreen={fullscreen ? "true" : "false"}
     >
-      {/* Minimal Header */}
-      <div className="h-9 shrink-0 border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" strokeWidth={1.5} />
-          <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">AI Copilot</span>
-          <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[9.5px] font-mono text-[var(--text-muted)] shrink-0">
-            Ctrl+K
-          </kbd>
-        </div>
+      {/* Minimal Header (slim utility strip when embedded in Dockview / DetachedWindow) */}
+      <div
+        className={`${
+          embedded ? "h-7 px-2" : "h-9 px-3"
+        } shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2`}
+      >
+        {embedded ? (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+              @{activeTicker} · {timeframe.toUpperCase()}
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" strokeWidth={1.5} />
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">AI Copilot</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[9.5px] font-mono text-[var(--text-muted)] shrink-0">
+              Ctrl+K
+            </kbd>
+          </div>
+        )}
 
         <div className="flex items-center gap-0.5 shrink-0">
           {onOpenTraderRules && (
@@ -851,7 +870,7 @@ export function CopilotPanel({
               data-testid="copilot-open-rules-btn"
               title="Правила трейдера (.traderules)"
               aria-label="Правила трейдера"
-              className="h-6 px-1.5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="h-5 px-1.5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <BookOpen className="h-3 w-3" strokeWidth={1.5} />
               <span>Правила</span>
@@ -864,12 +883,12 @@ export function CopilotPanel({
             aria-pressed={fullscreen}
             title={fullscreen ? "Свернуть из полноэкранного режима" : "Развернуть Copilot"}
             aria-label={fullscreen ? "Свернуть Copilot" : "Развернуть Copilot"}
-            className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="h-5 w-5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             {fullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <Minimize2 className="h-3 w-3" strokeWidth={1.5} />
             ) : (
-              <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <Maximize2 className="h-3 w-3" strokeWidth={1.5} />
             )}
           </button>
           {onClearHistory && (
@@ -880,26 +899,42 @@ export function CopilotPanel({
               data-testid="copilot-clear-history-btn"
               title="Очистить историю диалога"
               aria-label="Очистить историю диалога"
-              className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[#EF4444] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              className="h-5 w-5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[#EF4444] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <Trash2 className="h-3 w-3" strokeWidth={1.5} />
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            title="Свернуть панель Copilot"
-            aria-label="Свернуть панель Copilot"
-          >
-            <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.5} />
-          </button>
+          {onPopOut && (
+            <button
+              type="button"
+              onClick={onPopOut}
+              data-testid="copilot-popout-btn"
+              title="Вынести AI Copilot в отдельное окно"
+              aria-label="Вынести AI Copilot в отдельное окно"
+              className="h-5 w-5 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
+            </button>
+          )}
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.06] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              title="Свернуть панель Copilot"
+              aria-label="Свернуть панель Copilot"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Spacious Messages area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div
+        data-testid="copilot-messages-scroll"
+        className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5"
+      >
         {messages.length === 0 && !loading && (
           <div className="space-y-3 pt-1">
             <div className="rounded-2xl tc-subtle-surface p-3.5 space-y-1.5">
@@ -994,6 +1029,32 @@ export function CopilotPanel({
                 ))}
               </div>
             </div>
+
+            {workspaceAiContext && (
+              <div data-testid="copilot-workspace-context" className="space-y-1.5 pt-1">
+                <div
+                  data-testid="copilot-workspace-summary"
+                  className="text-[10px] text-[var(--text-muted)] truncate font-mono"
+                >
+                  {workspaceAiContext.summaryLine}
+                </div>
+                <div className="flex flex-wrap gap-1" data-testid="copilot-quick-prompts">
+                  {workspaceAiContext.quickPrompts.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => {
+                        setPrompt(chip);
+                        inputRef.current?.focus();
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1567,15 +1628,12 @@ export function CopilotPanel({
                 );
               })}
 
-            {workspaceAiContext && (
+            {messages.length > 0 && showPromptsDrawer && workspaceAiContext && (
               <div
                 data-testid="copilot-workspace-context"
-                className="flex flex-col gap-1.5"
+                className="w-full flex flex-wrap gap-1 pt-0.5"
               >
-                <div
-                  data-testid="copilot-workspace-summary"
-                  className="text-[10px] text-[#71717A] truncate font-mono"
-                >
+                <div className="w-full text-[9.5px] text-[var(--text-muted)] truncate font-mono" data-testid="copilot-workspace-summary">
                   {workspaceAiContext.summaryLine}
                 </div>
                 <div className="flex flex-wrap gap-1" data-testid="copilot-quick-prompts">
@@ -1585,9 +1643,10 @@ export function CopilotPanel({
                       type="button"
                       onClick={() => {
                         setPrompt(chip);
+                        setShowPromptsDrawer(false);
                         inputRef.current?.focus();
                       }}
-                      className="px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] text-[10px] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors cursor-pointer text-left"
+                      className="px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left"
                     >
                       {chip}
                     </button>
@@ -1629,10 +1688,10 @@ export function CopilotPanel({
             )}
           </div>
 
-          {/* Middle: clean textarea */}
+          {/* Middle: compact 1-2 row auto-clean textarea */}
           <textarea
             ref={inputRef}
-            rows={2}
+            rows={1}
             value={prompt}
             onChange={(e) => {
               const val = e.target.value;
@@ -1648,12 +1707,29 @@ export function CopilotPanel({
             onKeyDown={handleKeyDown}
             placeholder={`Спросить про ${activeTicker} или ввести @…`}
             data-testid="copilot-input"
-            className="w-full resize-none bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:shadow-none leading-snug"
+            className="w-full min-h-[34px] max-h-[84px] resize-none bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:shadow-none leading-snug"
           />
 
           {/* Bottom toolbar inside composer (Model/RAM lives in StatusBar) */}
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+              {messages.length > 0 && workspaceAiContext && (
+                <button
+                  type="button"
+                  data-testid="copilot-toggle-prompts-btn"
+                  aria-pressed={showPromptsDrawer}
+                  title="Быстрые подсказки для текущего экрана"
+                  onClick={() => setShowPromptsDrawer((prev) => !prev)}
+                  className={`h-5 px-1.5 rounded text-[10px] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    showPromptsDrawer
+                      ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <Sparkles className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  <span>Подсказки</span>
+                </button>
+              )}
               {activeToolsCount !== undefined && totalToolsCount !== undefined && (
                 <span
                   data-testid="copilot-tools-budget-badge"

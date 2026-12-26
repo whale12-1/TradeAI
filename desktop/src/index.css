@@ -135,15 +135,15 @@
   display: none;
 }
 
-/* Ultra-clean slim neutral scrollbars */
+/* Ultra-clean slim neutral scrollbars (6px WebView2/Chromium) */
 * {
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 *::-webkit-scrollbar-track {

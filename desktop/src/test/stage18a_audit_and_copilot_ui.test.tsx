@@ -239,6 +239,7 @@ describe("Stage 18A: Copilot MSTRF fix, Autopilot decomposition & Obsidian hygie
       expect(screen.getByTestId("autopilot-bot-row-gm_test_1")).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     const globBtn = screen.getByTestId("autopilot-deploy-global-macro-btn");
     expect(globBtn).toHaveTextContent("Глобал (SHADOW)");
     fireEvent.click(globBtn);

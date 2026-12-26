@@ -406,7 +406,40 @@ export function BottomPanel({
   const [ticketOpen, setTicketOpen] = useState(false);
   const [domProOpen, setDomProOpen] = useState(false);
   const [domSettingsOpen, setDomSettingsOpen] = useState(false);
+  const [actionsOverflowOpen, setActionsOverflowOpen] = useState(false);
+  const [isNarrowBar, setIsNarrowBar] = useState(false);
+  const panelSectionRef = useRef<HTMLElement | null>(null);
+  const actionsOverflowRef = useRef<HTMLDivElement | null>(null);
   const domSettingsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelSectionRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (w > 0) setIsNarrowBar(w <= 820);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!actionsOverflowOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (actionsOverflowRef.current && !actionsOverflowRef.current.contains(ev.target as Node)) {
+        setActionsOverflowOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setActionsOverflowOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [actionsOverflowOpen]);
   const [execBusy, setExecBusy] = useState<"flatten" | "reverse" | null>(null);
   // Stage 13B — DOM Pro lots, drag-and-drop, Time & Sales filter, Risk Audit
   const [domLots, setDomLots] = useState<number>(1);
@@ -1033,6 +1066,7 @@ export function BottomPanel({
 
   return (
     <section
+      ref={panelSectionRef}
       style={panelStyle}
       className={`${panelHeightClass} bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden`}
     >
@@ -1139,8 +1173,8 @@ export function BottomPanel({
       {/* Tab Body */}
       {tab === "orderbook" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Unified Compact DOM Control Bar — execution actions always visible */}
-          <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-2 text-[10.5px] whitespace-nowrap">
+          {/* Unified Compact DOM Control Bar — execution actions always visible, secondary actions overflow cleanly */}
+          <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-2 text-[10.5px] whitespace-nowrap min-w-0">
             {/* Left: Key Microstructure Metrics */}
             <div data-testid="microstructure-strip" className="flex items-center gap-2.5 min-w-0 overflow-hidden">
               <span className="text-[var(--text-secondary)] shrink-0">
@@ -1368,62 +1402,182 @@ export function BottomPanel({
                 <span>{ticketOpen ? "Скрыть" : `Заявка ${ticker}`}</span>
               </Button>
 
-              {onFlattenPosition && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  data-testid="btn-flatten-position"
-                  disabled={tradingHalted || execBusy !== null || isReadOnly}
-                  onClick={() => {
-                    setExecBusy("flatten");
-                    Promise.resolve(onFlattenPosition(ticker)).finally(() => {
-                      if (mountedRef.current) setExecBusy(null);
-                    });
-                  }}
-                  title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
-                  className="h-[22px] px-2 text-[10.5px] hover:text-[#F59E0B]"
-                >
-                  <span>{execBusy === "flatten" ? "Закрытие…" : "Flatten"}</span>
-                </Button>
-              )}
+              {isNarrowBar ? (
+                <div className="relative shrink-0" ref={actionsOverflowRef}>
+                  <button
+                    type="button"
+                    data-testid="bottom-actions-overflow-btn"
+                    aria-expanded={actionsOverflowOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setActionsOverflowOpen((v) => !v)}
+                    className="h-[22px] px-2 rounded text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] cursor-pointer whitespace-nowrap"
+                  >
+                    Действия ▾
+                  </button>
+                  {actionsOverflowOpen && (
+                    <div
+                      role="menu"
+                      data-testid="bottom-actions-overflow-menu"
+                      className="absolute right-0 top-full mt-1 z-[85] w-[196px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-2xl shadow-black/75 space-y-0.5 text-[11px]"
+                    >
+                      {onFlattenPosition && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="btn-flatten-position"
+                          disabled={tradingHalted || execBusy !== null || isReadOnly}
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            setExecBusy("flatten");
+                            Promise.resolve(onFlattenPosition(ticker)).finally(() => {
+                              if (mountedRef.current) setExecBusy(null);
+                            });
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] disabled:opacity-45 text-[#F59E0B] cursor-pointer"
+                        >
+                          Flatten {ticker}
+                        </button>
+                      )}
+                      {onReversePosition && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="btn-reverse-position"
+                          disabled={tradingHalted || execBusy !== null || isReadOnly}
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            setExecBusy("reverse");
+                            Promise.resolve(onReversePosition(ticker)).finally(() => {
+                              if (mountedRef.current) setExecBusy(null);
+                            });
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] disabled:opacity-45 text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Reverse {ticker}
+                        </button>
+                      )}
+                      {onCancelAllOrders && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="btn-exec-cancel-all"
+                          disabled={cancellingAllOrders || isReadOnly}
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            void handleCancelAll();
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] disabled:opacity-45 text-[#FCA5A5] cursor-pointer"
+                        >
+                          Cancel All
+                        </button>
+                      )}
+                      {onCancelFiltered && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="cancel-filtered-ticker"
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            void onCancelFiltered({ ticker, includeStops: true });
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] disabled:opacity-45 text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Снять {ticker} + стопы
+                        </button>
+                      )}
+                      {activePosition && onPositionAction && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="bottom-position-actions"
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            onPositionAction(activePosition);
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] disabled:opacity-45 text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Close / Reverse / SL-TP
+                        </button>
+                      )}
+                      {onOpenCalendar && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="open-calendar-btn"
+                          onClick={() => {
+                            setActionsOverflowOpen(false);
+                            onOpenCalendar();
+                          }}
+                          className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-secondary)] cursor-pointer"
+                        >
+                          Календарь
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {onFlattenPosition && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="btn-flatten-position"
+                      disabled={tradingHalted || execBusy !== null || isReadOnly}
+                      onClick={() => {
+                        setExecBusy("flatten");
+                        Promise.resolve(onFlattenPosition(ticker)).finally(() => {
+                          if (mountedRef.current) setExecBusy(null);
+                        });
+                      }}
+                      title={`Flatten: экстренно закрыть всю позицию по ${ticker} по рынку`}
+                      className="h-[22px] px-2 text-[10.5px] hover:text-[#F59E0B]"
+                    >
+                      <span>{execBusy === "flatten" ? "Закрытие…" : "Flatten"}</span>
+                    </Button>
+                  )}
 
-              {onReversePosition && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  data-testid="btn-reverse-position"
-                  disabled={tradingHalted || execBusy !== null || isReadOnly}
-                  onClick={() => {
-                    setExecBusy("reverse");
-                    Promise.resolve(onReversePosition(ticker)).finally(() => {
-                      if (mountedRef.current) setExecBusy(null);
-                    });
-                  }}
-                  title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
-                  className="h-[22px] px-2 text-[10.5px]"
-                >
-                  <ArrowLeftRight className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                  <span>{execBusy === "reverse" ? "Разворот…" : "Reverse"}</span>
-                </Button>
-              )}
+                  {onReversePosition && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="btn-reverse-position"
+                      disabled={tradingHalted || execBusy !== null || isReadOnly}
+                      onClick={() => {
+                        setExecBusy("reverse");
+                        Promise.resolve(onReversePosition(ticker)).finally(() => {
+                          if (mountedRef.current) setExecBusy(null);
+                        });
+                      }}
+                      title={`Reverse: развернуть позицию по ${ticker} (2× в противоположную сторону)`}
+                      className="h-[22px] px-2 text-[10.5px]"
+                    >
+                      <ArrowLeftRight className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                      <span>{execBusy === "reverse" ? "Разворот…" : "Reverse"}</span>
+                    </Button>
+                  )}
 
-              {onCancelAllOrders && (
-                <Button
-                  variant="danger"
-                  size="xs"
-                  data-testid="btn-exec-cancel-all"
-                  disabled={cancellingAllOrders || isReadOnly}
-                  onClick={() => void handleCancelAll()}
-                  title="Отменить все активные лимитные и условные заявки"
-                  className="h-[22px] px-2 text-[10.5px]"
-                >
-                  <XCircle className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                  <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
-                </Button>
+                  {onCancelAllOrders && (
+                    <Button
+                      variant="danger"
+                      size="xs"
+                      data-testid="btn-exec-cancel-all"
+                      disabled={cancellingAllOrders || isReadOnly}
+                      onClick={() => void handleCancelAll()}
+                      title="Отменить все активные лимитные и условные заявки"
+                      className="h-[22px] px-2 text-[10.5px]"
+                    >
+                      <XCircle className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                      <span>{cancellingAllOrders ? "Отмена…" : "Cancel All"}</span>
+                    </Button>
+                  )}
+                  {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
+                  {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" disabled={isReadOnly} onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
+                  {onCancelFiltered && <Button size="xs" variant="ghost" data-testid="cancel-filtered-ticker" disabled={isReadOnly} onClick={() => void onCancelFiltered({ ticker, includeStops: true })}>Снять {ticker} + стопы</Button>}
+                </>
               )}
-              {onOpenCalendar && <Button size="xs" variant="ghost" data-testid="open-calendar-btn" onClick={onOpenCalendar}>Календарь</Button>}
-              {activePosition && onPositionAction && <Button size="xs" variant="secondary" data-testid="bottom-position-actions" disabled={isReadOnly} onClick={() => onPositionAction(activePosition)}>Close / Reverse / SL-TP</Button>}
-              {onCancelFiltered && <Button size="xs" variant="ghost" data-testid="cancel-filtered-ticker" disabled={isReadOnly} onClick={() => void onCancelFiltered({ ticker, includeStops: true })}>Снять {ticker} + стопы</Button>}
 
               {brokerError && (
                 <span
@@ -1739,7 +1893,7 @@ export function BottomPanel({
 
           {/* Right: Live Tape (Лента сделок) */}
           <div className="flex flex-col min-w-0 min-h-0 overflow-hidden" data-testid="tape-panel">
-            <div className="h-[22px] shrink-0 grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[#71717A]">
+            <div className="sticky top-0 z-10 bg-[var(--bg-surface)] h-[22px] shrink-0 grid grid-cols-[56px_minmax(0,1fr)_36px_36px_minmax(0,1fr)] gap-1 px-2 items-center text-[10px] uppercase tracking-wider text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
               <span>Время</span>
               <span className="text-right">Цена</span>
               <span className="text-right">Лоты</span>
@@ -1763,7 +1917,7 @@ export function BottomPanel({
                       key={`${item.ts}-${item.price}-${idx}`}
                       data-testid="tape-row"
                       data-large-print={isLarge ? "true" : undefined}
-                      className={`h-[20px] grid grid-cols-[64px_1fr_44px_40px_1fr] gap-1 px-2 rounded-lg items-center text-[11px] font-num tabular-nums hover:bg-white/[0.04] transition-colors ${
+                      className={`h-[20px] grid grid-cols-[56px_minmax(0,1fr)_36px_36px_minmax(0,1fr)] gap-1 px-2 rounded-lg items-center text-[11px] font-num tabular-nums hover:bg-white/[0.04] transition-colors ${
                         isLarge ? "bg-amber-500/10 ring-1 ring-inset ring-amber-400/25" : ""
                       }`}
                     >

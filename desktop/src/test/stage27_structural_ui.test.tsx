@@ -89,6 +89,7 @@ describe("Stage 27 — Structural SHADOW preset UI & /альфа playbook", () =
     vi.mocked(fetchAutopilotStatus).mockResolvedValue(makeStatus("paper"));
     render(<AutopilotView brokerMode="paper" killSwitchActive={false} />);
 
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     const btn = await screen.findByTestId("autopilot-deploy-structural-btn");
     expect(btn).not.toBeDisabled();
     expect(btn.textContent).toContain("Структура (SHADOW)");
@@ -104,6 +105,7 @@ describe("Stage 27 — Structural SHADOW preset UI & /альфа playbook", () =
     const { rerender } = render(
       <AutopilotView brokerMode="tinvest_live" killSwitchActive={false} />,
     );
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     const liveBtn = await screen.findByTestId("autopilot-deploy-structural-btn");
     expect(liveBtn).toBeDisabled();
 

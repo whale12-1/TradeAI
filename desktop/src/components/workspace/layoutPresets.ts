@@ -155,7 +155,10 @@ export function applyLayoutPreset(
           params: {},
         },
         { referencePanel: "chart-main", direction: "right" },
-        { initialWidth: 340 },
+        {
+          initialWidth:
+            typeof window !== "undefined" && window.innerWidth >= 1440 ? 360 : 330,
+        },
       );
     }
     return widgets;

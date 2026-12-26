@@ -107,6 +107,7 @@ describe("Stage 17E AutopilotView commodities preset & active contracts", () => 
       "BR_CONT → BRF7, NG_CONT → NGF7, SV_CONT → SVH7, GD_CONT → GDH7",
     );
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     const btn = screen.getByTestId("autopilot-deploy-commodities-preset-btn");
     expect(btn).toHaveTextContent("Товары (BR/NG/SV/GD)");
     fireEvent.click(btn);

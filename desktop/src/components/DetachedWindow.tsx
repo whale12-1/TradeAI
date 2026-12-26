@@ -443,6 +443,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
         <Suspense fallback={<ModuleLoadingFallback />}>
           <CopilotPanel
             open
+            embedded
             activeTicker={ticker}
             timeframe={timeframe}
             hardware={null}

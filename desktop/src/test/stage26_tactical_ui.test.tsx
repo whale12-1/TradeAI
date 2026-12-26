@@ -89,6 +89,7 @@ describe("Stage 26 — Tactical SHADOW preset UI & /тактика playbook", ()
     vi.mocked(fetchAutopilotStatus).mockResolvedValue(makeStatus("paper"));
     render(<AutopilotView brokerMode="paper" killSwitchActive={false} />);
 
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     const btn = await screen.findByTestId("autopilot-deploy-tactical-btn");
     expect(screen.getByTestId("tactical-shadow-badge").textContent).toContain("SHADOW · Анти-слив");
     expect(btn).not.toBeDisabled();
@@ -102,6 +103,7 @@ describe("Stage 26 — Tactical SHADOW preset UI & /тактика playbook", ()
   it("disables Tactical SHADOW preset in tinvest_live and tinvest_readonly", async () => {
     vi.mocked(fetchAutopilotStatus).mockResolvedValue(makeStatus("tinvest_live"));
     const { rerender } = render(<AutopilotView brokerMode="tinvest_live" killSwitchActive={false} />);
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     const liveBtn = await screen.findByTestId("autopilot-deploy-tactical-btn");
     expect(liveBtn).toBeDisabled();
 

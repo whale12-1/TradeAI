@@ -30,4 +30,13 @@
   /* Typography */
   --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+
+  /* UI Density (overridden by [data-density="comfortable"]) */
+  --row-py: 4px;
+  --cell-py: 3px;
+}
+
+:root[data-density="comfortable"] {
+  --row-py: 7px;
+  --cell-py: 6px;
 }

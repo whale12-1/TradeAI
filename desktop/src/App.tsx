@@ -2853,8 +2853,17 @@ export function App() {
       <Suspense fallback={<WorkspaceLoadingFallback />}>
         <CopilotPanel
           open
+          embedded
           activeTicker={activeTicker}
           timeframe={timeframe}
+          onPopOut={() => {
+            void openDetachedModuleWindow({
+              widget: "copilot",
+              ticker: activeTicker,
+              tf: timeframe,
+              link: "blue",
+            });
+          }}
           hardware={hardware}
           mlStatus={mlStatus}
           inputRef={copilotInputRef}

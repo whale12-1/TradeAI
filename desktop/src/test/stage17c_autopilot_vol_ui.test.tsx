@@ -121,6 +121,7 @@ describe("Stage 17C AutopilotView Portfolio Risk & Vol-Targeting bar", () => {
       });
     });
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("autopilot-deploy-equities-preset-btn")).not.toBeDisabled();
     });
@@ -129,6 +130,7 @@ describe("Stage 17C AutopilotView Portfolio Risk & Vol-Targeting bar", () => {
       expect(apiMocks.deploySandboxEquitiesPreset).toHaveBeenCalledTimes(1);
     });
 
+    fireEvent.click(screen.getByTestId("autopilot-presets-dropdown-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("autopilot-deploy-pairs-preset-btn")).not.toBeDisabled();
     });

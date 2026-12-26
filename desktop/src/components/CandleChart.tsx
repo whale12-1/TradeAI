@@ -529,7 +529,40 @@ export function CandleChart({
     priceStepRef.current = priceStep;
   }, [priceStep]);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const rootSectionRef = useRef<HTMLElement | null>(null);
+  const toolsOverflowRef = useRef<HTMLDivElement | null>(null);
+  const [isNarrowPane, setIsNarrowPane] = useState(false);
+  const [toolsOverflowOpen, setToolsOverflowOpen] = useState(false);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = rootSectionRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (w > 0) setIsNarrowPane(w <= 560);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!toolsOverflowOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (toolsOverflowRef.current && !toolsOverflowRef.current.contains(ev.target as Node)) {
+        setToolsOverflowOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setToolsOverflowOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [toolsOverflowOpen]);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -2603,12 +2636,13 @@ export function CandleChart({
 
   return (
     <section
+      ref={rootSectionRef}
       className="flex-1 min-h-0 min-w-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden relative"
       {...tickerDrop.bindings}
     >
       <TickerDropOverlay visible={tickerDrop.dragging} ticker={tickerDrop.hoverTicker} />
       {/* Compact Single-Row Header Bar */}
-      <div className="h-9 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2.5 flex items-center gap-2 relative z-30 overflow-hidden">
+      <div className="h-9 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2.5 flex items-center gap-2 relative z-30">
         {/* Ticker & Quote */}
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-baseline gap-1.5 shrink-0">
@@ -2651,7 +2685,7 @@ export function CandleChart({
         </div>
 
         {/* Center/Right Controls */}
-        <div className="ml-auto flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        <div className="ml-auto flex items-center gap-1 min-w-0">
           {/* Flat Timeframe Buttons */}
           <div
             className="flex items-center gap-0.5 shrink-0 mr-1"
@@ -2693,75 +2727,181 @@ export function CandleChart({
             </span>
           )}
 
-          {/* Ghost Action Buttons */}
-          <button
-            type="button"
-            data-testid="chart-risk-first-btn"
-            aria-pressed={riskFirstOpen}
-            onClick={handleToggleRiskFirst}
-            title="Перетаскиваемые линии Entry / SL / TP с расчётом лотов и риска"
-            className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
-              riskFirstOpen
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
-            }`}
-          >
-            <Shield className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-            <span className="hidden min-[1280px]:inline">Risk-First</span>
-          </button>
+          {/* Ghost Action Buttons (collapsed into «Инструменты ▾» in narrow panes <= 560px) */}
+          {isNarrowPane ? (
+            <div className="relative shrink-0" ref={toolsOverflowRef}>
+              <button
+                type="button"
+                data-testid="chart-tools-overflow-btn"
+                aria-expanded={toolsOverflowOpen}
+                aria-haspopup="menu"
+                onClick={() => setToolsOverflowOpen((v) => !v)}
+                className="h-6 px-2 rounded-md border border-transparent text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <span>Инструменты ▾</span>
+              </button>
+              {toolsOverflowOpen && (
+                <div
+                  role="menu"
+                  data-testid="chart-tools-overflow-menu"
+                  className="absolute right-0 top-full mt-1 z-[85] w-[180px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-2xl shadow-black/75 space-y-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="chart-risk-first-btn"
+                    onClick={() => {
+                      handleToggleRiskFirst();
+                      setToolsOverflowOpen(false);
+                    }}
+                    className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Risk-First</span>
+                    {riskFirstOpen && <span className="text-[var(--color-accent)]">●</span>}
+                  </button>
+                  {onToggleReplay && showReplayButton && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="chart-replay-btn"
+                      onClick={() => {
+                        onToggleReplay();
+                        setToolsOverflowOpen(false);
+                      }}
+                      className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Replay
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="chart-select-range-btn"
+                    onClick={() => {
+                      setPendingRangeAnchor(null);
+                      setDragRect(null);
+                      dragStateRef.current = null;
+                      setDrawMode((prev) => (prev === "select_range" ? "none" : "select_range"));
+                      setToolsOverflowOpen(false);
+                    }}
+                    className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Зона
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="chart-ruler-btn"
+                    aria-pressed={rulerActive}
+                    onClick={() => {
+                      setRulerActive((v) => !v);
+                      setRulerPoints([]);
+                      setToolsOverflowOpen(false);
+                    }}
+                    className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Линейка
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="chart-tools-btn"
+                    aria-expanded={chartToolsOpen}
+                    onClick={() => {
+                      setChartToolsOpen((v) => !v);
+                      setToolsOverflowOpen(false);
+                    }}
+                    className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Рисовалка
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="chart-export-png"
+                    onClick={() => {
+                      handleDownloadPng();
+                      setToolsOverflowOpen(false);
+                    }}
+                    className="w-full px-2 py-1.5 rounded text-left hover:bg-white/[0.06] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    PNG
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="chart-risk-first-btn"
+                aria-pressed={riskFirstOpen}
+                onClick={handleToggleRiskFirst}
+                title="Перетаскиваемые линии Entry / SL / TP с расчётом лотов и риска"
+                className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                  riskFirstOpen
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                <span className="hidden min-[1280px]:inline">Risk-First</span>
+              </button>
 
-          {onToggleReplay && showReplayButton && (
-            <button
-              type="button"
-              data-testid="chart-replay-btn"
-              aria-pressed={replayMode}
-              onClick={onToggleReplay}
-              title="Изолированный тренажёр Bar Replay (без записи в боевой журнал)"
-              className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
-                replayMode
-                  ? "bg-[var(--color-warn-tint)] text-[#F59E0B]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
-              }`}
-            >
-              <span>Replay</span>
-            </button>
+              {onToggleReplay && showReplayButton && (
+                <button
+                  type="button"
+                  data-testid="chart-replay-btn"
+                  aria-pressed={replayMode}
+                  onClick={onToggleReplay}
+                  title="Изолированный тренажёр Bar Replay (без записи в боевой журнал)"
+                  className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                    replayMode
+                      ? "bg-[var(--color-warn-tint)] text-[#F59E0B]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <span>Replay</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="chart-select-range-btn"
+                aria-pressed={drawMode === "select_range"}
+                onClick={() => {
+                  setPendingRangeAnchor(null);
+                  setDragRect(null);
+                  dragStateRef.current = null;
+                  setDrawMode((prev) => {
+                    const next = prev === "select_range" ? "none" : "select_range";
+                    if (next === "select_range") {
+                      setRulerActive(false);
+                      setRulerPoints([]);
+                      setActiveDrawingTool(null);
+                      setDrawingPendingPoints([]);
+                      setDrawingPreviewPoint(null);
+                    }
+                    return next;
+                  });
+                }}
+                title="Выделить зону: Shift + мышь или 2 клика по свечам"
+                className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                  drawMode === "select_range"
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                }`}
+              >
+                <Scissors className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                <span className="sr-only">Выделить зону</span>
+                <span aria-hidden="true">Зона</span>
+              </button>
+
+              <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => { const next = !v; if (next) { setDrawMode("none"); setActiveDrawingTool(null); setDrawingPendingPoints([]); setDrawingPreviewPoint(null); } return next; }); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] whitespace-nowrap cursor-pointer ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
+              <button type="button" data-testid="chart-tools-btn" aria-expanded={chartToolsOpen} onClick={() => setChartToolsOpen((v) => !v)} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06] whitespace-nowrap cursor-pointer">Рисовалка</button>
+              <button type="button" data-testid="chart-export-png" onClick={handleDownloadPng} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06] whitespace-nowrap cursor-pointer">PNG</button>
+            </>
           )}
-
-          <button
-            type="button"
-            data-testid="chart-select-range-btn"
-            aria-pressed={drawMode === "select_range"}
-            onClick={() => {
-              setPendingRangeAnchor(null);
-              setDragRect(null);
-              dragStateRef.current = null;
-              setDrawMode((prev) => {
-                const next = prev === "select_range" ? "none" : "select_range";
-                if (next === "select_range") {
-                  setRulerActive(false);
-                  setRulerPoints([]);
-                  setActiveDrawingTool(null);
-                  setDrawingPendingPoints([]);
-                  setDrawingPreviewPoint(null);
-                }
-                return next;
-              });
-            }}
-            title="Выделить зону: Shift + мышь или 2 клика по свечам"
-            className={`h-6 px-2 rounded-md border border-transparent text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
-              drawMode === "select_range"
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
-            }`}
-          >
-            <Scissors className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-            <span className="sr-only">Выделить зону</span>
-            <span aria-hidden="true">Зона</span>
-          </button>
-
-          <button type="button" data-testid="chart-ruler-btn" aria-pressed={rulerActive} onClick={() => { setRulerActive((v) => { const next = !v; if (next) { setDrawMode("none"); setActiveDrawingTool(null); setDrawingPendingPoints([]); setDrawingPreviewPoint(null); } return next; }); setRulerPoints([]); }} className={`h-6 rounded-md px-2 text-[11px] ${rulerActive ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-white/[0.06]"}`}>Линейка</button>
-          <button type="button" data-testid="chart-tools-btn" aria-expanded={chartToolsOpen} onClick={() => setChartToolsOpen((v) => !v)} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">Рисовалка</button>
-          <button type="button" data-testid="chart-export-png" onClick={handleDownloadPng} className="h-6 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-white/[0.06]">PNG</button>
 
           {/* Layers Popover */}
           <div className="relative shrink-0" ref={layersRef}>

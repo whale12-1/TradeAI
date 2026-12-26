@@ -153,6 +153,7 @@ describe("Stage 17G AutopilotView Portable Alpha Preset, E2C Badge & E2C_FILTERE
       <AutopilotView brokerMode="tinvest_sandbox" killSwitchActive={false} onEvent={onEvent} />,
     );
 
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("autopilot-deploy-portable-alpha-btn")).toBeInTheDocument();
     });
@@ -175,6 +176,7 @@ describe("Stage 17G AutopilotView Portable Alpha Preset, E2C Badge & E2C_FILTERE
   it("disables Portable Alpha button in tinvest_live mode", async () => {
     render(<AutopilotView brokerMode="tinvest_live" killSwitchActive={false} />);
 
+    fireEvent.click(await screen.findByTestId("autopilot-presets-dropdown-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("autopilot-deploy-portable-alpha-btn")).toBeDisabled();
     });

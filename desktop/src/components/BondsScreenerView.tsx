@@ -329,9 +329,9 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
     >
       {/* Left: Bonds Table */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {/* Toolbar */}
-        <div className="shrink-0 border-b border-white/[0.07] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+        {/* Toolbar — crisp aligned h-7 control row */}
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <SegmentedControl
               value={bondType}
               options={BOND_TYPE_OPTIONS}
@@ -339,22 +339,22 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
               ariaLabel="Тип облигации"
             />
 
-            <label className="flex items-center gap-1.5 text-[10.5px] text-[#A1A1AA] whitespace-nowrap">
-              <span>YTM от %</span>
+            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap">
+              <span>YTM ≥</span>
               <Input
                 type="text"
                 uiSize="sm"
                 inputMode="decimal"
                 value={minYtmInput}
                 onChange={(e) => setMinYtmInput(e.target.value)}
-                placeholder="18"
+                placeholder="18%"
                 data-testid="bonds-min-ytm-input"
-                className="w-[54px] text-right font-num"
+                className="h-7 w-[52px] text-right font-num"
               />
             </label>
 
-            <label className="flex items-center gap-1.5 text-[10.5px] text-[#A1A1AA] whitespace-nowrap">
-              <span>До (лет)</span>
+            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap">
+              <span>До, лет</span>
               <Input
                 type="text"
                 uiSize="sm"
@@ -363,13 +363,15 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                 onChange={(e) => setMaxYearsInput(e.target.value)}
                 placeholder="5"
                 data-testid="bonds-max-years-input"
-                className="w-[48px] text-right font-num"
+                className="h-7 w-[46px] text-right font-num"
               />
             </label>
+          </div>
 
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
             <div className="relative flex items-center">
               <Search
-                className="h-3.5 w-3.5 text-[#71717A] absolute left-2.5 pointer-events-none"
+                className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none"
                 strokeWidth={1.5}
               />
               <Input
@@ -379,21 +381,22 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="ОФЗ, ISIN, эмитент…"
                 data-testid="bonds-search-input"
-                className="w-[160px] xl:w-[190px] pl-8"
+                className="h-7 w-[156px] xl:w-[190px] pl-8"
               />
             </div>
-          </div>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void handleRefreshFromMoex()}
-            disabled={refreshing}
-            data-testid="bonds-refresh-btn"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} strokeWidth={1.5} />
-            <span>Обновить с MOEX</span>
-          </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleRefreshFromMoex()}
+              disabled={refreshing}
+              data-testid="bonds-refresh-btn"
+              className="h-7 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} strokeWidth={1.5} />
+              <span>Обновить</span>
+            </Button>
+          </div>
         </div>
 
         {/* Stage 19B: Interactive OFZ G-Curve Chart */}

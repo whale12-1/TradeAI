@@ -65,11 +65,16 @@
 
 .dockview-theme-obsidian .dv-sash-container .dv-sash {
   background-color: transparent;
+  transition: background-color 120ms ease, opacity 120ms ease;
 }
 
 .dockview-theme-obsidian .dv-sash-container .dv-sash:hover {
   background-color: var(--color-accent);
-  opacity: 0.65;
+  opacity: 0.72;
+}
+
+.dockview-theme-obsidian .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -1.5px 0 var(--color-accent);
 }
 
 .dockview-theme-obsidian .dv-default-tab-action {

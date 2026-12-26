@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert, X } from "lucide-react";
 import { fetchExchangeSpec } from "../lib/marketExchangeApi";
+import { createOtoOrder, previewOtoOrder } from "../lib/otoApi";
 import { formatPrice, formatRub } from "../lib/format";
 import type {
   BondPriceFromYtmResult,
@@ -295,7 +296,6 @@ export function OrderTicketPanel({
     otoAbortRef.current = controller;
     setOtoBusy(true);
     try {
-      const { previewOtoOrder } = await import("../lib/otoApi");
       const result = await previewOtoOrder(
         {
           ticker,
@@ -333,7 +333,6 @@ export function OrderTicketPanel({
     setOtoSuccess(null);
     setOtoBusy(true);
     try {
-      const { createOtoOrder } = await import("../lib/otoApi");
       const key =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()

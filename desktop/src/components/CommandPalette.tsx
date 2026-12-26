@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { searchMarketInstruments } from "../lib/api";
 import { DETACHABLE_WIDGET_TYPES, MODULE_WINDOW_DEFAULTS } from "../lib/tearoff";
+import { toggleUiDensity } from "../lib/density";
 import type { WidgetType } from "../lib/workspaceLayoutApi";
 import { decimalSign, formatPercent, formatPrice, formatRub } from "../lib/format";
 import type {
@@ -366,6 +367,16 @@ export function CommandPalette({
     }));
 
     const actionItems: PaletteItem[] = [
+      {
+        id: "action-toggle-density",
+        group: "actions" as const,
+        label: "Переключить плотность интерфейса (компактно / просторно)",
+        sublabel: "Отступы строк в таблицах скринера, стакана и журнала",
+        keywords: "density плотность компактно просторно таблицы",
+        execute: () => {
+          toggleUiDensity();
+        },
+      },
       ...(onOpenWidgetCatalog
         ? [
             {

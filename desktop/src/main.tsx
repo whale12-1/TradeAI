@@ -8,7 +8,10 @@ import "dockview/dist/styles/dockview.css";
 import "./index.css";
 import "./styles/dockview-obsidian.css";
 import { App } from "./App";
+import { applyUiDensity, readUiDensity } from "./lib/density";
 import { parseDetachedModuleParams } from "./lib/tearoff";
+
+applyUiDensity(readUiDensity());
 
 const DetachedWindow = lazy(() =>
   import("./components/DetachedWindow").then((module) => ({ default: module.DetachedWindow })),
