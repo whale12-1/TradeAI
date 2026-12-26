@@ -36,18 +36,17 @@ flowchart TB
     end
 
     subgraph L2["Layer 2: Terminal UI (Vite / React / TS / Tailwind)"]
-        TOP["Top Bar (40px)\nBroker Mode (paper | tinvest_sandbox | tinvest_readonly | tinvest_live)\n+ Account + Equity + Kill Switch + Window Controls"]
+        TOP["Top Bar (<=40px)\nBroker Mode (paper | tinvest_sandbox | tinvest_readonly | tinvest_live)\n+ Account + Equity + Kill Switch + Window Controls"]
         STATUS["StatusBar (24px)\nPush/REST/Paper transport + Reconcile + Notification Center\n+ Session/Feed telemetry + Hotkeys + LLM/RAM pill"]
-        LEFT["Left Pane (250px)\nPortfolio | Watchlist (WS live ticks)"]
-        CENTER["Center Pane\nlightweight-charts + MultiChart + Screener Formulas\n+ Orderbook / DOM Pro / BottomPanel tabs"]
-        RIGHT["Right Pane (340px, Ctrl+P)\nAI Copilot + Model Hub + Notification Center history"]
+        DOCK["Modular Dockview Workspace (dockview@4.13.1, 5 presets)\n15 allowlisted widgets: CandleChart/MultiChart, DOM Pro, Screener, Bonds,\nOptions, Autopilot, Journal, News, Orders/Pocket, ai_widget (KPI/table/chart/note)"]
+        AIUI["Agentic AI Copilot (SSE /api/v1/ai/stream)\nReasoningStepsTimeline + 3-tier context + .traderules\n+ Research Docs/PDF modal + Artifacts + /skills"]
     end
 
     subgraph L3["Layer 3: Local Backend Service (FastAPI / Python 3.12 / uv)"]
-        AUTH["Session Auth Middleware\nX-Session-Token + loopback CORS"]
-        API["REST /api/v1/* + WS /ws/market"]
-        SVC["Services: MarketHub (Push/REST), RiskEngine, ScreenerService (formulas),\nAI Operator, AiWidget/Playbooks, Quant Investigator, Notification Center, Reconciliation, ProxySettings, Diagnostics"]
-        MCP["Local Read-Only MCP Server\nPOST /api/v1/mcp (JSON-RPC 2.0 · 12 RO tools · loopback + X-Session-Token)"]
+        AUTH["Session Auth Middleware\nX-Session-Token + loopback CORS + Origin guard"]
+        API["REST /api/v1/* + SSE /api/v1/ai/stream + WS /ws/market"]
+        SVC["Services: MarketHub (Push/REST), RiskEngine, ScreenerService (formulas),\nAI Operator (7 kinds + plugin self-repair), AiWidget v2/Playbooks, TraderRules,\nResearchDocs (BM25 CPU RAG), Quant Investigator, Notifications, Reconciliation, Proxy, Diagnostics"]
+        MCP["Dual-Era Read-Only MCP Server (2026-07-28 + Legacy)\nPOST /api/v1/mcp + stdio_bridge (13 RO tools · prompts · templates · loopback/Origin/token)"]
         DOM["Domain (pure Decimal)\nP&L, fees, lot sizing, indicators, orderbook metrics,\nscreener formula AST, exchange specs"]
         BRK["Brokers\nPaperBrokerAdapter | TInvestAdapter | TInvestPushStream (wss/https)"]
         ML["ML Scaffold (PyTorch CPU-only)\nnever competes with LLM slot"]
@@ -125,7 +124,7 @@ Because the machine relies on unified DDR5 memory shared with an integrated GPU:
 - **Decision:** Compute prices, averages, commissions, P&L, and EMA in Python `Decimal` and serialize cleanly as JSON strings/numbers without JS arithmetic. UI formats `null → —`, preserves `0`, applies `tabular-nums`, and uses Russian comma decimals.
 - **Rationale:** Eliminates IEEE-754 rounding bugs in financial figures and enforces consistent Russian terminal ergonomics.
 
-## 4. Roadmap (Stages 1–22-3A)
+## 4. Roadmap (Stages 1–25)
 
 | Stage | Scope | Status |
 |---|---|---|

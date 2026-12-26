@@ -33,6 +33,7 @@ data/blackbox/
 node_modules/
 desktop/dist/
 desktop/src-tauri/target/
+desktop/src-tauri/gen/
 desktop/playwright-report/
 desktop/test-results/
 *.log

@@ -79,13 +79,17 @@ export interface McpToolInfo {
   annotations?: {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
   };
 }
 
 export interface McpServerInfo {
   endpoint_path: string;
   protocol_version: string;
+  protocol_versions?: string[];
   server_name: string;
+  server_display_name?: string;
   server_version: string;
   read_only: boolean;
   execution_blocked: boolean;
@@ -94,4 +98,13 @@ export interface McpServerInfo {
   tools_count: number;
   tools: McpToolInfo[];
   resources: Array<{ uri: string; name: string; mimeType: string }>;
+  resource_templates?: Array<{
+    uriTemplate: string;
+    name: string;
+    description?: string;
+    mimeType: string;
+  }>;
+  resource_templates_count?: number;
+  prompts_count?: number;
+  stdio_command?: string;
 }

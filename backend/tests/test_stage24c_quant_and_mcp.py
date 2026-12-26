@@ -97,7 +97,7 @@ def test_mcp_protocol_tools_readonly_and_auth(tmp_path: Path) -> None:
         assert info["read_only"] is True
         assert info["execution_blocked"] is True
         assert info["token_placeholder"] == "<TRADECURSOR_SESSION_TOKEN>"
-        assert len(info["tools"]) == 12
+        assert len(info["tools"]) == 13
 
         # 3. initialize + ping + tools/list
         init_res = client.post(
@@ -123,7 +123,7 @@ def test_mcp_protocol_tools_readonly_and_auth(tmp_path: Path) -> None:
         )
         assert tools_res.status_code == 200
         tools = tools_res.json()["result"]["tools"]
-        assert len(tools) == 12
+        assert len(tools) == 13
 
         # 4. Call safe read-only tools
         for idx, (tool_name, args) in enumerate(
