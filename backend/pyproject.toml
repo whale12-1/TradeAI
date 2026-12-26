@@ -19,6 +19,8 @@ dependencies = [
     "truststore>=0.10,<1.0",
     "catboost>=1.2.10",
     "websockets==17.4",
+    "python-multipart>=0.0.37",
+    "pdfplumber>=0.11.11",
 ]
 
 [dependency-groups]

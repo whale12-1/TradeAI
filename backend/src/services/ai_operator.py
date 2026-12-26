@@ -33,6 +33,7 @@ from src.domain.screener_formula import (
     parse_screener_formula,
 )
 from src.domain.universe import ALL_UNIVERSE_TICKERS
+from src.domain.workspace_layout import WidgetType, reject_forbidden_keys
 from src.plugins.manager import PluginManager, PluginValidationError, validate_plugin_source
 from src.services.alerts import AlertService
 from src.services.chart import ChartAnnotationInput, ChartConflictError, ChartService
@@ -57,7 +58,28 @@ AiArtifactKind = Literal[
     "chart_annotation_draft",
     "pocket_draft_bundle",
     "python_plugin_draft",
+    "workspace_action",
 ]
+
+_ALLOWED_WIDGET_TYPES: frozenset[str] = frozenset(
+    {
+        "chart",
+        "dom_pro",
+        "orderbook_tape",
+        "watchlist",
+        "portfolio",
+        "screener",
+        "bonds",
+        "options",
+        "orders_stops",
+        "pocket",
+        "journal",
+        "news",
+        "autopilot",
+        "copilot",
+        "ai_widget",
+    }
+)
 
 _KNOWN_TICKERS = frozenset(ALL_UNIVERSE_TICKERS) | frozenset(
     {"IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "IMOEX", "SU26254RMFS1", "SU26238RMFS4"}
@@ -126,6 +148,14 @@ _INTENT_PATTERNS: tuple[tuple[AiArtifactKind, re.Pattern[str]], ...] = (
             r"прямоугольник|канал|зону|поддержк\w*|сопротивлен\w*)|"
             r"нанес\w*\s+на\s+график|\bfib(?:onacci)?\s+retracement\b|"
             r"\bdraw\s+(?:level|trendline|rectangle|fib)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "workspace_action",
+        re.compile(
+            r"(?:открой|покажи)\s+виджет\s+|переключи\s+(?:график|стакан|dom)\s+на\s+|"
+            r"закрепи\s+заметк\w*|\bopen\s+widget\b|\bpin\s+note\b",
             re.IGNORECASE,
         ),
     ),
@@ -272,6 +302,7 @@ class AiOperatorService:
         plugin_manager: PluginManager,
         order_service: Any | None = None,
         model_hub: Any | None = None,
+        ai_widgets_service: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._hub = market_hub
@@ -282,6 +313,7 @@ class AiOperatorService:
         self._plugins = plugin_manager
         self._orders = order_service
         self._model_hub = model_hub
+        self._ai_widgets = ai_widgets_service
 
     def detect_operator_intent(self, prompt: str) -> AiArtifactKind | None:
         return detect_operator_intent(prompt)
@@ -1016,6 +1048,72 @@ class AiOperatorService:
             },
         )
 
+    def _build_workspace_action(self, prompt: str, active_ticker: str) -> AiActionArtifact:
+        low = prompt.lower()
+        ticker = _extract_tickers(prompt, active_ticker)[0]
+        if "закрепи" in low or "pin note" in low:
+            note_body = prompt.strip()
+            payload: dict[str, Any] = {
+                "action": "pin_note_widget",
+                "title": f"Заметка: {ticker}",
+                "markdown_body": note_body[:2000],
+                "tags": ["note", ticker.lower()],
+            }
+            return AiActionArtifact(
+                artifact_id=_make_id("wsa"),
+                kind="workspace_action",
+                title=f"Закрепить заметку: {ticker}",
+                summary="Создаст read-only карточку заметки (note_card) на рабочем столе.",
+                validation_status="VALID",
+                validation_errors=[],
+                payload=payload,
+            )
+
+        widget_map = {
+            "скринер": "screener",
+            "screener": "screener",
+            "облигац": "bonds",
+            "bonds": "bonds",
+            "опцион": "options",
+            "options": "options",
+            "стакан": "dom_pro",
+            "dom": "dom_pro",
+            "портфел": "portfolio",
+            "журнал": "journal",
+            "новост": "news",
+            "автопилот": "autopilot",
+            "график": "chart",
+            "chart": "chart",
+        }
+        widget_type = "chart"
+        for cue, wtype in widget_map.items():
+            if cue in low:
+                widget_type = wtype
+                break
+        action_name = (
+            "update_widget_ticker"
+            if ("переключи" in low and widget_type in {"chart", "dom_pro", "orderbook_tape"})
+            else "open_widget"
+        )
+        payload = {
+            "action": action_name,
+            "widget_type": widget_type,
+            "ticker": ticker if widget_type in {"chart", "dom_pro", "orderbook_tape"} else None,
+        }
+        return AiActionArtifact(
+            artifact_id=_make_id("wsa"),
+            kind="workspace_action",
+            title=f"Действие на доске: {widget_type}",
+            summary=(
+                f"Переключить {widget_type} на {ticker}."
+                if action_name == "update_widget_ticker"
+                else f"Открыть/сфокусировать виджет {widget_type}."
+            ),
+            validation_status="VALID",
+            validation_errors=[],
+            payload=payload,
+        )
+
     async def propose(
         self,
         req: AiOperatorProposeRequest,
@@ -1043,6 +1141,8 @@ class AiOperatorService:
             artifacts.append(
                 await self._build_python_plugin_draft(req.prompt, active_ticker, on_step=on_step)
             )
+        elif intent == "workspace_action":
+            artifacts.append(self._build_workspace_action(req.prompt, active_ticker))
 
         primary = artifacts[0]
         base_summary = (
@@ -1240,6 +1340,72 @@ class AiOperatorService:
                 ) from None
             result_data = created_plugin
             detail = f"Плагин '{plugin_id}' сохранён в plugins/ (AST проверен)."
+
+        elif kind == "workspace_action":
+            try:
+                reject_forbidden_keys(payload, path="workspace_action")
+            except Exception as exc:  # noqa: BLE001
+                raise AiOperatorError(
+                    redact_secrets(str(exc)), status_code=422, code="FORBIDDEN_KEY"
+                ) from None
+            action_name = str(payload.get("action") or "")
+            if action_name in {"open_widget", "update_widget_ticker"}:
+                widget_type = str(payload.get("widget_type") or "")
+                if widget_type not in _ALLOWED_WIDGET_TYPES:
+                    raise AiOperatorError(
+                        f"Недопустимый тип виджета: {widget_type}",
+                        status_code=422,
+                        code="INVALID_WIDGET_TYPE",
+                    )
+                ticker_opt = (
+                    str(payload["ticker"]).strip().upper()[:32] if payload.get("ticker") else None
+                )
+                result_data = {
+                    "action": action_name,
+                    "widget_type": cast(WidgetType, widget_type),
+                    "ticker": ticker_opt,
+                }
+                detail = (
+                    f"Виджет {widget_type} переключён на {ticker_opt}."
+                    if action_name == "update_widget_ticker" and ticker_opt
+                    else f"Открытие виджета {widget_type} подтверждено."
+                )
+            elif action_name == "pin_note_widget":
+                from src.domain.ai_widgets import AiWidgetSpecV1, NoteCardPayload
+
+                title = str(payload.get("title") or "Заметка").strip()[:80]
+                body = str(payload.get("markdown_body") or "")
+                raw_tags = payload.get("tags")
+                tags = [str(t)[:32] for t in raw_tags[:8]] if isinstance(raw_tags, list) else []
+                try:
+                    spec = AiWidgetSpecV1(
+                        widget_id=_make_id("aiw-note"),
+                        title=title,
+                        renderer="note_card",
+                        subtitle="AI Operator · Read-Only Note",
+                        updated_at_utc=utc_now().isoformat(),
+                        source_citations=[],
+                        payload=NoteCardPayload(markdown_body=body, tags=tags).model_dump(
+                            mode="json"
+                        ),
+                    )
+                except ValueError as exc:
+                    raise AiOperatorError(
+                        redact_secrets(str(exc)), status_code=422, code="INVALID_NOTE_WIDGET"
+                    ) from None
+                if self._ai_widgets is not None:
+                    spec = self._ai_widgets.create_widget(spec)
+                result_data = {
+                    "action": "pin_note_widget",
+                    "widget_spec": spec.model_dump(mode="json"),
+                }
+                detail = f"Заметка «{spec.title}» сохранена и готова к закреплению."
+            else:
+                raise AiOperatorError(
+                    f"Неподдерживаемое действие на доске: {action_name}",
+                    status_code=422,
+                    code="INVALID_WORKSPACE_ACTION",
+                )
 
         self._audit(
             "ai_operator_applied",

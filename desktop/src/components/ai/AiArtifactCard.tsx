@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Code2,
   Filter,
+  LayoutGrid,
   LineChart,
   Loader2,
   Paintbrush,
@@ -54,6 +55,10 @@ const KIND_LABELS: Record<AiArtifactKind, { badge: string; button: string }> = {
     badge: "Python SDK плагин",
     button: "Сохранить плагин",
   },
+  workspace_action: {
+    badge: "Действие на доске",
+    button: "Выполнить на доске",
+  },
 };
 
 function KindIcon({ kind }: { kind: AiArtifactKind }) {
@@ -71,6 +76,8 @@ function KindIcon({ kind }: { kind: AiArtifactKind }) {
       return <ShoppingBag className={cls} strokeWidth={1.5} />;
     case "python_plugin_draft":
       return <Code2 className={cls} strokeWidth={1.5} />;
+    case "workspace_action":
+      return <LayoutGrid className={cls} strokeWidth={1.5} />;
   }
 }
 

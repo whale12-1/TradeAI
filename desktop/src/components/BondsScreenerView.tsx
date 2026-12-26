@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   RefreshCw,
   Search,
+  Sparkles,
 } from "lucide-react";
 import { calculateBondPurchase, fetchBonds, fetchBondsGCurve, refreshBonds } from "../lib/api";
 import { formatPercent, formatRub, toChartNumber } from "../lib/format";
@@ -481,6 +482,7 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                       {renderSortIcon("turnover_rub")}
                     </span>
                   </th>
+                  <th className="h-8 px-2 text-right font-medium whitespace-nowrap">ИИ</th>
                 </tr>
               </thead>
 
@@ -551,6 +553,25 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                       </td>
                       <td className="px-3 text-right font-num tabular-nums text-[#71717A] whitespace-nowrap">
                         {formatRub(bond.turnover_rub, 0)}
+                      </td>
+                      <td
+                        className="px-2 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`bond-action-copilot-${bond.secid}`}
+                          title={`Спросить ИИ про ${bond.secid}`}
+                          aria-label={`Спросить ИИ про ${bond.secid}`}
+                          onClick={() =>
+                            onAskCopilot(
+                              `Разбери облигацию ${bond.secid} (${bond.short_name}): цена ${formatPercent(bond.price_pct, false, 2)}, YTM ${formatPercent(bond.ytm_pct, false, 2)}, купон ${formatPercent(bond.coupon_rate_pct, false, 2)}, НКД ${formatRub(bond.accrued_interest_rub, 2)}, срок ${formatDecimalNoPercent(bond.years_to_maturity, 2)} л., G-spread ${formatSpreadBps(bond.g_spread_bps ?? bond.spread_to_key_rate_bps)}. Какие ключевые риски?`,
+                            )
+                          }
+                          className="h-6 w-6 rounded-md border border-transparent hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-[var(--color-accent)] inline-flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </button>
                       </td>
                     </tr>
                   );

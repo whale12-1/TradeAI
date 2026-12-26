@@ -6,16 +6,84 @@
 import type { WidgetType } from "../lib/workspaceLayoutApi";
 import type { AiActionArtifact } from "./aiOperator";
 
-export type AiWidgetRenderer = "kpi_grid" | "data_table" | "comparison_table" | "brief_card";
+export type AiWidgetRenderer =
+  | "kpi_grid"
+  | "data_table"
+  | "comparison_table"
+  | "brief_card"
+  | "chart_spec"
+  | "note_card";
 export type AiTone = "positive" | "negative" | "warning" | "accent" | "neutral";
 
 export interface AiCitation {
   id: string;
   label: string;
-  widget_type: WidgetType;
+  citation_kind?: "widget" | "document";
+  widget_type?: WidgetType | null;
   ticker?: string | null;
   metric_hint?: string | null;
   as_of_utc?: string | null;
+  doc_id?: string | null;
+  filename?: string | null;
+  page?: number | null;
+  excerpt?: string | null;
+  bbox?: Record<string, string> | null;
+}
+
+export interface ChartPoint {
+  x: string;
+  y: string;
+}
+
+export interface ChartSeries {
+  name: string;
+  tone?: AiTone;
+  points: ChartPoint[];
+}
+
+export interface ChartSpecPayload {
+  chart_type: "line" | "bar" | "area" | "scatter";
+  x_label?: string;
+  y_label?: string;
+  series: ChartSeries[];
+}
+
+export interface NoteCardPayload {
+  markdown_body: string;
+  tags?: string[];
+}
+
+export interface ResearchDocView {
+  doc_id: string;
+  filename: string;
+  extension: string;
+  mime_type: string;
+  size_bytes: number;
+  page_count: number;
+  chunk_count: number;
+  sha256: string;
+  created_at: string;
+}
+
+export interface ResearchChunkPreview {
+  chunk_index: number;
+  page: number;
+  text: string;
+  bbox?: Record<string, string> | null;
+}
+
+export interface ResearchDocDetailView extends ResearchDocView {
+  chunks: ResearchChunkPreview[];
+}
+
+export interface ResearchSearchHit {
+  doc_id: string;
+  filename: string;
+  page: number;
+  chunk_index: number;
+  excerpt: string;
+  score: string;
+  bbox?: Record<string, string> | null;
 }
 
 export interface AttachedWidgetContext {

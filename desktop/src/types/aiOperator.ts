@@ -9,7 +9,8 @@ export type AiArtifactKind =
   | "alert_draft"
   | "chart_annotation_draft"
   | "pocket_draft_bundle"
-  | "python_plugin_draft";
+  | "python_plugin_draft"
+  | "workspace_action";
 
 export type AiArtifactValidationStatus = "VALID" | "INVALID";
 

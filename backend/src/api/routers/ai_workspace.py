@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from typing import Annotated
+
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 
 from src.core.logging import redact_secrets
 from src.domain.ai_widgets import AiWidgetSpecV1
@@ -14,6 +16,14 @@ from src.services.ai_playbooks import (
     PlaybookRunResponse,
 )
 from src.services.ai_widgets import AiWidgetPatchRequest, AiWidgetService
+from src.services.research_docs import (
+    ResearchDocDetailView,
+    ResearchDocError,
+    ResearchDocsService,
+    ResearchDocView,
+    ResearchSearchHit,
+    ResearchSearchRequest,
+)
 from src.services.trader_rules import (
     AiFeedbackService,
     AiStructuredFeedbackRequest,
@@ -30,6 +40,7 @@ def create_ai_workspace_router(
     *,
     trader_rules_service: TraderRulesService | None = None,
     feedback_service: AiFeedbackService | None = None,
+    research_docs_service: ResearchDocsService | None = None,
 ) -> APIRouter:
     """Create APIRouter exposing ``/api/v1/ai/widgets*`` and ``/api/v1/ai/playbooks*``."""
     router = APIRouter(prefix="/api/v1/ai", tags=["ai-workspace"])
@@ -152,5 +163,53 @@ def create_ai_workspace_router(
         if feedback_service is None:
             return []
         return feedback_service.list_feedback(limit=limit)
+
+    @router.get("/documents", response_model=list[ResearchDocView])
+    async def list_research_documents() -> list[ResearchDocView]:
+        if research_docs_service is None:
+            return []
+        return research_docs_service.list_documents()
+
+    @router.post("/documents/upload", response_model=ResearchDocView, status_code=201)
+    async def upload_research_document(file: Annotated[UploadFile, File()]) -> ResearchDocView:
+        if research_docs_service is None:
+            raise HTTPException(status_code=503, detail="Хранилище документов недоступно.")
+        raw = await file.read()
+        try:
+            return research_docs_service.upload_document(
+                file.filename or "document.txt",
+                raw,
+                mime_type=file.content_type,
+            )
+        except ResearchDocError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/documents/{doc_id}", response_model=ResearchDocDetailView)
+    async def get_research_document(doc_id: str) -> ResearchDocDetailView:
+        if research_docs_service is None:
+            raise HTTPException(status_code=404, detail="Документ не найден.")
+        doc = research_docs_service.get_document(doc_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Документ не найден.")
+        return doc
+
+    @router.delete("/documents/{doc_id}", status_code=204)
+    async def delete_research_document(doc_id: str) -> Response:
+        if research_docs_service is None:
+            raise HTTPException(status_code=404, detail="Документ не найден.")
+        deleted = research_docs_service.delete_document(doc_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Документ не найден.")
+        return Response(status_code=204)
+
+    @router.post("/documents/search", response_model=list[ResearchSearchHit])
+    async def search_research_documents(body: ResearchSearchRequest) -> list[ResearchSearchHit]:
+        if research_docs_service is None:
+            return []
+        return research_docs_service.search(
+            body.query,
+            doc_ids=body.doc_ids or None,
+            limit=body.limit,
+        )
 
     return router

@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw, Sparkles, ExternalLink } from "lucide-react";
-import { fetchAiWidget, fetchAiWidgets, refreshAiWidget } from "../../lib/aiWorkspaceApi";
+import { ExternalLink, Loader2, Pencil, RefreshCw, Save, Sparkles } from "lucide-react";
+import {
+  fetchAiWidget,
+  fetchAiWidgets,
+  patchAiWidget,
+  refreshAiWidget,
+} from "../../lib/aiWorkspaceApi";
 import { formatPercent, formatPrice, formatRub, formatTimeShort } from "../../lib/format";
+import { AiWidgetChartSvg } from "./AiWidgetChartSvg";
 import type {
   AiTone,
   AiWidgetSpecV1,
   BriefCardPayload,
+  ChartSpecPayload,
   DataTableColumn,
   DataTableRow,
   KpiGridItem,
+  NoteCardPayload,
 } from "../../types/aiWorkspace";
 import type { WidgetType } from "../../lib/workspaceLayoutApi";
 
@@ -80,6 +88,9 @@ export function AiWidgetPanel({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const loadWidget = useCallback(async () => {
@@ -198,6 +209,28 @@ export function AiWidgetPanel({
   const highlightKey =
     typeof payload.highlight_key === "string" ? payload.highlight_key : undefined;
   const briefPayload = payload as unknown as BriefCardPayload;
+  const chartPayload = payload as unknown as ChartSpecPayload;
+  const notePayload = payload as unknown as NoteCardPayload;
+
+  const handleSaveNote = async () => {
+    if (savingNote) return;
+    setSavingNote(true);
+    setError(null);
+    try {
+      const updated = await patchAiWidget(spec.widget_id, {
+        payload: {
+          markdown_body: noteDraft,
+          tags: Array.isArray(notePayload.tags) ? notePayload.tags : [],
+        },
+      });
+      setSpec(updated);
+      setEditingNote(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось сохранить заметку");
+    } finally {
+      setSavingNote(false);
+    }
+  };
 
   return (
     <div
@@ -380,6 +413,96 @@ export function AiWidgetPanel({
             )}
           </div>
         )}
+
+        {spec.renderer === "chart_spec" && (
+          <AiWidgetChartSvg spec={chartPayload} widgetId={spec.widget_id} />
+        )}
+
+        {spec.renderer === "note_card" && (
+          <div data-testid={`ai-widget-note-${spec.widget_id}`} className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1">
+                {(Array.isArray(notePayload.tags) ? notePayload.tags : []).map((tag, idx) => (
+                  <span
+                    key={idx}
+                    className="px-1.5 py-0.5 rounded text-[9.5px] bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+              {!editingNote ? (
+                <button
+                  type="button"
+                  data-testid={`ai-note-edit-${spec.widget_id}`}
+                  onClick={() => {
+                    setNoteDraft(String(notePayload.markdown_body ?? ""));
+                    setEditingNote(true);
+                  }}
+                  className="h-5 px-1.5 rounded text-[9.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Pencil className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  <span>Изменить</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingNote(false)}
+                    className="h-5 px-1.5 rounded text-[9.5px] text-[var(--text-muted)] hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`ai-note-save-${spec.widget_id}`}
+                    disabled={savingNote}
+                    onClick={() => void handleSaveNote()}
+                    className="h-5 px-2 rounded bg-[var(--color-accent)] text-[var(--text-primary)] text-[9.5px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Save className="h-2.5 w-2.5" strokeWidth={1.5} />
+                    <span>Сохранить</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {editingNote ? (
+              <textarea
+                rows={6}
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                data-testid={`ai-note-textarea-${spec.widget_id}`}
+                className="w-full rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] p-2 font-mono text-[10.5px] text-[var(--text-primary)] focus:outline-none resize-y"
+              />
+            ) : (
+              <div className="space-y-1 text-[11px] leading-relaxed text-[var(--text-primary)] break-words">
+                {String(notePayload.markdown_body ?? "")
+                  .split("\n")
+                  .map((line, idx) => {
+                    const trimmed = line.trim();
+                    if (!trimmed) return <div key={idx} className="h-1" />;
+                    if (trimmed.startsWith("#")) {
+                      return (
+                        <div key={idx} className="font-semibold text-[11.5px]">
+                          {trimmed.replace(/^#+\s*/, "")}
+                        </div>
+                      );
+                    }
+                    if (/^[-*•]\s+/.test(trimmed)) {
+                      return (
+                        <div key={idx} className="flex items-start gap-1.5 pl-1">
+                          <span className="mt-1.5 h-1 w-1 rounded-full bg-[var(--color-accent)] shrink-0" />
+                          <span>{trimmed.replace(/^[-*•]\s+/, "")}</span>
+                        </div>
+                      );
+                    }
+                    return <div key={idx}>{line}</div>;
+                  })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {spec.source_citations && spec.source_citations.length > 0 && (
@@ -389,7 +512,11 @@ export function AiWidgetPanel({
               key={cit.id}
               type="button"
               data-testid={`ai-widget-citation-${cit.id}`}
-              onClick={() => onFocusOrOpenWidget?.(cit.widget_type, cit.ticker)}
+              onClick={() => {
+                if (cit.widget_type) {
+                  onFocusOrOpenWidget?.(cit.widget_type, cit.ticker);
+                }
+              }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] bg-white/[0.05] hover:bg-[var(--color-accent-tint)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <ExternalLink className="h-2.5 w-2.5" strokeWidth={1.5} />

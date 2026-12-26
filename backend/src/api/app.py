@@ -105,6 +105,7 @@ from src.services.quant_investigator import QuantInvestigatorService
 from src.services.reconciliation import ReconciliationService
 from src.services.recorder import BlackBoxRecorder
 from src.services.replay import BarReplayService
+from src.services.research_docs import ResearchDocsService
 from src.services.screener import ScreenerService
 from src.services.screener_presets import ScreenerPresetService
 from src.services.trader_rules import AiFeedbackService, TraderRulesService
@@ -788,6 +789,10 @@ def create_app(
     )
     trader_rules_service = TraderRulesService(session_factory=session_factory)
     ai_feedback_service = AiFeedbackService(session_factory=session_factory)
+    research_docs_service = ResearchDocsService(
+        session_factory=session_factory,
+        storage_dir=cfg.data_dir / "research_docs",
+    )
     ai_widgets_service = AiWidgetService(
         session_factory=session_factory,
         ai_advisor=ai_advisor,
@@ -795,6 +800,7 @@ def create_app(
         unified_journal_service=unified_journal_service,
         bot_runner=bot_runner,
     )
+    ai_operator._ai_widgets = ai_widgets_service
     ai_playbooks_service = AiPlaybookService(
         session_factory=session_factory,
         ai_advisor=ai_advisor,
@@ -808,6 +814,7 @@ def create_app(
     ai_advisor._trader_rules = trader_rules_service
     copilot_service._playbooks_service = ai_playbooks_service
     copilot_service._trader_rules_service = trader_rules_service
+    copilot_service._research_docs_service = research_docs_service
     journal_service = JournalService(
         session_factory=session_factory,
         model_hub=model_hub,
@@ -968,6 +975,7 @@ def create_app(
     application.state.ai_playbooks_service = ai_playbooks_service
     application.state.trader_rules_service = trader_rules_service
     application.state.ai_feedback_service = ai_feedback_service
+    application.state.research_docs_service = research_docs_service
     application.state.market_store = resolved_store
     application.state.session_factory = session_factory
 
@@ -1008,6 +1016,7 @@ def create_app(
             ai_playbooks_service,
             trader_rules_service=trader_rules_service,
             feedback_service=ai_feedback_service,
+            research_docs_service=research_docs_service,
         )
     )
     application.include_router(create_quant_router(quant_investigator))

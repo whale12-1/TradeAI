@@ -52,6 +52,23 @@ export async function deleteAiWidget(widgetId: string, signal?: AbortSignal): Pr
   });
 }
 
+export async function patchAiWidget(
+  widgetId: string,
+  patch: {
+    title?: string;
+    subtitle?: string | null;
+    payload?: Record<string, unknown>;
+    refresh_descriptor?: Record<string, string>;
+  },
+  signal?: AbortSignal,
+): Promise<AiWidgetSpecV1> {
+  return requestApiJson<AiWidgetSpecV1>(`/api/v1/ai/widgets/${encodeURIComponent(widgetId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+    signal,
+  });
+}
+
 export async function fetchPlaybooks(signal?: AbortSignal): Promise<AiPlaybookView[]> {
   return requestApiJson<AiPlaybookView[]>("/api/v1/ai/playbooks", { signal });
 }

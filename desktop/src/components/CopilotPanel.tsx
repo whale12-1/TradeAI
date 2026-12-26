@@ -23,6 +23,7 @@ import {
   Maximize2,
   Minimize2,
   PanelRightClose,
+  Paperclip,
   Scissors,
   Sparkles,
   ThumbsDown,
@@ -60,6 +61,7 @@ import type {
   AiWidgetSpecV1,
   AttachedWidgetContext,
   ReasoningStepEvent,
+  ResearchDocView,
   SecondaryWidgetContext,
 } from "../types/aiWorkspace";
 import type { BrokerMode } from "../types/api";
@@ -132,6 +134,10 @@ export interface CopilotPanelProps {
   globalDataEnabled?: boolean;
   onToggleGlobalData?: () => void;
   onOpenTraderRules?: () => void;
+  // Stage 25B research documents
+  attachedDocs?: ResearchDocView[];
+  onDetachDoc?: (docId: string) => void;
+  onOpenResearchDocs?: () => void;
 }
 
 interface MentionCandidate {
@@ -402,6 +408,9 @@ export function CopilotPanel({
   globalDataEnabled = false,
   onToggleGlobalData,
   onOpenTraderRules,
+  attachedDocs = [],
+  onDetachDoc,
+  onOpenResearchDocs,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -424,6 +433,7 @@ export function CopilotPanel({
   const [badNoteDraft, setBadNoteDraft] = useState("");
   const [badTagsDraft, setBadTagsDraft] = useState<string[]>([]);
   const [fullscreen, setFullscreen] = useState(false);
+  const [previewDocCit, setPreviewDocCit] = useState<AiCitation | null>(null);
   const [expandedStaleDiffIds, setExpandedStaleDiffIds] = useState<Record<string, boolean>>({});
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -1140,7 +1150,13 @@ export function CopilotPanel({
                           key={cit.id}
                           type="button"
                           data-testid={`copilot-citation-${cit.id}`}
-                          onClick={() => onCitationClick?.(cit)}
+                          onClick={() => {
+                            if (cit.citation_kind === "document") {
+                              setPreviewDocCit((prev) => (prev?.id === cit.id ? null : cit));
+                            } else {
+                              onCitationClick?.(cit);
+                            }
+                          }}
                           className="px-1.5 py-0.5 rounded text-[9.5px] bg-white/[0.05] hover:bg-[var(--color-accent-tint)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                         >
                           [{cit.label}]
@@ -1155,6 +1171,43 @@ export function CopilotPanel({
                         >
                           На рабочий стол
                         </button>
+                      )}
+                    </div>
+                  )}
+
+                {msg.role === "assistant" &&
+                  previewDocCit &&
+                  (msg.citations ?? []).some((c) => c.id === previewDocCit.id) && (
+                    <div
+                      data-testid="doc-citation-preview"
+                      className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-strong)] p-2.5 space-y-1 text-[10.5px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--text-primary)] truncate">
+                          {previewDocCit.filename || previewDocCit.label}
+                          {previewDocCit.page ? ` · стр. ${previewDocCit.page}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Закрыть предпросмотр цитаты"
+                          onClick={() => setPreviewDocCit(null)}
+                          className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                      <p className="text-[var(--text-secondary)] leading-snug whitespace-pre-wrap break-words">
+                        {previewDocCit.excerpt || "Фрагмент недоступен."}
+                      </p>
+                      {(previewDocCit.metric_hint || previewDocCit.bbox) && (
+                        <div className="flex flex-wrap gap-2 text-[9px] font-mono text-[var(--text-muted)]">
+                          {previewDocCit.metric_hint && <span>{previewDocCit.metric_hint}</span>}
+                          {previewDocCit.bbox && (
+                            <span>
+                              bbox: x0={previewDocCit.bbox.x0} top={previewDocCit.bbox.top}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -1448,6 +1501,26 @@ export function CopilotPanel({
         <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition-colors p-2 space-y-1.5">
           {/* Top row: compact single @TICKER chip + optional live chart context */}
           <div className="flex flex-wrap items-center gap-1">
+            {attachedDocs.map((doc) => (
+              <span
+                key={doc.doc_id}
+                data-testid={`copilot-attached-doc-${doc.doc_id}`}
+                className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] text-[var(--text-primary)] inline-flex items-center gap-1"
+              >
+                <Paperclip className="h-2.5 w-2.5 text-[var(--color-accent)]" strokeWidth={1.5} />
+                <span className="truncate max-w-[120px]">{doc.filename}</span>
+                {onDetachDoc && (
+                  <button
+                    type="button"
+                    aria-label={`Убрать документ ${doc.filename}`}
+                    onClick={() => onDetachDoc(doc.doc_id)}
+                    className="hover:text-[var(--color-down)] cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  </button>
+                )}
+              </span>
+            ))}
             {attachedWidgets.map((w) => (
               <span
                 key={w.instance_id}
@@ -1627,6 +1700,18 @@ export function CopilotPanel({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {onOpenResearchDocs && (
+                <button
+                  type="button"
+                  onClick={onOpenResearchDocs}
+                  data-testid="copilot-attach-docs-btn"
+                  title="Прикрепить документы / PDF (локальный BM25 RAG)"
+                  aria-label="Прикрепить документы"
+                  className="h-7 w-7 rounded-md border border-transparent hover:bg-white/[0.06] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Paperclip className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleSnip()}

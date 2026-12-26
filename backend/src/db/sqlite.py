@@ -832,6 +832,45 @@ class AiStructuredFeedbackRecord(Base):
     )
 
 
+class ResearchDocumentRecord(Base):
+    """Stage 25B local research document metadata stored under data/research_docs/."""
+
+    __tablename__ = "research_documents"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    extension: Mapped[str] = mapped_column(String(16), nullable=False)
+    mime_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="application/octet-stream"
+    )
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    storage_relpath: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+
+class ResearchDocChunkRecord(Base):
+    """Stage 25B extracted page chunks for CPU-only BM25 lexical retrieval."""
+
+    __tablename__ = "research_doc_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    doc_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("research_documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    bbox_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"

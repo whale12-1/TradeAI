@@ -11,13 +11,21 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from src.domain.risk_engine import parse_strict_decimal
 from src.domain.workspace_layout import (
     WidgetType,
     WorkspaceLayoutValidationError,
     reject_forbidden_keys,
 )
 
-AiWidgetRenderer = Literal["kpi_grid", "data_table", "comparison_table", "brief_card"]
+AiWidgetRenderer = Literal[
+    "kpi_grid",
+    "data_table",
+    "comparison_table",
+    "brief_card",
+    "chart_spec",
+    "note_card",
+]
 AiTone = Literal["positive", "negative", "warning", "accent", "neutral"]
 
 MAX_AI_WIDGET_JSON_BYTES = 64 * 1024
@@ -61,23 +69,39 @@ def _check_safe_payload(value: Any, path: str = "spec") -> None:
 
 
 class AiCitation(BaseModel):
-    """Clickable source citation linking an AI statement to a workspace widget."""
+    """Clickable source citation linking an AI statement to a widget or research document page."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=64)
-    label: str = Field(min_length=1, max_length=80)
-    widget_type: WidgetType
+    label: str = Field(min_length=1, max_length=120)
+    citation_kind: Literal["widget", "document"] = "widget"
+    widget_type: WidgetType | None = None
     ticker: str | None = Field(default=None, max_length=32)
     metric_hint: str | None = Field(default=None, max_length=120)
     as_of_utc: str | None = Field(default=None, max_length=48)
+    doc_id: str | None = Field(default=None, max_length=64)
+    filename: str | None = Field(default=None, max_length=255)
+    page: int | None = Field(default=None, ge=1)
+    excerpt: str | None = Field(default=None, max_length=600)
+    bbox: dict[str, str] | None = None
 
-    @field_validator("label", "metric_hint", mode="before")
+    @field_validator("label", "metric_hint", "filename", "excerpt", mode="before")
     @classmethod
     def _no_html(cls, value: Any) -> Any:
         if isinstance(value, str) and _HTML_TAG_RE.search(value):
             raise ValueError("HTML/script markup is forbidden in citations.")
         return value
+
+    @model_validator(mode="after")
+    def _validate_kind(self) -> AiCitation:
+        if self.citation_kind == "widget" and self.widget_type is None:
+            raise ValueError("widget_type is required when citation_kind='widget'.")
+        if self.citation_kind == "document" and not self.doc_id:
+            raise ValueError("doc_id is required when citation_kind='document'.")
+        if self.bbox is not None:
+            _check_safe_payload(self.bbox, path="citation.bbox")
+        return self
 
 
 class AttachedWidgetContext(BaseModel):
@@ -240,6 +264,47 @@ class BriefCardPayload(BaseModel):
     status_tone: AiTone = "neutral"
 
 
+class ChartPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: str = Field(min_length=1, max_length=64)
+    y: str = Field(min_length=1, max_length=48)
+
+    @field_validator("y", mode="before")
+    @classmethod
+    def _strict_decimal_y(cls, value: Any) -> str:
+        if isinstance(value, float | bool):
+            raise ValueError("Chart point y must be a Decimal string, never float/bool.")
+        dec = parse_strict_decimal(value, field_name="chart_point.y")
+        if dec is None:
+            raise ValueError("Chart point y must be a finite Decimal string.")
+        return format(dec, "f")
+
+
+class ChartSeries(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    tone: AiTone = "accent"
+    points: list[ChartPoint] = Field(default_factory=list, max_length=500)
+
+
+class ChartSpecPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chart_type: Literal["line", "bar", "area", "scatter"] = "line"
+    x_label: str = Field(default="", max_length=48)
+    y_label: str = Field(default="", max_length=48)
+    series: list[ChartSeries] = Field(min_length=1, max_length=6)
+
+
+class NoteCardPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    markdown_body: str = Field(default="", max_length=16384)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+
+
 class AiWidgetSpecV1(BaseModel):
     """Strictly validated declarative read-only AI widget specification."""
 
@@ -271,6 +336,10 @@ class AiWidgetSpecV1(BaseModel):
             ComparisonTablePayload.model_validate(self.payload)
         elif self.renderer == "brief_card":
             BriefCardPayload.model_validate(self.payload)
+        elif self.renderer == "chart_spec":
+            ChartSpecPayload.model_validate(self.payload)
+        elif self.renderer == "note_card":
+            NoteCardPayload.model_validate(self.payload)
         if self.refresh_descriptor is not None:
             allowed_kinds = {
                 "daily_brief",

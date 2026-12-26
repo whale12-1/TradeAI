@@ -229,6 +229,7 @@ export interface CopilotChatRequest {
   attached_widgets?: import("./aiWorkspace").AttachedWidgetContext[];
   primary_widgets?: import("./aiWorkspace").AttachedWidgetContext[];
   secondary_widgets?: import("./aiWorkspace").SecondaryWidgetContext[];
+  document_ids?: string[];
   global_data_enabled?: boolean;
 }
 

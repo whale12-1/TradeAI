@@ -90,8 +90,10 @@ import { fetchPlaybooks, runPlaybook } from "./lib/aiWorkspaceApi";
 import { streamAiChat } from "./lib/aiStreamApi";
 import type {
   AiPlaybookView,
+  AiWidgetSpecV1,
   AttachedWidgetContext,
   ReasoningStepEvent,
+  ResearchDocView,
   SecondaryWidgetContext,
 } from "./types/aiWorkspace";
 
@@ -103,6 +105,11 @@ const PlaybooksManagerModal = lazy(() =>
 const TraderRulesModal = lazy(() =>
   import("./components/ai/TraderRulesModal").then((m) => ({
     default: m.TraderRulesModal,
+  })),
+);
+const ResearchDocsModal = lazy(() =>
+  import("./components/ai/ResearchDocsModal").then((m) => ({
+    default: m.ResearchDocsModal,
   })),
 );
 const QuantInvestigatorModal = lazy(() =>
@@ -536,6 +543,8 @@ export function App() {
   const [streamingActiveSkill, setStreamingActiveSkill] = useState<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const [traderRulesOpen, setTraderRulesOpen] = useState(false);
+  const [researchDocsOpen, setResearchDocsOpen] = useState(false);
+  const [attachedDocs, setAttachedDocs] = useState<ResearchDocView[]>([]);
   const [playbooksOpen, setPlaybooksOpen] = useState(false);
   const [playbooksList, setPlaybooksList] = useState<AiPlaybookView[]>([]);
   const [quantInvestigatorOpen, setQuantInvestigatorOpen] = useState(false);
@@ -1706,6 +1715,7 @@ export function App() {
           attached_widgets: attachedAiWidgets,
           primary_widgets: attachedAiWidgets,
           secondary_widgets: secondaryAiWidgets,
+          document_ids: attachedDocs.map((d) => d.doc_id),
           global_data_enabled: globalDataEnabled,
         };
         const done = await streamAiChat(
@@ -1767,6 +1777,7 @@ export function App() {
     [
       activeTicker,
       attachedAiWidgets,
+      attachedDocs,
       chartContext,
       globalDataEnabled,
       pendingAttachment,
@@ -2284,6 +2295,9 @@ export function App() {
   const handleAskCopilotScreenerPrompt = useCallback(
     (promptText: string) => {
       setCopilotOpen(true);
+      window.dispatchEvent(
+        new CustomEvent("tradecursor:focus-widget", { detail: { widgetType: "copilot" } }),
+      );
       const foundMentions = promptText.match(/(?:^|\s)(@[a-zA-Z0-9._-]+)/g);
       const mentions = new Set<string>([`@${activeTicker}`]);
       if (foundMentions) {
@@ -2831,8 +2845,36 @@ export function App() {
           globalDataEnabled={globalDataEnabled}
           onToggleGlobalData={() => setGlobalDataEnabled((prev) => !prev)}
           onOpenTraderRules={() => setTraderRulesOpen(true)}
+          attachedDocs={attachedDocs}
+          onDetachDoc={(docId) =>
+            setAttachedDocs((prev) => prev.filter((d) => d.doc_id !== docId))
+          }
+          onOpenResearchDocs={() => setResearchDocsOpen(true)}
           onArtifactApplied={(response, artifact) => {
             pushEvent("ok", response.detail);
+            if (artifact.kind === "workspace_action") {
+              const res = response.result;
+              const action = typeof res.action === "string" ? res.action : "";
+              if (
+                (action === "open_widget" || action === "update_widget_ticker") &&
+                typeof res.widget_type === "string"
+              ) {
+                window.dispatchEvent(
+                  new CustomEvent("tradecursor:focus-widget", {
+                    detail: {
+                      widgetType: res.widget_type,
+                      ticker: typeof res.ticker === "string" ? res.ticker : undefined,
+                    },
+                  }),
+                );
+              } else if (action === "pin_note_widget" && res.widget_spec) {
+                window.dispatchEvent(
+                  new CustomEvent("tradecursor:pin-ai-widget", {
+                    detail: { spec: res.widget_spec as AiWidgetSpecV1 },
+                  }),
+                );
+              }
+            }
             if (artifact.kind === "screener_filter") {
               const expr = typeof artifact.payload.expr === "string" ? artifact.payload.expr : "";
               window.dispatchEvent(
@@ -3186,6 +3228,23 @@ export function App() {
             onSaved={(view) =>
               pushEvent("ok", `Правила трейдера сохранены (${view.rules_count} пунктов).`)
             }
+          />
+        </Suspense>
+      )}
+
+      {researchDocsOpen && (
+        <Suspense fallback={null}>
+          <ResearchDocsModal
+            open={researchDocsOpen}
+            attachedDocIds={attachedDocs.map((d) => d.doc_id)}
+            onToggleAttachDoc={(doc) =>
+              setAttachedDocs((prev) =>
+                prev.some((d) => d.doc_id === doc.doc_id)
+                  ? prev.filter((d) => d.doc_id !== doc.doc_id)
+                  : [...prev.slice(-7), doc],
+              )
+            }
+            onClose={() => setResearchDocsOpen(false)}
           />
         </Suspense>
       )}

@@ -1056,7 +1056,7 @@ export function MarketScreenerView({
                       className="px-2 text-right whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="inline-flex items-center gap-0.5 opacity-30 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      <div className="inline-flex items-center gap-0.5 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                         <IconButton
                           size="xs"
                           onClick={() => onSelectTicker(row.ticker)}
