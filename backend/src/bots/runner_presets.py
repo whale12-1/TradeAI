@@ -871,3 +871,112 @@ def deploy_sandbox_tactical_near_term_preset(self: Any) -> dict[str, Any]:
         },
         "bots": deployed,
     }
+
+
+def deploy_sandbox_structural_alpha_preset(self: Any) -> dict[str, Any]:
+    """Idempotently deploy Stage 27 surviving structural leg strictly in SHADOW.
+
+    Hard-blocked in BOTH ``tinvest_live`` and ``tinvest_readonly`` (``AI-to-Money`` wall)
+    and respects the global Kill Switch. Never modifies existing ``pa_*`` Portable Alpha
+    or ``tact_*`` Stage 26 bots or portfolio-level risk config.
+
+    Per the honest Stage 27 pre-registered 18-hypothesis audit, ONLY ``H07``
+    (``FORTS_PERP:structural_perp_short_carry_trend``: ``N=199``, ``S2x=+16 118.30 RUB``,
+    ``365d S2x=+30 477.31 RUB``, ``DD=6.98%``, ``WF=2/3``, funding ``-59%`` vs base)
+    survived ``Stress 2x`` as a new non-option strategy. All other tested structural
+    sleeves (``OFZ``/``VDO`` vs ``LQDT``, ``FX_G10``/``COMMODITIES``/``Neo`` dispersion,
+    ``RGBIF``, and ``ROPD`` options) are honestly excluded and listed in ``excluded_sleeves``.
+    """
+    from src.bots.runner import (
+        AutopilotBotCreateRequest,
+        BotBlockedError,
+    )
+
+    if self._is_live_broker_mode() or self._is_readonly_broker_mode():
+        mode_name = "tinvest_live" if self._is_live_broker_mode() else "tinvest_readonly"
+        with self._session_factory() as session:
+            self._log_drift_event(
+                session,
+                bot_id="autopilot",
+                event_type="ai_to_money_blocked",
+                severity="BLOCK",
+                action="BLOCKED",
+                previous_mode="SHADOW",
+                new_mode="SHADOW",
+                reason_ru=(
+                    f"Стена AI-to-Money: пресет Структура (SHADOW) заблокирован в {mode_name}."
+                ),
+                metrics={"preset": "sandbox-structural-alpha", "broker_mode": mode_name},
+                now=utc_now(),
+            )
+            session.commit()
+        raise BotBlockedError(
+            f"Стена AI-to-Money: пресет sandbox-structural-alpha заблокирован в {mode_name}."
+        )
+
+    if self._is_global_kill_active():
+        raise BotBlockedError(
+            "Нельзя развернуть пресет Структура (SHADOW) при активном глобальном Kill Switch."
+        )
+
+    forts_basket = ["IMOEXF", "CNYRUBF", "USDRUBF", "GLDRUBF", "EURRUBF", "SBERF", "GAZPF"]
+    smart_exit = ExitPolicy(
+        partial_tp_r=Decimal("1.5"),
+        partial_tp_fraction=Decimal("0.50"),
+        breakeven_r=Decimal("1.2"),
+        chandelier_atr_mult=Decimal("2.5"),
+        stagnation_bars=12,
+        stagnation_min_r=Decimal("0.30"),
+    )
+    preset_specs = [
+        AutopilotBotCreateRequest(
+            bot_id="struct_perp_short_carry_1d",
+            name_ru="Структура FORTS Perp Short-Carry 1D (SHADOW)",
+            strategy_id="structural_perp_short_carry_trend",
+            timeframe=Timeframe.D1,
+            tickers=forts_basket,
+            execution_mode="market_open",
+            risk_pct=Decimal("0.50"),
+            tp_atr_mult=Decimal("5.0"),
+            sl_atr_mult=Decimal("2.0"),
+            time_exit_bars=25,
+            ml_mode="off",
+            max_cluster_risk_pct=Decimal("1.50"),
+            dd_throttle_pct=Decimal("3.00"),
+            daily_stop_limit_rub=Decimal("15000.00"),
+            exit_policy=smart_exit,
+            mode="SHADOW",
+        ),
+    ]
+    deployed: list[dict[str, Any]] = []
+    created_count = 0
+    for spec in preset_specs:
+        bot_payload, created = self._upsert_preset_bot(spec)
+        deployed.append(bot_payload)
+        if created:
+            created_count += 1
+    return {
+        "preset": "sandbox-structural-alpha",
+        "mode": "SHADOW",
+        "created_count": created_count,
+        "total_bots": len(deployed),
+        "anti_ruin": {
+            "risk_per_trade_pct": "0.50",
+            "max_portfolio_heat_pct": "5.00",
+            "max_cluster_risk_pct": "1.50",
+            "daily_stop_limit_pct": "1.50",
+            "dd_throttle_pct": "3.00",
+            "min_go_buffer_pct": "15.00",
+        },
+        "excluded_sleeves": [
+            "ofz_curve_rotation (below 100% LQDT 17.98% CAGR)",
+            "ofz_rgbif_trend (REJECTED: STRESS2X_NEG -26,958 RUB)",
+            "vdo_carry_shield (below 100% LQDT + survivorship bias caveat)",
+            "xasset_fx_g10 (REJECTED: COST_DOMINATED, S2x -28,869 RUB)",
+            "xasset_commodities (REJECTED: COST_DOMINATED, S2x -47,863 RUB)",
+            "xasset_combined (REJECTED: DD_BREACH 9.35%, S2x -142,931 RUB)",
+            "xasset_neo_crypto (REJECTED: LOW_SAMPLE N=1)",
+            "ropd_options (execution_blocked=True, negative Stress 2x across all 9 runs)",
+        ],
+        "bots": deployed,
+    }

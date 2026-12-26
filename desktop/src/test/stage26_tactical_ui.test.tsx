@@ -15,6 +15,7 @@ vi.mock("../lib/api", () => ({
   deploySandboxNeoIntradayPreset: vi.fn(),
   deploySandboxPairsPreset: vi.fn(),
   deploySandboxPortableAlphaPreset: vi.fn(),
+  deploySandboxStructuralAlphaPreset: vi.fn(),
   deploySandboxTacticalNearTermPreset: vi.fn().mockResolvedValue({
     preset: "sandbox-tactical-near-term",
     created_count: 3,

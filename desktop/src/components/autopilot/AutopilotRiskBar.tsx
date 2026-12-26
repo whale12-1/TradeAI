@@ -17,6 +17,7 @@ export interface AutopilotRiskBarProps {
   onDeployPortableAlphaPreset: () => void;
   onDeployGlobalMacroPreset?: () => void;
   onDeployTacticalPreset?: () => void;
+  onDeployStructuralPreset?: () => void;
 }
 
 export function AutopilotRiskBar({
@@ -33,6 +34,7 @@ export function AutopilotRiskBar({
   onDeployPortableAlphaPreset,
   onDeployGlobalMacroPreset,
   onDeployTacticalPreset,
+  onDeployStructuralPreset,
 }: AutopilotRiskBarProps) {
   return (
     <div
@@ -218,6 +220,22 @@ export function AutopilotRiskBar({
               SHADOW · Анти-слив
             </span>
           </div>
+        )}
+        {onDeployStructuralPreset && (
+          <button
+            type="button"
+            data-testid="autopilot-deploy-structural-btn"
+            onClick={onDeployStructuralPreset}
+            disabled={busy || isLiveBlocked || isReadOnlyBlocked}
+            title={
+              isLiveBlocked || isReadOnlyBlocked
+                ? "Заблокировано в tinvest_live / tinvest_readonly (стена AI-to-Money)"
+                : "Развернуть выжившую структурную ногу Perp Short-Carry (H07) строго в SHADOW"
+            }
+            className="h-7 px-2 rounded-md text-[11px] font-medium text-[var(--text-primary)] hover:bg-white/[0.06] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Структура (SHADOW)
+          </button>
         )}
         <Button
           variant="secondary"

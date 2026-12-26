@@ -1,8 +1,15 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
-## Stage Summaries (Stage 20C → Stage 26)
+## Stage Summaries (Stage 20C → Stage 27)
 
 Newest-first summaries of completed stages. Every bullet below remains an active invariant.
+
+### Stage 27 — Multi-Asset Structural Alpha, Non-OHLCV Sleeves & Capital-Efficiency Frontier
+
+- **Pre-Registered 18-Hypothesis Audit & Report (`scripts/research_structural_alpha.py`, `docs/research/structural_alpha_2026_report.md`):** Strict-TLS MOEX ISS discovery (`2026-12-26`): live `moex_zcyc` (`10y-1y=+2.95 pp`), `61` `TQOB` OFZ (`39` PD / `22` PK), `400` `TQCB` corp/VDO (`101` healthy, `96` distressed/zombie rejected, median `YTM=22.92%`, `G-spread=+7.60 pp`, break-even default `60% LGD=12.67%/yr`), `RFUD` crypto/tech (`BTCUSDF 245.8M ₽`, `SP500F 10.0M ₽`), `507` `option_iv_snapshots`, and live Saturday `ROPD` residual spreads (`116%–199%`). Pure `100% LQDT` benchmark (`2023-11-29..2026-12-26`) = `17.98%` CAGR (`15.96%` post-NDFL).
+- **Structural Strategies (`backend/src/bots/structural_strategies.py`, `24 -> 28` registered):** Added 4 stateless pure-`Decimal`, strictly `prefix-invariant` strategies (`structural_ofz_curve_rotation`, `structural_vdo_carry_shield`, `structural_perp_short_carry_trend`, `structural_cross_asset_dispersion`) via `strategies.py` + `search.py` (frozen `runner.py`/`evaluator.py` untouched). Honest verdicts: **only `H07` (`FORTS_PERP:structural_perp_short_carry_trend`)** survived `Stress 2×` (`N=199`, funding `-59%` vs base, `Net=+96 761.79 ₽`, `S2x=+16 118.30 ₽`, `365d S2x=+30 477.31 ₽`, `DD=6.98%`, `WF=2/3`, `r(PA4)=0.41`, `DSR(18)=0.2836` -> `CANDIDATE_WATCH` `SHADOW`). `OFZ` (`15.21%`) & `VDO` (`14.65%`, def60 `11.49%`) lagged `100% LQDT`; `H08/H09`, `FX_G10`/`COMM`/`Neo` (`H10..H13`), and `RGBIF` (`H03`) were `REJECTED`.
+- **Options Overlay (`backend/src/options/overlay_sim.py`, `execution_blocked=True`) & Capital-Efficiency Frontier:** Pure-`Decimal` causal Vol/IV filter degraded Sharpe & Calmar on `PA4` (`1.37 -> 1.13`) and `Тактика` (`0.93 -> 0.49`); all rolling `Black-76` Protective Put / Collar / `25Δ` Credit Put Spread runs were negative at `Stress 2×` friction. Frontier (`PA4 + tact_rv + H07`): `Buf=20%, VT=12%, r=0.65%` -> `Total 16.16%`, `S2x 13.82%`, `DD 4.72%`, `DSR(18)=0.9068`, `DSR(240)=0.6166`, `HR_p99=+4.81%` (`MARGIN_SAFE`); `Buf=15%, VT=10%` -> `15.79%`, `HR_p99=+2.51%` (`MARGIN_SAFE`); `Buf=10%` is `MARGIN_UNSAFE`.
+- **Guarded `SHADOW` Preset, `/альфа` Playbook & UI:** Added `POST /api/v1/bots/presets/sandbox-structural-alpha` (`runner_presets.py` + `routers/bots.py`, deploying `struct_perp_short_carry_1d` strictly in `SHADOW`, hard-blocked in `tinvest_live`/`tinvest_readonly` + Kill Switch, preserves `pa_*`/`tact_*`), 6th built-in playbook `/альфа` (`ai_playbooks.py`, pinnable `comparison_table`), and restrained `Структура (SHADOW)` button in `AutopilotRiskBar.tsx` / `AutopilotView.tsx` (zero `TopBar`/`StatusBar` changes).
 
 ### Stage 26 — Near-Term Market Regime Diagnostics & Anti-Ruin Tactical Sleeve (SHADOW-only)
 

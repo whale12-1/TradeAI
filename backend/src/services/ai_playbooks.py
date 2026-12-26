@@ -18,6 +18,7 @@ from src.domain.ai_widgets import (
     AiWidgetSpecV1,
     AttachedWidgetContext,
     BriefCardPayload,
+    ComparisonTablePayload,
     DataTableColumn,
     DataTablePayload,
     DataTableRow,
@@ -125,6 +126,19 @@ BUILTIN_PLAYBOOKS: tuple[dict[str, Any], ...] = (
         "prompt_template": (
             "Покажи тактический режим рынка на ближайшие 1–3 месяца, E2C и статус "
             "анти-слив SHADOW-ботов."
+        ),
+        "tools": ["bots_tournament", "daily_brief"],
+    },
+    {
+        "slug": "альфа",
+        "title": "Структурная альфа и граница капитала",
+        "description": (
+            "Сравнение 4 структурных рукавов (ОФЗ/ВДО, Perp Carry, Cross-Asset, "
+            "ROPD опционы) и Capital-Efficiency Frontier против 100% LQDT"
+        ),
+        "prompt_template": (
+            "Покажи структурную альфу по рукавам ОФЗ/ВДО, перп-кэрри, FX_G10/сырьё, "
+            "опционам ROPD и границу эффективности капитала."
         ),
         "tools": ["bots_tournament", "daily_brief"],
     },
@@ -303,6 +317,14 @@ class AiPlaybookService:
                 "анти-слив",
                 "ближайшие 1-3 месяца",
                 "ближайшие 1–3 месяца",
+            ),
+            "альфа": (
+                "структурная альфа",
+                "структурн",
+                "граница капитала",
+                "эффективность капитала",
+                "альфа",
+                "вдо",
             ),
         }
         playbooks = self.list_playbooks()
@@ -689,6 +711,171 @@ class AiPlaybookService:
                         ),
                         KpiGridItem(label="Кластер cap", value="1.50", unit="%", tone="neutral"),
                     ]
+                ).model_dump(mode="json"),
+                refresh_descriptor={"kind": "quant_summary"},
+            )
+
+        elif pb.slug == "альфа":
+            struct_total = 0
+            struct_shadow = 0
+            tact_total = 0
+            pa_total = 0
+            if self._bot_runner is not None:
+                try:
+                    tournament = self._bot_runner.get_tournament()
+                    for b in tournament.get("bots") or []:
+                        bid = str(b.get("bot_id") or b.get("id") or "")
+                        mode = str(b.get("mode") or "")
+                        if bid.startswith("struct_"):
+                            struct_total += 1
+                            if mode == "SHADOW":
+                                struct_shadow += 1
+                        elif bid.startswith("tact_"):
+                            tact_total += 1
+                        elif bid.startswith("pa_"):
+                            pa_total += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Alpha playbook tournament error: %s", exc)
+            if self._ai_advisor is not None:
+                try:
+                    brief = await self._ai_advisor.daily_brief()
+                    if brief.terminal.total_equity_rub is not None:
+                        lines.append(
+                            f"- Текущий капитал терминала: **{brief.terminal.total_equity_rub} ₽**"
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Alpha playbook daily brief error: %s", exc)
+            lines.extend(
+                [
+                    f"- Боты: `struct_*` **{struct_total}** (SHADOW: **{struct_shadow}**) | "
+                    f"`tact_*`: **{tact_total}** | `pa_*`: **{pa_total}**",
+                    "- **ОФЗ / ВДО (`spot_cash`, без двойного `LQDT`):** эталон `100% LQDT` = "
+                    "**17.98%** (`15.96%` после НДФЛ). `H01` ОФЗ-ротация: **15.21%** "
+                    "(`13.46%` post-НДФЛ, DD `4.02%`); `H04` ВДО-щит: **14.65%** "
+                    "(`12.96%` post-НДФЛ, дефолт `-60%` на 8% -> **11.49%**, DD `0.66%`).",
+                    "- **Perp Short-Carry (`RFUD`):** единственная выжившая новая нога "
+                    "**`H07`**: `N=199`, Net `+96 761.79 ₽`, S2x `+16 118.30 ₽`, "
+                    "365д S2x `+30 477.31 ₽`, фандинг **`-59%`** vs база, DD `6.98%`, "
+                    "`r(PA4)=0.41` (**SHADOW**).",
+                    "- **Cross-Asset / Нео / Сырьё (`H10..H13`):** все 4 честно **REJECTED** "
+                    "(`COST_DOMINATED`, `STRESS2X_NEG`).",
+                    "- **Опционы `ROPD` (`execution_blocked=True`, `H14..H18`):** IV-фильтр "
+                    "режет Sharpe (`1.37 -> 1.13`), а все `Black-76` спреды/коллары "
+                    "убыточны на `Stress 2×`.",
+                    "- **Граница капитала (оптимум `MARGIN_SAFE`):** **`Buf=20%`, `VT=12%`, "
+                    "`risk=0.65%`** -> Total **16.16%**, S2x **13.82%**, DD **4.72%**, "
+                    "`DSR(18)=0.9068`, `HR_p99=+4.81%`. Буфер `10%` — **`MARGIN_UNSAFE`**.",
+                ]
+            )
+            citations.extend(
+                [
+                    AiCitation(
+                        id="cit-alpha-autopilot",
+                        label="Автопилот · Структура SHADOW",
+                        widget_type="autopilot",
+                        as_of_utc=as_of,
+                    ),
+                    AiCitation(
+                        id="cit-alpha-bonds",
+                        label="Облигации · ОФЗ/ВДО/ZCYC",
+                        widget_type="bonds",
+                        as_of_utc=as_of,
+                    ),
+                    AiCitation(
+                        id="cit-alpha-options",
+                        label="Опционы · ROPD IV (RO)",
+                        widget_type="options",
+                        as_of_utc=as_of,
+                    ),
+                    AiCitation(
+                        id="cit-alpha-screener",
+                        label="Скринер · FORTS/Ликвидность",
+                        widget_type="screener",
+                        as_of_utc=as_of,
+                    ),
+                ]
+            )
+            pinnable = AiWidgetSpecV1(
+                widget_id=f"aiw-alpha-{uuid.uuid4().hex[:8]}",
+                title="Структурная альфа и граница капитала",
+                renderer="comparison_table",
+                subtitle="Stage 27 · 18 гипотез · read-only",
+                updated_at_utc=as_of,
+                source_citations=citations,
+                payload=ComparisonTablePayload(
+                    highlight_key="status",
+                    columns=[
+                        DataTableColumn(key="sleeve", label="Рукав", align="left", format="text"),
+                        DataTableColumn(
+                            key="metric", label="Доходность / S2x", align="right", format="text"
+                        ),
+                        DataTableColumn(key="dd", label="Max DD", align="right", format="text"),
+                        DataTableColumn(
+                            key="status", label="Вердикт", align="center", format="text"
+                        ),
+                    ],
+                    rows=[
+                        DataTableRow(
+                            row_id="ofz_h01",
+                            cells={
+                                "sleeve": "OFZ H01 (vs LQDT 17.98%)",
+                                "metric": "15.21% / S2x 13.77%",
+                                "dd": "4.02%",
+                                "status": "BELOW_LQDT",
+                            },
+                            tone="neutral",
+                        ),
+                        DataTableRow(
+                            row_id="vdo_h04",
+                            cells={
+                                "sleeve": "VDO H04 (def60=11.49%)",
+                                "metric": "14.65% / S2x 12.03%",
+                                "dd": "0.66%",
+                                "status": "BELOW_LQDT",
+                            },
+                            tone="neutral",
+                        ),
+                        DataTableRow(
+                            row_id="perp_h07",
+                            cells={
+                                "sleeve": "Perp Short-Carry H07",
+                                "metric": "+96.8k / S2x +16.1k",
+                                "dd": "6.98%",
+                                "status": "SHADOW",
+                            },
+                            tone="positive",
+                        ),
+                        DataTableRow(
+                            row_id="xasset",
+                            cells={
+                                "sleeve": "FX_G10 / Comm / Neo",
+                                "metric": "S2x -28.9k..-142.9k",
+                                "dd": "2.66-9.35%",
+                                "status": "REJECTED",
+                            },
+                            tone="negative",
+                        ),
+                        DataTableRow(
+                            row_id="options",
+                            cells={
+                                "sleeve": "ROPD Options (RO)",
+                                "metric": "S2x all neg",
+                                "dd": "1.98-70.01%",
+                                "status": "BLOCKED",
+                            },
+                            tone="warning",
+                        ),
+                        DataTableRow(
+                            row_id="frontier_opt",
+                            cells={
+                                "sleeve": "Frontier Buf20 VT12",
+                                "metric": "16.16% / S2x 13.82%",
+                                "dd": "4.72%",
+                                "status": "MARGIN_SAFE",
+                            },
+                            tone="accent",
+                        ),
+                    ],
                 ).model_dump(mode="json"),
                 refresh_descriptor={"kind": "quant_summary"},
             )

@@ -22,6 +22,7 @@ import {
   deploySandboxNeoIntradayPreset,
   deploySandboxPairsPreset,
   deploySandboxPortableAlphaPreset,
+  deploySandboxStructuralAlphaPreset,
   deploySandboxTacticalNearTermPreset,
   fetchAutopilotStatus,
   fetchBasisRadar,
@@ -49,6 +50,10 @@ import { AutopilotBotRow } from "./autopilot/AutopilotBotRow";
 import { AutopilotRiskBar } from "./autopilot/AutopilotRiskBar";
 
 const STRATEGY_OPTIONS = [
+  { id: "structural_perp_short_carry_trend", label: "Structural Perp Short-Carry (1D, SHADOW)" },
+  { id: "structural_ofz_curve_rotation", label: "Structural OFZ Curve Rotation (1D, long)" },
+  { id: "structural_vdo_carry_shield", label: "Structural VDO Carry Shield (1D, long)" },
+  { id: "structural_cross_asset_dispersion", label: "Structural Cross-Asset Dispersion (1D)" },
   { id: "tactical_dated_vol_breakout", label: "Tactical Dated Vol-Breakout (1D, анти-слив)" },
   { id: "tactical_asymmetric_carry_trend", label: "Tactical Asymmetric Carry-Trend (1D)" },
   { id: "tactical_intraday_e2c_impulse", label: "Tactical Intraday E2C Impulse (1h, EOD)" },
@@ -138,6 +143,7 @@ export function AutopilotView({
 
   const refreshAbortRef = useRef<AbortController | null>(null);
   const tacticalAbortRef = useRef<AbortController | null>(null);
+  const structuralAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -205,6 +211,7 @@ export function AutopilotView({
       }
       refreshAbortRef.current?.abort();
       tacticalAbortRef.current?.abort();
+      structuralAbortRef.current?.abort();
     };
   }, [refresh]);
 
@@ -467,6 +474,39 @@ export function AutopilotView({
     }
   };
 
+  const handleDeployStructuralPreset = async () => {
+    if (isLiveBlocked || isReadOnlyBlocked) return;
+    structuralAbortRef.current?.abort();
+    const controller = new AbortController();
+    structuralAbortRef.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deploySandboxStructuralAlphaPreset(controller.signal);
+      if (controller.signal.aborted) return;
+      onEvent?.(
+        "ok",
+        `Структура (SHADOW) развёрнута (добавлено ${res.created_count}, всего ${res.total_bots})`,
+      );
+      await refresh();
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (typeof err === "object" && err !== null && (err as { name?: string }).name === "AbortError")
+      ) {
+        return;
+      }
+      setError(
+        err instanceof Error ? err.message : "Не удалось развернуть пресет Структура (SHADOW)",
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(false);
+      }
+    }
+  };
+
   const handleAddBot = async (e: FormEvent) => {
     e.preventDefault();
     const tickers = tickersInput
@@ -717,6 +757,7 @@ export function AutopilotView({
         onDeployPortableAlphaPreset={() => void handleDeployPortableAlphaPreset()}
         onDeployGlobalMacroPreset={() => void handleDeployGlobalMacroPreset()}
         onDeployTacticalPreset={() => void handleDeployTacticalPreset()}
+        onDeployStructuralPreset={() => void handleDeployStructuralPreset()}
       />
 
       {/* Stage 17D/17G/18B: Compact Basis Radar & Options IV Radar strip */}

@@ -1909,6 +1909,18 @@ export async function deploySandboxTacticalNearTermPreset(
   );
 }
 
+export async function deploySandboxStructuralAlphaPreset(
+  signal?: AbortSignal,
+): Promise<DeploySandboxFortsPresetResponse> {
+  return requestJson<DeploySandboxFortsPresetResponse>(
+    "/api/v1/bots/presets/sandbox-structural-alpha",
+    {
+      method: "POST",
+      signal,
+    },
+  );
+}
+
 export async function fetchBasisRadar(
   limit = 12,
   signal?: AbortSignal,
