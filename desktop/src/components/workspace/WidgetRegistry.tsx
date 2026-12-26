@@ -1,11 +1,11 @@
 /* eslint-disable react-refresh/only-export-components */
 import { lazy, Suspense, useCallback, useEffect, useState, type FunctionComponent } from "react";
 import type { IDockviewPanelProps } from "dockview";
-import { fetchCandles, fetchOrderbook } from "../../lib/api";
+import { fetchCandles, fetchMarketTape, fetchOrderbook } from "../../lib/api";
 import { publishLinkedTicker, subscribeLinkedTicker } from "../../lib/windowLinking";
 import { decimalSign, formatPrice, formatRub } from "../../lib/format";
 import type { WidgetType } from "../../lib/workspaceLayoutApi";
-import type { Candle, Orderbook, Timeframe } from "../../types/api";
+import type { Candle, Orderbook, TapePrint, Timeframe } from "../../types/api";
 import { BottomPanel } from "../BottomPanel";
 import { CandleChart } from "../CandleChart";
 import { DomProPanel } from "../dom/DomProPanel";
@@ -27,13 +27,13 @@ function useWidgetTickerLink(
   const bridge = useWorkspaceBridge();
   const cfg = bridge.getWidgetConfig(instanceId);
   const linkGroup = cfg?.link_group ?? "none";
-  const ticker = cfg?.ticker || initialTicker || fallbackTicker;
+  const ticker = (cfg?.ticker || initialTicker || fallbackTicker).toUpperCase().trim();
 
   useEffect(() => {
     if (linkGroup === "none") return;
     return subscribeLinkedTicker(linkGroup, (incoming) => {
       const symbol = incoming.toUpperCase().trim();
-      if (!symbol || symbol === ticker.toUpperCase()) return;
+      if (!symbol || symbol === ticker) return;
       bridge.updateWidgetConfig(instanceId, { ticker: symbol });
     });
   }, [bridge, instanceId, linkGroup, ticker]);
@@ -46,12 +46,87 @@ function useWidgetTickerLink(
       if (linkGroup !== "none") {
         publishLinkedTicker(linkGroup, symbol);
       }
-      bridge.onSelectTicker(symbol);
+      if (linkGroup === "blue" || linkGroup === "none") {
+        bridge.onSelectTicker(symbol);
+      }
     },
     [bridge, instanceId, linkGroup],
   );
 
   return { ticker, linkGroup, setWidgetTicker };
+}
+
+/**
+ * Ensures a widget NEVER renders another ticker's orderbook, tape, or microstructure
+ * under its own ticker label. Primary widgets read from bridge only when tickers match;
+ * independent widgets fetch and poll their own ticker directly with abort cleanup.
+ */
+function useWidgetOrderbookAndTape(ticker: string) {
+  const bridge = useWorkspaceBridge();
+  const normalized = ticker.toUpperCase().trim();
+  const isPrimary = normalized === bridge.activeTicker.toUpperCase().trim();
+  const [localBook, setLocalBook] = useState<Orderbook | null>(null);
+  const [localTape, setLocalTape] = useState<TapePrint[]>([]);
+
+  useEffect(() => {
+    if (isPrimary) {
+      return;
+    }
+    setLocalBook((prev) => (prev && prev.ticker.toUpperCase() === normalized ? prev : null));
+    setLocalTape([]);
+
+    let disposed = false;
+    let activeController: AbortController | null = null;
+    const load = () => {
+      if (disposed || (typeof document !== "undefined" && document.hidden)) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void Promise.allSettled([
+        fetchOrderbook(normalized, 12, controller.signal),
+        fetchMarketTape(normalized, 30, controller.signal),
+      ]).then(([obRes, tapeRes]) => {
+        if (disposed || controller.signal.aborted) return;
+        if (obRes.status === "fulfilled" && obRes.value.ticker.toUpperCase() === normalized) {
+          setLocalBook(obRes.value);
+        }
+        if (tapeRes.status === "fulfilled") {
+          setLocalTape(tapeRes.value);
+        }
+      });
+    };
+
+    load();
+    const timer = window.setInterval(load, 3_000);
+    return () => {
+      disposed = true;
+      activeController?.abort();
+      window.clearInterval(timer);
+    };
+  }, [isPrimary, normalized]);
+
+  if (isPrimary) {
+    const matchedBook =
+      bridge.orderbook && bridge.orderbook.ticker.toUpperCase() === normalized
+        ? bridge.orderbook
+        : null;
+    const matchedMicro =
+      bridge.microstructure &&
+      (!bridge.microstructure.ticker || bridge.microstructure.ticker.toUpperCase() === normalized)
+        ? bridge.microstructure
+        : null;
+    return {
+      orderbook: matchedBook,
+      tape: matchedBook ? bridge.tape : [],
+      microstructure: matchedMicro,
+    };
+  }
+
+  return {
+    orderbook: localBook && localBook.ticker.toUpperCase() === normalized ? localBook : null,
+    tape: localTape,
+    microstructure: null,
+  };
 }
 
 function ChartWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelParams>) {
@@ -164,19 +239,7 @@ function DomProWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPar
     params.ticker,
     bridge.activeTicker,
   );
-  const isPrimary = ticker === bridge.activeTicker;
-  const [localBook, setLocalBook] = useState<Orderbook | null>(null);
-
-  useEffect(() => {
-    if (isPrimary) return;
-    const controller = new AbortController();
-    void fetchOrderbook(ticker, 12, controller.signal)
-      .then((book) => {
-        if (!controller.signal.aborted) setLocalBook(book);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [isPrimary, ticker]);
+  const { orderbook } = useWidgetOrderbookAndTape(ticker);
 
   const position =
     bridge.portfolio?.positions.find((p) => p.ticker.toUpperCase() === ticker.toUpperCase()) ?? null;
@@ -185,7 +248,7 @@ function DomProWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPar
     <div className="h-full w-full flex flex-col min-h-0 min-w-0 bg-[var(--bg-canvas)] overflow-hidden">
       <DomProPanel
         ticker={ticker}
-        orderbook={isPrimary ? bridge.orderbook : localBook}
+        orderbook={orderbook}
         position={position}
         activeOrders={bridge.activeOrders}
         conditionalOrders={bridge.conditionalOrders}
@@ -210,10 +273,10 @@ function DomProWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPar
 function OrderbookTapeWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelParams>) {
   const bridge = useWorkspaceBridge();
   const { ticker } = useWidgetTickerLink(params.instanceId, params.ticker, bridge.activeTicker);
-  const book = bridge.orderbook;
+  const { orderbook: book, tape } = useWidgetOrderbookAndTape(ticker);
   const bids = book?.bids.slice(0, 10) ?? [];
   const asks = book?.asks.slice(0, 10) ?? [];
-  const prints = bridge.tape.slice(0, 20);
+  const prints = tape.slice(0, 20);
   return (
     <div
       data-testid={`orderbook-tape-widget-${params.instanceId}`}
@@ -353,6 +416,7 @@ function OrdersStopsWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPan
     params.ticker,
     bridge.activeTicker,
   );
+  const { orderbook, tape, microstructure } = useWidgetOrderbookAndTape(ticker);
   const activePosition =
     bridge.portfolio?.positions.find((p) => p.ticker.toUpperCase() === ticker.toUpperCase()) ?? null;
   const activeQuote =
@@ -362,9 +426,9 @@ function OrdersStopsWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPan
       <BottomPanel
         fillContainer
         ticker={ticker}
-        orderbook={bridge.orderbook}
-        microstructure={bridge.microstructure}
-        tape={bridge.tape}
+        orderbook={orderbook}
+        microstructure={microstructure}
+        tape={tape}
         activeOrders={bridge.activeOrders}
         hardware={bridge.hardware}
         mlStatus={bridge.mlStatus}
@@ -448,22 +512,22 @@ function PocketWidgetPane() {
 
 function ScreenerWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderScreener()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderScreener()}</div>;
 }
 
 function BondsWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderBonds()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderBonds()}</div>;
 }
 
 function OptionsWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderOptions()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderOptions()}</div>;
 }
 
 function AutopilotWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderAutopilot()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderAutopilot()}</div>;
 }
 
 function CopilotWidgetPane() {
@@ -477,12 +541,12 @@ function CopilotWidgetPane() {
 
 function JournalWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderJournal()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderJournal()}</div>;
 }
 
 function NewsWidgetPane() {
   const bridge = useWorkspaceBridge();
-  return <div className="h-full w-full min-h-0 overflow-hidden">{bridge.renderNews()}</div>;
+  return <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">{bridge.renderNews()}</div>;
 }
 
 function AiWidgetCard({ params }: IDockviewPanelProps<DockableWidgetPanelParams>) {

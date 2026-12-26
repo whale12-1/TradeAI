@@ -265,12 +265,12 @@ export function TopBar({
     <>
       <header
         data-tauri-drag-region
-        className={`h-10 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] pl-2.5 flex items-center gap-2 select-none relative z-30 min-w-0 overflow-hidden ${
-          renderWindowControls ? "pr-0" : "pr-2.5"
+        className={`h-10 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] pl-2 flex items-center gap-2 select-none relative z-30 min-w-0 overflow-hidden ${
+          renderWindowControls ? "pr-0" : "pr-2"
         }`}
       >
-        {/* Left: Compact Brand + Sidebar Toggle + Flat Workspace Tabs */}
-        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+        {/* Left cluster: Brand + Sidebar Toggle + Workspace Tabs (shrinks cleanly with scroll) */}
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {onToggleLeftSidebar && (
             <IconButton
               size="sm"
@@ -279,6 +279,7 @@ export function TopBar({
               aria-pressed={leftSidebarOpen}
               title={leftSidebarOpen ? "Свернуть Watchlist" : "Показать Watchlist"}
               data-testid="toggle-left-sidebar-btn"
+              className="shrink-0"
             >
               {leftSidebarOpen ? (
                 <PanelLeftClose className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -287,11 +288,11 @@ export function TopBar({
               )}
             </IconButton>
           )}
-          <div className="flex items-center gap-1.5 shrink-0 pointer-events-none">
+          <div className="flex items-center gap-1.5 shrink-0 pointer-events-none mr-0.5">
             <div className="h-6 w-6 rounded-md bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-primary)]">
               <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
             </div>
-            <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] whitespace-nowrap hidden min-[1360px]:inline">
+            <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] whitespace-nowrap hidden min-[1560px]:inline">
               TradeCursor
             </span>
           </div>
@@ -314,30 +315,34 @@ export function TopBar({
           )}
         </div>
 
-        {/* Center: Compact Search (Ctrl+P) + Monochrome Equity & P&L */}
-        <div
-          data-tauri-drag-region
-          className="flex-1 min-w-0 flex items-center justify-center gap-3 px-1"
-        >
+        {/* Right cluster: Search, Equity, Cooldown, Preset, Alerts, Brief, Tear-Off, Copilot, Kill Switch, Window Controls */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onOpenCommandPalette}
             data-testid="open-command-palette"
             title="Палитра команд и поиск MOEX (Ctrl+P)"
             aria-label="Открыть палитру команд"
-            className="w-full max-w-[300px] h-7 px-2.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center gap-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors min-w-0"
+            className="h-7 px-2 min-[1440px]:w-[200px] shrink-0 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center gap-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors whitespace-nowrap"
           >
             <Search className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
-            <span className="text-[11.5px] truncate text-left flex-1">
-              Поиск MOEX или команда…
+            <span className="text-[11.5px] truncate text-left flex-1 hidden min-[1440px]:inline">
+              Поиск MOEX…
             </span>
             <kbd className="px-1 py-px rounded bg-white/[0.06] text-[9.5px] font-mono text-[var(--text-muted)] shrink-0 whitespace-nowrap">
               Ctrl+P
             </kbd>
           </button>
 
-          <button type="button" onClick={onOpenAccountMargin} disabled={!onOpenAccountMargin} data-testid="topbar-account-margin" title="Счета и маржа (Ограничения)" className="flex items-center gap-1.5 shrink-0 whitespace-nowrap disabled:cursor-default">
-            {marginStatus && <span data-testid="topbar-margin-alert" className={`h-1.5 w-1.5 rounded-full ${marginStatus === "MARGIN_CALL" ? "bg-[#EF4444] animate-pulse" : "bg-[#F59E0B]"}`} />}
+          <button
+            type="button"
+            onClick={onOpenAccountMargin}
+            disabled={!onOpenAccountMargin}
+            data-testid="topbar-account-margin"
+            title={`Счета и маржа · ${formatRub(equity)} · ${formatSignedRub(dailyPnl)}${dailyPct !== null ? ` (${formatPercent(dailyPct, true)})` : ""}`}
+            className="h-7 px-1.5 rounded-md hover:bg-white/[0.05] flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer disabled:cursor-default"
+          >
+            {marginStatus && <span data-testid="topbar-margin-alert" className={`h-1.5 w-1.5 rounded-full shrink-0 ${marginStatus === "MARGIN_CALL" ? "bg-[#EF4444] animate-pulse" : "bg-[#F59E0B]"}`} />}
             <span
               className="text-[12px] font-semibold font-num text-[var(--text-primary)]"
               data-testid="topbar-equity"
@@ -345,17 +350,14 @@ export function TopBar({
               {formatRub(equity)}
             </span>
             <span
-              className={`text-[11px] font-medium font-num ${pnlColor}`}
+              className={`text-[11px] font-medium font-num hidden min-[1400px]:inline ${pnlColor}`}
               data-testid="topbar-daily-pnl"
             >
               {formatSignedRub(dailyPnl)}
               {dailyPct !== null ? ` (${formatPercent(dailyPct, true)})` : ""}
             </span>
           </button>
-        </div>
 
-        {/* Right: Cooldown, Preset Switcher, Tear-Off, Copilot, Kill Switch, Window Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
           {cooldownActive && (
             <button
               type="button"
@@ -455,7 +457,7 @@ export function TopBar({
           {renderWindowControls && (
             <div
               data-testid="window-controls"
-              className="flex items-center h-10 ml-1 border-l border-[var(--border-subtle)] shrink-0"
+              className="flex items-center h-10 ml-0.5 border-l border-[var(--border-subtle)] shrink-0"
             >
               <button
                 type="button"
@@ -463,7 +465,7 @@ export function TopBar({
                 data-testid="btn-window-minimize"
                 aria-label="Свернуть окно"
                 title="Свернуть"
-                className="h-10 w-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.08] cursor-pointer"
+                className="h-10 w-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.08] cursor-pointer"
               >
                 <Minus className="h-3.5 w-3.5" strokeWidth={1.5} />
               </button>
@@ -473,7 +475,7 @@ export function TopBar({
                 data-testid="btn-window-maximize"
                 aria-label={maximized ? "Восстановить окно" : "Развернуть окно"}
                 title={maximized ? "Восстановить" : "Развернуть"}
-                className="h-10 w-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.08] cursor-pointer"
+                className="h-10 w-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.08] cursor-pointer"
               >
                 <Square className="h-3 w-3" strokeWidth={1.5} />
               </button>
@@ -483,7 +485,7 @@ export function TopBar({
                 data-testid="btn-window-close"
                 aria-label="Закрыть окно"
                 title="Закрыть"
-                className="h-10 w-10 flex items-center justify-center text-[var(--text-secondary)] hover:bg-red-500/80 hover:text-white cursor-pointer"
+                className="h-10 w-9 flex items-center justify-center text-[var(--text-secondary)] hover:bg-red-500/80 hover:text-white cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.5} />
               </button>

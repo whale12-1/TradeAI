@@ -215,7 +215,7 @@ describe("Stage 9 unified TopBar (46px header)", () => {
 
     // Command bar opens palette
     const cmdBar = screen.getByTestId("open-command-palette");
-    expect(cmdBar).toHaveTextContent("Поиск MOEX или команда…");
+    expect(cmdBar).toHaveTextContent("Поиск MOEX…");
     expect(cmdBar).toHaveTextContent("Ctrl+P");
     fireEvent.click(cmdBar);
     expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);

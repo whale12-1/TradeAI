@@ -115,9 +115,9 @@ describe("Stage 16B: Obsidian UI Kit, Viewport & Legacy Theme Purge", () => {
     expect(onSeg).toHaveBeenCalledWith("stock");
   });
 
-  it("enforces h-screen overflow-hidden flex-col shell and StatusBar in App.tsx", () => {
-    expect(appSrc).toContain("h-screen w-screen overflow-hidden flex flex-col bg-[#09090B]");
-    expect(appSrc).toContain('<main className="flex-1 min-h-0 flex overflow-hidden">');
+  it("enforces full-viewport overflow-hidden flex-col shell and StatusBar in App.tsx", () => {
+    expect(appSrc).toContain("h-full max-h-screen w-full overflow-hidden flex flex-col flex-1 min-h-0 bg-[#09090B]");
+    expect(appSrc).toContain('<main className="flex-1 min-h-0 flex flex-col overflow-hidden">');
     expect(appSrc).toContain("<StatusBar");
     expect(appSrc).toContain("leftSidebarOpen");
   });

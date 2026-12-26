@@ -36,6 +36,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_system_hardware,
             commands::get_backend_status,
+            commands::get_backend_connection,
             commands::get_session_token,
             commands::capture_active_screen,
             commands::capture_screen_region,

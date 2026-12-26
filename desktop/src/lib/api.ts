@@ -139,6 +139,27 @@ export function isTauriRuntime(): boolean {
 
 let cachedSessionToken: string | null | undefined;
 let cachedApiBase: string | undefined;
+let lastAuthMismatchEmitAt = 0;
+
+export function resetApiConnectionCache(): void {
+  cachedSessionToken = undefined;
+  cachedApiBase = undefined;
+  lastAuthMismatchEmitAt = 0;
+}
+
+function emitAuthMismatch(detail: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const now = Date.now();
+  if (now - lastAuthMismatchEmitAt < 5_000) {
+    return;
+  }
+  lastAuthMismatchEmitAt = now;
+  window.dispatchEvent(
+    new CustomEvent("tradecursor:auth-mismatch", { detail: { message: detail } }),
+  );
+}
 
 async function tauriInvoke<T>(
   command: string,
@@ -177,16 +198,27 @@ export async function resolveApiBase(): Promise<string> {
     cachedApiBase = envBase.replace(/\/$/, "");
     return cachedApiBase;
   }
-  // In Vite dev server (browser or Tauri devUrl), relative /api uses Vite proxy cleanly.
-  if (typeof window !== "undefined" && window.location.port === "1420") {
-    cachedApiBase = "";
-    return cachedApiBase;
-  }
   if (isTauriRuntime()) {
     const status = await tauriInvoke<TauriBackendStatus>("get_backend_status");
+    // When Tauri spawned a managed backend (including on a dynamic fallback port),
+    // always target it directly even in Vite dev mode (port 1420).
+    if (status?.managed && status.port) {
+      const host = status.host || "127.0.0.1";
+      cachedApiBase = `http://${host}:${status.port}`;
+      return cachedApiBase;
+    }
+    if (typeof window !== "undefined" && window.location.port === "1420") {
+      cachedApiBase = "";
+      return cachedApiBase;
+    }
     const host = status?.host || "127.0.0.1";
     const port = status?.port || 8765;
     cachedApiBase = `http://${host}:${port}`;
+    return cachedApiBase;
+  }
+  // In Vite dev server browser mode, relative /api uses Vite proxy cleanly.
+  if (typeof window !== "undefined" && window.location.port === "1420") {
+    cachedApiBase = "";
     return cachedApiBase;
   }
   cachedApiBase = "";
@@ -250,6 +282,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       }
     } catch {
       // Keep default Russian error message.
+    }
+    if (response.status === 401 && /X-Session-Token|токен|сесс/i.test(detail)) {
+      emitAuthMismatch(detail);
     }
     throw new ApiError(response.status, detail, errData);
   }

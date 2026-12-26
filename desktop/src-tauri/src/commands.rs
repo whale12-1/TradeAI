@@ -589,14 +589,50 @@ pub fn get_backend_status(state: tauri::State<'_, AppState>) -> Result<BackendSt
     Ok(guard.status())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendConnectionInfo {
+    pub base_url: String,
+    pub host: String,
+    pub port: u16,
+    pub managed: bool,
+    pub has_token: bool,
+}
+
+#[tauri::command]
+pub fn get_backend_connection(
+    state: tauri::State<'_, AppState>,
+) -> Result<BackendConnectionInfo, String> {
+    let guard = state
+        .backend
+        .lock()
+        .map_err(|_| "Backend state lock poisoned".to_string())?;
+    let host = guard.host().to_string();
+    let port = guard.port();
+    let managed = guard.is_managed();
+    let has_token = managed && !guard.session_token().is_empty();
+    let base_url = if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
+    };
+    Ok(BackendConnectionInfo {
+        base_url,
+        host,
+        port,
+        managed,
+        has_token,
+    })
+}
+
 #[tauri::command]
 pub fn get_session_token(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
     let guard = state
         .backend
         .lock()
         .map_err(|_| "Backend state lock poisoned".to_string())?;
-    // Only expose the token to the webview when Tauri actually spawned and owns the backend.
-    if guard.is_port_reachable() && !guard.session_token().is_empty() {
+    // Only expose the session token when Tauri spawned and owns the backend process.
+    // Attaching to an external unauthenticated dev server must never send a mismatched token.
+    if guard.is_managed() && !guard.session_token().is_empty() {
         return Ok(Some(guard.session_token().to_string()));
     }
     Ok(None)

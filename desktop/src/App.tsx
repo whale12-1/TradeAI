@@ -50,6 +50,7 @@ import {
   refreshMarketData,
   rejectOrderDiff,
   resetAntiTiltCooldown,
+  resetApiConnectionCache,
   resetPaperAccount,
   reversePosition,
   searchMarketInstruments,
@@ -84,7 +85,7 @@ import type { WorkspaceBridgeValue } from "./components/workspace/WorkspaceBridg
 import type { ModularWorkspaceLayoutV1 } from "./lib/workspaceLayoutApi";
 import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
-import { subscribeLinkedTicker } from "./lib/windowLinking";
+import { publishLinkedTicker, subscribeLinkedTicker } from "./lib/windowLinking";
 import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
 import { fetchPlaybooks, runPlaybook } from "./lib/aiWorkspaceApi";
 import { streamAiChat } from "./lib/aiStreamApi";
@@ -345,6 +346,12 @@ type ExtensionsTab = "profiles" | "modules" | "storage" | "sdk" | "proxy" | "dia
 
 export function App() {
   const [activeTicker, setActiveTicker] = useState(DEFAULT_TICKER);
+  const handleSelectTickerSynced = useCallback((nextTicker: string) => {
+    const symbol = nextTicker.trim().toUpperCase();
+    if (!symbol) return;
+    setActiveTicker(symbol);
+    publishLinkedTicker("blue", symbol);
+  }, []);
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -365,6 +372,29 @@ export function App() {
   const [killSwitchBusy, setKillSwitchBusy] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [authMismatchError, setAuthMismatchError] = useState<string | null>(null);
+  const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
+  const [bootstrapNonce, setBootstrapNonce] = useState(0);
+
+  useEffect(() => {
+    const onAuthMismatch = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail?.message;
+      setAuthMismatchError(
+        detail ||
+          "Несовпадение X-Session-Token: возможно, на порту 8765 остался предыдущий процесс FastAPI.",
+      );
+    };
+    window.addEventListener("tradecursor:auth-mismatch", onAuthMismatch);
+    return () => window.removeEventListener("tradecursor:auth-mismatch", onAuthMismatch);
+  }, []);
+
+  const handleReconnectBackend = useCallback(() => {
+    resetApiConnectionCache();
+    setAuthMismatchError(null);
+    setBackendError(null);
+    setBootstrapNonce((n) => n + 1);
+    setWsReconnectNonce((n) => n + 1);
+  }, []);
   const [wsConnected, setWsConnected] = useState(false);
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
   const [copilotOpen, setCopilotOpen] = useState(true);
@@ -936,7 +966,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [pushEvent]);
+  }, [pushEvent, bootstrapNonce]);
 
   // Refresh intraday scanner on filter change and every 60s (paused while tab is hidden)
   useEffect(() => {
@@ -1011,6 +1041,10 @@ export function App() {
     let cancelled = false;
     setCandlesLoading(true);
     setCandlesError(null);
+    // Clear foreign-ticker orderbook/tape immediately so mismatched prices never flash.
+    const targetUpper = activeTicker.toUpperCase();
+    setOrderbook((prev) => (prev && prev.ticker.toUpperCase() === targetUpper ? prev : null));
+    setTape([]);
 
     Promise.allSettled([
       fetchCandles(activeTicker, timeframe, 500, controller.signal),
@@ -1028,7 +1062,7 @@ export function App() {
           cRes.reason instanceof Error ? cRes.reason.message : "Не удалось загрузить свечи",
         );
       }
-      if (obRes.status === "fulfilled") {
+      if (obRes.status === "fulfilled" && obRes.value.ticker.toUpperCase() === targetUpper) {
         setOrderbook(obRes.value);
       }
       if (tapeRes.status === "fulfilled") {
@@ -1150,19 +1184,26 @@ export function App() {
           if (msg.quotes && Array.isArray(msg.quotes)) {
             setQuotes(msg.quotes);
           }
-          if (msg.orderbook && (!msg.ticker || msg.ticker === activeTickerRef.current)) {
+          if (
+            msg.orderbook &&
+            (!msg.ticker || msg.ticker.toUpperCase() === activeTickerRef.current.toUpperCase()) &&
+            msg.orderbook.ticker.toUpperCase() === activeTickerRef.current.toUpperCase()
+          ) {
             setOrderbook(msg.orderbook);
           }
           if (
             msg.tape &&
             Array.isArray(msg.tape) &&
-            (!msg.ticker || msg.ticker === activeTickerRef.current)
+            msg.ticker &&
+            msg.ticker.toUpperCase() === activeTickerRef.current.toUpperCase()
           ) {
             setTape(msg.tape);
           }
           if (
             msg.microstructure &&
-            (!msg.ticker || msg.ticker === activeTickerRef.current)
+            (!msg.ticker || msg.ticker.toUpperCase() === activeTickerRef.current.toUpperCase()) &&
+            (!msg.microstructure.ticker ||
+              msg.microstructure.ticker.toUpperCase() === activeTickerRef.current.toUpperCase())
           ) {
             setMicrostructure(msg.microstructure);
           }
@@ -1284,7 +1325,7 @@ export function App() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [pushEvent, refreshTradingData]);
+  }, [pushEvent, refreshTradingData, wsReconnectNonce]);
 
   // Global Command Palette (Ctrl+P), Copilot (Ctrl+K), and trader hotkeys
   useEffect(() => {
@@ -1477,11 +1518,11 @@ export function App() {
 
   const handleShowDiffOnChart = useCallback(
     (diff: OrderDiffView) => {
-      setActiveTicker(diff.ticker);
+      handleSelectTickerSynced(diff.ticker);
       setActiveOrderDiff(diff);
       pushEvent("info", `Уровни Order Diff показаны на графике ${diff.ticker}`);
     },
-    [pushEvent],
+    [handleSelectTickerSynced, pushEvent],
   );
 
   const handleApproveOrderDiff = useCallback(
@@ -1640,11 +1681,11 @@ export function App() {
         setBacktestOverlay(null);
         return;
       }
-      setActiveTicker(ticker);
+      handleSelectTickerSynced(ticker);
       setBacktestOverlay({ ticker, trades: tradesList });
       pushEvent("info", `На график ${ticker} наложены сделки бэктеста (${tradesList.length})`);
     },
-    [pushEvent],
+    [handleSelectTickerSynced, pushEvent],
   );
 
   const handleToggleSimulator = useCallback(
@@ -2018,7 +2059,7 @@ export function App() {
           reason: `${signal.strategy_id}: ${signal.reason}`,
         });
         setOrderDiffs((prev) => [draft, ...prev.filter((d) => d.id !== draft.id)]);
-        setActiveTicker(signal.ticker);
+        handleSelectTickerSynced(signal.ticker);
         setActiveOrderDiff(draft);
         setCopilotOpen(true);
         pushEvent(
@@ -2032,7 +2073,7 @@ export function App() {
         );
       }
     },
-    [pushEvent],
+    [handleSelectTickerSynced, pushEvent],
   );
 
   useEffect(() => {
@@ -2359,7 +2400,7 @@ export function App() {
   const handleSelectWideInstrument = useCallback(
     (inst: WideInstrument) => {
       setSelectedWideQuote(wideInstrumentToQuote(inst));
-      setActiveTicker(inst.ticker);
+      handleSelectTickerSynced(inst.ticker);
       if (
         activeWorkspace.view_type === "quik_table" ||
         activeWorkspace.view_type === "market_table" ||
@@ -2372,7 +2413,7 @@ export function App() {
         }
       }
     },
-    [activeWorkspace.view_type, wideInstrumentToQuote, workspaces],
+    [activeWorkspace.view_type, handleSelectTickerSynced, wideInstrumentToQuote, workspaces],
   );
 
   // Lazily resolve quote metadata for wide-market tickers outside the 25-ticker watchlist
@@ -2944,9 +2985,7 @@ export function App() {
       <Suspense fallback={<WorkspaceLoadingFallback />}>
         <MarketScreenerView
           activeTicker={activeTicker}
-          onSelectTicker={(nextTicker) => {
-            setActiveTicker(nextTicker);
-          }}
+          onSelectTicker={handleSelectTickerSynced}
           onOpenConditionalOrder={(ticker) => handleOpenConditionalOrder(ticker)}
           onAskCopilot={handleAskCopilotScreenerPrompt}
         />
@@ -2961,13 +3000,13 @@ export function App() {
       <div className="h-full w-full overflow-y-auto bg-[var(--bg-surface)]">
         <NewsRadarTab
           activeTicker={activeTicker}
-          onSelectTicker={setActiveTicker}
+          onSelectTicker={handleSelectTickerSynced}
           onAskCopilot={handleAskCopilotNewsPrompt}
           onNewsUpdated={handleNewsUpdated}
         />
       </div>
     ),
-    onSelectTicker: setActiveTicker,
+    onSelectTicker: handleSelectTickerSynced,
     onSelectInstrument: handleSelectWideInstrument,
     onChangeTimeframe: setTimeframe,
     onToggleVwap: () => setShowVwap((v) => !v),
@@ -3040,7 +3079,7 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#09090B] text-[var(--text-primary)]"
+      className="h-full max-h-screen w-full overflow-hidden flex flex-col flex-1 min-h-0 bg-[#09090B] text-[var(--text-primary)]"
       data-universe-stocks={universeCounts?.stocks ?? undefined}
     >
       <TopBar
@@ -3096,9 +3135,9 @@ export function App() {
             data-testid="open-daily-brief"
             title="Утренний AI-бриф (Alt+B)"
             onClick={() => setDailyBriefOpen(true)}
-            className="h-7 px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)]"
+            className="h-7 px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            AI Бриф
+            <span className="hidden min-[1360px]:inline">AI </span>Бриф
           </button>
         }
         workspaces={workspaces}
@@ -3113,7 +3152,29 @@ export function App() {
         copilotAllowed={copilotAllowed}
       />
 
-      {backendError && (
+      {authMismatchError && (
+        <div
+          data-testid="auth-mismatch-banner"
+          className="shrink-0 h-8 px-3 bg-[var(--color-warn-tint)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[#FCD34D]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+            <span className="truncate">
+              {authMismatchError} Запустите бэкенд с тем же токеном или нажмите «Переподключить».
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="btn-reconnect-backend"
+            onClick={handleReconnectBackend}
+            className="h-6 px-2.5 rounded bg-white/[0.10] hover:bg-white/[0.16] text-[10.5px] font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Переподключить
+          </button>
+        </div>
+      )}
+
+      {backendError && !authMismatchError && (
         <div className="shrink-0 h-7 px-3 bg-[var(--color-warn-tint)] border-b border-[var(--border-subtle)] flex items-center gap-2 text-[11px] text-[#FCD34D]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span className="truncate">{backendError}</span>
@@ -3131,7 +3192,7 @@ export function App() {
       )}
 
       {/* Stage 23 — Autonomous Modular Dockview Widget OS */}
-      <main className="flex-1 min-h-0 flex overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {autopilotFallbackOpen ? (
           <Suspense fallback={<WorkspaceLoadingFallback />}>
             <AutopilotView
@@ -3307,7 +3368,7 @@ export function App() {
           showOrb={showOrb}
           tradingHalted={tradingHalted}
           brokerMode={activeBrokerMode}
-          onSelectTicker={setActiveTicker}
+          onSelectTicker={handleSelectTickerSynced}
           onSelectInstrument={handleSelectWideInstrument}
           universeCounts={universeCounts}
           onSelectTimeframe={setTimeframe}
@@ -3364,7 +3425,7 @@ export function App() {
       {positionAction && <Suspense fallback={null}><PositionActionModal position={positionAction} brokerMode={activeBrokerMode} onClose={() => setPositionAction(null)} onCompleted={refreshTradingData} /></Suspense>}
       {stopAction && <Suspense fallback={null}><StopActionModal stop={stopAction.stop} brokerMode={activeBrokerMode} initialPrice={stopAction.price} initialAction={stopAction.action} onClose={() => setStopAction(null)} onCompleted={async () => { await refreshTradingData(); setConditionalOrdersRefreshKey((key) => key + 1); }} /></Suspense>}
       {flattenAllOpen && <Suspense fallback={null}><FlattenAllModal brokerMode={activeBrokerMode} onClose={() => setFlattenAllOpen(false)} onCompleted={async () => { await Promise.all([refreshPortfolioAndBroker(), refreshTradingData()]); setConditionalOrdersRefreshKey((key) => key + 1); }} /></Suspense>}
-      {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { setActiveTicker(ticker); setCalendarOpen(false); }} /></Suspense>}
+      {calendarOpen && <Suspense fallback={null}><PortfolioCalendarModal onClose={() => setCalendarOpen(false)} onSelectTicker={(ticker) => { handleSelectTickerSynced(ticker); setCalendarOpen(false); }} /></Suspense>}
 
       {dailyBriefOpen && (
         <Suspense fallback={null}>

@@ -226,7 +226,7 @@ export function StatusBar({
   return (
     <footer
       data-testid="status-bar"
-      className="h-6 shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-2 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] select-none overflow-hidden min-w-0"
+      className="h-6 max-h-6 shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-2 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] select-none overflow-hidden min-w-0"
     >
       {/* Left: Broker, Feed, Session, Refresh, Reconciliation, Telemetry */}
       <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">

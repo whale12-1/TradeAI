@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +11,74 @@ const SHUTDOWN_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
 const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(750);
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(1500);
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(350);
+
+/// Probes an HTTP GET endpoint on a loopback server and returns its numeric status code.
+pub fn probe_http_status(
+    host: &str,
+    port: u16,
+    path: &str,
+    session_token: Option<&str>,
+) -> Option<u16> {
+    let host_header = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut request = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: {host_header}\r\n\
+         Connection: close\r\n"
+    );
+    if let Some(tok) = session_token.filter(|s| !s.is_empty()) {
+        request.push_str(&format!("X-Session-Token: {tok}\r\n"));
+    }
+    request.push_str("\r\n");
+
+    let addrs = format!("{host}:{port}").to_socket_addrs().ok()?;
+    for addr in addrs {
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) {
+            let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+            let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+            if stream.write_all(request.as_bytes()).is_ok() {
+                let _ = stream.flush();
+                let mut buf = [0u8; 256];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if n > 0 {
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = text.lines().next()?;
+                        let mut parts = first_line.split_whitespace();
+                        let _http_ver = parts.next()?;
+                        if let Ok(code) = parts.next()?.parse::<u16>() {
+                            return Some(code);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Finds an available loopback TCP port starting from `preferred`, scanning up to
+/// `preferred + 32` before falling back to an OS-assigned ephemeral port (`:0`).
+pub fn pick_available_loopback_port(host: &str, preferred: u16) -> Result<u16, String> {
+    for offset in 0..=32u16 {
+        let candidate = match preferred.checked_add(offset) {
+            Some(p) if p > 0 => p,
+            _ => continue,
+        };
+        if TcpListener::bind((host, candidate)).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    let listener = TcpListener::bind((host, 0))
+        .map_err(|err| format!("Failed to bind fallback loopback port on {host}: {err}"))?;
+    listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .map_err(|err| format!("Failed to inspect fallback loopback port: {err}"))
+}
 
 /// Formats the local HTTP/1.1 request sent to FastAPI to trigger graceful lifespan shutdown.
 pub fn format_shutdown_http_request(host: &str, port: u16, session_token: &str) -> String {
@@ -145,6 +213,18 @@ impl BackendSupervisor {
         &self.session_token
     }
 
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn is_managed(&self) -> bool {
+        self.child.is_some()
+    }
+
     pub fn is_port_reachable(&self) -> bool {
         let addr_str = format!("{}:{}", self.host, self.port);
         if let Ok(addr) = addr_str.parse::<SocketAddr>() {
@@ -174,8 +254,26 @@ impl BackendSupervisor {
             return Ok(());
         }
         if self.is_port_reachable() {
-            self.last_message = Some("Attached to existing local backend instance".to_string());
-            return Ok(());
+            // Probe an auth-protected endpoint (/api/v1/portfolio). /api/v1/health is
+            // exempt from auth, so only a 200 here proves an unauthenticated dev server
+            // is safe to attach to; 401 means a stale process with a mismatched token.
+            match probe_http_status(&self.host, self.port, "/api/v1/portfolio", None) {
+                Some(200) => {
+                    self.last_message = Some(
+                        "Attached to existing unauthenticated local backend instance".to_string(),
+                    );
+                    return Ok(());
+                }
+                other => {
+                    let next_preferred = self.port.saturating_add(1).max(8766);
+                    let fallback_port = pick_available_loopback_port(&self.host, next_preferred)?;
+                    eprintln!(
+                        "[TradeCursor] Port {} occupied (probe status {:?}); spawning managed backend on {}",
+                        self.port, other, fallback_port
+                    );
+                    self.port = fallback_port;
+                }
+            }
         }
 
         let backend_dir = match Self::resolve_backend_dir() {
@@ -313,5 +411,23 @@ mod tests {
         assert!(req.contains("Host: [::1]:9000\r\n"));
         assert!(!req.contains("X-Session-Token:"));
         assert!(req.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn pick_available_loopback_port_skips_occupied_port() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).expect("bind occupied listener");
+        let busy_port = occupied.local_addr().expect("local addr").port();
+        let chosen = pick_available_loopback_port("127.0.0.1", busy_port)
+            .expect("choose fallback port");
+        assert_ne!(chosen, busy_port);
+        assert!(chosen > 0);
+    }
+
+    #[test]
+    fn fresh_supervisor_is_not_managed() {
+        let sup = BackendSupervisor::new();
+        assert!(!sup.is_managed());
+        assert!(!sup.host().is_empty());
+        assert!(sup.port() > 0);
     }
 }

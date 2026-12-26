@@ -192,10 +192,10 @@ export function WorkspaceBar({
   if (embedded) {
     return (
       <div
-        className="inline-flex items-center gap-0.5 shrink-0 select-none relative z-20"
+        className="flex items-center gap-0.5 min-w-0 flex-1 select-none relative z-20"
         data-testid="workspace-bar"
       >
-        <nav className="flex items-center gap-0.5 min-w-0" aria-label="Рабочие столы">
+        <nav className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar" aria-label="Рабочие столы">
           {visibleWorkspaces.map((ws) => {
             const isActive = ws.id === activeWorkspaceId;
             const shortName = compactLabel(ws);

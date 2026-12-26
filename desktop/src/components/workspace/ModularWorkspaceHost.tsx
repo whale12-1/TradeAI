@@ -588,12 +588,12 @@ export function ModularWorkspaceHost({
   return (
     <WorkspaceBridgeProvider value={bridgeValue}>
       <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
-        {/* Slim 28px workspace toolbar inside <main> — zero standalone buttons added to TopBar */}
+        {/* Ultra-slim 24px workspace utility strip inside <main> — zero standalone buttons added to TopBar */}
         <div
           data-testid="modular-workspace-toolbar"
-          className="h-7 shrink-0 px-2 flex items-center justify-between gap-2 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[11px]"
+          className="h-6 shrink-0 px-2 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] text-[10.5px]"
         >
-          <span className="text-[10.5px] text-[var(--text-muted)] truncate">
+          <span className="text-[10px] text-[var(--text-muted)] truncate">
             {workspace.name}
           </span>
           <div className="flex items-center gap-1 shrink-0">
@@ -603,7 +603,7 @@ export function ModularWorkspaceHost({
                 variant="ghost"
                 data-testid="layout-preset-btn"
                 onClick={() => setPresetMenuOpen((v) => !v)}
-                className="h-5 px-2 text-[10.5px]"
+                className="h-[18px] px-1.5 text-[10px]"
               >
                 <LayoutGrid className="h-3 w-3" strokeWidth={1.5} />
                 <span>{activePresetLabel}</span>
@@ -645,7 +645,7 @@ export function ModularWorkspaceHost({
               variant="ghost"
               data-testid="add-widget-btn"
               onClick={() => setCatalogOpen((v) => !v)}
-              className="h-5 px-2 text-[10.5px]"
+              className="h-[18px] px-1.5 text-[10px]"
             >
               <Plus className="h-3 w-3" strokeWidth={1.5} />
               <span>Виджет</span>
