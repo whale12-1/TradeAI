@@ -25,6 +25,7 @@ from src.ai.model_hub import ModelHub
 from src.api.auth import SessionAuthMiddleware, verify_websocket_auth
 from src.api.routers.ai import create_ai_router
 from src.api.routers.ai_operator import create_ai_operator_router
+from src.api.routers.ai_workspace import create_ai_workspace_router
 from src.api.routers.alerts import create_alerts_router
 from src.api.routers.backtest import create_backtest_router
 from src.api.routers.bonds import create_bonds_router
@@ -77,6 +78,8 @@ from src.options.iv_collector import OptionsIvCollector
 from src.plugins.manager import PluginManager
 from src.services.ai_advisor import AiAdvisor
 from src.services.ai_operator import AiOperatorService
+from src.services.ai_playbooks import AiPlaybookService
+from src.services.ai_widgets import AiWidgetService
 from src.services.alerts import AlertService
 from src.services.backtest import BacktestService
 from src.services.bonds_analytics import BondsAnalyticsService
@@ -778,6 +781,23 @@ def create_app(
         model_hub=model_hub,
         antitilt_enabled_provider=lambda: bool(order_service.get_risk_settings().antitilt_enabled),
     )
+    ai_widgets_service = AiWidgetService(
+        session_factory=session_factory,
+        ai_advisor=ai_advisor,
+        screener_service=screener_service,
+        unified_journal_service=unified_journal_service,
+        bot_runner=bot_runner,
+    )
+    ai_playbooks_service = AiPlaybookService(
+        session_factory=session_factory,
+        ai_advisor=ai_advisor,
+        news_radar=news_radar,
+        market_hub=hub,
+        screener_service=screener_service,
+        operator_service=ai_operator,
+        unified_journal_service=unified_journal_service,
+        bot_runner=bot_runner,
+    )
     journal_service = JournalService(
         session_factory=session_factory,
         model_hub=model_hub,
@@ -854,6 +874,7 @@ def create_app(
         with contextlib.suppress(Exception):
             await asyncio.to_thread(prune_telemetry_tables, session_factory)
         news_radar.ensure_builtin_sources()
+        ai_playbooks_service.ensure_builtins()
         await _maybe_autoconnect_tinvest_from_env(cfg, hub, resolved_vault)
         await bootstrap_service.start_background_warmup()
         await conditional_service.start()
@@ -933,6 +954,8 @@ def create_app(
     application.state.options_iv_collector = options_iv_collector
     application.state.ai_advisor = ai_advisor
     application.state.ai_operator = ai_operator
+    application.state.ai_widgets_service = ai_widgets_service
+    application.state.ai_playbooks_service = ai_playbooks_service
 
     application.include_router(
         create_bootstrap_router(bootstrap_service, hardware_service, ml_service=ml_service)
@@ -957,6 +980,7 @@ def create_app(
     application.include_router(create_copilot_router(copilot_service))
     application.include_router(create_ai_router(ai_advisor))
     application.include_router(create_ai_operator_router(ai_operator))
+    application.include_router(create_ai_workspace_router(ai_widgets_service, ai_playbooks_service))
     application.include_router(
         create_ml_router(
             ml_service,

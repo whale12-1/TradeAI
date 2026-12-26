@@ -219,6 +219,14 @@ class CopilotChatRequest(BaseModel):
     attachment_meta: AttachmentMeta | None = None
     chart_context: ChartContext | None = None
     workspace_context: dict[str, Any] | None = None
+    attached_widgets: list[dict[str, Any]] = Field(default_factory=list)
+
+    @field_validator("attached_widgets", mode="before")
+    @classmethod
+    def _sanitize_attached(cls, value: Any) -> list[dict[str, Any]]:
+        from src.domain.ai_widgets import sanitize_attached_widgets
+
+        return [w.model_dump(mode="json") for w in sanitize_attached_widgets(value)]
 
     @field_validator("workspace_context", mode="before")
     @classmethod
@@ -285,6 +293,8 @@ class CopilotMessageView(BaseModel):
     ml_summary: dict[str, Any] | None = None
     backtest_summary: dict[str, Any] | None = None
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    pinnable_widget: dict[str, Any] | None = None
     provider: str | None = None
     created_at: str
 
@@ -1307,6 +1317,119 @@ def _extract_annotations(raw: list[dict[str, Any]] | None) -> list[ChartAnnotati
     return result
 
 
+_TOOL_CITATION_MAP: dict[str, tuple[str, str]] = {
+    "get_portfolio_summary": ("Портфель", "portfolio"),
+    "get_ticker_snapshot": ("DOM Pro", "dom_pro"),
+    "get_microstructure_snapshot": ("DOM Pro", "dom_pro"),
+    "get_bonds_screener": ("Облигации · G-Curve", "bonds"),
+    "get_market_screener": ("Скринер", "screener"),
+    "run_custom_screener": ("Скринер", "screener"),
+    "get_news_radar": ("News Radar", "news"),
+    "get_trades_journal": ("Журнал", "journal"),
+    "get_intraday_scanner": ("Скринер", "screener"),
+    "inspect_chart_selection": ("График", "chart"),
+    "run_strategy_backtest": ("Автопилот", "autopilot"),
+}
+
+
+def _build_citations_from_trace(
+    *,
+    tool_trace: list[ToolTraceEntry],
+    active_ticker: str,
+    attached_widgets: list[dict[str, Any]],
+    as_of_utc: str,
+) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str | None]] = set()
+    citations: list[dict[str, Any]] = []
+    for entry in tool_trace:
+        if entry.status != "ok":
+            continue
+        mapped = _TOOL_CITATION_MAP.get(entry.tool)
+        if not mapped:
+            continue
+        base_label, widget_type = mapped
+        ticker = None
+        if isinstance(entry.args, dict) and entry.args.get("ticker"):
+            ticker = str(entry.args["ticker"]).upper()[:32]
+        elif widget_type in ("dom_pro", "chart"):
+            ticker = active_ticker
+        key = (widget_type, ticker)
+        if key in seen:
+            continue
+        seen.add(key)
+        label = (
+            f"{base_label} · {ticker}"
+            if ticker and widget_type in ("dom_pro", "chart")
+            else base_label
+        )
+        citations.append(
+            {
+                "id": f"cit-{widget_type}-{ticker or 'all'}-{len(citations)}",
+                "label": label[:80],
+                "widget_type": widget_type,
+                "ticker": ticker,
+                "metric_hint": entry.summary[:120] if entry.summary else None,
+                "as_of_utc": as_of_utc,
+            }
+        )
+    for w in attached_widgets:
+        wtype = str(w.get("widget_type") or "")
+        if not wtype:
+            continue
+        ticker = str(w["ticker"]).upper()[:32] if w.get("ticker") else None
+        key = (wtype, ticker)
+        if key in seen:
+            continue
+        seen.add(key)
+        citations.append(
+            {
+                "id": f"cit-att-{w.get('instance_id', len(citations))}"[:64],
+                "label": str(w.get("title") or wtype)[:80],
+                "widget_type": wtype,
+                "ticker": ticker,
+                "as_of_utc": as_of_utc,
+            }
+        )
+    return citations[:10]
+
+
+def _build_pinnable_widget_from_response(
+    *,
+    title: str,
+    content: str,
+    citations: list[dict[str, Any]],
+    as_of_utc: str,
+) -> dict[str, Any] | None:
+    clean_lines = [
+        re.sub(r"[*_`#>]+", "", line).strip(" -•")
+        for line in (content or "").splitlines()
+        if line.strip() and not line.strip().startswith("|")
+    ]
+    bullets = [ln[:180] for ln in clean_lines if len(ln) >= 6][:6]
+    if not bullets:
+        return None
+    from src.domain.ai_widgets import AiWidgetSpecV1, BriefCardPayload
+
+    try:
+        spec = AiWidgetSpecV1(
+            widget_id=f"aiw-{uuid.uuid4().hex[:10]}",
+            title=title[:80],
+            renderer="brief_card",
+            subtitle=f"AI Copilot · {as_of_utc[:16].replace('T', ' ')} UTC",
+            updated_at_utc=as_of_utc,
+            source_citations=citations[:6],  # type: ignore[arg-type]
+            payload=BriefCardPayload(
+                headline=bullets[0][:160],
+                bullets=bullets[1:] if len(bullets) > 1 else bullets,
+                tags=["copilot"],
+                status_tone="accent",
+            ).model_dump(mode="json"),
+        )
+        return spec.model_dump(mode="json")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _row_to_view(
     row: CopilotMessage,
     order_service: OrderDiffServiceProtocol,
@@ -1319,6 +1442,8 @@ def _row_to_view(
     ml_summary: dict[str, Any] | None = None
     backtest_summary: dict[str, Any] | None = None
     artifacts: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
+    pinnable_widget: dict[str, Any] | None = None
     if row.attachment_meta_json:
         if row.role == "assistant":
             try:
@@ -1332,6 +1457,11 @@ def _row_to_view(
                     raw_artifacts = envelope.get("artifacts")
                     if isinstance(raw_artifacts, list):
                         artifacts = [a for a in raw_artifacts if isinstance(a, dict)]
+                    raw_citations = envelope.get("citations")
+                    if isinstance(raw_citations, list):
+                        citations = [c for c in raw_citations if isinstance(c, dict)]
+                    if isinstance(envelope.get("pinnable_widget"), dict):
+                        pinnable_widget = envelope["pinnable_widget"]
             except Exception:  # noqa: BLE001
                 pass
         else:
@@ -1357,6 +1487,8 @@ def _row_to_view(
         ml_summary=ml_summary,
         backtest_summary=backtest_summary,
         artifacts=artifacts,
+        citations=citations,
+        pinnable_widget=pinnable_widget,
         provider=row.provider,
         created_at=(
             row.created_at.replace(tzinfo=UTC)
@@ -1564,13 +1696,34 @@ class CopilotService:
             ) = await self._run_fallback(req, parsed, active_ticker, meta)
             provider = "fallback_deterministic"
 
+        citations = _build_citations_from_trace(
+            tool_trace=tool_trace,
+            active_ticker=active_ticker,
+            attached_widgets=req.attached_widgets,
+            as_of_utc=now.isoformat(),
+        )
+        pinnable_widget = _build_pinnable_widget_from_response(
+            title=f"AI: {active_ticker}",
+            content=assistant_content,
+            citations=citations,
+            as_of_utc=now.isoformat(),
+        )
         assistant_meta_payload: dict[str, Any] | None = None
-        if chart_annotations or ml_summary is not None or backtest_summary is not None or artifacts:
+        if (
+            chart_annotations
+            or ml_summary is not None
+            or backtest_summary is not None
+            or artifacts
+            or citations
+            or pinnable_widget is not None
+        ):
             assistant_meta_payload = {
                 "chart_annotations": [ann.model_dump(mode="json") for ann in chart_annotations],
                 "ml_summary": ml_summary,
                 "backtest_summary": backtest_summary,
                 "artifacts": artifacts,
+                "citations": citations,
+                "pinnable_widget": pinnable_widget,
             }
 
         assistant_id = f"msg-{uuid.uuid4().hex[:12]}"
@@ -1621,6 +1774,8 @@ class CopilotService:
             ml_summary=ml_summary,
             backtest_summary=backtest_summary,
             artifacts=artifacts,
+            citations=citations,
+            pinnable_widget=pinnable_widget,
             provider=provider,
             created_at=assistant_row.created_at.isoformat(),
         )

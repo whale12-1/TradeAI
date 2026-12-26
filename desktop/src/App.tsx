@@ -86,6 +86,17 @@ import type { CopilotPendingAttachment } from "./components/CopilotPanel";
 import { openDetachedWindow, type DetachKind } from "./lib/tearoff";
 import { subscribeLinkedTicker } from "./lib/windowLinking";
 import { downloadDiagnosticsBundle } from "./lib/diagnosticsApi";
+import { fetchPlaybooks, runPlaybook } from "./lib/aiWorkspaceApi";
+import type {
+  AiPlaybookView,
+  AttachedWidgetContext,
+} from "./types/aiWorkspace";
+
+const PlaybooksManagerModal = lazy(() =>
+  import("./components/ai/PlaybooksManagerModal").then((m) => ({
+    default: m.PlaybooksManagerModal,
+  })),
+);
 import {
   isTimeframe,
   type
@@ -503,6 +514,78 @@ export function App() {
   extensionsModalOpenRef.current = extensionsModalOpen;
   conditionalModalOpenRef.current = conditionalModalOpen;
   notificationSettingsRef.current = notificationSettings;
+
+  const [attachedAiWidgets, setAttachedAiWidgets] = useState<AttachedWidgetContext[]>([]);
+  const [playbooksOpen, setPlaybooksOpen] = useState(false);
+  const [playbooksList, setPlaybooksList] = useState<AiPlaybookView[]>([]);
+
+  const handleToggleAttachWidgetToAi = useCallback((ctx: AttachedWidgetContext) => {
+    setAttachedAiWidgets((prev) => {
+      const exists = prev.some((w) => w.instance_id === ctx.instance_id);
+      if (exists) {
+        return prev.filter((w) => w.instance_id !== ctx.instance_id);
+      }
+      return [...prev.slice(-5), ctx];
+    });
+    setCopilotOpen(true);
+  }, []);
+
+  const handleRunPlaybook = useCallback(
+    async (slug: string) => {
+      setCopilotLoading(true);
+      setCopilotOpen(true);
+      try {
+        const res = await runPlaybook(slug, {
+          active_ticker: activeTicker,
+          timeframe,
+          attached_widgets: attachedAiWidgets,
+        });
+        const nowIso = res.as_of_utc || new Date().toISOString();
+        setCopilotMessages((prev) => [
+          ...prev,
+          {
+            id: `pb-user-${Date.now().toString(36)}`,
+            role: "user",
+            content: `/${res.slug}`,
+            mentions: [],
+            tool_trace: [],
+            order_diff: null,
+            attachment_meta: null,
+            provider: null,
+            created_at: nowIso,
+          },
+          {
+            id: `pb-asst-${Date.now().toString(36)}`,
+            role: "assistant",
+            content: res.markdown,
+            mentions: [],
+            tool_trace: [],
+            order_diff: null,
+            attachment_meta: null,
+            artifacts: res.artifacts,
+            citations: res.citations,
+            pinnable_widget: res.pinnable_widget ?? null,
+            provider: res.provider,
+            created_at: nowIso,
+          },
+        ]);
+      } finally {
+        setCopilotLoading(false);
+      }
+    },
+    [activeTicker, attachedAiWidgets, timeframe],
+  );
+
+  useEffect(() => {
+    if (!copilotOpen && !playbooksOpen) return;
+    const c = new AbortController();
+    void fetchPlaybooks(c.signal)
+      .then((list) => {
+        if (!c.signal.aborted) setPlaybooksList(list);
+      })
+      .catch(() => undefined);
+    return () => c.abort();
+  }, [copilotOpen, playbooksOpen]);
 
   const pushEvent = useCallback((level: SessionEvent["level"], text: string) => {
     const id = eventIdRef.current++;
@@ -1581,6 +1664,7 @@ export function App() {
             summary_line: workspaceAiContext.summaryLine,
             selection: workspaceAiContext.selection ?? null,
           },
+          attached_widgets: attachedAiWidgets,
         });
         setPendingAttachment(null);
         setCopilotMessages((prev) => [
@@ -1611,7 +1695,15 @@ export function App() {
         setCopilotLoading(false);
       }
     },
-    [activeTicker, chartContext, pendingAttachment, pushEvent, timeframe, workspaceAiContext],
+    [
+      activeTicker,
+      attachedAiWidgets,
+      chartContext,
+      pendingAttachment,
+      pushEvent,
+      timeframe,
+      workspaceAiContext,
+    ],
   );
 
   const handleAnalyzeSelection = useCallback(
@@ -2642,6 +2734,25 @@ export function App() {
           totalToolsCount={modulesStatus?.total_copilot_tools_count}
           workspaceAiContext={workspaceAiContext}
           brokerMode={activeBrokerMode}
+          attachedWidgets={attachedAiWidgets}
+          onDetachWidget={(instanceId) =>
+            setAttachedAiWidgets((prev) => prev.filter((w) => w.instance_id !== instanceId))
+          }
+          onCitationClick={(citation) => {
+            window.dispatchEvent(
+              new CustomEvent("tradecursor:focus-widget", {
+                detail: { widgetType: citation.widget_type, ticker: citation.ticker ?? null },
+              }),
+            );
+          }}
+          onPinWidget={(spec) => {
+            window.dispatchEvent(
+              new CustomEvent("tradecursor:pin-ai-widget", { detail: { spec } }),
+            );
+          }}
+          playbooks={playbooksList}
+          onRunPlaybook={handleRunPlaybook}
+          onOpenPlaybooksManager={() => setPlaybooksOpen(true)}
           onArtifactApplied={(response, artifact) => {
             pushEvent("ok", response.detail);
             if (artifact.kind === "screener_filter") {
@@ -2784,6 +2895,8 @@ export function App() {
     onClearBacktestTrades: () => setBacktestOverlay(null),
     onNewsUpdated: handleNewsUpdated,
     onJournalEvent: pushEvent,
+    attachedAiWidgets,
+    onToggleAttachWidgetToAi: handleToggleAttachWidgetToAi,
   };
 
   return (
@@ -2971,6 +3084,17 @@ export function App() {
             onClose={() => setModalOpen(false)}
             onConnect={handleConnectBroker}
             onSwitchMode={handleSwitchMode}
+          />
+        </Suspense>
+      )}
+
+      {playbooksOpen && (
+        <Suspense fallback={null}>
+          <PlaybooksManagerModal
+            open={playbooksOpen}
+            onClose={() => setPlaybooksOpen(false)}
+            onRunPlaybook={(slug) => void handleRunPlaybook(slug)}
+            onPlaybooksChanged={setPlaybooksList}
           />
         </Suspense>
       )}

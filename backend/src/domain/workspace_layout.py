@@ -344,7 +344,7 @@ WIDGET_CATALOG: tuple[WidgetCatalogItem, ...] = (
     WidgetCatalogItem(
         widget_type="ai_widget",
         label="AI-виджет",
-        description="Закреплённый read-only ответ AI (подготовка к Stage 24)",
+        description="Закреплённый read-only ответ AI с обновлением и ссылками-источниками",
         category="ai",
         default_width=340,
         default_height=260,

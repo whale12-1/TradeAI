@@ -1,5 +1,5 @@
 import type { IDockviewPanelHeaderProps } from "dockview";
-import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { DEFAULT_WIDGET_CATALOG } from "../../lib/workspaceLayoutApi";
 import { openDetachedWindow } from "../../lib/tearoff";
@@ -44,6 +44,21 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
     bridge.closeWidget(params.instanceId);
   };
 
+  const isAttachedToAi = Boolean(
+    bridge.attachedAiWidgets?.some((w) => w.instance_id === params.instanceId),
+  );
+
+  const handleToggleAttachAi = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    bridge.onToggleAttachWidgetToAi?.({
+      instance_id: params.instanceId,
+      widget_type: widgetType,
+      title,
+      ticker: ticker ?? (meta?.supports_ticker ? bridge.activeTicker : null),
+      metrics: ticker ? { ticker } : {},
+    });
+  };
+
   return (
     <div
       data-testid={`widget-tab-${params.instanceId}`}
@@ -66,6 +81,23 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
             onChange={(next) => bridge.updateWidgetConfig(params.instanceId, { link_group: next })}
           />
         </span>
+      )}
+      {widgetType !== "copilot" && bridge.onToggleAttachWidgetToAi && (
+        <button
+          type="button"
+          data-testid={`widget-attach-ai-${params.instanceId}`}
+          aria-pressed={isAttachedToAi}
+          title="Добавить контекст виджета в AI Copilot"
+          onClick={handleToggleAttachAi}
+          className={`h-4 px-1 rounded flex items-center gap-0.5 text-[9.5px] cursor-pointer shrink-0 transition-colors ${
+            isAttachedToAi
+              ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
+              : "text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Sparkles className="h-2.5 w-2.5" strokeWidth={1.5} />
+          <span>+ В ИИ</span>
+        </button>
       )}
       <button
         type="button"

@@ -16,6 +16,8 @@ const CONFIG_SECTION_LABELS: Record<string, string> = {
   notifications: "Уведомления",
   screener_filter_presets: "Пресеты фильтров скринера",
   screener_format_rules: "Правила подсветки скринера",
+  ai_widgets: "AI-виджеты",
+  ai_playbooks: "AI-плейбуки (/skills)",
 };
 type Tab = "notifications" | "hotkeys" | "config";
 

@@ -21,6 +21,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.sqlite import (
+    AiPlaybookRecord,
+    AiWidgetRecord,
     IndicatorPresetRecord,
     ModuleStateRecord,
     NotificationSettingsRecord,
@@ -30,6 +32,7 @@ from src.db.sqlite import (
     UserWorkspaceRecord,
     utc_now,
 )
+from src.domain.ai_widgets import AiWidgetSpecV1
 from src.domain.screener_formula import ScreenerTone, normalize_target_column
 from src.domain.workspace_layout import (
     FORBIDDEN_LAYOUT_KEY_RE,
@@ -161,6 +164,17 @@ class ScreenerFormatRuleConfig(StrictModel):
         return validate_formula_expr(value)
 
 
+class AiPlaybookBundleConfig(StrictModel):
+    """Portable AI Playbook (/skills) configuration."""
+
+    slug: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=240)
+    prompt_template: str = Field(min_length=1, max_length=2000)
+    tools: list[str] = Field(default_factory=list, max_length=16)
+    is_builtin: bool = False
+
+
 class ConfigBundleV1(StrictModel):
     schema_version: Literal[1]
     exported_at: datetime
@@ -175,6 +189,8 @@ class ConfigBundleV1(StrictModel):
     screener_format_rules: list[ScreenerFormatRuleConfig] = Field(
         default_factory=list, max_length=100
     )
+    ai_widgets: list[AiWidgetSpecV1] = Field(default_factory=list, max_length=50)
+    ai_playbooks: list[AiPlaybookBundleConfig] = Field(default_factory=list, max_length=50)
 
     @field_validator("hotkeys")
     @classmethod
@@ -193,6 +209,12 @@ class ConfigBundleV1(StrictModel):
             ids = [item.id for item in items]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"Duplicate ids in {name}.")
+        widget_ids = [w.widget_id for w in self.ai_widgets]
+        if len(widget_ids) != len(set(widget_ids)):
+            raise ValueError("Duplicate widget_ids in ai_widgets.")
+        pb_slugs = [p.slug for p in self.ai_playbooks]
+        if len(pb_slugs) != len(set(pb_slugs)):
+            raise ValueError("Duplicate slugs in ai_playbooks.")
         return self
 
 
@@ -312,6 +334,16 @@ class PreferencesService:
                 .scalars()
                 .all()
             )
+            ai_widget_rows = (
+                session.execute(select(AiWidgetRecord).order_by(AiWidgetRecord.id.asc()))
+                .scalars()
+                .all()
+            )
+            ai_playbook_rows = (
+                session.execute(select(AiPlaybookRecord).order_by(AiPlaybookRecord.slug.asc()))
+                .scalars()
+                .all()
+            )
         bundle = ConfigBundleV1(
             schema_version=1,
             exported_at=utc_now(),
@@ -359,6 +391,8 @@ class PreferencesService:
             ),
             screener_filter_presets=_screener_filter_configs(screener_filters),
             screener_format_rules=_screener_rule_configs(screener_rules),
+            ai_widgets=_ai_widget_configs(ai_widget_rows),
+            ai_playbooks=_ai_playbook_configs(ai_playbook_rows),
         )
         self._validate_size(bundle)
         return bundle
@@ -401,6 +435,8 @@ class PreferencesService:
                 "screener_format_rules": set(
                     session.execute(select(ScreenerFormatRuleRecord.id)).scalars()
                 ),
+                "ai_widgets": set(session.execute(select(AiWidgetRecord.id)).scalars()),
+                "ai_playbooks": set(session.execute(select(AiPlaybookRecord.slug)).scalars()),
             }
         incoming = {
             "modules": {item.id for item in bundle.modules},
@@ -409,6 +445,8 @@ class PreferencesService:
             "hotkeys": set(bundle.hotkeys),
             "screener_filter_presets": {item.id for item in bundle.screener_filter_presets},
             "screener_format_rules": {item.id for item in bundle.screener_format_rules},
+            "ai_widgets": {item.widget_id for item in bundle.ai_widgets},
+            "ai_playbooks": {item.slug for item in bundle.ai_playbooks},
         }
         result: dict[str, dict[str, int]] = {}
         for section in incoming:
@@ -433,6 +471,8 @@ class PreferencesService:
             session.execute(delete(UserHotkeyRecord))
             session.execute(delete(ScreenerFilterPresetRecord))
             session.execute(delete(ScreenerFormatRuleRecord))
+            session.execute(delete(AiWidgetRecord))
+            session.execute(delete(AiPlaybookRecord))
         now = utc_now()
         for module_item in bundle.modules:
             module_row = session.get(ModuleStateRecord, module_item.id)
@@ -539,6 +579,56 @@ class PreferencesService:
                 rule_row.tone = rule_item.tone
                 rule_row.priority = rule_item.priority
                 rule_row.updated_at = now
+        for widget_item in bundle.ai_widgets:
+            w_row = session.get(AiWidgetRecord, widget_item.widget_id)
+            if w_row is None:
+                w_row = AiWidgetRecord(
+                    id=widget_item.widget_id,
+                    title=widget_item.title,
+                    renderer=widget_item.renderer,
+                    subtitle=widget_item.subtitle,
+                    spec_json=widget_item.model_dump_json(),
+                    refresh_config_json=(
+                        json.dumps(widget_item.refresh_descriptor, ensure_ascii=False)
+                        if widget_item.refresh_descriptor is not None
+                        else None
+                    ),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(w_row)
+            else:
+                w_row.title = widget_item.title
+                w_row.renderer = widget_item.renderer
+                w_row.subtitle = widget_item.subtitle
+                w_row.spec_json = widget_item.model_dump_json()
+                w_row.refresh_config_json = (
+                    json.dumps(widget_item.refresh_descriptor, ensure_ascii=False)
+                    if widget_item.refresh_descriptor is not None
+                    else None
+                )
+                w_row.updated_at = now
+        for pb_item in bundle.ai_playbooks:
+            pb_row = session.get(AiPlaybookRecord, pb_item.slug)
+            if pb_row is None:
+                pb_row = AiPlaybookRecord(
+                    slug=pb_item.slug,
+                    title=pb_item.title,
+                    description=pb_item.description,
+                    prompt_template=pb_item.prompt_template,
+                    tools_json=json.dumps(pb_item.tools, ensure_ascii=False),
+                    is_builtin=pb_item.is_builtin,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(pb_row)
+            else:
+                pb_row.title = pb_item.title
+                pb_row.description = pb_item.description
+                pb_row.prompt_template = pb_item.prompt_template
+                pb_row.tools_json = json.dumps(pb_item.tools, ensure_ascii=False)
+                pb_row.is_builtin = pb_item.is_builtin
+                pb_row.updated_at = now
 
 
 def _load_object(raw: str) -> dict[str, Any]:
@@ -597,6 +687,40 @@ def _coerce_tone(raw: str) -> ScreenerTone:
     if raw in ("positive", "negative", "warning", "accent", "neutral"):
         return raw  # type: ignore[return-value]
     return "neutral"
+
+
+def _ai_widget_configs(rows: Sequence[AiWidgetRecord]) -> list[AiWidgetSpecV1]:
+    configs: list[AiWidgetSpecV1] = []
+    for row in rows:
+        try:
+            raw = json.loads(row.spec_json)
+            if not isinstance(raw, dict):
+                continue
+            configs.append(AiWidgetSpecV1.model_validate(raw))
+        except (ValidationError, ValueError):
+            logger.warning("Skipping invalid ai_widget %s during export.", row.id)
+    return configs
+
+
+def _ai_playbook_configs(rows: Sequence[AiPlaybookRecord]) -> list[AiPlaybookBundleConfig]:
+    configs: list[AiPlaybookBundleConfig] = []
+    for row in rows:
+        try:
+            raw_tools = json.loads(row.tools_json) if row.tools_json else []
+            tools = [str(t) for t in raw_tools] if isinstance(raw_tools, list) else []
+            configs.append(
+                AiPlaybookBundleConfig(
+                    slug=row.slug,
+                    title=row.title,
+                    description=row.description,
+                    prompt_template=row.prompt_template,
+                    tools=tools,
+                    is_builtin=bool(row.is_builtin),
+                )
+            )
+        except (ValidationError, ValueError):
+            logger.warning("Skipping invalid ai_playbook %s during export.", row.slug)
+    return configs
 
 
 def _notification_config(row: NotificationSettingsRecord | None) -> NotificationConfig:

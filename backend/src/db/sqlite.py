@@ -746,6 +746,61 @@ class ProxySettingsRecord(Base):
     )
 
 
+class AiWidgetRecord(Base):
+    """Stage 24B persistent read-only declarative AI widget."""
+
+    __tablename__ = "ai_widgets"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(80), nullable=False)
+    renderer: Mapped[str] = mapped_column(String(32), nullable=False)
+    subtitle: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    spec_json: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class AiPlaybookRecord(Base):
+    """Stage 24B built-in and custom AI Playbooks (/skills)."""
+
+    __tablename__ = "ai_playbooks"
+
+    slug: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    prompt_template: Mapped[str] = mapped_column(Text, nullable=False)
+    tools_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class QuantResearchRunRecord(Base):
+    """Stage 24C bounded iterative Quant Investigator research runs."""
+
+    __tablename__ = "quant_research_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    goal: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="COMPLETED")
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    iterations_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    adopt_shadow_candidate_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -896,6 +951,18 @@ def init_sqlite_db(engine: Engine) -> None:
     Base.metadata.create_all(engine)
     _migrate_existing_tables(engine)
     _ensure_stage22_tables(engine)
+    _ensure_stage24_tables(engine)
+
+
+def _ensure_stage24_tables(engine: Engine) -> None:
+    """Idempotently ensure Stage 24 indexes on pre-existing SQLite databases."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_quant_research_runs_created_at "
+                "ON quant_research_runs (created_at)"
+            )
+        )
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

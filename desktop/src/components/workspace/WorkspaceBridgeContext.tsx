@@ -189,6 +189,14 @@ export interface WorkspaceBridgeValue {
     patch: Partial<Pick<WidgetInstanceConfig, "title" | "link_group" | "ticker" | "params">>,
   ) => void;
   closeWidget: (instanceId: string) => void;
+  // Stage 24B AI workspace bridge
+  attachedAiWidgets?: import("../../types/aiWorkspace").AttachedWidgetContext[];
+  onToggleAttachWidgetToAi?: (ctx: import("../../types/aiWorkspace").AttachedWidgetContext) => void;
+  onFocusOrOpenWidget?: (
+    widgetType: import("../../lib/workspaceLayoutApi").WidgetType,
+    ticker?: string | null,
+  ) => void;
+  onPinAiWidget?: (spec: import("../../types/aiWorkspace").AiWidgetSpecV1) => Promise<void>;
 }
 
 const WorkspaceBridgeContext = createContext<WorkspaceBridgeValue | null>(null);

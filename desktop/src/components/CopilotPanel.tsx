@@ -48,7 +48,20 @@ import type {
 import { OrderDiffCard } from "./OrderDiffCard";
 import { AiArtifactCard } from "./ai/AiArtifactCard";
 import type { AiActionArtifact, AiOperatorApplyResponse } from "../types/aiOperator";
+import type {
+  AiCitation,
+  AiPlaybookView,
+  AiWidgetSpecV1,
+  AttachedWidgetContext,
+} from "../types/aiWorkspace";
 import type { BrokerMode } from "../types/api";
+
+const DEFAULT_SLASH_PLAYBOOKS: Array<{ slug: string; title: string; description: string }> = [
+  { slug: "утро", title: "Утренний брифинг", description: "Daily Brief, News, IV, Basis, портфель" },
+  { slug: "разбор-дня", title: "Разбор дня", description: "KPI журнала, manual vs autopilot" },
+  { slug: "скринер", title: "Скан скринера", description: "Топ по обороту + формульный фильтр" },
+  { slug: "квант", title: "Квант-сводка", description: "Боты, Drift Guard и Walk-Forward" },
+];
 
 export interface CopilotPendingAttachment {
   base64: string;
@@ -88,6 +101,13 @@ export interface CopilotPanelProps {
   workspaceAiContext?: WorkspaceAiContext | null;
   brokerMode?: BrokerMode;
   onArtifactApplied?: (response: AiOperatorApplyResponse, artifact: AiActionArtifact) => void;
+  attachedWidgets?: AttachedWidgetContext[];
+  onDetachWidget?: (instanceId: string) => void;
+  onCitationClick?: (citation: AiCitation) => void;
+  onPinWidget?: (spec: AiWidgetSpecV1) => Promise<void> | void;
+  playbooks?: AiPlaybookView[];
+  onRunPlaybook?: (slug: string) => Promise<void> | void;
+  onOpenPlaybooksManager?: () => void;
 }
 
 interface MentionCandidate {
@@ -344,6 +364,13 @@ export function CopilotPanel({
   workspaceAiContext = null,
   brokerMode,
   onArtifactApplied,
+  attachedWidgets = [],
+  onDetachWidget,
+  onCitationClick,
+  onPinWidget,
+  playbooks = [],
+  onRunPlaybook,
+  onOpenPlaybooksManager,
 }: CopilotPanelProps) {
   const [selectedChips, setSelectedChips] = useState<Record<string, boolean>>({
     ticker: true,
@@ -465,6 +492,23 @@ export function CopilotPanel({
       setInlineNotice("Отправка подключится после инициализации обработчика Copilot.");
       return;
     }
+    if (trimmed.startsWith("/") && onRunPlaybook) {
+      const slug = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (slug) {
+        setSendError(null);
+        setInlineNotice(null);
+        setMentionQuery(null);
+        try {
+          setPrompt("");
+          await onRunPlaybook(slug);
+          return;
+        } catch (err) {
+          setPrompt(trimmed);
+          setSendError(err instanceof Error ? err.message : `Не удалось запустить /${slug}`);
+          return;
+        }
+      }
+    }
     setSendError(null);
     setInlineNotice(null);
     setMentionQuery(null);
@@ -477,7 +521,15 @@ export function CopilotPanel({
       setPrompt(trimmed);
       setSendError(err instanceof Error ? err.message : "Не удалось отправить запрос Copilot");
     }
-  }, [activeTicker, collectMentions, loading, onSendMessage, pendingAttachment, prompt]);
+  }, [
+    activeTicker,
+    collectMentions,
+    loading,
+    onRunPlaybook,
+    onSendMessage,
+    pendingAttachment,
+    prompt,
+  ]);
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (autocompleteOpen) {
@@ -949,6 +1001,37 @@ export function CopilotPanel({
                   </div>
                 )}
 
+                {msg.role === "assistant" &&
+                  ((msg.citations && msg.citations.length > 0) ||
+                    (msg.pinnable_widget && onPinWidget)) && (
+                    <div
+                      className="flex flex-wrap items-center gap-1 pt-1"
+                      data-testid="copilot-citations-row"
+                    >
+                      {(msg.citations ?? []).map((cit) => (
+                        <button
+                          key={cit.id}
+                          type="button"
+                          data-testid={`copilot-citation-${cit.id}`}
+                          onClick={() => onCitationClick?.(cit)}
+                          className="px-1.5 py-0.5 rounded text-[9.5px] bg-white/[0.05] hover:bg-[var(--color-accent-tint)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                        >
+                          [{cit.label}]
+                        </button>
+                      ))}
+                      {msg.pinnable_widget && onPinWidget && (
+                        <button
+                          type="button"
+                          data-testid="copilot-pin-widget-btn"
+                          onClick={() => void onPinWidget(msg.pinnable_widget!)}
+                          className="ml-auto px-2 py-0.5 rounded text-[9.5px] bg-[var(--color-accent-tint)] hover:bg-[var(--color-accent)] text-[var(--color-accent)] hover:text-[var(--text-primary)] transition-colors cursor-pointer font-medium"
+                        >
+                          На рабочий стол
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.05] text-[9px] text-[#71717A]">
                   <span className="font-mono truncate">
                     {msg.provider ?? "fallback_deterministic"}
@@ -1092,6 +1175,40 @@ export function CopilotPanel({
 
       {/* Floating Cursor-Style Composer */}
       <div className="relative px-2.5 pb-2.5 pt-1 shrink-0 space-y-1.5">
+        {/* /-playbook autocomplete dropdown */}
+        {prompt.startsWith("/") && !prompt.includes(" ") && onRunPlaybook && (
+          <div
+            data-testid="playbook-autocomplete"
+            className="absolute bottom-full left-2.5 right-2.5 mb-1.5 max-h-48 overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl shadow-black/60 z-30 py-1"
+          >
+            {(playbooks.length > 0 ? playbooks : DEFAULT_SLASH_PLAYBOOKS)
+              .filter((pb) => {
+                const q = prompt.slice(1).toLowerCase();
+                return !q || pb.slug.toLowerCase().includes(q) || pb.title.toLowerCase().includes(q);
+              })
+              .map((pb) => (
+                <button
+                  key={pb.slug}
+                  type="button"
+                  data-testid={`playbook-option-${pb.slug}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setPrompt("");
+                    void onRunPlaybook(pb.slug);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] hover:bg-white/[0.07] cursor-pointer"
+                >
+                  <span className="font-mono font-medium text-[var(--color-accent)]">
+                    /{pb.slug}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-secondary)] truncate">
+                    {pb.title}
+                  </span>
+                </button>
+              ))}
+          </div>
+        )}
+
         {/* @-autocomplete dropdown */}
         {autocompleteOpen && (
           <div
@@ -1162,6 +1279,28 @@ export function CopilotPanel({
         <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition-colors p-2 space-y-1.5">
           {/* Top row: compact single @TICKER chip + optional live chart context */}
           <div className="flex flex-wrap items-center gap-1">
+            {attachedWidgets.map((w) => (
+              <span
+                key={w.instance_id}
+                data-testid={`copilot-attached-widget-${w.instance_id}`}
+                className="px-1.5 py-0.5 rounded bg-[var(--color-accent-tint)] text-[10px] text-[var(--color-accent)] inline-flex items-center gap-1"
+              >
+                <span className="truncate max-w-[120px]">
+                  {w.title}
+                  {w.ticker ? ` · ${w.ticker}` : ""}
+                </span>
+                {onDetachWidget && (
+                  <button
+                    type="button"
+                    aria-label={`Убрать ${w.title} из контекста`}
+                    onClick={() => onDetachWidget(w.instance_id)}
+                    className="hover:text-white cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  </button>
+                )}
+              </span>
+            ))}
             {chips
               .filter((chip) => chip.key === "ticker")
               .map((chip) => {
@@ -1281,6 +1420,16 @@ export function CopilotPanel({
                 >
                   {activeToolsCount}/{totalToolsCount}
                 </span>
+              )}
+              {onOpenPlaybooksManager && (
+                <button
+                  type="button"
+                  data-testid="copilot-open-playbooks-btn"
+                  onClick={onOpenPlaybooksManager}
+                  className="h-5 px-1.5 rounded text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] cursor-pointer whitespace-nowrap"
+                >
+                  /плейбуки
+                </button>
               )}
             </div>
 

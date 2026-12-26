@@ -79,6 +79,8 @@ export interface ConfigBundleV1 {
     tone: "positive" | "negative" | "warning" | "accent" | "neutral";
     priority: number;
   }>;
+  ai_widgets?: Array<Record<string, unknown>>;
+  ai_playbooks?: Array<Record<string, unknown>>;
 }
 
 export interface ConfigImportResult {

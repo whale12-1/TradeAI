@@ -203,6 +203,8 @@ export interface CopilotMessageView {
   ml_summary?: Record<string, unknown> | null;
   backtest_summary?: BacktestResult | null;
   artifacts?: import("./aiOperator").AiActionArtifact[];
+  citations?: import("./aiWorkspace").AiCitation[];
+  pinnable_widget?: import("./aiWorkspace").AiWidgetSpecV1 | null;
   provider: string | null;
   created_at: string;
 }
@@ -221,6 +223,7 @@ export interface CopilotChatRequest {
     summary_line: string;
     selection?: Record<string, string | number | null> | null;
   } | null;
+  attached_widgets?: import("./aiWorkspace").AttachedWidgetContext[];
 }
 
 export interface CopilotChatResponse {

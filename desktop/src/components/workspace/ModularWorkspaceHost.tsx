@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FunctionCompone
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps, type SerializedDockview } from "dockview";
 import { LayoutGrid, Plus, RotateCcw } from "lucide-react";
 import {
+  DEFAULT_WIDGET_CATALOG,
   isModularWorkspaceLayout,
   MAX_WORKSPACE_WIDGETS,
   resetWorkspaceLayout,
@@ -9,7 +10,10 @@ import {
   type ModularWorkspaceLayoutV1,
   type WidgetCatalogItem,
   type WidgetInstanceConfig,
+  type WidgetType,
 } from "../../lib/workspaceLayoutApi";
+import { createAiWidget } from "../../lib/aiWorkspaceApi";
+import type { AiWidgetSpecV1 } from "../../types/aiWorkspace";
 import type { UserWorkspace } from "../../types/api";
 import { Button } from "../ui";
 import {
@@ -32,7 +36,14 @@ const TAB_COMPONENTS = { tc_tab: WidgetTabHeader };
 
 export interface ModularWorkspaceHostProps {
   workspace: UserWorkspace;
-  bridgeBase: Omit<WorkspaceBridgeValue, "getWidgetConfig" | "updateWidgetConfig" | "closeWidget">;
+  bridgeBase: Omit<
+    WorkspaceBridgeValue,
+    | "getWidgetConfig"
+    | "updateWidgetConfig"
+    | "closeWidget"
+    | "onFocusOrOpenWidget"
+    | "onPinAiWidget"
+  >;
   onWorkspaceLayoutSaved?: (workspaceId: string, layoutVersion: number, layout: ModularWorkspaceLayoutV1 | null) => void;
   onJournalEvent?: (level: "info" | "warn" | "ok", text: string) => void;
 }
@@ -403,14 +414,161 @@ export function ModularWorkspaceHost({
     [schedulePersist, syncWidgetState],
   );
 
+  const onFocusOrOpenWidget = useCallback(
+    (widgetType: WidgetType, ticker?: string | null) => {
+      const api = apiRef.current;
+      if (ticker) {
+        bridgeBase.onSelectTicker(ticker);
+      }
+      if (!api) return;
+      const existing = Object.values(widgetsRef.current).find((w) => w.widget_type === widgetType);
+      if (existing) {
+        const panel = api.getPanel(existing.instance_id);
+        if (panel) {
+          panel.api.setActive();
+          if (ticker && existing.ticker !== ticker) {
+            const meta = DEFAULT_WIDGET_CATALOG.find((c) => c.widget_type === widgetType);
+            if (meta?.supports_ticker) {
+              updateWidgetConfig(existing.instance_id, { ticker });
+            }
+          }
+          return;
+        }
+      }
+      if (Object.keys(widgetsRef.current).length >= MAX_WORKSPACE_WIDGETS) {
+        onJournalEvent?.("warn", `Достигнут лимит виджетов (${MAX_WORKSPACE_WIDGETS}).`);
+        return;
+      }
+      const meta = DEFAULT_WIDGET_CATALOG.find((c) => c.widget_type === widgetType);
+      const id = `${widgetType}-${Date.now().toString(36).slice(-5)}`;
+      const title = meta?.label ?? widgetType;
+      const cfg: WidgetInstanceConfig = {
+        instance_id: id,
+        widget_type: widgetType,
+        title,
+        link_group: meta?.supports_link_group ? "blue" : "none",
+        ticker: meta?.supports_ticker ? (ticker ?? bridgeBase.activeTicker) : null,
+        params: {},
+      };
+      const refPanel = api.activePanel?.id ?? api.panels[0]?.id;
+      api.addPanel({
+        id,
+        component: widgetType,
+        tabComponent: "tc_tab",
+        title,
+        params: {
+          instanceId: id,
+          widgetType,
+          title,
+          linkGroup: cfg.link_group,
+          ticker: cfg.ticker,
+          params: {},
+        },
+        ...(refPanel ? { position: { referencePanel: refPanel, direction: "right" } } : {}),
+      });
+      syncWidgetState({ ...widgetsRef.current, [id]: cfg });
+      schedulePersist();
+    },
+    [bridgeBase, onJournalEvent, schedulePersist, syncWidgetState, updateWidgetConfig],
+  );
+
+  const onPinAiWidget = useCallback(
+    async (spec: AiWidgetSpecV1) => {
+      const api = apiRef.current;
+      const saved = await createAiWidget(spec);
+      if (!api) return;
+      if (Object.keys(widgetsRef.current).length >= MAX_WORKSPACE_WIDGETS) {
+        onJournalEvent?.("warn", `Достигнут лимит виджетов (${MAX_WORKSPACE_WIDGETS}).`);
+        return;
+      }
+      const id = `aiw-${saved.widget_id.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 48)}`;
+      const existing = api.getPanel(id);
+      if (existing) {
+        existing.api.setActive();
+        return;
+      }
+      const cfg: WidgetInstanceConfig = {
+        instance_id: id,
+        widget_type: "ai_widget",
+        title: saved.title,
+        link_group: "none",
+        ticker: null,
+        params: { ai_widget_id: saved.widget_id },
+      };
+      const refPanel = api.activePanel?.id ?? api.panels[0]?.id;
+      api.addPanel({
+        id,
+        component: "ai_widget",
+        tabComponent: "tc_tab",
+        title: saved.title,
+        initialWidth: 340,
+        initialHeight: 240,
+        params: {
+          instanceId: id,
+          widgetType: "ai_widget",
+          title: saved.title,
+          linkGroup: "none",
+          ticker: null,
+          params: { ai_widget_id: saved.widget_id },
+        },
+        ...(refPanel ? { position: { referencePanel: refPanel, direction: "below" } } : {}),
+      });
+      const nextWidgets = { ...widgetsRef.current, [id]: cfg };
+      syncWidgetState(nextWidgets);
+      try {
+        const layout: ModularWorkspaceLayoutV1 = {
+          schema_version: 1,
+          widgets: nextWidgets,
+          grid: api.toJSON() as unknown as Record<string, unknown>,
+        };
+        await saveWorkspaceLayout(workspace.id, layout);
+        onWorkspaceLayoutSaved?.(workspace.id, 1, layout);
+      } catch {
+        schedulePersist();
+      }
+      onJournalEvent?.("ok", `Виджет «${saved.title}» закреплён на рабочем столе.`);
+    },
+    [onJournalEvent, onWorkspaceLayoutSaved, schedulePersist, syncWidgetState, workspace.id],
+  );
+
+  useEffect(() => {
+    const onFocusWidgetEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ widgetType?: WidgetType; ticker?: string | null }>).detail;
+      if (detail?.widgetType) {
+        onFocusOrOpenWidget(detail.widgetType, detail.ticker);
+      }
+    };
+    const onPinWidgetEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ spec?: AiWidgetSpecV1 }>).detail;
+      if (detail?.spec) {
+        void onPinAiWidget(detail.spec);
+      }
+    };
+    window.addEventListener("tradecursor:focus-widget", onFocusWidgetEvent);
+    window.addEventListener("tradecursor:pin-ai-widget", onPinWidgetEvent);
+    return () => {
+      window.removeEventListener("tradecursor:focus-widget", onFocusWidgetEvent);
+      window.removeEventListener("tradecursor:pin-ai-widget", onPinWidgetEvent);
+    };
+  }, [onFocusOrOpenWidget, onPinAiWidget]);
+
   const bridgeValue = useMemo<WorkspaceBridgeValue>(
     () => ({
       ...bridgeBase,
       getWidgetConfig,
       updateWidgetConfig,
       closeWidget,
+      onFocusOrOpenWidget,
+      onPinAiWidget,
     }),
-    [bridgeBase, closeWidget, getWidgetConfig, updateWidgetConfig],
+    [
+      bridgeBase,
+      closeWidget,
+      getWidgetConfig,
+      onFocusOrOpenWidget,
+      onPinAiWidget,
+      updateWidgetConfig,
+    ],
   );
 
   return (

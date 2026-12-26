@@ -1,0 +1,111 @@
+"""Stage 24B FastAPI router for declarative AI widgets and Playbooks (/skills)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Response
+
+from src.core.logging import redact_secrets
+from src.domain.ai_widgets import AiWidgetSpecV1
+from src.services.ai_playbooks import (
+    AiPlaybookService,
+    AiPlaybookUpsert,
+    AiPlaybookView,
+    PlaybookRunRequest,
+    PlaybookRunResponse,
+)
+from src.services.ai_widgets import AiWidgetPatchRequest, AiWidgetService
+
+
+def create_ai_workspace_router(
+    widgets_service: AiWidgetService,
+    playbooks_service: AiPlaybookService,
+) -> APIRouter:
+    """Create APIRouter exposing ``/api/v1/ai/widgets*`` and ``/api/v1/ai/playbooks*``."""
+    router = APIRouter(prefix="/api/v1/ai", tags=["ai-workspace"])
+
+    @router.get("/widgets", response_model=list[AiWidgetSpecV1])
+    async def list_ai_widgets() -> list[AiWidgetSpecV1]:
+        return widgets_service.list_widgets()
+
+    @router.post("/widgets", response_model=AiWidgetSpecV1, status_code=201)
+    async def create_ai_widget(body: AiWidgetSpecV1) -> AiWidgetSpecV1:
+        try:
+            return widgets_service.create_widget(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.get("/widgets/{widget_id}", response_model=AiWidgetSpecV1)
+    async def get_ai_widget(widget_id: str) -> AiWidgetSpecV1:
+        widget = widgets_service.get_widget(widget_id)
+        if widget is None:
+            raise HTTPException(status_code=404, detail="AI-виджет не найден.")
+        return widget
+
+    @router.patch("/widgets/{widget_id}", response_model=AiWidgetSpecV1)
+    async def patch_ai_widget(widget_id: str, body: AiWidgetPatchRequest) -> AiWidgetSpecV1:
+        try:
+            widget = widgets_service.update_widget(widget_id, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+        if widget is None:
+            raise HTTPException(status_code=404, detail="AI-виджет не найден.")
+        return widget
+
+    @router.delete("/widgets/{widget_id}", status_code=204)
+    async def delete_ai_widget(widget_id: str) -> Response:
+        deleted = widgets_service.delete_widget(widget_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="AI-виджет не найден.")
+        return Response(status_code=204)
+
+    @router.post("/widgets/{widget_id}/refresh", response_model=AiWidgetSpecV1)
+    async def refresh_ai_widget(widget_id: str) -> AiWidgetSpecV1:
+        widget = await widgets_service.refresh_widget(widget_id)
+        if widget is None:
+            raise HTTPException(status_code=404, detail="AI-виджет не найден.")
+        return widget
+
+    @router.get("/playbooks", response_model=list[AiPlaybookView])
+    async def list_playbooks() -> list[AiPlaybookView]:
+        return playbooks_service.list_playbooks()
+
+    @router.post("/playbooks", response_model=AiPlaybookView, status_code=201)
+    async def create_playbook(body: AiPlaybookUpsert) -> AiPlaybookView:
+        try:
+            return playbooks_service.upsert_playbook(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.put("/playbooks/{slug}", response_model=AiPlaybookView)
+    async def update_playbook(slug: str, body: AiPlaybookUpsert) -> AiPlaybookView:
+        try:
+            normalized = body.model_copy(update={"slug": slug})
+            return playbooks_service.upsert_playbook(normalized)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    @router.delete("/playbooks/{slug}", status_code=204)
+    async def delete_playbook(slug: str) -> Response:
+        try:
+            deleted = playbooks_service.delete_playbook(slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Плейбук не найден.")
+        return Response(status_code=204)
+
+    @router.post("/playbooks/{slug}/run", response_model=PlaybookRunResponse)
+    async def run_playbook(slug: str, body: PlaybookRunRequest) -> PlaybookRunResponse:
+        try:
+            return await playbooks_service.run_playbook(
+                slug,
+                active_ticker=body.active_ticker,
+                timeframe=body.timeframe,
+                attached_widgets=body.attached_widgets,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Плейбук не найден.") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from None
+
+    return router

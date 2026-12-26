@@ -1,7 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { lazy, Suspense, useCallback, useEffect, useState, type FunctionComponent } from "react";
 import type { IDockviewPanelProps } from "dockview";
-import { Sparkles } from "lucide-react";
 import { fetchCandles, fetchOrderbook } from "../../lib/api";
 import { publishLinkedTicker, subscribeLinkedTicker } from "../../lib/windowLinking";
 import { decimalSign, formatPrice, formatRub } from "../../lib/format";
@@ -11,6 +10,7 @@ import { BottomPanel } from "../BottomPanel";
 import { CandleChart } from "../CandleChart";
 import { DomProPanel } from "../dom/DomProPanel";
 import { LeftSidebar } from "../LeftSidebar";
+import { AiWidgetPanel } from "./AiWidgetPanel";
 import { useWorkspaceBridge, type DockableWidgetPanelParams } from "./WorkspaceBridgeContext";
 
 const TransactionPocketPanel = lazy(() =>
@@ -485,20 +485,21 @@ function NewsWidgetPane() {
 }
 
 function AiWidgetCard({ params }: IDockviewPanelProps<DockableWidgetPanelParams>) {
+  const bridge = useWorkspaceBridge();
+  const cfg = bridge.getWidgetConfig(params.instanceId);
+  const rawWidgetId = cfg?.params?.ai_widget_id ?? params.params?.ai_widget_id;
+  const aiWidgetId = typeof rawWidgetId === "string" && rawWidgetId ? rawWidgetId : null;
   return (
-    <div
-      data-testid={`ai-widget-card-${params.instanceId}`}
-      className="h-full w-full flex flex-col items-center justify-center p-4 text-center bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-    >
-      <Sparkles className="h-5 w-5 text-[var(--color-accent)] mb-2" strokeWidth={1.5} />
-      <div className="text-[12px] font-semibold text-[var(--text-primary)]">
-        AI-виджет (Read-Only)
-      </div>
-      <p className="mt-1 max-w-[260px] text-[10.5px] text-[var(--text-muted)]">
-        Готово для Stage 24 «Сохранить ответ ИИ как виджет». Виджет не имеет доступа к исполнению
-        заявок (AI-to-Money wall).
-      </p>
-    </div>
+    <AiWidgetPanel
+      instanceId={params.instanceId}
+      aiWidgetId={aiWidgetId}
+      onSelectWidgetId={(nextId) =>
+        bridge.updateWidgetConfig(params.instanceId, {
+          params: { ...(cfg?.params ?? {}), ai_widget_id: nextId },
+        })
+      }
+      onFocusOrOpenWidget={bridge.onFocusOrOpenWidget}
+    />
   );
 }
 
