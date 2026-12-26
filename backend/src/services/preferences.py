@@ -31,6 +31,13 @@ from src.db.sqlite import (
     utc_now,
 )
 from src.domain.screener_formula import ScreenerTone, normalize_target_column
+from src.domain.workspace_layout import (
+    FORBIDDEN_LAYOUT_KEY_RE,
+    WorkspaceLayoutValidationError,
+    is_modular_layout_payload,
+    reject_forbidden_keys,
+    validate_modular_workspace_layout,
+)
 from src.services.screener_presets import validate_formula_expr
 
 logger = logging.getLogger(__name__)
@@ -55,10 +62,7 @@ _ALLOWED_CODE = re.compile(
     r"Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|"
     r"Comma|Period|Slash)$"
 )
-_FORBIDDEN_KEY = re.compile(
-    r"(?:token|secret|password|credential|api[_-]?key|webhook[_-]?url|private[_-]?key)",
-    re.IGNORECASE,
-)
+_FORBIDDEN_KEY = FORBIDDEN_LAYOUT_KEY_RE
 
 
 class StrictModel(BaseModel):
@@ -86,9 +90,21 @@ class WorkspaceConfig(StrictModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     view_type: str = Field(min_length=1, max_length=32)
-    layout: dict[str, Any] = Field(default_factory=dict)
+    layout_version: int = Field(default=0, ge=0, le=1)
+    layout: dict[str, Any] | None = Field(default=None)
     is_default: bool = False
     sort_order: int = 0
+
+    @model_validator(mode="after")
+    def _validate_layout(self) -> WorkspaceConfig:
+        if self.layout_version == 1 or is_modular_layout_payload(self.layout):
+            try:
+                validated = validate_modular_workspace_layout(self.layout)
+            except WorkspaceLayoutValidationError as exc:
+                raise ValueError(str(exc)) from exc
+            self.layout_version = 1
+            self.layout = validated.model_dump(mode="json")
+        return self
 
 
 class IndicatorPresetConfig(StrictModel):
@@ -224,14 +240,10 @@ def validate_hotkeys(bindings: dict[str, str]) -> dict[str, str]:
 
 
 def _reject_forbidden_keys(value: Any, path: str = "bundle") -> None:
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if _FORBIDDEN_KEY.search(str(key)):
-                raise ValueError(f"Forbidden secret-bearing key at {path}.{key}.")
-            _reject_forbidden_keys(child, f"{path}.{key}")
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            _reject_forbidden_keys(child, f"{path}[{index}]")
+    try:
+        reject_forbidden_keys(value, path)
+    except WorkspaceLayoutValidationError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 class PreferencesService:
@@ -318,7 +330,15 @@ class PreferencesService:
                     name=row.name,
                     description=row.description,
                     view_type=row.view_type,
-                    layout=_load_object(row.layout_json),
+                    layout_version=int(getattr(row, "layout_version", 0) or 0),
+                    layout=(
+                        None
+                        if (
+                            int(getattr(row, "layout_version", 0) or 0) == 0
+                            and (row.layout_json or "").strip() in ("", "{}")
+                        )
+                        else _load_object(row.layout_json)
+                    ),
                     is_default=row.is_default,
                     sort_order=row.sort_order,
                 )
@@ -435,8 +455,11 @@ class PreferencesService:
             workspace_row.name = workspace_item.name
             workspace_row.description = workspace_item.description
             workspace_row.view_type = workspace_item.view_type
-            workspace_row.layout_json = json.dumps(
-                workspace_item.layout, ensure_ascii=False, separators=(",", ":")
+            workspace_row.layout_version = int(workspace_item.layout_version)
+            workspace_row.layout_json = (
+                json.dumps(workspace_item.layout, ensure_ascii=False, separators=(",", ":"))
+                if workspace_item.layout is not None
+                else "{}"
             )
             workspace_row.is_default = workspace_item.is_default
             workspace_row.sort_order = workspace_item.sort_order

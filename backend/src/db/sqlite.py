@@ -625,6 +625,7 @@ class UserWorkspaceRecord(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     view_type: Mapped[str] = mapped_column(String(32), nullable=False, default="trading")
+    layout_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     layout_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -832,6 +833,18 @@ def _migrate_existing_tables(engine: Engine) -> None:
                 )
             if "ts_channel" not in ann_cols:
                 conn.execute(text("ALTER TABLE chart_annotations ADD COLUMN ts_channel DATETIME"))
+
+        # Stage 23-1: idempotent user_workspaces.layout_version migration
+        ws_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(user_workspaces)")).fetchall()
+        }
+        if ws_cols and "layout_version" not in ws_cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_workspaces "
+                    "ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0"
+                )
+            )
 
 
 def _ensure_stage22_tables(engine: Engine) -> None:

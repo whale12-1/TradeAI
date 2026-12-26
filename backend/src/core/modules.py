@@ -12,6 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.sqlite import ModuleStateRecord, UserWorkspaceRecord, utc_now
+from src.domain.workspace_layout import (
+    WorkspaceLayoutValidationError,
+    is_modular_layout_payload,
+    validate_legacy_workspace_layout,
+    validate_modular_workspace_layout,
+)
 
 ModuleCategory = Literal["trading", "data", "analytics", "quik", "automation"]
 
@@ -566,12 +572,16 @@ def _format_bytes_simple(num_bytes: int) -> str:
 
 
 def _workspace_row_to_dict(row: UserWorkspaceRecord) -> dict[str, Any]:
-    try:
-        layout = json.loads(row.layout_json) if row.layout_json else {}
-        if not isinstance(layout, dict):
-            layout = {}
-    except ValueError:
-        layout = {}
+    layout_version = int(getattr(row, "layout_version", 0) or 0)
+    raw_json = row.layout_json or ""
+    if layout_version == 0 and raw_json.strip() in ("", "{}"):
+        layout: dict[str, Any] | None = None
+    else:
+        try:
+            parsed = json.loads(raw_json) if raw_json else {}
+            layout = parsed if isinstance(parsed, dict) else (None if layout_version == 0 else {})
+        except ValueError:
+            layout = None if layout_version == 0 else {}
     created_at = (
         row.created_at.replace(tzinfo=UTC)
         if row.created_at.tzinfo is None
@@ -587,6 +597,7 @@ def _workspace_row_to_dict(row: UserWorkspaceRecord) -> dict[str, Any]:
         "name": row.name,
         "description": row.description,
         "view_type": row.view_type,
+        "layout_version": layout_version,
         "layout": layout,
         "is_default": bool(row.is_default),
         "sort_order": int(row.sort_order),
@@ -1086,12 +1097,33 @@ class ModuleRegistry:
                 raise WorkspaceNotFoundError(f"Рабочее пространство не найдено: {workspace_id}")
             return _workspace_row_to_dict(row)
 
+    @staticmethod
+    def _serialize_layout_input(
+        *,
+        view_type: str,
+        layout_version: int | None,
+        layout: dict[str, Any] | None,
+    ) -> tuple[int, str]:
+        if layout_version == 1 or is_modular_layout_payload(layout):
+            validated = validate_modular_workspace_layout(layout)
+            return 1, json.dumps(
+                validated.model_dump(mode="json"),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        if layout is None:
+            return 0, "{}"
+        safe = validate_legacy_workspace_layout(dict(layout))
+        safe.setdefault("view_type", view_type)
+        return 0, json.dumps(safe, ensure_ascii=False)
+
     def create_workspace(
         self,
         *,
         name: str,
         description: str = "",
         view_type: str = "trading",
+        layout_version: int | None = None,
         layout: dict[str, Any] | None = None,
         sort_order: int | None = None,
         workspace_id: str | None = None,
@@ -1102,6 +1134,12 @@ class ModuleRegistry:
             raise WorkspaceConstraintError("Название рабочего пространства не может быть пустым.")
         self._ensure_seeded()
         ws_id = (workspace_id or f"ws_{uuid.uuid4().hex[:10]}").strip()
+        clean_view = view_type.strip() or "trading"
+        eff_version, eff_layout_json = self._serialize_layout_input(
+            view_type=clean_view,
+            layout_version=layout_version,
+            layout=layout,
+        )
         now = utc_now()
         with self._session_factory() as session:
             if session.get(UserWorkspaceRecord, ws_id) is not None:
@@ -1113,14 +1151,13 @@ class ModuleRegistry:
                 next_order = (max(existing) + 1) if existing else 0
             else:
                 next_order = int(sort_order)
-            layout_payload = dict(layout) if isinstance(layout, dict) else {}
-            layout_payload.setdefault("view_type", view_type)
             row = UserWorkspaceRecord(
                 id=ws_id,
                 name=clean_name,
                 description=description.strip(),
-                view_type=view_type.strip() or "trading",
-                layout_json=json.dumps(layout_payload, ensure_ascii=False),
+                view_type=clean_view,
+                layout_version=eff_version,
+                layout_json=eff_layout_json,
                 is_default=False,
                 sort_order=next_order,
                 created_at=now,
@@ -1138,6 +1175,7 @@ class ModuleRegistry:
         name: str | None = None,
         description: str | None = None,
         view_type: str | None = None,
+        layout_version: int | None = None,
         layout: dict[str, Any] | None = None,
         sort_order: int | None = None,
     ) -> dict[str, Any]:
@@ -1160,12 +1198,34 @@ class ModuleRegistry:
                 clean_view = view_type.strip()
                 if clean_view:
                     row.view_type = clean_view
-            if layout is not None:
-                layout_payload = dict(layout)
-                layout_payload.setdefault("view_type", row.view_type)
-                row.layout_json = json.dumps(layout_payload, ensure_ascii=False)
+            if layout_version is not None or layout is not None:
+                if layout_version == 1 and layout is None:
+                    raise WorkspaceLayoutValidationError(
+                        "layout object is required when layout_version is 1."
+                    )
+                eff_version, eff_layout_json = self._serialize_layout_input(
+                    view_type=row.view_type,
+                    layout_version=layout_version,
+                    layout=layout,
+                )
+                row.layout_version = eff_version
+                row.layout_json = eff_layout_json
             if sort_order is not None:
                 row.sort_order = int(sort_order)
+            row.updated_at = utc_now()
+            session.commit()
+            session.refresh(row)
+            return _workspace_row_to_dict(row)
+
+    def reset_workspace_layout(self, workspace_id: str) -> dict[str, Any]:
+        """Reset a workspace's modular layout back to uncustomized default state."""
+        self._ensure_seeded()
+        with self._session_factory() as session:
+            row = session.get(UserWorkspaceRecord, workspace_id)
+            if row is None:
+                raise WorkspaceNotFoundError(f"Рабочее пространство не найдено: {workspace_id}")
+            row.layout_version = 0
+            row.layout_json = "{}"
             row.updated_at = utc_now()
             session.commit()
             session.refresh(row)

@@ -15,6 +15,11 @@ from src.core.modules import (
     WorkspaceNotFoundError,
 )
 from src.core.storage import StorageManager, UnsafeStoragePathError
+from src.domain.workspace_layout import (
+    MAX_WORKSPACE_WIDGETS,
+    WIDGET_CATALOG,
+    WorkspaceLayoutValidationError,
+)
 
 
 class ToggleModuleRequest(BaseModel):
@@ -35,16 +40,18 @@ class CreateWorkspaceRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     view_type: str = Field(default="trading", min_length=1, max_length=32)
-    layout: dict[str, Any] = Field(default_factory=dict)
+    layout_version: int | None = Field(default=None, ge=0, le=1)
+    layout: dict[str, Any] | None = None
     sort_order: int | None = None
 
 
 class UpdateWorkspaceRequest(BaseModel):
-    """Request body for PUT /api/v1/workspaces/{workspace_id}."""
+    """Request body for PUT/PATCH /api/v1/workspaces/{workspace_id}."""
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     view_type: str | None = Field(default=None, min_length=1, max_length=32)
+    layout_version: int | None = Field(default=None, ge=0, le=1)
     layout: dict[str, Any] | None = None
     sort_order: int | None = None
 
@@ -109,6 +116,13 @@ def create_modules_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get("/workspaces/widget-catalog")
+    def get_widget_catalog() -> dict[str, Any]:
+        return {
+            "widgets": [item.model_dump() for item in WIDGET_CATALOG],
+            "max_widgets": MAX_WORKSPACE_WIDGETS,
+        }
+
     @router.get("/workspaces")
     def list_workspaces() -> dict[str, Any]:
         return {"workspaces": module_registry.list_workspaces()}
@@ -120,27 +134,47 @@ def create_modules_router(
                 name=body.name,
                 description=body.description,
                 view_type=body.view_type,
+                layout_version=body.layout_version,
                 layout=body.layout,
                 sort_order=body.sort_order,
             )
+        except WorkspaceLayoutValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except WorkspaceConstraintError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.put("/workspaces/{workspace_id}")
-    def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest) -> dict[str, Any]:
+    def _apply_workspace_update(workspace_id: str, body: UpdateWorkspaceRequest) -> dict[str, Any]:
         try:
             return module_registry.update_workspace(
                 workspace_id,
                 name=body.name,
                 description=body.description,
                 view_type=body.view_type,
+                layout_version=body.layout_version,
                 layout=body.layout,
                 sort_order=body.sort_order,
             )
         except WorkspaceNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WorkspaceLayoutValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except WorkspaceConstraintError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.put("/workspaces/{workspace_id}")
+    def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest) -> dict[str, Any]:
+        return _apply_workspace_update(workspace_id, body)
+
+    @router.patch("/workspaces/{workspace_id}")
+    def patch_workspace(workspace_id: str, body: UpdateWorkspaceRequest) -> dict[str, Any]:
+        return _apply_workspace_update(workspace_id, body)
+
+    @router.post("/workspaces/{workspace_id}/reset-layout")
+    def reset_workspace_layout(workspace_id: str) -> dict[str, Any]:
+        try:
+            return module_registry.reset_workspace_layout(workspace_id)
+        except WorkspaceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.delete("/workspaces/{workspace_id}")
     def delete_workspace(workspace_id: str) -> dict[str, Any]:
