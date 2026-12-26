@@ -589,11 +589,13 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
                 onChange={(e) => setTickerInput(e.target.value.toUpperCase())}
                 data-testid="detached-ticker-input"
                 aria-label="Тикер"
-                className="h-6 w-20 px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-semibold focus:outline-none focus:border-[var(--border-strong)]"
+                className="h-5 w-14 px-1.5 text-center rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10.5px] font-semibold tracking-wide focus:outline-none focus:border-[var(--border-strong)]"
               />
-              <span className="text-[11px] font-num tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-                {activeQuote?.last_price ? formatPrice(activeQuote.last_price) : "—"}
-              </span>
+              {activeQuote?.last_price && (
+                <span className="text-[11px] font-num tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
+                  {formatPrice(activeQuote.last_price)}
+                </span>
+              )}
             </form>
           )}
 

@@ -1175,18 +1175,17 @@ export function BottomPanel({
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Unified Compact DOM Control Bar — execution actions always visible, secondary actions overflow cleanly */}
           <div className="h-8 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-2 text-[10.5px] whitespace-nowrap min-w-0">
-            {/* Left: Key Microstructure Metrics */}
-            <div data-testid="microstructure-strip" className="flex items-center gap-2.5 min-w-0 overflow-hidden">
-              <span className="text-[var(--text-secondary)] shrink-0">
+            {/* Left: Key Microstructure Metrics (progressively hidden to prevent mid-word clipping) */}
+            <div data-testid="microstructure-strip" className="flex items-center gap-2 min-w-0 overflow-hidden">
+              <span className="hidden min-[1560px]:inline text-[var(--text-secondary)] shrink-0">
                 Спред:{" "}
                 <span className="font-num font-medium text-[var(--text-primary)]">
                   {formatDecimalRu(microstructure?.spread_bps, 1)} б.п.
                 </span>
               </span>
 
-              <div className="flex items-center gap-1.5 shrink-0" title="Дисбаланс Bid/Ask в стакане">
-                <span className="hidden min-[1360px]:inline text-[var(--text-secondary)]">Дисбаланс:</span>
-                <div className="w-[46px] h-[5px] rounded-full bg-white/[0.06] overflow-hidden flex shrink-0">
+              <div className="hidden min-[1440px]:flex items-center gap-1.5 shrink-0" title="Дисбаланс Bid/Ask в стакане">
+                <div className="w-[40px] h-[5px] rounded-full bg-white/[0.06] overflow-hidden flex shrink-0">
                   <div
                     className="h-full bg-[#22C55E]/75 transition-[width] duration-150"
                     style={{ width: imbWidths.bidPct }}
@@ -1204,7 +1203,7 @@ export function BottomPanel({
               <span
                 data-testid="tape-cvd-badge"
                 title="Кумулятивная дельта сессии (CVD): покупки минус продажи"
-                className={`hidden min-[1360px]:inline-flex items-center px-1.5 py-px rounded font-num text-[10px] font-medium shrink-0 ${
+                className={`hidden min-[1680px]:inline-flex items-center px-1.5 py-px rounded font-num text-[10px] font-medium shrink-0 ${
                   decimalSign(microstructure?.cvd_rub) === 1
                     ? "bg-[var(--color-up-tint)] text-[#22C55E]"
                     : decimalSign(microstructure?.cvd_rub) === -1

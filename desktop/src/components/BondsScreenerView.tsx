@@ -329,9 +329,9 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
     >
       {/* Left: Bonds Table */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {/* Toolbar — crisp aligned h-7 control row */}
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        {/* Toolbar — clean 2-row aligned h-7 layout without ragged wrapping */}
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
             <SegmentedControl
               value={bondType}
               options={BOND_TYPE_OPTIONS}
@@ -339,7 +339,21 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
               ariaLabel="Тип облигации"
             />
 
-            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleRefreshFromMoex()}
+              disabled={refreshing}
+              data-testid="bonds-refresh-btn"
+              className="h-7 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} strokeWidth={1.5} />
+              <span>Обновить</span>
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
               <span>YTM ≥</span>
               <Input
                 type="text"
@@ -353,7 +367,7 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
               />
             </label>
 
-            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap">
+            <label className="h-7 flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
               <span>До, лет</span>
               <Input
                 type="text"
@@ -366,10 +380,8 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                 className="h-7 w-[46px] text-right font-num"
               />
             </label>
-          </div>
 
-          <div className="ml-auto flex items-center gap-1.5 shrink-0">
-            <div className="relative flex items-center">
+            <div className="relative flex items-center flex-1 min-w-[140px] max-w-[260px] ml-auto">
               <Search
                 className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none"
                 strokeWidth={1.5}
@@ -381,21 +393,9 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="ОФЗ, ISIN, эмитент…"
                 data-testid="bonds-search-input"
-                className="h-7 w-[156px] xl:w-[190px] pl-8"
+                className="h-7 w-full pl-8"
               />
             </div>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleRefreshFromMoex()}
-              disabled={refreshing}
-              data-testid="bonds-refresh-btn"
-              className="h-7 whitespace-nowrap"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} strokeWidth={1.5} />
-              <span>Обновить</span>
-            </Button>
           </div>
         </div>
 
@@ -473,7 +473,7 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                       {renderSortIcon("years_to_maturity")}
                     </span>
                   </th>
-                  <th className="h-8 px-2 text-right font-medium whitespace-nowrap hidden xl:table-cell">
+                  <th className="h-8 px-2 text-right font-medium whitespace-nowrap hidden 2xl:table-cell">
                     G-spread
                   </th>
                   <th
@@ -512,7 +512,7 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                     >
                       <td className="px-3 whitespace-nowrap">
                         <div className="flex flex-col min-w-0">
-                          <span className="font-medium text-[#FAFAFA] truncate max-w-[190px]">
+                          <span className="font-medium text-[#FAFAFA] truncate max-w-[140px]">
                             {bond.short_name}
                           </span>
                           <span className="text-[10px] font-mono text-[#71717A]">
@@ -546,7 +546,7 @@ export function BondsScreenerView({ onAskCopilot, onAiSelectionChange }: BondsSc
                         {formatDecimalNoPercent(bond.years_to_maturity, 2)}&nbsp;л.
                       </td>
                       <td
-                        className={`px-2 text-right font-num tabular-nums whitespace-nowrap hidden xl:table-cell ${
+                        className={`px-2 text-right font-num tabular-nums whitespace-nowrap hidden 2xl:table-cell ${
                           (bond.g_spread_bps ?? bond.spread_to_key_rate_bps) > 0
                             ? "text-[#22C55E]"
                             : "text-[#71717A]"

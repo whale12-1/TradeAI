@@ -532,6 +532,7 @@ export function CandleChart({
   const rootSectionRef = useRef<HTMLElement | null>(null);
   const toolsOverflowRef = useRef<HTMLDivElement | null>(null);
   const [isNarrowPane, setIsNarrowPane] = useState(false);
+  const [isTinyPane, setIsTinyPane] = useState(false);
   const [toolsOverflowOpen, setToolsOverflowOpen] = useState(false);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -540,7 +541,10 @@ export function CandleChart({
     if (!el || typeof ResizeObserver === "undefined") return;
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width ?? 0;
-      if (w > 0) setIsNarrowPane(w <= 560);
+      if (w > 0) {
+        setIsNarrowPane(w <= 980);
+        setIsTinyPane(w <= 620);
+      }
     });
     obs.observe(el);
     return () => obs.disconnect();
@@ -2662,7 +2666,7 @@ export function CandleChart({
             </span>
           </div>
 
-          {regime && regime.ticker.toUpperCase() === ticker.toUpperCase() && (
+          {!isTinyPane && regime && regime.ticker.toUpperCase() === ticker.toUpperCase() && (
             <span
               data-testid="chart-regime-badge"
               data-regime={regime.regime}
@@ -2686,31 +2690,47 @@ export function CandleChart({
 
         {/* Center/Right Controls */}
         <div className="ml-auto flex items-center gap-1 min-w-0">
-          {/* Flat Timeframe Buttons */}
-          <div
-            className="flex items-center gap-0.5 shrink-0 mr-1"
-            role="group"
-            aria-label="Таймфрейм"
-          >
-            {TIMEFRAMES.map((tf) => {
-              const active = timeframe === tf;
-              return (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => onChangeTimeframe(tf)}
-                  data-testid={`tf-${tf}`}
-                  className={`h-6 px-1.5 rounded-md text-[11px] font-medium font-num transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
-                  }`}
-                >
+          {/* Flat Timeframe Buttons (compact select on tiny quad panes <= 620px) */}
+          {isTinyPane ? (
+            <select
+              aria-label="Таймфрейм"
+              data-testid="tf-compact-select"
+              value={timeframe}
+              onChange={(e) => onChangeTimeframe(e.target.value as Timeframe)}
+              className="h-6 px-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10.5px] font-num font-medium text-[var(--text-primary)] cursor-pointer shrink-0"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <option key={tf} value={tf}>
                   {formatTfLabel(tf)}
-                </button>
-              );
-            })}
-          </div>
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div
+              className="flex items-center gap-0.5 shrink-0 mr-1"
+              role="group"
+              aria-label="Таймфрейм"
+            >
+              {TIMEFRAMES.map((tf) => {
+                const active = timeframe === tf;
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => onChangeTimeframe(tf)}
+                    data-testid={`tf-${tf}`}
+                    className={`h-6 px-1.5 rounded-md text-[11px] font-medium font-num transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    {formatTfLabel(tf)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {isDiffActive && (
             <span
@@ -2738,7 +2758,7 @@ export function CandleChart({
                 onClick={() => setToolsOverflowOpen((v) => !v)}
                 className="h-6 px-2 rounded-md border border-transparent text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
               >
-                <span>Инструменты ▾</span>
+                <span>{isTinyPane ? "⋯" : "Инструменты ▾"}</span>
               </button>
               {toolsOverflowOpen && (
                 <div
@@ -3285,9 +3305,9 @@ export function CandleChart({
               <div
                 key={`pos-pill-${pos.ticker}`}
                 data-testid="chart-position-pill"
-                className={`pointer-events-none absolute top-2 left-2.5 z-[12] px-2 py-1 rounded-md bg-[#111113]/85 backdrop-blur-sm border border-white/[0.08] border-l-2 ${
+                className={`pointer-events-none absolute ${isTinyPane ? "top-11" : "top-7"} left-2.5 z-[12] px-2 py-0.5 rounded-md bg-[#111113]/85 backdrop-blur-sm border border-white/[0.08] border-l-2 ${
                   isLong ? "border-l-[#22C55E]" : "border-l-[#EF4444]"
-                } flex items-center gap-2 text-[10.5px] font-num tabular-nums shadow-md shadow-black/40`}
+                } flex items-center gap-2 text-[10px] font-num tabular-nums shadow-md shadow-black/40`}
               >
                 <span className="text-[#FAFAFA] font-medium">
                   {isLong ? "ЛОНГ" : "ШОРТ"} {Math.abs(pos.lots)} л.

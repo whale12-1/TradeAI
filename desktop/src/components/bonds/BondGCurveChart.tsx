@@ -52,31 +52,42 @@ export function BondGCurveChart({
       }))
       .filter((p) => p.x > 0 && p.y > 0);
 
+    const curveYs = curvePts.map((p) => p.y);
+    const curveMaxY = curveYs.length ? Math.max(...curveYs) : 20;
+    const curveMinY = curveYs.length ? Math.min(...curveYs) : 12;
+    const outlierCap = Math.max(40, curveMaxY * 2.2);
+    const normalBondYs = bondPts.map((p) => p.y).filter((y) => y <= outlierCap);
     const allX = [...curvePts.map((p) => p.x), ...bondPts.map((p) => p.x)];
-    const allY = [...curvePts.map((p) => p.y), ...bondPts.map((p) => p.y)];
+    const allY = [...curveYs, ...normalBondYs];
     const minX = 0;
     const maxX = Math.max(10, allX.length ? Math.ceil(Math.max(...allX)) : 15);
-    const minY = allY.length ? Math.max(0, Math.floor(Math.min(...allY) - 1)) : 10;
-    const maxY = allY.length ? Math.ceil(Math.max(...allY) + 1) : 24;
+    const minY = allY.length ? Math.max(0, Math.floor(Math.min(...allY, curveMinY) - 1)) : 10;
+    const rawMaxY = allY.length ? Math.ceil(Math.max(...allY, curveMaxY) + 1) : 24;
+    const maxY = Math.max(minY + 4, rawMaxY);
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
 
     const mapX = (x: number) => PAD_L + ((x - minX) / spanX) * (SVG_W - PAD_L - PAD_R);
-    const mapY = (y: number) => SVG_H - PAD_B - ((y - minY) / spanY) * (SVG_H - PAD_T - PAD_B);
+    const mapY = (y: number) => {
+      const clamped = Math.min(maxY, Math.max(minY, y));
+      return SVG_H - PAD_B - ((clamped - minY) / spanY) * (SVG_H - PAD_T - PAD_B);
+    };
 
     const pathD = curvePts
       .sort((a, b) => a.x - b.x)
       .map((p, idx) => `${idx === 0 ? "M" : "L"}${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`)
       .join(" ");
 
+    const rawStep = spanY / 5;
+    const yStep =
+      rawStep <= 1 ? 1 : rawStep <= 2 ? 2 : rawStep <= 5 ? 5 : rawStep <= 10 ? 10 : Math.ceil(rawStep / 5) * 5;
     const yTicks: number[] = [];
-    const yStep = spanY <= 6 ? 1 : spanY <= 12 ? 2 : 4;
-    for (let v = minY; v <= maxY; v += yStep) {
+    for (let v = minY; v <= maxY && yTicks.length < 8; v += yStep) {
       yTicks.push(v);
     }
     const xTicks: number[] = [0, 2, 5, 8, 10, 12, 15].filter((v) => v <= maxX);
 
-    return { curvePts, bondPts, pathD, mapX, mapY, yTicks, xTicks };
+    return { curvePts, bondPts, pathD, mapX, mapY, yTicks, xTicks, maxY };
   }, [data]);
 
   return (
@@ -187,6 +198,7 @@ export function BondGCurveChart({
           {/* Bond scatter dots */}
           {chart.bondPts.map(({ raw, x, y }) => {
             const isSel = raw.secid === selectedSecid;
+            const isOutlier = y > chart.maxY;
             const fill =
               raw.g_spread_bps >= 50
                 ? "#22C55E"
@@ -199,10 +211,10 @@ export function BondGCurveChart({
                 cx={chart.mapX(x)}
                 cy={chart.mapY(y)}
                 r={isSel ? 6 : 4}
-                fill={fill}
+                fill={isOutlier ? "#09090B" : fill}
                 fillOpacity={isSel ? 1 : 0.85}
-                stroke={isSel ? "#FAFAFA" : "#09090B"}
-                strokeWidth={isSel ? 2 : 1}
+                stroke={isSel ? "#FAFAFA" : isOutlier ? fill : "#09090B"}
+                strokeWidth={isSel || isOutlier ? 2 : 1}
                 className="cursor-pointer"
                 data-testid={`gcurve-dot-${raw.secid}`}
                 onMouseEnter={() => setHovered(raw)}

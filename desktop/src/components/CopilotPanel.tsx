@@ -1712,22 +1712,22 @@ export function CopilotPanel({
 
           {/* Bottom toolbar inside composer (Model/RAM lives in StatusBar) */}
           <div className="flex items-center justify-between gap-1.5 pt-0.5">
-            <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 min-w-0">
               {messages.length > 0 && workspaceAiContext && (
                 <button
                   type="button"
                   data-testid="copilot-toggle-prompts-btn"
                   aria-pressed={showPromptsDrawer}
+                  aria-label="Быстрые подсказки"
                   title="Быстрые подсказки для текущего экрана"
                   onClick={() => setShowPromptsDrawer((prev) => !prev)}
-                  className={`h-5 px-1.5 rounded text-[10px] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
                     showPromptsDrawer
                       ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
                   }`}
                 >
-                  <Sparkles className="h-2.5 w-2.5" strokeWidth={1.5} />
-                  <span>Подсказки</span>
+                  <Sparkles className="h-3 w-3" strokeWidth={1.5} />
                 </button>
               )}
               {activeToolsCount !== undefined && totalToolsCount !== undefined && (
@@ -1751,26 +1751,28 @@ export function CopilotPanel({
                   type="button"
                   data-testid="copilot-global-data-toggle"
                   aria-pressed={globalDataEnabled}
+                  aria-label="Глобальные данные"
                   title="Разрешить AI запрашивать глобальный каталог данных (read-only)"
                   onClick={onToggleGlobalData}
-                  className={`h-5 px-1.5 rounded text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  className={`h-5 px-1.5 rounded text-[10px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                     globalDataEnabled
                       ? "bg-[var(--color-accent-tint)] text-[var(--color-accent)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06]"
                   }`}
                 >
                   <Globe className="h-2.5 w-2.5" strokeWidth={1.5} />
-                  <span>Глобал</span>
+                  <span className="hidden min-[1600px]:inline">Глобал</span>
                 </button>
               )}
               {onOpenPlaybooksManager && (
                 <button
                   type="button"
                   data-testid="copilot-open-playbooks-btn"
+                  title="Плейбуки (/skills)"
                   onClick={onOpenPlaybooksManager}
-                  className="h-5 px-1.5 rounded text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] cursor-pointer whitespace-nowrap"
+                  className="h-5 px-1.5 rounded text-[10px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  /плейбуки
+                  /
                 </button>
               )}
             </div>
