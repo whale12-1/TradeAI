@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -349,11 +350,22 @@ class OrderDiffService:
         self._meta_model = meta_model
         self._news_radar = news_radar
         self._conditional_service: Any | None = None
+        self._transaction_service: Any | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
 
     def set_conditional_service(self, service: Any) -> None:
         self._conditional_service = service
+
+    def set_transaction_service(self, service: Any | None) -> None:
+        self._transaction_service = service
+
+    def _log_tx(self, **kwargs: Any) -> None:
+        if self._transaction_service is None:
+            return
+        fn = getattr(self._transaction_service, "record_transaction", None)
+        if callable(fn):
+            fn(**kwargs)
 
     def _guard_human_source(self, source: str, *, now_utc: datetime, operation: str) -> None:
         if is_human_order_source(source):
@@ -1313,6 +1325,20 @@ class OrderDiffService:
                     block_session.commit()
                     blk_view = _record_to_view(row_blk) if row_blk is not None else None
                 if blk_view is not None:
+                    self._log_tx(
+                        broker_mode=active_mode.value,
+                        account_id=getattr(self._hub.active_broker, "account_id", None),
+                        source=recheck_req.source,
+                        action="RISK_BLOCK",
+                        ticker=recheck_req.ticker,
+                        side=recheck_req.side.value,
+                        lots=recheck_req.lots,
+                        requested_price=recheck_req.limit_price or recheck_req.entry_price,
+                        status="BLOCKED_RISK",
+                        error_code="AI_TO_MONEY_BLOCKED",
+                        error_message=block_msg,
+                        idempotency_key=diff_id,
+                    )
                     raise OrderDiffBlockedError(block_msg, blk_view)
                 raise OrderDiffConflictError(block_msg)
 
@@ -1415,30 +1441,130 @@ class OrderDiffService:
                     (c.message for c in checks if c.severity == "BLOCK"),
                     "Заявка заблокирована риск-контролем.",
                 )
+                block_code = next(
+                    (c.code for c in checks if c.severity == "BLOCK"),
+                    "RISK_BLOCK",
+                )
+                self._log_tx(
+                    broker_mode=active_mode.value,
+                    account_id=getattr(self._hub.active_broker, "account_id", None),
+                    source=recheck_req.source,
+                    action="RISK_BLOCK",
+                    ticker=evaluation.ticker,
+                    side=evaluation.side.value,
+                    lots=evaluation.lots,
+                    requested_price=evaluation.limit_price or evaluation.entry_price,
+                    reference_price=resolved_price or evaluation.entry_price,
+                    status="BLOCKED_RISK",
+                    error_code=block_code,
+                    error_message=first_block,
+                    idempotency_key=diff_id,
+                )
                 raise OrderDiffBlockedError(first_block, updated_view)
             if self._hub.is_trading_halted():
+                self._log_tx(
+                    broker_mode=active_mode.value,
+                    account_id=getattr(self._hub.active_broker, "account_id", None),
+                    source=recheck_req.source,
+                    action="RISK_BLOCK",
+                    ticker=evaluation.ticker,
+                    side=evaluation.side.value,
+                    lots=evaluation.lots,
+                    requested_price=evaluation.limit_price or evaluation.entry_price,
+                    reference_price=resolved_price or evaluation.entry_price,
+                    status="BLOCKED_RISK",
+                    error_code="KILL_SWITCH",
+                    error_message="Kill Switch активен — отправка заявки отменена.",
+                    idempotency_key=diff_id,
+                )
                 raise OrderDiffBlockedError(
                     "Kill Switch активен — отправка заявки отменена.", updated_view
                 )
 
-            order_result = await self._hub.active_broker.place_order(
-                OrderRequest(
-                    ticker=evaluation.ticker,
-                    side=evaluation.side,
-                    lots=evaluation.lots,
-                    order_type=evaluation.order_type,
-                    limit_price=evaluation.limit_price,
-                    price=(
-                        evaluation.limit_price
-                        if evaluation.order_type == "LIMIT"
-                        else evaluation.entry_price
-                    ),
-                    diff_id=diff_id,
-                    client_order_id=diff_id,
-                    reduce_only=evaluation.is_reducing_position,
-                    reference_price=resolved_price or evaluation.entry_price,
-                    time_in_force=evaluation.time_in_force,
+            ref_px = resolved_price or evaluation.entry_price
+            req_px = (
+                evaluation.limit_price
+                if evaluation.order_type == "LIMIT"
+                else evaluation.entry_price
+            )
+            tx_action = "PLACE_LIMIT" if evaluation.order_type == "LIMIT" else "PLACE_MARKET"
+            started = time.perf_counter()
+            try:
+                order_result = await self._hub.active_broker.place_order(
+                    OrderRequest(
+                        ticker=evaluation.ticker,
+                        side=evaluation.side,
+                        lots=evaluation.lots,
+                        order_type=evaluation.order_type,
+                        limit_price=evaluation.limit_price,
+                        price=req_px,
+                        diff_id=diff_id,
+                        client_order_id=diff_id,
+                        reduce_only=evaluation.is_reducing_position,
+                        reference_price=ref_px,
+                        time_in_force=evaluation.time_in_force,
+                    )
                 )
+            except ReadOnlyBrokerError as exc:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                self._log_tx(
+                    broker_mode=active_mode.value,
+                    account_id=getattr(self._hub.active_broker, "account_id", None),
+                    source=recheck_req.source,
+                    action=tx_action,
+                    ticker=evaluation.ticker,
+                    side=evaluation.side.value,
+                    lots=evaluation.lots,
+                    requested_price=req_px,
+                    reference_price=ref_px,
+                    latency_ms=latency_ms,
+                    status="REJECTED",
+                    error_code="READONLY_BROKER",
+                    error_message=str(exc),
+                    idempotency_key=diff_id,
+                )
+                raise
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                self._log_tx(
+                    broker_mode=active_mode.value,
+                    account_id=getattr(self._hub.active_broker, "account_id", None),
+                    source=recheck_req.source,
+                    action=tx_action,
+                    ticker=evaluation.ticker,
+                    side=evaluation.side.value,
+                    lots=evaluation.lots,
+                    requested_price=req_px,
+                    reference_price=ref_px,
+                    latency_ms=latency_ms,
+                    status="ERROR" if not isinstance(exc, BrokerError) else "REJECTED",
+                    error_code=type(exc).__name__,
+                    error_message=str(exc),
+                    idempotency_key=diff_id,
+                )
+                raise
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            res_status = str(order_result.status or "").upper()
+            tx_status = (
+                "FILLED"
+                if res_status == "FILLED"
+                else ("PARTIAL" if res_status == "PARTIAL" else "ACCEPTED")
+            )
+            self._log_tx(
+                broker_mode=active_mode.value,
+                account_id=getattr(self._hub.active_broker, "account_id", None),
+                source=recheck_req.source,
+                action=tx_action,
+                ticker=evaluation.ticker,
+                side=evaluation.side.value,
+                lots=evaluation.lots,
+                requested_price=req_px,
+                reference_price=ref_px,
+                filled_price=order_result.price if res_status == "FILLED" else None,
+                latency_ms=latency_ms,
+                status=tx_status,
+                broker_order_id=order_result.order_id,
+                idempotency_key=diff_id,
             )
 
         except OrderDiffBlockedError:
@@ -1547,7 +1673,42 @@ class OrderDiffService:
 
     async def cancel_order(self, order_id: str) -> ActiveOrder | None:
         """Cancel a single active LIMIT order and release reserved funds/shares."""
-        return await self._hub.cancel_order(order_id)
+        started = time.perf_counter()
+        mode = self._hub.active_mode
+        account_id = getattr(self._hub.active_broker, "account_id", None)
+        try:
+            cancelled = await self._hub.cancel_order(order_id)
+        except Exception as exc:
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=account_id,
+                source="manual",
+                action="CANCEL_ORDER",
+                ticker="—",
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="REJECTED"
+                if isinstance(exc, (ReadOnlyBrokerError, BrokerError))
+                else "ERROR",
+                broker_order_id=order_id,
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+        if cancelled is not None:
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=account_id,
+                source="manual",
+                action="CANCEL_ORDER",
+                ticker=cancelled.ticker,
+                side=cancelled.side.value,
+                lots=cancelled.lots,
+                requested_price=cancelled.limit_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="CANCELLED",
+                broker_order_id=cancelled.id,
+            )
+        return cancelled
 
     def _record_risk_audit(
         self,
@@ -1667,9 +1828,43 @@ class OrderDiffService:
             raise OrderDiffConflictError(msg)
 
         old_price = target.limit_price
-        updated = await self._hub.paper_broker.update_order_price(order_id, snapped)
+        started = time.perf_counter()
+        try:
+            updated = await self._hub.paper_broker.update_order_price(order_id, snapped)
+        except Exception as exc:
+            self._log_tx(
+                broker_mode=self._hub.active_mode.value,
+                account_id=getattr(self._hub.active_broker, "account_id", None),
+                source="dom_pro",
+                action="REPLACE_LIMIT",
+                ticker=target.ticker,
+                side=target.side.value,
+                lots=target.lots,
+                requested_price=snapped,
+                reference_price=old_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="ERROR",
+                broker_order_id=order_id,
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
         if updated is None:
             return None
+        self._log_tx(
+            broker_mode=self._hub.active_mode.value,
+            account_id=getattr(self._hub.active_broker, "account_id", None),
+            source="dom_pro",
+            action="REPLACE_LIMIT",
+            ticker=updated.ticker,
+            side=updated.side.value,
+            lots=updated.lots,
+            requested_price=updated.limit_price,
+            reference_price=old_price,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="ACCEPTED",
+            broker_order_id=updated.id,
+        )
         self._hub.push_order_update(
             OrderUpdateEvent(
                 event="PLACED",
@@ -1777,13 +1972,51 @@ class OrderDiffService:
                 previous_value=key,
                 created_at=effective_now,
             )
-        result = await self._hub.active_broker.replace_order(
-            order_id,
-            new_price=price,
-            new_quantity=quantity,
-            idempotency_key=key,
-        )
+        started = time.perf_counter()
+        try:
+            result = await self._hub.active_broker.replace_order(
+                order_id,
+                new_price=price,
+                new_quantity=quantity,
+                idempotency_key=key,
+            )
+        except Exception as exc:
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=account_id,
+                source="manual",
+                action="REPLACE_LIMIT",
+                ticker=target.ticker,
+                side=target.side.value,
+                lots=quantity // target.lot_size,
+                requested_price=price,
+                reference_price=target.limit_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="REJECTED"
+                if isinstance(exc, (ReadOnlyBrokerError, BrokerError))
+                else "ERROR",
+                broker_order_id=order_id,
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+                idempotency_key=key,
+            )
+            raise
         if result is not None:
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=account_id,
+                source="manual",
+                action="REPLACE_LIMIT",
+                ticker=result.order.ticker,
+                side=result.order.side.value,
+                lots=result.order.lots,
+                requested_price=price,
+                reference_price=target.limit_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="ACCEPTED",
+                broker_order_id=result.order.id,
+                idempotency_key=key,
+            )
             self._record_risk_audit(
                 "order_replaced",
                 f"{mode.value}/{account_id}: {order_id} -> {result.order.id}",
@@ -1941,11 +2174,42 @@ class OrderDiffService:
                     continue
                 if side is not None and order.side != side:
                     continue
+                started = time.perf_counter()
                 try:
                     if await broker.cancel_order(order.id) is None:
                         raise BrokerError("ORDER_NOT_CANCELLED")
                     cancelled_orders.append(order.id)
+                    self._log_tx(
+                        broker_mode=self._hub.active_mode.value,
+                        account_id=getattr(broker, "account_id", None),
+                        source="manual",
+                        action="CANCEL_ORDER",
+                        ticker=order.ticker,
+                        side=order.side.value,
+                        lots=order.lots,
+                        requested_price=order.limit_price,
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="CANCELLED",
+                        broker_order_id=order.id,
+                        idempotency_key=clean_key or None,
+                    )
                 except Exception as exc:  # noqa: BLE001
+                    self._log_tx(
+                        broker_mode=self._hub.active_mode.value,
+                        account_id=getattr(broker, "account_id", None),
+                        source="manual",
+                        action="CANCEL_ORDER",
+                        ticker=order.ticker,
+                        side=order.side.value,
+                        lots=order.lots,
+                        requested_price=order.limit_price,
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="REJECTED" if isinstance(exc, BrokerError) else "ERROR",
+                        broker_order_id=order.id,
+                        error_code=type(exc).__name__,
+                        error_message=str(exc),
+                        idempotency_key=clean_key or None,
+                    )
                     failed.append(
                         {"kind": "order", "id": order.id, "error": redact_secrets(str(exc))}
                     )
@@ -2104,6 +2368,7 @@ class OrderDiffService:
                     )
                     continue
                 try:
+                    started = time.perf_counter()
                     closed = await broker.place_order(
                         OrderRequest(
                             ticker=position.ticker,
@@ -2115,10 +2380,41 @@ class OrderDiffService:
                             reference_price=position.last_price or position.avg_price,
                         )
                     )
+                    self._log_tx(
+                        broker_mode=self._hub.active_mode.value,
+                        account_id=getattr(broker, "account_id", None),
+                        source="flatten",
+                        action="FLATTEN",
+                        ticker=position.ticker,
+                        side=(OrderSide.SELL if position.quantity > 0 else OrderSide.BUY).value,
+                        lots=lots,
+                        reference_price=position.last_price or position.avg_price,
+                        filled_price=closed.price
+                        if str(closed.status).upper() == "FILLED"
+                        else None,
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="FILLED" if str(closed.status).upper() == "FILLED" else "ACCEPTED",
+                        broker_order_id=closed.order_id,
+                        idempotency_key=clean_key,
+                    )
                     report["closing_orders"].append(
                         {"ticker": position.ticker, "order_id": closed.order_id, "lots": lots}
                     )
                 except Exception as exc:  # noqa: BLE001
+                    self._log_tx(
+                        broker_mode=self._hub.active_mode.value,
+                        account_id=getattr(broker, "account_id", None),
+                        source="flatten",
+                        action="FLATTEN",
+                        ticker=position.ticker,
+                        side=(OrderSide.SELL if position.quantity > 0 else OrderSide.BUY).value,
+                        lots=lots,
+                        reference_price=position.last_price or position.avg_price,
+                        status="REJECTED" if isinstance(exc, BrokerError) else "ERROR",
+                        error_code=type(exc).__name__,
+                        error_message=str(exc),
+                        idempotency_key=clean_key,
+                    )
                     report["failed"].append(
                         {
                             "stage": "close_position",

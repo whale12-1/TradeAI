@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -123,7 +124,18 @@ class TransactionPocketService:
         self._hub = hub
         self._orders = order_service
         self._notifications = notification_service
+        self._transaction_service: Any | None = None
         self._exec_locks: dict[str, asyncio.Lock] = {}
+
+    def set_transaction_service(self, service: Any | None) -> None:
+        self._transaction_service = service
+
+    def _log_tx(self, **kwargs: Any) -> None:
+        if self._transaction_service is None:
+            return
+        fn = getattr(self._transaction_service, "record_transaction", None)
+        if callable(fn):
+            fn(**kwargs)
 
     @staticmethod
     def _view(row: TransactionPocketItemRecord) -> PocketItemView:
@@ -415,13 +427,42 @@ class TransactionPocketService:
                     skipped.append({"item_id": item.id, "risk_codes": ["SNAPSHOT_MISMATCH"]})
                     continue
                 if verdict.verdict == "BLOCK":
+                    self._log_tx(
+                        broker_mode=mode.value,
+                        account_id=getattr(self._hub.active_broker, "account_id", None),
+                        source="pocket",
+                        action="RISK_BLOCK",
+                        ticker=item.ticker,
+                        side=item.side.value,
+                        lots=int(item.lots),
+                        requested_price=item.price,
+                        status="BLOCKED_RISK",
+                        error_code=verdict.risk_codes[0] if verdict.risk_codes else "RISK_BLOCK",
+                        error_message=", ".join(verdict.risk_codes),
+                        idempotency_key=f"{key}:{item.id}",
+                    )
                     skipped.append({"item_id": item.id, "risk_codes": verdict.risk_codes})
                     continue
                 try:
                     if self._hub.is_trading_halted():
+                        self._log_tx(
+                            broker_mode=mode.value,
+                            account_id=getattr(self._hub.active_broker, "account_id", None),
+                            source="pocket",
+                            action="RISK_BLOCK",
+                            ticker=item.ticker,
+                            side=item.side.value,
+                            lots=int(item.lots),
+                            requested_price=item.price,
+                            status="BLOCKED_RISK",
+                            error_code="KILL_SWITCH",
+                            error_message="Kill Switch активен",
+                            idempotency_key=f"{key}:{item.id}",
+                        )
                         skipped.append({"item_id": item.id, "risk_codes": ["KILL_SWITCH"]})
                         continue
                     price = self._price(item)
+                    started = time.perf_counter()
                     result = await self._hub.active_broker.place_order(
                         OrderRequest(
                             ticker=item.ticker,
@@ -434,12 +475,43 @@ class TransactionPocketService:
                             time_in_force=item.time_in_force,
                         )
                     )
+                    res_status = str(result.status or "").upper()
+                    self._log_tx(
+                        broker_mode=mode.value,
+                        account_id=getattr(self._hub.active_broker, "account_id", None),
+                        source="pocket",
+                        action="PLACE_LIMIT" if item.order_type == "LIMIT" else "PLACE_MARKET",
+                        ticker=item.ticker,
+                        side=item.side.value,
+                        lots=int(item.lots),
+                        requested_price=item.price or price,
+                        reference_price=price,
+                        filled_price=result.price if res_status == "FILLED" else None,
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="FILLED" if res_status == "FILLED" else "ACCEPTED",
+                        broker_order_id=result.order_id,
+                        idempotency_key=f"{key}:{item.id}",
+                    )
                     submitted.append(
                         {"item_id": item.id, "order_id": result.order_id, "status": result.status}
                     )
                     if body.remove_submitted:
                         self.delete_item(item.id)
                 except Exception as exc:  # noqa: BLE001
+                    self._log_tx(
+                        broker_mode=mode.value,
+                        account_id=getattr(self._hub.active_broker, "account_id", None),
+                        source="pocket",
+                        action="PLACE_LIMIT" if item.order_type == "LIMIT" else "PLACE_MARKET",
+                        ticker=item.ticker,
+                        side=item.side.value,
+                        lots=int(item.lots),
+                        requested_price=item.price,
+                        status="REJECTED" if isinstance(exc, ReadOnlyBrokerError) else "ERROR",
+                        error_code=type(exc).__name__,
+                        error_message=str(exc),
+                        idempotency_key=f"{key}:{item.id}",
+                    )
                     failed.append({"item_id": item.id, "error": redact_secrets(str(exc))})
             result = {
                 "status": "COMPLETED" if not failed else "PARTIAL_FAILURE",

@@ -436,6 +436,10 @@ class MarketHub:
         self._notification_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=256)
         self._notification_seq: int = 0
         self._ws_notification_cursors: dict[str, int] = {}
+        self._transaction_event_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=256)
+        self._transaction_event_seq: int = 0
+        self._ws_transaction_cursors: dict[str, int] = {}
+        self._transaction_service: Any | None = None
         self._active_mode: BrokerMode = BrokerMode.PAPER
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
@@ -581,6 +585,24 @@ class MarketHub:
         """Bind the Stage 21C-1 NotificationService for push execution events."""
         self._notification_service = service
 
+    def set_transaction_service(self, service: Any | None) -> None:
+        """Bind Stage 28A TransactionLogService for fill slippage updates."""
+        self._transaction_service = service
+
+    def push_transaction_event(self, event_payload: dict[str, Any]) -> None:
+        """Append a transaction ledger event to the bounded multi-client ring buffer."""
+        self._transaction_event_seq += 1
+        self._transaction_event_log.append((self._transaction_event_seq, event_payload))
+
+    def _drain_transaction_events(self, client_id: str = "default") -> list[dict[str, Any]]:
+        cursor = self._ws_transaction_cursors.get(client_id, 0)
+        events = [event for seq, event in self._transaction_event_log if seq > cursor]
+        if self._transaction_event_log:
+            self._ws_transaction_cursors[client_id] = self._transaction_event_log[-1][0]
+        else:
+            self._ws_transaction_cursors[client_id] = self._transaction_event_seq
+        return events
+
     def apply_push_last_price(
         self, ticker: str, price: Decimal, ts: datetime | None = None
     ) -> None:
@@ -636,6 +658,15 @@ class MarketHub:
         self._remember_push_order_key(key)
         self.push_order_update(self._order_update_from_push(event))
         self._emit_push_order_notification(event)
+        if (
+            self._transaction_service is not None
+            and event.update_event == "FILLED"
+            and event.price is not None
+            and event.price > ZERO
+        ):
+            update_fn = getattr(self._transaction_service, "update_transaction_fill", None)
+            if callable(update_fn):
+                update_fn(event.order_id, event.price, status="FILLED")
 
     def _remember_push_order_key(self, key: str) -> None:
         self._push_order_seen[key] = None
@@ -937,6 +968,7 @@ class MarketHub:
         self._ws_alert_cursors.pop(client_id, None)
         self._ws_news_cursors.pop(client_id, None)
         self._ws_notification_cursors.pop(client_id, None)
+        self._ws_transaction_cursors.pop(client_id, None)
 
     def _drain_order_updates(self, client_id: str = "default") -> list[OrderUpdateEvent]:
         cursor = self._ws_client_cursors.get(client_id, 0)
@@ -1939,6 +1971,15 @@ class MarketHub:
         # Push limit-fill events into the multi-client log so all WS clients receive them.
         for fill_ev in fill_events:
             self.push_order_update(fill_ev)
+            if (
+                self._transaction_service is not None
+                and fill_ev.event == "FILLED"
+                and fill_ev.price is not None
+                and fill_ev.price > ZERO
+            ):
+                update_fn = getattr(self._transaction_service, "update_transaction_fill", None)
+                if callable(update_fn):
+                    update_fn(fill_ev.order_id, fill_ev.price, status="FILLED")
 
         all_order_events = self._drain_order_updates(client_id=client_id)
         serialized_events = [ev.model_dump(mode="json") for ev in all_order_events]

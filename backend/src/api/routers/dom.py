@@ -156,6 +156,7 @@ def create_dom_router(
     *,
     market_store: Any | None = None,
     session_factory: Any | None = None,
+    transaction_service: Any | None = None,
 ) -> APIRouter:
     """Create APIRouter exposing DOM Pro 1-Click (sandbox/paper only) and bracket preview."""
     router = APIRouter(prefix="/api/v1")
@@ -253,6 +254,22 @@ def create_dom_router(
                 "режим 1-Click заблокирован."
             )
             _audit_live_block(ticker, msg)
+            if transaction_service is not None:
+                rec_fn = getattr(transaction_service, "record_transaction", None)
+                if callable(rec_fn):
+                    rec_fn(
+                        broker_mode=active_mode.value,
+                        account_id=getattr(market_hub.active_broker, "account_id", None),
+                        source="dom_pro",
+                        action="RISK_BLOCK",
+                        ticker=ticker,
+                        side=body.side.value,
+                        lots=body.lots,
+                        requested_price=body.price,
+                        status="BLOCKED_RISK",
+                        error_code="LIVE_CONFIRMATION_REQUIRED",
+                        error_message=msg,
+                    )
             return JSONResponse(
                 status_code=409,
                 content={

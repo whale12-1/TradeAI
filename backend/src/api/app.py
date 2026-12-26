@@ -54,6 +54,7 @@ from src.api.routers.quant import create_quant_router
 from src.api.routers.quik import create_quik_router
 from src.api.routers.replay import create_replay_router
 from src.api.routers.risk_orders import create_risk_orders_router
+from src.api.routers.transactions import create_transactions_router
 from src.api.routers.xray import create_xray_router
 from src.bots.runner import BotRunnerService
 from src.brokers.base import BrokerAuthError, BrokerConnectionInfo, BrokerError, ReadOnlyBrokerError
@@ -110,6 +111,7 @@ from src.services.screener import ScreenerService
 from src.services.screener_presets import ScreenerPresetService
 from src.services.trader_rules import AiFeedbackService, TraderRulesService
 from src.services.transaction_pocket import TransactionPocketService
+from src.services.transactions import TransactionLogService
 from src.services.xray import XrayService
 
 logger = logging.getLogger(__name__)
@@ -353,6 +355,12 @@ def create_app(
         market_hub=hub,
     )
     hub.set_notification_service(notification_service)
+    transaction_service = TransactionLogService(
+        session_factory,
+        broadcast_callback=hub.push_transaction_event,
+    )
+    hub.set_transaction_service(transaction_service)
+    order_service.set_transaction_service(transaction_service)
     conditional_service = ConditionalOrderService(
         session_factory=session_factory,
         market_hub=hub,
@@ -360,12 +368,14 @@ def create_app(
         is_module_enabled=module_registry.is_enabled,
         notification_service=notification_service,
     )
+    conditional_service.set_transaction_service(transaction_service)
     order_service.set_conditional_service(conditional_service)
     hub.set_conditional_evaluator(conditional_service.evaluate_conditional_orders)
     hub.set_conditional_cancel_all(conditional_service.cancel_all)
     pocket_service = TransactionPocketService(
         session_factory, hub, order_service, notification_service
     )
+    pocket_service.set_transaction_service(transaction_service)
     preferences_service = PreferencesService(session_factory)
     screener_presets_service = ScreenerPresetService(session_factory)
 
@@ -959,6 +969,7 @@ def create_app(
     application.state.proxy_settings_service = proxy_settings_service
     application.state.diagnostics_bundle_service = diagnostics_bundle_service
     application.state.pocket_service = pocket_service
+    application.state.transaction_service = transaction_service
     application.state.reconciliation_service = reconciliation_service
     application.state.plugin_manager = plugin_manager
     application.state.replay_service = replay_service
@@ -995,6 +1006,7 @@ def create_app(
     )
     application.include_router(create_broker_router(hub, reconciliation_service))
     application.include_router(create_risk_orders_router(order_service))
+    application.include_router(create_transactions_router(transaction_service))
     application.include_router(create_pocket_router(pocket_service))
     application.include_router(create_chart_router(chart_service))
     application.include_router(create_calendar_router(calendar_service))
@@ -1004,6 +1016,7 @@ def create_app(
             hub,
             market_store=resolved_store,
             session_factory=session_factory,
+            transaction_service=transaction_service,
         )
     )
     application.include_router(create_models_router(model_hub))
@@ -1225,6 +1238,8 @@ def create_app(
                 active_ticker, msg_type="snapshot", client_id=client_id
             )
             await websocket.send_json(snapshot)
+            # Advance transaction cursor past pre-connect rows (history loads via REST).
+            hub._drain_transaction_events(client_id)
 
             while True:
                 try:
@@ -1261,6 +1276,8 @@ def create_app(
                         active_ticker, msg_type="tick", client_id=client_id
                     )
                     await websocket.send_json(tick)
+                    for tx_ev in hub._drain_transaction_events(client_id):
+                        await websocket.send_json({"type": "transaction_event", "data": tx_ev})
         except WebSocketDisconnect:
             return
         except Exception as exc:  # noqa: BLE001

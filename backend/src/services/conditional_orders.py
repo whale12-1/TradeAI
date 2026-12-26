@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -123,6 +124,7 @@ class ConditionalOrderService:
         self._order_service = order_service
         self._is_module_enabled = is_module_enabled
         self._notification_service = notification_service
+        self._transaction_service: Any | None = None
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
@@ -131,6 +133,16 @@ class ConditionalOrderService:
         bind = session_factory.kw.get("bind")
         if isinstance(bind, Engine):
             init_quik_db(bind)
+
+    def set_transaction_service(self, service: Any | None) -> None:
+        self._transaction_service = service
+
+    def _log_tx(self, **kwargs: Any) -> None:
+        if self._transaction_service is None:
+            return
+        fn = getattr(self._transaction_service, "record_transaction", None)
+        if callable(fn):
+            fn(**kwargs)
 
     async def start(self, poll_interval_sec: float = 2.0) -> None:
         """Start independent background monitor so conditional orders work without open WS."""
@@ -653,21 +665,56 @@ class ConditionalOrderService:
             if order_type in ("TAKE_PROFIT", "TRAILING_TAKE_PROFIT")
             else ("STOP_LOSS" if order_type == "STOP_LOSS" else "STOP_LIMIT")
         )
-        stop_res = await post_stop(
-            StopOrderRequest(
-                ticker=ticker,
-                side=side,
-                lots=lots,
-                stop_order_type=cast(Any, stop_kind),
-                stop_price=trigger_price,
-                price=(limit_price if stop_kind == "STOP_LIMIT" else None),
-                client_order_id=order_id,
-                trailing_indent=trailing_indent,
-                trailing_spread=trailing_spread,
-                indent_type=cast(Any, indent_type),
+        started = time.perf_counter()
+        try:
+            stop_res = await post_stop(
+                StopOrderRequest(
+                    ticker=ticker,
+                    side=side,
+                    lots=lots,
+                    stop_order_type=cast(Any, stop_kind),
+                    stop_price=trigger_price,
+                    price=(limit_price if stop_kind == "STOP_LIMIT" else None),
+                    client_order_id=order_id,
+                    trailing_indent=trailing_indent,
+                    trailing_spread=trailing_spread,
+                    indent_type=cast(Any, indent_type),
+                )
             )
-        )
+        except Exception as exc:
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=getattr(broker, "account_id", None),
+                source="manual",
+                action="PLACE_STOP",
+                ticker=ticker,
+                side=side.value,
+                lots=lots,
+                requested_price=trigger_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="REJECTED"
+                if isinstance(exc, (ReadOnlyBrokerError, BrokerError))
+                else "ERROR",
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+                idempotency_key=order_id,
+            )
+            raise
         account_id = getattr(broker, "account_id", None)
+        self._log_tx(
+            broker_mode=mode.value,
+            account_id=account_id,
+            source="manual",
+            action="PLACE_STOP",
+            ticker=ticker,
+            side=side.value,
+            lots=lots,
+            requested_price=trigger_price,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="ACCEPTED",
+            broker_order_id=stop_res.stop_order_id,
+            idempotency_key=order_id,
+        )
         now = utc_now()
         with self._session_factory() as session:
             row = session.get(ConditionalOrderRecord, order_id)
@@ -700,7 +747,19 @@ class ConditionalOrderService:
             broker = self._get_broker()
             cancel_stop = getattr(broker, "cancel_stop_order", None)
             if callable(cancel_stop):
+                started = time.perf_counter()
                 await cancel_stop(broker_stop_id)
+                self._log_tx(
+                    broker_mode=self._get_mode().value,
+                    account_id=getattr(broker, "account_id", None),
+                    source="manual",
+                    action="CANCEL_STOP",
+                    ticker="—",
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="CANCELLED",
+                    broker_order_id=broker_stop_id,
+                    idempotency_key=order_id,
+                )
         return self.cancel(order_id)
 
     async def replace_stop_safely(
@@ -778,6 +837,7 @@ class ConditionalOrderService:
                 if order_type == "STOP_LIMIT"
                 else None
             )
+            started = time.perf_counter()
             try:
                 placed = await broker.post_stop_order(
                     StopOrderRequest(
@@ -794,11 +854,60 @@ class ConditionalOrderService:
                     )
                 )
             except Exception as exc:
+                self._log_tx(
+                    broker_mode=mode.value,
+                    account_id=getattr(broker, "account_id", None),
+                    source=source,
+                    action="REPLACE_STOP",
+                    ticker=ticker,
+                    side=side.value,
+                    lots=lots,
+                    requested_price=price,
+                    reference_price=old_price,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="REJECTED" if isinstance(exc, BrokerError) else "ERROR",
+                    broker_order_id=old_broker_id,
+                    error_code=type(exc).__name__,
+                    error_message=str(exc),
+                    idempotency_key=clean_key,
+                )
                 self._audit("stop_replace_failed", redact_secrets(str(exc)), stop_id)
                 raise BrokerError("NEW_STOP_PLACEMENT_FAILED_OLD_STOP_PRESERVED") from exc
             if old_broker_id and not await broker.cancel_stop_order(old_broker_id):
+                self._log_tx(
+                    broker_mode=mode.value,
+                    account_id=getattr(broker, "account_id", None),
+                    source=source,
+                    action="REPLACE_STOP",
+                    ticker=ticker,
+                    side=side.value,
+                    lots=lots,
+                    requested_price=price,
+                    reference_price=old_price,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="ERROR",
+                    broker_order_id=placed.stop_order_id,
+                    error_code="OLD_STOP_CANCEL_FAILED",
+                    error_message="new placed; old cancellation failed",
+                    idempotency_key=clean_key,
+                )
                 self._audit("stop_replace_partial", "new placed; old cancellation failed", stop_id)
                 raise BrokerError("OLD_STOP_CANCEL_FAILED_NEW_STOP_REMAINS_ACTIVE")
+            self._log_tx(
+                broker_mode=mode.value,
+                account_id=getattr(broker, "account_id", None),
+                source=source,
+                action="REPLACE_STOP",
+                ticker=ticker,
+                side=side.value,
+                lots=lots,
+                requested_price=price,
+                reference_price=old_price,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="ACCEPTED",
+                broker_order_id=placed.stop_order_id,
+                idempotency_key=clean_key,
+            )
             now = utc_now()
             with self._session_factory() as session:
                 persisted = session.get(ConditionalOrderRecord, stop_id)
@@ -864,6 +973,7 @@ class ConditionalOrderService:
                 self.cancel(stop_id)
             else:
                 self.cancel(stop_id)
+            started = time.perf_counter()
             order = await broker.place_order(
                 OrderRequest(
                     ticker=ticker,
@@ -873,6 +983,20 @@ class ConditionalOrderService:
                     client_order_id=f"{clean_key}:force-close",
                     reduce_only=True,
                 )
+            )
+            self._log_tx(
+                broker_mode=self._get_mode().value,
+                account_id=getattr(broker, "account_id", None),
+                source=source,
+                action="FORCE_STOP",
+                ticker=ticker,
+                side=side,
+                lots=lots,
+                filled_price=order.price if str(order.status).upper() == "FILLED" else None,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="FILLED" if str(order.status).upper() == "FILLED" else "ACCEPTED",
+                broker_order_id=order.order_id,
+                idempotency_key=clean_key,
             )
             result = {"status": "FORCE_EXECUTED", "stop_id": stop_id, "order_id": order.order_id}
             self._audit("stop_force_executed", f"stop={stop_id} order={order.order_id}", clean_key)
@@ -1302,9 +1426,26 @@ class ConditionalOrderService:
                     price=exec_price,
                     client_order_id=f"cond-{order_id}",
                 )
+                started = time.perf_counter()
                 result = await broker.place_order(req)
                 res_status = str(result.status or "").upper()
                 is_filled = res_status == "FILLED"
+                self._log_tx(
+                    broker_mode=mode.value,
+                    account_id=getattr(broker, "account_id", None),
+                    source="manual",
+                    action="PLACE_STOP",
+                    ticker=sym,
+                    side=side.value,
+                    lots=lots,
+                    requested_price=exec_limit_price or exec_price,
+                    reference_price=exec_price,
+                    filled_price=result.price if is_filled else None,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="FILLED" if is_filled else "ACCEPTED",
+                    broker_order_id=result.order_id,
+                    idempotency_key=f"cond-{order_id}",
+                )
                 with self._session_factory() as session:
                     rec = session.get(ConditionalOrderRecord, order_id)
                     if rec is not None:
@@ -1346,6 +1487,23 @@ class ConditionalOrderService:
                     "Conditional order %s execution failed: %s",
                     order_id,
                     redact_secrets(str(exc)),
+                )
+                self._log_tx(
+                    broker_mode=mode.value,
+                    account_id=getattr(broker, "account_id", None),
+                    source="manual",
+                    action="PLACE_STOP",
+                    ticker=sym,
+                    side=side.value,
+                    lots=lots,
+                    requested_price=exec_limit_price or exec_price,
+                    reference_price=exec_price,
+                    status="REJECTED"
+                    if isinstance(exc, (ReadOnlyBrokerError, BrokerError))
+                    else "ERROR",
+                    error_code=type(exc).__name__,
+                    error_message=str(exc),
+                    idempotency_key=f"cond-{order_id}",
                 )
                 self._mark_rejected(order_id, exec_now, redact_secrets(str(exc)))
 

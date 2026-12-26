@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Engine,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -871,6 +872,41 @@ class ResearchDocChunkRecord(Base):
     bbox_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class BrokerTransactionRecord(Base):
+    """Stage 28A unified execution ledger for broker orders, stops, rejections, and blocks."""
+
+    __tablename__ = "broker_transactions"
+    __table_args__ = (
+        Index("ix_broker_transactions_ts_status", "ts_utc", "status"),
+        Index("ix_broker_transactions_ticker_ts", "ticker", "ts_utc"),
+    )
+
+    tx_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ts_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+    broker_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    side: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requested_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    reference_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    filled_price: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    slippage_bps: Mapped[Decimal | None] = mapped_column(ExactDecimal, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    broker_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
 def create_sqlite_engine(db_path: Path) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite with WAL and foreign keys."""
     is_memory = str(db_path) == ":memory:"
@@ -1023,6 +1059,30 @@ def init_sqlite_db(engine: Engine) -> None:
     _ensure_stage22_tables(engine)
     _ensure_stage24_tables(engine)
     _ensure_stage25_tables(engine)
+    _ensure_stage28_tables(engine)
+
+
+def _ensure_stage28_tables(engine: Engine) -> None:
+    """Idempotently ensure Stage 28 indexes on pre-existing SQLite databases."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_broker_transactions_ts_status "
+                "ON broker_transactions (ts_utc, status)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_broker_transactions_ticker_ts "
+                "ON broker_transactions (ticker, ts_utc)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_broker_transactions_broker_order_id "
+                "ON broker_transactions (broker_order_id)"
+            )
+        )
 
 
 def _ensure_stage24_tables(engine: Engine) -> None:
@@ -1069,6 +1129,8 @@ def prune_telemetry_tables(
     notification_max_rows: int = 5_000,
     quant_runs_days: int = 90,
     quant_runs_max_rows: int = 500,
+    transaction_days: int = 90,
+    transaction_max_rows: int = 50_000,
     now_utc: datetime | None = None,
 ) -> dict[str, int]:
     """Prune high-growth telemetry tables to bounded retention windows (idempotent).
@@ -1079,6 +1141,7 @@ def prune_telemetry_tables(
     - ``option_iv_snapshots``: last ``iv_days`` days.
     - ``notifications``: last ``notification_days`` days AND at most ``notification_max_rows`` rows.
     - ``quant_research_runs``: last ``quant_runs_days`` days AND at most ``quant_runs_max_rows``.
+    - ``broker_transactions``: last ``transaction_days`` days AND at most ``transaction_max_rows``.
     """
     from datetime import timedelta
 
@@ -1096,12 +1159,14 @@ def prune_telemetry_tables(
     iv_cutoff = now - timedelta(days=max(1, int(iv_days)))
     notification_cutoff = now - timedelta(days=max(1, int(notification_days)))
     quant_cutoff = now - timedelta(days=max(1, int(quant_runs_days)))
+    tx_cutoff = now - timedelta(days=max(1, int(transaction_days)))
 
     deleted_drift = 0
     deleted_basis = 0
     deleted_iv = 0
     deleted_notifications = 0
     deleted_quant = 0
+    deleted_tx = 0
 
     with session_factory() as session:
         res_drift = session.execute(
@@ -1197,6 +1262,36 @@ def prune_telemetry_tables(
                 )
                 deleted_quant += int(getattr(res_q_cap, "rowcount", 0) or 0)
 
+        res_tx = session.execute(
+            delete(BrokerTransactionRecord).where(BrokerTransactionRecord.ts_utc < tx_cutoff)
+        )
+        deleted_tx += int(getattr(res_tx, "rowcount", 0) or 0)
+        tx_cap = max(1, int(transaction_max_rows))
+        total_tx = int(
+            session.execute(select(func.count(BrokerTransactionRecord.tx_id))).scalar() or 0
+        )
+        if total_tx > tx_cap:
+            excess_tx = total_tx - tx_cap
+            oldest_tx_ids = (
+                session.execute(
+                    select(BrokerTransactionRecord.tx_id)
+                    .order_by(
+                        BrokerTransactionRecord.ts_utc.asc(),
+                        BrokerTransactionRecord.tx_id.asc(),
+                    )
+                    .limit(excess_tx)
+                )
+                .scalars()
+                .all()
+            )
+            if oldest_tx_ids:
+                res_tx_cap = session.execute(
+                    delete(BrokerTransactionRecord).where(
+                        BrokerTransactionRecord.tx_id.in_(oldest_tx_ids)
+                    )
+                )
+                deleted_tx += int(getattr(res_tx_cap, "rowcount", 0) or 0)
+
         session.commit()
 
     return {
@@ -1205,4 +1300,5 @@ def prune_telemetry_tables(
         "option_iv_snapshots_deleted": deleted_iv,
         "notifications_deleted": deleted_notifications,
         "quant_research_runs_deleted": deleted_quant,
+        "broker_transactions_deleted": deleted_tx,
     }
