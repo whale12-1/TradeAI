@@ -35,7 +35,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          "vendor-react": ["react", "react-dom"],
           "vendor-charts": ["lightweight-charts"],
           "vendor-icons": ["lucide-react"],
           "vendor-dockview": ["dockview", "dockview-core"],

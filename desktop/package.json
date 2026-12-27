@@ -11,7 +11,10 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "tauri": "tauri",
-    "ui:check": "node scripts/ui-check.mjs"
+    "ui:check": "node scripts/ui-check.mjs",
+    "qa:preflight": "node scripts/synthetic-trader/preflight-sandbox.mjs",
+    "qa:soak:paper": "node scripts/synthetic-trader/supervisor.mjs --mode=paper --ignore-hours --cycles=2",
+    "qa:soak:sandbox": "node scripts/synthetic-trader/supervisor.mjs --mode=tinvest_sandbox --respect-moex-hours --duration-min=480"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
@@ -43,6 +46,7 @@
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.18.2",
     "vite": "^6.0.5",
-    "vitest": "^2.1.8"
+    "vitest": "^2.1.8",
+    "ws": "^8.23.4"
   }
 }
