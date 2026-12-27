@@ -82,14 +82,20 @@ async function swing_risk({ page, runtime, window }) {
   });
   try {
     check(armed.status === "ARMED_WAITING_FILL", "OTO not waiting for fill");
+    const prior = await runtime.request("/notifications/inbox?category=execution&limit=100");
+    const priorIds = new Set(prior.items.map((row) => row.notif_id));
     await test("kill-switch-btn").click();
     await expect.poll(async () => {
       const h = await runtime.health();
       return [h.kill_switch_active, h.execution_counts.open_orders, h.execution_counts.armed_oto_orders];
     }).toEqual([true, 0, 0]);
-    await expect(test("topbar-notifications-badge")).toHaveText(/[1-9]/);
+    await expect.poll(async () => {
+      const inbox = await runtime.request("/notifications/inbox?category=execution&limit=100");
+      return inbox.items.some((row) => row.priority === "P0" && row.title.startsWith("Kill Switch") && !priorIds.has(row.notif_id));
+    }, { message: "Kill Switch did not publish a new P0 inbox event" }).toBe(true);
     await test("topbar-notifications-btn").click();
     await expect(test("notification-center-drawer")).toBeVisible();
+    await expect(test("topbar-notifications-badge")).toHaveText(/[1-9]/);
     await test("notif-mark-all-read-btn").click();
     await expect(test("topbar-notifications-badge")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -153,7 +159,7 @@ async function analyst_multiwindow({ page, runtime }) {
   }
 }
 
-async function chaos_security({ runtime }) {
+async function chaos_security({ runtime, config }) {
   const rpc = (method, params, extra) => post(runtime, "/mcp", { jsonrpc: "2.0", id: 1, method, params }, extra);
   check((await rpc("server/discover")).result?.serverInfo?.name === "TradeCursor", "MCP discovery failed");
   await rpc("ping", undefined, { expected: [403], headers: { Origin: "https://invalid.example" } });
@@ -170,15 +176,24 @@ async function chaos_security({ runtime }) {
   await post(runtime, "/broker/reconcile");
   assertReconciled(await runtime.health());
 
-  // A passive, deliberately low buy is never sent unless the draft is already blocked.
-  const diff = await draft(runtime, "LIMIT", "0.01");
+  // Paper has no guaranteed exchange bands. This one-lot order exceeds both the
+  // isolated paper account's cash and position-weight bounds, even offline.
+  // Never use the aggressive price in sandbox.
+  const paper = config.mode === "paper";
+  const limit = paper ? "10000000.00" : "0.01";
+  const codes = paper ? ["MAX_POSITION_WEIGHT", "INSUFFICIENT_CASH", "PRICE_LIMIT_BREACH"] : ["PRICE_LIMIT_BREACH"];
+  const riskBlock = (view) => view?.verdict === "BLOCK" &&
+    view.checks.some((c) => codes.includes(c.code) && c.severity === "BLOCK");
+  const diff = await draft(runtime, "LIMIT", limit);
   try {
-    check(diff.verdict === "BLOCK" && diff.checks.some((c) => c.code === "PRICE_LIMIT_BREACH" && c.severity === "BLOCK"),
-      "PRICE_LIMIT_BREACH not confirmed: fresh exchange price bands required");
+    check(riskBlock(diff), `Draft did not confirm ${codes.join(" or ")}`);
     const blocked = await approve(runtime, diff, { expected: [409] });
-    check(blocked.diff?.checks.some((c) => c.code === "PRICE_LIMIT_BREACH" && c.severity === "BLOCK"), "Missing approval-time price block");
+    check(!blocked.execution && riskBlock(blocked.diff), "Missing approval-time risk rejection");
     const { items } = await runtime.request("/transactions?ticker=SBER&status=BLOCKED_RISK");
-    check(items.some((r) => r.action === "RISK_BLOCK" && r.idempotency_key === diff.id), "Missing RiskEngine rejection ledger row");
+    check(items.some((r) => r.action === "RISK_BLOCK" && r.status === "BLOCKED_RISK" &&
+      r.idempotency_key === diff.id && r.broker_mode === config.mode &&
+      blocked.diff.checks.some((c) => c.severity === "BLOCK" && c.code === r.error_code)),
+    "Missing matching RiskEngine rejection ledger row");
   } finally {
     await post(runtime, `/orders/diffs/${diff.id}/reject`);
   }

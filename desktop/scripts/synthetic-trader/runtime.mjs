@@ -12,6 +12,45 @@ import { assertRemoteLock, backendDir, desktopDir, LiveLockError } from "./safet
 const exec = promisify(execFile);
 const python = join(backendDir, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 
+export async function probeMoexIss() {
+  // Use the same strict TLS context as the backend, including Windows truststore.
+  const code = `
+import urllib.error
+import urllib.request
+from src.core.tls import configure_windows_truststore, create_ssl_context
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+configure_windows_truststore()
+opener = urllib.request.build_opener(
+    NoRedirect(), urllib.request.HTTPSHandler(context=create_ssl_context())
+)
+try:
+    request = urllib.request.Request(
+        "https://iss.moex.com/iss/index.json", headers={"User-Agent": "TradeCursor-QA"}
+    )
+    with opener.open(request, timeout=15) as response:
+        if response.status != 200:
+            print(f"HTTP {response.status}")
+except urllib.error.HTTPError as error:
+    print(f"HTTP {error.code}")
+except OSError as error:
+    reason = getattr(error, "reason", error)
+    print(f"{type(reason).__name__}: {reason}")
+`;
+  let stdout;
+  try {
+    ({ stdout } = await exec(python, ["-c", code], { cwd: backendDir, windowsHide: true, timeout: 20_000 }));
+  } catch (error) {
+    throw new Error(`MOEX ISS HTTPS probe ${error.killed ? "timed out after 20s" : "could not run; check the backend Python environment"}`);
+  }
+  if (stdout.trim()) {
+    throw new Error(`MOEX ISS HTTPS (iss.moex.com/iss/index.json): ${stdout.trim()}. Check DNS, proxy and trusted CA configuration.`);
+  }
+}
+
 export async function requireSandboxToken() {
   if (process.platform !== "win32") throw new Error("Проверка DPAPI требует Windows.");
   // The token never crosses the subprocess boundary, even in stdout or stderr.
@@ -100,8 +139,9 @@ export function createRuntime(config) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (expected.length ? !expected.includes(response.status) : !response.ok) {
-      await response.body?.cancel();
-      throw new Error(`${method} ${path.split("?")[0]}: HTTP ${response.status}`);
+      const detail = response.status === 409 ? (await response.json().catch(() => null))?.detail : undefined;
+      if (!response.bodyUsed) await response.body?.cancel();
+      throw new Error(`${method} ${path.split("?")[0]}: HTTP ${response.status}${typeof detail === "string" ? ` — ${scrub(detail).slice(0, 300)}` : ""}`);
     }
     return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
@@ -190,7 +230,8 @@ export function createRuntime(config) {
     }
   }
 
-  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext };
+  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext,
+    backendPid: () => children.get("backend")?.child.pid };
 }
 
 export function assertReconciled({ reconciliation }) {

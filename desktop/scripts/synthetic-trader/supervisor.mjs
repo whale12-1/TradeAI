@@ -66,6 +66,14 @@ async function supervise(config) {
         await runtime.request("/broker/reconcile", { method: "POST" });
         await runtime.request("/portfolio");
         if (!config.attachExisting) {
+          // Consecutive synthetic round trips can trigger a real cooldown. This
+          // fixture lives only in the supervisor-owned disposable paper database.
+          if (config.mode === "paper") {
+            const settings = await runtime.request("/risk/settings", { method: "PUT", body: {
+              antitilt_enabled: false, antitilt_reason: "Isolated synthetic paper rehearsal",
+            } });
+            if (settings.antitilt_enabled !== false) throw new Error("Paper risk fixture not applied");
+          }
           for (const module of ["bonds_yield", "news_blackbox"]) {
             await runtime.request(`/modules/${module}/toggle`, { method: "POST", body: { enabled: true } });
           }
@@ -113,6 +121,8 @@ async function supervise(config) {
           monitorPage(page, noise);
           await guarded(() => page.goto(runtime.appUrl, { waitUntil: "domcontentloaded" }), signal);
           await guarded(() => page.getByTestId("watchlist-row-SBER").waitFor({ timeout: 30_000 }), signal);
+          const pid = runtime.backendPid();
+          if (pid) console.log(`QA cycle ${cycles + 1} ready; backend PID ${pid}`);
           for (const [name, run] of Object.entries(personas)) {
             const current = await guarded(health, signal);
             const exposure = async () => JSON.stringify((await runtime.request("/portfolio")).positions

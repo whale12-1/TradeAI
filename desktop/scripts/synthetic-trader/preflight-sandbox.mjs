@@ -1,5 +1,5 @@
 import { options } from "./safety.mjs";
-import { assertReconciled, browserLaunch, createRuntime, requireSandboxToken } from "./runtime.mjs";
+import { assertReconciled, browserLaunch, createRuntime, probeMoexIss, requireSandboxToken } from "./runtime.mjs";
 import { moexSession } from "./moex-schedule.mjs";
 
 let runtime;
@@ -26,10 +26,13 @@ try {
   for (const key of ["phase", "is_trading_open", "is_clearing"]) {
     if (session[key] !== health.moex_session?.[key]) throw new Error("MSK session mismatch.");
   }
-  const iss = await fetch("https://iss.moex.com/iss/index.json", { signal: AbortSignal.timeout(10_000), redirect: "error" })
-    .catch(() => { throw new Error("MOEX ISS unreachable over HTTPS"); });
-  await iss.body?.cancel();
-  if (!iss.ok) throw new Error(`MOEX ISS: HTTP ${iss.status}`);
+  try {
+    await probeMoexIss();
+    console.log("MOEX ISS HTTPS: OK");
+  } catch (error) {
+    if (mode !== "paper") throw error;
+    console.warn(`WARN: ${runtime.scrub(error.message)} Continuing offline paper rehearsal.`);
+  }
   console.log(`Pre-flight OK: ${config.mode}; MOEX ${session.phase}; live=false.`);
 } catch (error) {
   console.error(runtime ? runtime.scrub(error.message) : "Pre-flight: неверные параметры или Live Lock.");
