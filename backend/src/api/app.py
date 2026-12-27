@@ -115,6 +115,7 @@ from src.services.replay import BarReplayService
 from src.services.research_docs import ResearchDocsService
 from src.services.screener import ScreenerService
 from src.services.screener_presets import ScreenerPresetService
+from src.services.soak_health import SoakHealthService
 from src.services.trader_rules import AiFeedbackService, TraderRulesService
 from src.services.transaction_pocket import TransactionPocketService
 from src.services.transactions import TransactionLogService
@@ -1198,7 +1199,18 @@ def create_app(
         )
     )
     application.include_router(create_proxy_settings_router(proxy_settings_service))
-    application.include_router(create_diagnostics_router(diagnostics_bundle_service))
+    application.include_router(
+        create_diagnostics_router(
+            diagnostics_bundle_service,
+            SoakHealthService(
+                hub,
+                reconciliation_service,
+                session_factory,
+                allow_live_trading=cfg.allow_live_trading,
+            ),
+            auth_configured=bool(cfg.session_token and cfg.session_token.strip()),
+        )
+    )
     application.include_router(create_alerts_router(alert_service))
     application.include_router(
         create_notifications_router(

@@ -444,6 +444,8 @@ class MarketHub:
         self._ws_inbox_cursors: dict[str, int] = {}
         self._transaction_service: Any | None = None
         self._active_mode: BrokerMode = BrokerMode.PAPER
+        self._soak_portfolio: PortfolioSummary | None = None
+        self._soak_open_orders: tuple[BrokerAdapter, str | None, int] | None = None
         self._last_cancelled_count: int = 0
         self._last_risk_notice: str | None = None
 
@@ -1125,7 +1127,12 @@ class MarketHub:
 
     async def get_active_orders(self) -> list[ActiveOrder]:
         """Return active resting LIMIT orders from the currently active broker."""
-        return await self.active_broker.get_active_orders()
+        broker = self.active_broker
+        account_id: str | None = getattr(broker, "account_id", None)
+        orders = await broker.get_active_orders()
+        if broker is self.active_broker and account_id == getattr(broker, "account_id", None):
+            self._soak_open_orders = (broker, account_id, len(orders))
+        return orders
 
     async def cancel_order(self, order_id: str) -> ActiveOrder | None:
         """Cancel a single active order and queue a CANCELLED WebSocket event."""
@@ -1569,7 +1576,22 @@ class MarketHub:
         broker = self.active_broker
         summary = await broker.get_portfolio()
         summary.trading_halted = halted
+        if broker is self.active_broker:
+            self._soak_portfolio = summary
         return summary
+
+    def soak_observations(self) -> tuple[PortfolioSummary | None, int | None, int]:
+        """Cached observations only; never initiate a broker call for a watchdog poll."""
+        summary = self._soak_portfolio
+        broker = self.active_broker
+        account_id: str | None = getattr(broker, "account_id", None)
+        if summary and (
+            summary.broker_mode != self.active_mode or summary.account_id != account_id
+        ):
+            summary = None
+        orders = self._soak_open_orders
+        count = orders[2] if orders and orders[0] is broker and orders[1] == account_id else None
+        return summary, count, len(self._ws_client_cursors)
 
     def get_broker_status(self) -> dict[str, Any]:
         with self._session_factory() as session:

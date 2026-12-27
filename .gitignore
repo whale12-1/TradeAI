@@ -40,6 +40,7 @@ desktop/test-results/
 
 # QA screenshots & temporary artifacts
 screenshots/
+qa_reports/
 qa_out/
 tmp/
 .tmp/
