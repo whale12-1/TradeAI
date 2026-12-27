@@ -1,8 +1,14 @@
 # TradeCursor — Project Rules & Architecture Invariants
 
-## Stage Summaries (Stage 20C → Stage 30)
+## Stage Summaries (Stage 20C → Stage 31)
 
 Newest-first summaries of completed stages. Every bullet below remains an active invariant.
+
+### Stage 31 — Sandbox Soak Trader
+
+- The backend's weekday MOEX schedule uses `Europe/Moscow` (not a holiday calendar). `/api/v1/diagnostics/soak-health` exposes session, reconciliation and live-lock state. The sandbox harness pauses execution outside open sessions, including `14:00–14:05` and `18:50–19:05` MSK.
+- The external Synthetic Trader (`desktop/scripts/synthetic-trader/`) runs Playwright against isolated backend/Vite processes. Watchdog reports failures, restarts owned processes and rechecks safety before resuming. Triple Live Lock and the AI-to-Money wall remain mandatory; port `8765` is excluded.
+- Desktop commands: `qa:preflight` checks prerequisites, `qa:soak:paper` rehearses without exchange hours, and `qa:soak:sandbox` respects the MOEX schedule. See [morning runbook](docs/runbooks/sandbox_soak_trader.md).
 
 ### Stage 30 — UI De-Bloat, Actionable Notification Center & Multi-Source Verified News Intelligence
 

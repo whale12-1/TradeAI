@@ -1,5 +1,11 @@
 # TradeCursor — Architecture & ADRs
 
+## Stage 31 — Sandbox Soak Trader
+
+- **31A — Schedule & diagnostics:** `/api/v1/diagnostics/soak-health` publishes the MOEX session, reconciliation and live-lock state. The weekday MSK schedule (not a holiday calendar) gates sandbox execution to the main and evening sessions, excluding clearing at `14:00–14:05` and `18:50–19:05`.
+- **31B/31C — External harness & recovery:** Synthetic Trader runs outside the app, via Playwright and isolated backend/Vite processes. Triple Live Lock checks CLI, environment and remote health; the AI-to-Money wall is unchanged. Watchdog records incidents and can restart owned processes before resuming. Reports stay in ignored `qa_reports/`.
+- **31D — Operations:** From `desktop/`, use `npm run qa:preflight` to check prerequisites, `npm run qa:soak:paper` for a schedule-independent rehearsal, or `npm run qa:soak:sandbox` for a schedule-aware sandbox soak. See the [morning runbook](runbooks/sandbox_soak_trader.md).
+
 ## Stage 30 — UI De-Bloat, Actionable Notification Center & Multi-Source News Intelligence
 
 - **Multi-Source News Intelligence (`services/news_sources.py`, `services/news_intelligence.py`, `api/routers/news.py`):** 12 built-in zero-API-key feeds across Tier 1 (`1.00`: MOEX ISS, CBR, e-disclosure, MinFin), Tier 2 (`0.80`: Interfax, TASS, RBC, Prime, Kommersant, Vedomosti, Global Commodities/FX), and Tier 3 (`0.45`: Smart-Lab + up to `15` validated `https://t.me/s/<slug>` channels). HTTPS-only, strict TLS (`trust_env=False`), SSRF blocking, `<= 8s` timeout, `<= 2 MiB` cap, HTML/prompt-injection sanitization, fault isolation, 6h pure-`Decimal` Jaccard clustering, deterministic `OFFICIAL | CORROBORATED | SINGLE_SOURCE | RUMOR_OR_OPINION` status (hard rumor guard blocks shocks and `P0`/`P1` inbox alerts), taxonomy + novelty decay, and causal live `Market Reaction Check` (`ATR_14` + volume ratio).
