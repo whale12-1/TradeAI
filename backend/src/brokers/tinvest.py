@@ -962,6 +962,11 @@ class TInvestAdapter:
         lot_size = (
             int(raw_lot) if isinstance(raw_lot, (int, float)) and raw_lot > 0 else default_lot
         )
+        # A sandbox instrument lookup can report a unit lot for a known
+        # multi-unit instrument. Keep sandbox execution and portfolio sizing
+        # on the same lot size as the pre-trade engine in that case.
+        if self._mode == BrokerMode.TINVEST_SANDBOX and lot_size == 1 and default_lot > 1:
+            lot_size = default_lot
         min_inc = parse_quotation(chosen.get("minPriceIncrement"))
         trading_status = str(chosen.get("tradingStatus") or "SECURITY_TRADING_STATUS_UNSPECIFIED")
         spec_obj = LiveInstrumentSpec(

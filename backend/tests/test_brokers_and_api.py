@@ -90,6 +90,8 @@ def _make_tinvest_transport(
     recorded_urls: list[str] | None = None,
     sandbox_inventory: tuple[str, str, str] | None = None,
     sandbox_orders: list[dict[str, Any]] | None = None,
+    sandbox_lookup_lot: int = 10,
+    sandbox_recheck_inventory: tuple[str, str, str] | None = None,
 ) -> httpx.MockTransport:
     inventory = sandbox_inventory
 
@@ -153,6 +155,7 @@ def _make_tinvest_transport(
                 positions.append(
                     {
                         "ticker": "SBER",
+                        "figi": "figi-SBER",
                         "instrumentType": "share",
                         "quantity": {"units": units},
                         "quantityLots": {"units": lot_units, "nano": lot_nano},
@@ -200,6 +203,8 @@ def _make_tinvest_transport(
 
         if url.endswith("InstrumentsService/FindInstrument"):
             query = str(body.get("query") or "SBER").upper()
+            if query == "SBER" and sandbox_recheck_inventory is not None:
+                inventory = sandbox_recheck_inventory
             return httpx.Response(
                 200,
                 json={
@@ -209,7 +214,7 @@ def _make_tinvest_transport(
                             "figi": f"figi-{query}",
                             "ticker": query,
                             "classCode": "TQBR",
-                            "lot": 10 if query == "SBER" else 1,
+                            "lot": sandbox_lookup_lot if query == "SBER" else 1,
                         }
                     ]
                 },
@@ -252,7 +257,7 @@ def _make_tinvest_transport(
                     "money": [{"currency": "rub", "units": "250000", "nano": 500000000}],
                     "blocked": [{"currency": "rub", "units": "1250", "nano": 0}],
                     # Free balance does not include securities reserved by resting orders.
-                    "securities": [{"figi": "figi-SBER", "balance": "0", "blocked": "10"}],
+                    "securities": [{"figi": "figi-SBER", "balance": "1", "blocked": "0"}],
                 },
             )
 
@@ -265,14 +270,22 @@ def _make_tinvest_transport(
 
 
 @pytest.mark.parametrize(
-    ("inventory", "shares", "expected_status"),
-    [(("1", "1", "0"), 10, 200), (("10", "1", "0"), 10, 200), (("5", "0", "500000000"), 5, 409)],
+    ("inventory", "shares", "lookup_lot", "recheck_inventory", "expected_status"),
+    [
+        (("1", "1", "0"), 10, 10, None, 200),
+        (("1", "1", "0"), 10, 1, None, 200),
+        (("10", "1", "0"), 10, 10, None, 200),
+        (("5", "0", "500000000"), 5, 10, None, 409),
+        (("1", "1", "0"), 10, 10, ("5", "0", "500000000"), 409),
+    ],
 )
 def test_sandbox_sber_portfolio_and_flatten(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     inventory: tuple[str, str, str],
     shares: int,
+    lookup_lot: int,
+    recheck_inventory: tuple[str, str, str] | None,
     expected_status: int,
 ) -> None:
     # The app's background IV collector otherwise fetches MOEX even in offline tests.
@@ -285,7 +298,10 @@ def test_sandbox_sber_portfolio_and_flatten(
         settings,
         vault=vault,
         tinvest_transport=_make_tinvest_transport(
-            sandbox_inventory=inventory, sandbox_orders=orders
+            sandbox_inventory=inventory,
+            sandbox_orders=orders,
+            sandbox_lookup_lot=lookup_lot,
+            sandbox_recheck_inventory=recheck_inventory,
         ),
         allow_live_moex=False,
     )
@@ -315,6 +331,10 @@ def test_sandbox_sber_portfolio_and_flatten(
             assert order["quantity"] == "1"
             assert order["direction"] == "ORDER_DIRECTION_SELL"
             assert client.get("/api/v1/portfolio").json()["positions"] == []
+        elif recheck_inventory is not None:
+            detail = response.json()["detail"]
+            assert "Недостаточно бумаг SBER: к продаже 10 шт., в наличии 5 шт." in detail
+            assert orders == []
         else:
             assert "(5 шт.)" in response.json()["detail"]
             assert orders == []
