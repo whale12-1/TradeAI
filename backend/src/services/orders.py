@@ -37,6 +37,7 @@ from src.domain.models import (
     ZERO,
     ActiveOrder,
     BrokerMode,
+    Orderbook,
     OrderSide,
     OrderType,
     OrderUpdateEvent,
@@ -514,51 +515,46 @@ class OrderDiffService:
         self,
         evaluation: OrderDiffEvaluation,
         checks: list[RiskCheckItem],
+        orderbook: Orderbook | None = None,
     ) -> tuple[list[RiskCheckItem], RiskCheckSeverity, dict[str, Any]]:
         wide_feed = getattr(self._hub, "_wide_feed", None)
         get_instrument = getattr(wide_feed, "get_instrument", None)
         wide = get_instrument(evaluation.ticker) if callable(get_instrument) else None
         exchange = build_exchange_spec(evaluation.ticker, wide)
         updated = list(checks)
-        if not exchange.market_data_stale:
-            above = (
-                exchange.price_limit_up is not None
-                and evaluation.entry_price > exchange.price_limit_up
-            )
-            below = (
-                exchange.price_limit_down is not None
-                and evaluation.entry_price < exchange.price_limit_down
-            )
-            if above or below:
-                updated.append(
-                    RiskCheckItem(
-                        code="PRICE_LIMIT_BREACH",
-                        severity="BLOCK",
-                        message="Цена заявки находится за подтверждёнными планками MOEX.",
-                        details={
-                            "price": format(evaluation.entry_price, "f"),
-                            "price_limit_up": (
-                                format(exchange.price_limit_up, "f")
-                                if exchange.price_limit_up is not None
-                                else None
-                            ),
-                            "price_limit_down": (
-                                format(exchange.price_limit_down, "f")
-                                if exchange.price_limit_down is not None
-                                else None
-                            ),
-                        },
-                    )
+        upper = None if exchange.market_data_stale else exchange.price_limit_up
+        lower = None if exchange.market_data_stale else exchange.price_limit_down
+        if orderbook is not None and orderbook.price_limits_as_of is not None:
+            age = utc_now() - _ensure_utc(orderbook.price_limits_as_of)
+            if 0 <= age.total_seconds() <= 120:
+                if upper is None:
+                    upper = orderbook.price_limit_up
+                if lower is None:
+                    lower = orderbook.price_limit_down
+        if (upper is not None and evaluation.entry_price > upper) or (
+            lower is not None and evaluation.entry_price < lower
+        ):
+            updated.append(
+                RiskCheckItem(
+                    code="PRICE_LIMIT_BREACH",
+                    severity="BLOCK",
+                    message="Цена заявки находится за подтверждёнными планками MOEX.",
+                    details={
+                        "price": format(evaluation.entry_price, "f"),
+                        "price_limit_up": _opt_dec_str(upper),
+                        "price_limit_down": _opt_dec_str(lower),
+                    },
                 )
-            if exchange.is_discrete_auction is True:
-                updated.append(
-                    RiskCheckItem(
-                        code="DISCRETE_AUCTION",
-                        severity="WARN",
-                        message="MOEX подтверждает режим дискретного аукциона.",
-                        details={"trading_status": exchange.trading_status},
-                    )
+            )
+        if not exchange.market_data_stale and exchange.is_discrete_auction is True:
+            updated.append(
+                RiskCheckItem(
+                    code="DISCRETE_AUCTION",
+                    severity="WARN",
+                    message="MOEX подтверждает режим дискретного аукциона.",
+                    details={"trading_status": exchange.trading_status},
                 )
+            )
         return updated, _compute_verdict(updated), exchange.model_dump(mode="json")
 
     def _apply_tif_checks(
@@ -1005,13 +1001,23 @@ class OrderDiffService:
             session.refresh(row)
             return _record_to_limits(row)
 
-    async def _resolve_spread_abs(self, ticker: str) -> Decimal | None:
+    async def _resolve_risk_orderbook(self, ticker: str) -> Orderbook | None:
         try:
-            ob = await self._hub.get_orderbook(ticker, depth=5)
-            if ob.spread_abs is not None and ob.spread_abs > ZERO:
-                return q2(ob.spread_abs)
+            return await self._hub.get_orderbook(ticker, depth=5)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Orderbook spread lookup skipped for %s: %s", ticker, exc)
+            logger.debug(
+                "Risk orderbook lookup skipped for %s: %s", ticker, redact_secrets(str(exc))
+            )
+        return None
+
+    @staticmethod
+    def _risk_spread_abs(orderbook: Orderbook | None) -> Decimal | None:
+        if (
+            orderbook is not None
+            and orderbook.spread_abs is not None
+            and orderbook.spread_abs > ZERO
+        ):
+            return q2(orderbook.spread_abs)
         return None
 
     async def _resolve_entry_price(
@@ -1137,7 +1143,8 @@ class OrderDiffService:
             resolved_price = await self._resolve_entry_price(parsed.ticker, portfolio)
 
         effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
-        spread_abs = await self._resolve_spread_abs(parsed.ticker)
+        orderbook = await self._resolve_risk_orderbook(parsed.ticker)
+        spread_abs = self._risk_spread_abs(orderbook)
         pre_atr, pre_corrs = self._pre_trade_inputs(parsed.ticker, portfolio)
         active_news_shock = self._lookup_active_news_shock(parsed.ticker)
         meta = DEFAULT_TICKER_META.get(parsed.ticker.upper())
@@ -1164,7 +1171,7 @@ class OrderDiffService:
         evaluation.time_in_force = parsed.time_in_force
         checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
         checks, verdict = self._apply_tif_checks(evaluation, checks)
-        checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
+        checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks, orderbook)
         if evaluation.pre_trade_checks is None:
             evaluation.pre_trade_checks = {}
         evaluation.pre_trade_checks["exchange"] = exchange_spec
@@ -1351,7 +1358,8 @@ class OrderDiffService:
                 resolved_price = await self._resolve_entry_price(recheck_req.ticker, portfolio)
 
             effective_now = _ensure_utc(now_utc) if now_utc is not None else utc_now()
-            spread_abs = await self._resolve_spread_abs(recheck_req.ticker)
+            orderbook = await self._resolve_risk_orderbook(recheck_req.ticker)
+            spread_abs = self._risk_spread_abs(orderbook)
             pre_atr, pre_corrs = self._pre_trade_inputs(recheck_req.ticker, portfolio)
             active_news_shock = self._lookup_active_news_shock(recheck_req.ticker)
             meta = DEFAULT_TICKER_META.get(recheck_req.ticker.upper())
@@ -1378,7 +1386,9 @@ class OrderDiffService:
             evaluation.time_in_force = recheck_req.time_in_force
             checks, verdict, noise_metrics = self._apply_stop_noise(evaluation)
             checks, verdict = self._apply_tif_checks(evaluation, checks)
-            checks, verdict, exchange_spec = self._apply_exchange_checks(evaluation, checks)
+            checks, verdict, exchange_spec = self._apply_exchange_checks(
+                evaluation, checks, orderbook
+            )
             if evaluation.pre_trade_checks is None:
                 evaluation.pre_trade_checks = {}
             evaluation.pre_trade_checks["exchange"] = exchange_spec

@@ -3,9 +3,14 @@ import { LiveLockError, options } from "./safety.mjs";
 import { assertReconciled, browserLaunch, createRuntime, redact, requireSandboxToken } from "./runtime.mjs";
 import { executionWindow } from "./moex-schedule.mjs";
 import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } from "./oracles.mjs";
-import { personas } from "./personas.mjs";
+import { personas, prepareScalper } from "./personas.mjs";
 
 class RecoveryError extends Error {}
+
+async function openTerminal(page) {
+  await page.getByTestId("workspace-tab-ws_trading").click({ timeout: 30_000 });
+  await page.getByTestId("watchlist-row-SBER").waitFor({ timeout: 30_000 });
+}
 
 async function guarded(task, signal) {
   signal.throwIfAborted();
@@ -32,6 +37,7 @@ async function supervise(config) {
   const deadline = config.durationMin ? started + config.durationMin * 60_000 : Infinity;
   const cap = config.cycles || (config.durationMin ? Infinity : 1);
   const restarts = [];
+  let uiRetries = 0;
   let cycles = 0;
   let browser;
   let context;
@@ -119,11 +125,34 @@ async function supervise(config) {
           context.on("page", (tab) => tab.on("crash", () => epoch.abort(new RecoveryError("Browser page crashed"))));
           page = await context.newPage();
           monitorPage(page, noise);
-          await guarded(() => page.goto(runtime.appUrl, { waitUntil: "domcontentloaded" }), signal);
-          await guarded(() => page.getByTestId("watchlist-row-SBER").waitFor({ timeout: 30_000 }), signal);
+          try {
+            await guarded(() => page.goto(runtime.appUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }), signal);
+            await guarded(() => openTerminal(page), signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error.name !== "TimeoutError") throw error;
+            await report.record("supervisor", "P1_UI_TIMEOUT", error, page);
+            await context.close();
+            context = page = undefined;
+            // No persona has run in this cycle. Verify the prior cycle's state
+            // before replacing the browser context; do not resume if uncertain.
+            await cancelOutstanding();
+            await runtime.request("/broker/reconcile", { method: "POST" });
+            const clean = await runtime.health();
+            assertReconciled(clean);
+            if (clean.kill_switch_active !== false || (await runtime.request("/orders/active")).length) {
+              throw new Error("Execution state not clean after UI timeout; stopping");
+            }
+            if (++uiRetries > 5) throw new Error("Consecutive UI retry budget exhausted (5)");
+            recovered += 1;
+            await sleep(2000, undefined, { signal });
+            continue;
+          }
+          uiRetries = 0;
           const pid = runtime.backendPid();
           if (pid) console.log(`QA cycle ${cycles + 1} ready; backend PID ${pid}`);
           for (const [name, run] of Object.entries(personas)) {
+            if (name === "scalper" && window.allowExecution) await prepareScalper(runtime, config);
             const current = await guarded(health, signal);
             const exposure = async () => JSON.stringify((await runtime.request("/portfolio")).positions
               .map(({ ticker, quantity }) => [ticker, quantity]).sort());
@@ -145,6 +174,7 @@ async function supervise(config) {
               }
               // Reset UI before the next persona, which must not inherit a half-open modal.
               await guarded(() => page.reload({ waitUntil: "domcontentloaded" }), signal);
+              if (name === "scalper") await guarded(() => openTerminal(page), signal);
             }
           }
           await context.close();

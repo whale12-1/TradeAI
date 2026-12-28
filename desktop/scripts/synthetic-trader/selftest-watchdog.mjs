@@ -90,12 +90,12 @@ try {
     if (pids.length === 1) await killTree(pid);
   });
   assert.equal(crash.code, 1, "A recovered P0 still gives the supervisor a nonzero exit");
-  assert.equal(pids.length, 2);
-  assert.notEqual(pids[0], pids[1]);
   const summary = JSON.parse(await read(reports, "session_summary.json"));
   const incidents = JSON.parse(await read(reports, "latest_incidents.json"));
   assert.deepEqual([summary.mode, summary.cycles, summary.recovered, summary.incidents, summary.stopped_by_signal],
     ["paper", 1, 1, 1, false], JSON.stringify(incidents.map(({ category, persona, message }) => ({ category, persona, message }))));
+  assert.equal(pids.length, 2);
+  assert.notEqual(pids[0], pids[1]);
   const [incident] = incidents;
   assert.equal(incident.category, category);
   assert.equal(incident.occurrences, 1);

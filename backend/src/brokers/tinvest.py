@@ -1383,6 +1383,18 @@ class TInvestAdapter:
         asks = _parse_levels(data.get("asks"))
         spread_abs, spread_pct = compute_spread(bids, asks)
 
+        upper = parse_quotation(data.get("limitUp"))
+        lower = parse_quotation(data.get("limitDown"))
+        upper = upper if upper is not None and upper.is_finite() and upper > 0 else None
+        lower = lower if lower is not None and lower.is_finite() and lower > 0 else None
+        if upper is not None and lower is not None and lower > upper:
+            upper = lower = None
+        raw_ts = data.get("orderbookTs")
+        try:
+            limits_as_of = datetime.fromisoformat(raw_ts) if isinstance(raw_ts, str) else None
+        except ValueError:
+            limits_as_of = None
+
         return Orderbook(
             ticker=symbol,
             bids=bids,
@@ -1391,6 +1403,9 @@ class TInvestAdapter:
             spread_pct=spread_pct,
             updated_at=datetime.now(tz=UTC),
             source="tinvest_live",
+            price_limit_up=upper,
+            price_limit_down=lower,
+            price_limits_as_of=limits_as_of,
         )
 
     async def get_candles(

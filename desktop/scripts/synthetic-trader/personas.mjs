@@ -15,6 +15,24 @@ const draft = (runtime, order_type, limit_price, side = "buy") => post(runtime, 
 const approve = (runtime, diff, extra) => post(runtime, `/orders/diffs/${diff.id}/approve`, undefined, extra);
 const positions = async (runtime) => (await runtime.request("/portfolio")).positions;
 const lots = async (runtime) => (await positions(runtime)).find((p) => p.ticker === ticker)?.lots ?? 0;
+const isFlat = async (runtime) => !(await positions(runtime)).some((p) => p.ticker === ticker && p.quantity !== 0);
+
+export async function prepareScalper(runtime, config) {
+  if (config.mode !== "tinvest_sandbox" || await isFlat(runtime)) return;
+  const health = await runtime.health(); // Verifies local and remote Live Lock.
+  assertReconciled(health);
+  check(health.kill_switch_active === false, "Kill Switch active; refusing sandbox clean start");
+  check(executionWindow(health, config).allowRoundTrip, "Cannot flatten residual sandbox SBER outside open trading hours");
+  check(!(await runtime.request("/orders/active")).some((order) => order.ticker === ticker),
+    "Cannot flatten residual sandbox SBER with active SBER orders");
+  console.log("QA clean start: flattening residual tinvest_sandbox SBER via /orders/flatten/SBER");
+  await post(runtime, `/orders/flatten/${ticker}`);
+  await expect.poll(() => isFlat(runtime), { timeout: 15_000 }).toBe(true);
+  const verified = await runtime.health();
+  assertReconciled(verified);
+  check(verified.kill_switch_active === false, "Kill Switch active after sandbox clean start");
+  console.log("QA clean start: tinvest_sandbox SBER verified flat");
+}
 
 async function book(runtime) {
   const { bids, asks } = await runtime.request(`/market/${ticker}/orderbook?depth=10`);
@@ -31,7 +49,7 @@ async function scalper({ page, runtime, config, window }) {
   }
   if (!window.allowExecution) return;
   const baseline = await lots(runtime);
-  check(config.mode === "paper" || baseline === 0, "Expected flat sandbox SBER before scalper");
+  check(config.mode === "paper" || await isFlat(runtime), "Expected flat sandbox SBER before scalper");
   try {
     const { entry } = await book(runtime);
     const limit = await approve(runtime, await draft(runtime, "LIMIT", entry));
@@ -57,8 +75,8 @@ async function scalper({ page, runtime, config, window }) {
     await post(runtime, "/orders/cancel-all");
     const size = await lots(runtime);
     if (size > baseline && config.mode === "paper") await approve(runtime, await draft(runtime, "MARKET", undefined, "sell"));
-    if (size === 1 && config.mode === "tinvest_sandbox") await post(runtime, `/orders/flatten/${ticker}`);
-    await expect.poll(() => lots(runtime)).toBe(baseline);
+    if (config.mode === "tinvest_sandbox") await prepareScalper(runtime, config);
+    else await expect.poll(() => lots(runtime)).toBe(baseline);
   }
 }
 

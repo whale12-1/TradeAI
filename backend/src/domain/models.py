@@ -141,6 +141,9 @@ class Orderbook(DecimalModel):
     spread_pct: Decimal | None = None
     updated_at: datetime
     source: str = "simulated"
+    price_limit_up: Decimal | None = None
+    price_limit_down: Decimal | None = None
+    price_limits_as_of: datetime | None = None
 
 
 class TapePrint(DecimalModel):

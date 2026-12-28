@@ -219,6 +219,9 @@ def _make_tinvest_transport(
             return httpx.Response(
                 200,
                 json={
+                    "limitUp": {"units": "330", "nano": 10000000},
+                    "limitDown": {"units": "270", "nano": 10000000},
+                    "orderbookTs": datetime.now(UTC).isoformat(),
                     "bids": [
                         {"price": {"units": "291", "nano": 900000000}, "quantity": 15},
                         {"price": {"units": "291", "nano": 800000000}, "quantity": 30},
@@ -315,6 +318,44 @@ def test_sandbox_sber_portfolio_and_flatten(
         else:
             assert "(5 шт.)" in response.json()["detail"]
             assert orders == []
+
+
+@pytest.mark.parametrize(("price", "breach"), [("0.01", True), ("330.02", True), ("270.01", False)])
+def test_sandbox_draft_uses_broker_price_limits_without_moex_iss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, price: str, breach: bool
+) -> None:
+    monkeypatch.setattr(OptionsChainService, "_fetch_live_payload", lambda self: {})
+    vault = InMemoryVault()
+    vault.set_token(vault_key_for_mode(BrokerMode.TINVEST_SANDBOX), FAKE_SANDBOX_TOKEN)
+    app = create_app(
+        Settings(data_dir=tmp_path, default_broker_mode="tinvest_sandbox"),
+        vault=vault,
+        tinvest_transport=_make_tinvest_transport(),
+        allow_live_moex=False,
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/orders/diffs",
+            json={
+                "ticker": "SBER",
+                "side": "buy",
+                "order_type": "LIMIT",
+                "lots": 1,
+                "limit_price": price,
+                "source": "manual_ticket",
+            },
+        )
+        assert response.status_code in (200, 201), response.text
+        view = response.json()
+        codes = {item["code"] for item in view["checks"] if item["severity"] == "BLOCK"}
+        assert ("PRICE_LIMIT_BREACH" in codes) is breach
+        if breach:
+            assert view["verdict"] == "BLOCK"
+            response = client.post(f"/api/v1/orders/diffs/{view['id']}/approve")
+            assert response.status_code == 409, response.text
+            blocked = response.json()["diff"]
+            assert blocked["execution"] is None
+            assert any(item["code"] == "PRICE_LIMIT_BREACH" for item in blocked["checks"])
 
 
 def test_in_memory_vault_lifecycle() -> None:
