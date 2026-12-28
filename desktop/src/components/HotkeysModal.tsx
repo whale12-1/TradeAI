@@ -69,6 +69,7 @@ export function HotkeysModal({
           </div>
           <button
             type="button"
+            data-testid="hotkeys-close-btn"
             onClick={onClose}
             aria-label="Закрыть настройки горячих клавиш"
             className="h-6 w-6 rounded hover:bg-white/[0.08] flex items-center justify-center text-[#A1A1AA] cursor-pointer"
@@ -162,7 +163,7 @@ export function HotkeysModal({
               Сохранить
             </button>
           </div>
-          {onOpenEditor && <button type="button" onClick={onOpenEditor} className="text-[10.5px] text-[#A1A1AA] hover:text-[#FAFAFA]">Открыть редактор и настройки</button>}
+          {onOpenEditor && <button type="button" data-testid="hotkeys-edit-btn" onClick={onOpenEditor} className="text-[10.5px] text-[#A1A1AA] hover:text-[#FAFAFA]">Открыть редактор и настройки</button>}
         </div>
       </div>
     </div>

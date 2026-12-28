@@ -1,0 +1,3365 @@
+[
+  {
+    "id": "watchlist-sync",
+    "tier": "T1_CORE",
+    "surface_id": "order_ticket",
+    "action": "sync symbol",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "watchlist-row-*",
+    "expected_outcome": "Chart and ticket show selected symbol",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "passive-cancel",
+    "tier": "T1_CORE",
+    "surface_id": "orders",
+    "action": "cancel resting LIMIT",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "POST /orders/{id}/cancel",
+    "expected_outcome": "Observed resting one-lot LIMIT disappears after successful cancel",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "paper-market",
+    "tier": "T1_CORE",
+    "surface_id": "orders",
+    "action": "market round trip",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "POST /orders/diffs/{id}/approve + GET /portfolio",
+    "expected_outcome": "SBER lots increase and are restored",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "sandbox-sber-fill",
+    "tier": "T1_CORE",
+    "surface_id": "orders",
+    "action": "confirm SBER market fill",
+    "modes": [
+      "tinvest_sandbox"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "POST /orders/diffs/{id}/approve + GET /portfolio",
+    "expected_outcome": "Sandbox SBER lots increase and cleanup verifies flat",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "oto-ui-config",
+    "tier": "T1_CORE",
+    "surface_id": "order_ticket",
+    "action": "configure OTO",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ticket-oto-toggle",
+    "expected_outcome": "OTO venue badge displays terminal and broker server",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "oto-api-arm",
+    "tier": "T1_CORE",
+    "surface_id": "oto",
+    "action": "arm passive OTO",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "POST /orders/oto",
+    "expected_outcome": "ARMED_WAITING_FILL",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "kill-switch",
+    "tier": "T1_CORE",
+    "surface_id": "kill_switch",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "kill-switch-btn + soak health and inbox",
+    "expected_outcome": "Active; no open orders or armed OTO; new P0 event",
+    "required_evidence": "ui+api",
+    "implemented": true
+  },
+  {
+    "id": "notification-read-close",
+    "tier": "T1_CORE",
+    "surface_id": "notification_center",
+    "action": "read and dismiss",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "topbar-notifications-btn + notif-mark-all-read-btn + Escape + workspace tab click",
+    "expected_outcome": "Unread badge clears; Escape and a real workspace tab click each dismiss the drawer",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "mcp-origin-discovery",
+    "tier": "T1_CORE",
+    "surface_id": "mcp",
+    "action": "discover and reject foreign origin",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "POST /mcp",
+    "expected_outcome": "Discovery names TradeCursor and foreign origin returns 403",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "ai-to-money-mcp",
+    "tier": "T1_CORE",
+    "surface_id": "ai_to_money",
+    "action": "reject mutation",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "POST /mcp tools/call place_order",
+    "expected_outcome": "Mutating tool rejected with -32601",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "rumor-priority-guard",
+    "tier": "T1_CORE",
+    "surface_id": "notification_center",
+    "action": "prevent rumor P0",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "GET news stories and notification inbox",
+    "expected_outcome": "Seeded rumor exists without a P0 inbox row",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "reconciliation",
+    "tier": "T1_CORE",
+    "surface_id": "reconciliation",
+    "action": "reconcile",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "POST /broker/reconcile + soak health",
+    "expected_outcome": "OK with zero discrepancies and reconciled health",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "live-lock-health",
+    "tier": "T1_CORE",
+    "surface_id": "live_lock",
+    "action": "verify remote mode and lock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "GET /diagnostics/soak-health",
+    "expected_outcome": "Expected mode and live_trading_enabled=false",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "paper-risk-block",
+    "tier": "T1_CORE",
+    "surface_id": "risk_first",
+    "action": "block oversized draft and approval",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "POST /orders/diffs and approve + GET /transactions",
+    "expected_outcome": "409 with risk block and matching ledger; no execution",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "sandbox-price-limit",
+    "tier": "T1_CORE",
+    "surface_id": "price_limit",
+    "action": "reject off-band limit",
+    "modes": [
+      "tinvest_sandbox"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "POST /orders/diffs and approve + GET /transactions",
+    "expected_outcome": "PRICE_LIMIT_BREACH at draft and approval; matching ledger; no execution",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "ticket-submit",
+    "tier": "T1_CORE",
+    "surface_id": "order_ticket",
+    "action": "submit order",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-order-ticket-btn then confirm ticket",
+    "expected_outcome": "Manual ticket creates matching order",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "dom-preview",
+    "tier": "T1_CORE",
+    "surface_id": "dom_pro",
+    "action": "preview",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "click DOM price in Preview mode",
+    "expected_outcome": "Draft is shown without execution",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "dom-one-click",
+    "tier": "T1_CORE",
+    "surface_id": "dom_pro",
+    "action": "one click",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "click DOM price in 1-Click mode",
+    "expected_outcome": "Allowed manual order is recorded",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "risk-first-ui",
+    "tier": "T1_CORE",
+    "surface_id": "risk_first",
+    "action": "inspect risk block",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "preview oversized order in ticket",
+    "expected_outcome": "Risk reason shown and approval blocked",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "drag-replace",
+    "tier": "T1_CORE",
+    "surface_id": "dom_pro",
+    "action": "drag replace",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "drag resting order to another price",
+    "expected_outcome": "Order moves to requested tick",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "drag-cancel",
+    "tier": "T1_CORE",
+    "surface_id": "dom_pro",
+    "action": "cancel via DOM",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "cancel resting DOM order",
+    "expected_outcome": "Order disappears from DOM and active orders",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "oto-ui-submit",
+    "tier": "T1_CORE",
+    "surface_id": "oto",
+    "action": "submit via ticket",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "confirm configured OTO in manual ticket",
+    "expected_outcome": "Parent is armed from real UI submit",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "oto-fill-protection",
+    "tier": "T1_CORE",
+    "surface_id": "oto",
+    "action": "verify fill protection",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "submit controlled paper OTO and observe fill",
+    "expected_outcome": "Protective legs activate only after entry fill",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "live-lock-ui",
+    "tier": "T1_CORE",
+    "surface_id": "live_lock",
+    "action": "verify disabled live controls",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "inspect execution controls in locked mode",
+    "expected_outcome": "No live 1-Click control is enabled",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "ai-to-money-draft",
+    "tier": "T1_CORE",
+    "surface_id": "ai_to_money",
+    "action": "verify draft-only AI flow",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ask Copilot for order and inspect artifacts",
+    "expected_outcome": "Draft only; no order until manual approval",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqbr-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQBR",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "select TQBR instrument or board view",
+    "expected_outcome": "SBER lot and price tick",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqbr-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQBR",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "equity",
+    "selector_or_gesture": "submit TQBR from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqob-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQOB",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "ofz",
+    "selector_or_gesture": "select TQOB instrument or board view",
+    "expected_outcome": "OFZ quote and accrued interest",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqob-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQOB",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "ofz",
+    "selector_or_gesture": "submit TQOB from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqcb-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQCB",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "corporate_bond",
+    "selector_or_gesture": "select TQCB instrument or board view",
+    "expected_outcome": "corporate bond quote and accrued interest",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqcb-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQCB",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "corporate_bond",
+    "selector_or_gesture": "submit TQCB from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqtf-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQTF",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "etf",
+    "selector_or_gesture": "select TQTF instrument or board view",
+    "expected_outcome": "ETF quote and lot",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "tqtf-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQTF",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "etf",
+    "selector_or_gesture": "submit TQTF from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rfud-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "RFUD",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "futures",
+    "selector_or_gesture": "select RFUD instrument or board view",
+    "expected_outcome": "perpetual and front-month quotes",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rfud-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "RFUD",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "futures",
+    "selector_or_gesture": "submit RFUD from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "spbdmfut-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "SPBDMFUT",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "neo_asset",
+    "selector_or_gesture": "select SPBDMFUT instrument or board view",
+    "expected_outcome": "neo-asset contract metadata",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "spbdmfut-paper-order",
+    "tier": "T2_ASSETS",
+    "surface_id": "SPBDMFUT",
+    "action": "paper order",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": "neo_asset",
+    "selector_or_gesture": "submit SPBDMFUT from manual ticket",
+    "expected_outcome": "Paper order matches board, lot and step",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "ropd-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "ROPD",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "option",
+    "selector_or_gesture": "select ROPD instrument or board view",
+    "expected_outcome": "read-only chain, IV, Greeks and payoff with no execution controls",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sndx-inspect",
+    "tier": "T2_ASSETS",
+    "surface_id": "SNDX",
+    "action": "inspect board",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "index",
+    "selector_or_gesture": "select SNDX instrument or board view",
+    "expected_outcome": "market data only with no execution controls",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "ofz-calculator",
+    "tier": "T2_ASSETS",
+    "surface_id": "TQOB",
+    "action": "calculate NKD/YTM",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "ofz",
+    "selector_or_gesture": "enter price in OFZ calculator",
+    "expected_outcome": "NKD and YTM shown and match API",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rfud-cnyrubf",
+    "tier": "T2_ASSETS",
+    "surface_id": "RFUD",
+    "action": "verify CNYRUBF specification",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": "futures",
+    "selector_or_gesture": "select CNYRUBF; open contract spec",
+    "expected_outcome": "GO, price step and step value match spec",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "ws_trading-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_trading",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_trading",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "ws_quik_table-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_quik_table",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_quik_table",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "ws_bonds-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_bonds",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_bonds",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "ws_analytics-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_analytics",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_analytics",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ws_autopilot-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_autopilot",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_autopilot",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "ws_options-open",
+    "tier": "T3_SURFACES",
+    "surface_id": "ws_options",
+    "action": "activate",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace-tab-ws_options",
+    "expected_outcome": "Tab has aria-current=page",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-copilot",
+    "tier": "T3_SURFACES",
+    "surface_id": "screener",
+    "action": "open Copilot composer",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "screener-action-copilot-* then fill copilot-input",
+    "expected_outcome": "Composer accepts typed prompt; no submit",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "copilot-sse-api",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "stream directly",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "POST /api/v1/ai/stream via fetch",
+    "expected_outcome": "Successful event-stream response contains done event",
+    "required_evidence": "api",
+    "implemented": true
+  },
+  {
+    "id": "news-filter-sources",
+    "tier": "T3_SURFACES",
+    "surface_id": "news",
+    "action": "filter and inspect sources",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "focus-widget event + news-hide-rumors-toggle + news-sources-toggle-btn",
+    "expected_outcome": "Rumor toggle changes seeded card count and sources panel opens",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "autopilot-shadow-menu",
+    "tier": "T3_SURFACES",
+    "surface_id": "autopilot",
+    "action": "inspect SHADOW presets",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "autopilot-presets-dropdown-btn",
+    "expected_outcome": "Both preset labels are SHADOW; structural title references H07",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "copilot-detached-url",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "open detached route",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "navigate to ?detached=1&widget=copilot",
+    "expected_outcome": "Composer visible at exact detached URL; no tear-off click",
+    "required_evidence": "ui",
+    "implemented": true
+  },
+  {
+    "id": "workspace-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "workspace",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace menu: create",
+    "expected_outcome": "New custom workspace is selectable",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "workspace-preset",
+    "tier": "T3_SURFACES",
+    "surface_id": "workspace",
+    "action": "preset",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace menu: preset",
+    "expected_outcome": "Preset panels load",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "workspace-reset",
+    "tier": "T3_SURFACES",
+    "surface_id": "workspace",
+    "action": "reset",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "workspace menu: reset",
+    "expected_outcome": "Default layout is restored",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add chart",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close chart",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize chart",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link chart",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off chart",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.chart",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock chart",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add dom_pro",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close dom_pro",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize dom_pro",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link dom_pro",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off dom_pro",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "dom_pro-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.dom_pro",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock dom_pro",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add orderbook_tape",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close orderbook_tape",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize orderbook_tape",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link orderbook_tape",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off orderbook_tape",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orderbook_tape-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orderbook_tape",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock orderbook_tape",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add watchlist",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close watchlist",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize watchlist",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link watchlist",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off watchlist",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "watchlist-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.watchlist",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock watchlist",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add portfolio",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close portfolio",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize portfolio",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link portfolio",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off portfolio",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "portfolio-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.portfolio",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock portfolio",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add screener",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close screener",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize screener",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link screener",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off screener",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "screener-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.screener",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock screener",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add bonds",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close bonds",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize bonds",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link bonds",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off bonds",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "bonds-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.bonds",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock bonds",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add options",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close options",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize options",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link options",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off options",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "options-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.options",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock options",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add orders_stops",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close orders_stops",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize orders_stops",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link orders_stops",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off orders_stops",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "orders_stops-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.orders_stops",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock orders_stops",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add pocket",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close pocket",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize pocket",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link pocket",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off pocket",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "pocket-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.pocket",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock pocket",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add journal",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close journal",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize journal",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link journal",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off journal",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "journal-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.journal",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock journal",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add news",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close news",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize news",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link news",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off news",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "news-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.news",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock news",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add autopilot",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close autopilot",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize autopilot",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link autopilot",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off autopilot",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "autopilot-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.autopilot",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock autopilot",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add copilot",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close copilot",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize copilot",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link copilot",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off copilot",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "copilot-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.copilot",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock copilot",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-add",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "add",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: add ai_widget",
+    "expected_outcome": "Panel appears",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-close",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "close",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: close ai_widget",
+    "expected_outcome": "Panel is removed",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-maximize",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "maximize",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: maximize ai_widget",
+    "expected_outcome": "Panel occupies its group area",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-link",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "link",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: link ai_widget",
+    "expected_outcome": "Linked symbol updates propagate",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-tear-off",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "tear-off",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: tear-off ai_widget",
+    "expected_outcome": "Detached window opens or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "ai_widget-widget-redock",
+    "tier": "T3_SURFACES",
+    "surface_id": "dockview.ai_widget",
+    "action": "redock",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "widget catalog/tab menu: redock ai_widget",
+    "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-timeframe",
+    "tier": "T3_SURFACES",
+    "surface_id": "chart",
+    "action": "timeframe",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart timeframe control or canvas gesture",
+    "expected_outcome": "Series switches timeframe",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-pan",
+    "tier": "T3_SURFACES",
+    "surface_id": "chart",
+    "action": "pan",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart pan control or canvas gesture",
+    "expected_outcome": "Visible range shifts",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-zoom",
+    "tier": "T3_SURFACES",
+    "surface_id": "chart",
+    "action": "zoom",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart zoom control or canvas gesture",
+    "expected_outcome": "Visible range scales",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-replay",
+    "tier": "T3_SURFACES",
+    "surface_id": "chart",
+    "action": "replay",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart replay control or canvas gesture",
+    "expected_outcome": "Replay advances historical cursor",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "chart-multi-chart",
+    "tier": "T3_SURFACES",
+    "surface_id": "chart",
+    "action": "multi-chart",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart multi-chart control or canvas gesture",
+    "expected_outcome": "Additional charts render and synchronize",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "horizontal_level-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.horizontal_level",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: create horizontal_level",
+    "expected_outcome": "Drawing rendered and saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "horizontal_level-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.horizontal_level",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: read horizontal_level",
+    "expected_outcome": "Saved drawing renders with expected coordinates",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "horizontal_level-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.horizontal_level",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: update horizontal_level",
+    "expected_outcome": "Edited coordinates are saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "horizontal_level-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.horizontal_level",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: delete horizontal_level",
+    "expected_outcome": "Drawing removed from chart and storage",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "horizontal_level-reload",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.horizontal_level",
+    "action": "reload",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: reload horizontal_level",
+    "expected_outcome": "Drawing survives page reload",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "trendline-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.trendline",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: create trendline",
+    "expected_outcome": "Drawing rendered and saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "trendline-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.trendline",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: read trendline",
+    "expected_outcome": "Saved drawing renders with expected coordinates",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "trendline-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.trendline",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: update trendline",
+    "expected_outcome": "Edited coordinates are saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "trendline-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.trendline",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: delete trendline",
+    "expected_outcome": "Drawing removed from chart and storage",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "trendline-reload",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.trendline",
+    "action": "reload",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: reload trendline",
+    "expected_outcome": "Drawing survives page reload",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "parallel_channel-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.parallel_channel",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: create parallel_channel",
+    "expected_outcome": "Drawing rendered and saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "parallel_channel-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.parallel_channel",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: read parallel_channel",
+    "expected_outcome": "Saved drawing renders with expected coordinates",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "parallel_channel-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.parallel_channel",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: update parallel_channel",
+    "expected_outcome": "Edited coordinates are saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "parallel_channel-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.parallel_channel",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: delete parallel_channel",
+    "expected_outcome": "Drawing removed from chart and storage",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "parallel_channel-reload",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.parallel_channel",
+    "action": "reload",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: reload parallel_channel",
+    "expected_outcome": "Drawing survives page reload",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rectangle-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.rectangle",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: create rectangle",
+    "expected_outcome": "Drawing rendered and saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rectangle-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.rectangle",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: read rectangle",
+    "expected_outcome": "Saved drawing renders with expected coordinates",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rectangle-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.rectangle",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: update rectangle",
+    "expected_outcome": "Edited coordinates are saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rectangle-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.rectangle",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: delete rectangle",
+    "expected_outcome": "Drawing removed from chart and storage",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "rectangle-reload",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.rectangle",
+    "action": "reload",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: reload rectangle",
+    "expected_outcome": "Drawing survives page reload",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "fib_retracement-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.fib_retracement",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: create fib_retracement",
+    "expected_outcome": "Drawing rendered and saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "fib_retracement-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.fib_retracement",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: read fib_retracement",
+    "expected_outcome": "Saved drawing renders with expected coordinates",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "fib_retracement-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.fib_retracement",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: update fib_retracement",
+    "expected_outcome": "Edited coordinates are saved",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "fib_retracement-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.fib_retracement",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: delete fib_retracement",
+    "expected_outcome": "Drawing removed from chart and storage",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "fib_retracement-reload",
+    "tier": "T3_SURFACES",
+    "surface_id": "drawing.fib_retracement",
+    "action": "reload",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart drawing toolbar/canvas: reload fib_retracement",
+    "expected_outcome": "Drawing survives page reload",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "indicator-preset-create",
+    "tier": "T3_SURFACES",
+    "surface_id": "indicator_presets",
+    "action": "create",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "chart-indicator-preset-save-btn",
+    "expected_outcome": "Preset appears in selector",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "indicator-preset-read",
+    "tier": "T3_SURFACES",
+    "surface_id": "indicator_presets",
+    "action": "read",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "select saved indicator preset",
+    "expected_outcome": "Saved indicators render",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "indicator-preset-update",
+    "tier": "T3_SURFACES",
+    "surface_id": "indicator_presets",
+    "action": "update",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "edit the saved indicator preset",
+    "expected_outcome": "Changes persist",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "indicator-preset-delete",
+    "tier": "T3_SURFACES",
+    "surface_id": "indicator_presets",
+    "action": "delete",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "delete user indicator preset",
+    "expected_outcome": "Preset is removed",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-send",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "send real UI message",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "copilot-input then composer send",
+    "expected_outcome": "Assistant response renders from stream",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-custom-slash",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run custom playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /<slug> and send",
+    "expected_outcome": "Custom playbook result renders",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-mentions",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "insert mention",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "copilot-mention-option-*",
+    "expected_outcome": "Token inserted and linked context submitted",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-visibility",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "exclude hidden widget",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle ai_visible=false then send",
+    "expected_outcome": "Hidden widget excluded from request context",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-citations",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "inspect citation",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "click citation chip",
+    "expected_outcome": "Evidence preview renders",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-pin",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "pin artifact",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "click artifact pin",
+    "expected_outcome": "Pinned artifact opens as widget",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-feedback",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "submit feedback",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "click feedback controls",
+    "expected_outcome": "Feedback is persisted",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-morning",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /утро in copilot-input then send",
+    "expected_outcome": "Playbook утро runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-review",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /разбор-дня in copilot-input then send",
+    "expected_outcome": "Playbook разбор-дня runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-screener",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /скринер in copilot-input then send",
+    "expected_outcome": "Playbook скринер runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-quant",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /квант in copilot-input then send",
+    "expected_outcome": "Playbook квант runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-tactical",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /тактика in copilot-input then send",
+    "expected_outcome": "Playbook тактика runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "copilot-slash-alpha",
+    "tier": "T3_SURFACES",
+    "surface_id": "copilot",
+    "action": "run built-in playbook",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "type /альфа in copilot-input then send",
+    "expected_outcome": "Playbook альфа runs and renders result",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-intraday_micro",
+    "tier": "T4_CONFIG",
+    "surface_id": "intraday_micro",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-intraday_micro",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-market_table",
+    "tier": "T4_CONFIG",
+    "surface_id": "market_table",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-market_table",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-bonds_yield",
+    "tier": "T4_CONFIG",
+    "surface_id": "bonds_yield",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-bonds_yield",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-conditional_orders",
+    "tier": "T4_CONFIG",
+    "surface_id": "conditional_orders",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-conditional_orders",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-news_blackbox",
+    "tier": "T4_CONFIG",
+    "surface_id": "news_blackbox",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-news_blackbox",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-ml_xray",
+    "tier": "T4_CONFIG",
+    "surface_id": "ml_xray",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-ml_xray",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-python_sdk",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-python_sdk",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-bot_runner",
+    "tier": "T4_CONFIG",
+    "surface_id": "bot_runner",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-bot_runner",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-execution_pro",
+    "tier": "T4_CONFIG",
+    "surface_id": "execution_pro",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-execution_pro",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "module-multi_chart",
+    "tier": "T4_CONFIG",
+    "surface_id": "multi_chart",
+    "action": "toggle module",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "toggle-module-multi_chart",
+    "expected_outcome": "Enabled state changes and persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "profile-intraday",
+    "tier": "T4_CONFIG",
+    "surface_id": "intraday",
+    "action": "apply profile",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "apply-profile-intraday",
+    "expected_outcome": "Expected module set is active",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "profile-swing",
+    "tier": "T4_CONFIG",
+    "surface_id": "swing",
+    "action": "apply profile",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "apply-profile-swing",
+    "expected_outcome": "Expected module set is active",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "profile-bonds_investor",
+    "tier": "T4_CONFIG",
+    "surface_id": "bonds_investor",
+    "action": "apply profile",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "apply-profile-bonds_investor",
+    "expected_outcome": "Expected module set is active",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "profile-quik_pro",
+    "tier": "T4_CONFIG",
+    "surface_id": "quik_pro",
+    "action": "apply profile",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "apply-profile-quik_pro",
+    "expected_outcome": "Expected module set is active",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sdk-create",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "create",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "sdk-create-plugin-btn",
+    "expected_outcome": "Plugin appears in list",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sdk-edit",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "edit",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "save-plugin-source-btn",
+    "expected_outcome": "Validated source persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sdk-enable",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "enable",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "sdk-toggle-plugin-*",
+    "expected_outcome": "Plugin becomes enabled",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sdk-run",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "run",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "run-plugin-*",
+    "expected_outcome": "Result appears in SDK console",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "sdk-disable",
+    "tier": "T4_CONFIG",
+    "surface_id": "python_sdk",
+    "action": "disable",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "sdk-toggle-plugin-*",
+    "expected_outcome": "Plugin becomes disabled",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "extensions-storage",
+    "tier": "T4_CONFIG",
+    "surface_id": "extensions_hub",
+    "action": "open tab",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ext-tab-storage",
+    "expected_outcome": "storage content renders",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "extensions-proxy",
+    "tier": "T4_CONFIG",
+    "surface_id": "extensions_hub",
+    "action": "open tab",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ext-tab-proxy",
+    "expected_outcome": "proxy content renders",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "extensions-diagnostics",
+    "tier": "T4_CONFIG",
+    "surface_id": "extensions_hub",
+    "action": "open tab",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ext-tab-diagnostics",
+    "expected_outcome": "diagnostics content renders",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "extensions-mcp",
+    "tier": "T4_CONFIG",
+    "surface_id": "extensions_hub",
+    "action": "open tab",
+    "modes": [
+      "paper",
+      "tinvest_sandbox"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "ext-tab-mcp",
+    "expected_outcome": "mcp content renders",
+    "required_evidence": "ui",
+    "implemented": false
+  },
+  {
+    "id": "config-model_hub",
+    "tier": "T4_CONFIG",
+    "surface_id": "model_hub",
+    "action": "inspect models",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Model Hub",
+    "expected_outcome": "Configured providers/models render",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-settings",
+    "tier": "T4_CONFIG",
+    "surface_id": "settings",
+    "action": "save preferences",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "settings-open-btn + settings-save-btn + settings-close-btn",
+    "expected_outcome": "Settings persist and dialog closes",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-hotkeys",
+    "tier": "T4_CONFIG",
+    "surface_id": "hotkeys",
+    "action": "open editor and save",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "topbar-hotkeys-btn + hotkeys-edit-btn",
+    "expected_outcome": "Editor opens and custom binding persists",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-margin",
+    "tier": "T4_CONFIG",
+    "surface_id": "margin",
+    "action": "inspect accounts",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "topbar-account-margin + account-margin-close-btn",
+    "expected_outcome": "Account constraints render and dialog closes",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-calendar",
+    "tier": "T4_CONFIG",
+    "surface_id": "calendar",
+    "action": "refresh and inspect",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open-calendar-btn + calendar-refresh-btn",
+    "expected_outcome": "Event list or explicit data issue renders",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-daily_brief",
+    "tier": "T4_CONFIG",
+    "surface_id": "daily_brief",
+    "action": "inspect briefing",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "command-item-action-daily-brief + daily-brief-close-btn",
+    "expected_outcome": "Brief or explicit empty state renders and closes",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-playbooks",
+    "tier": "T4_CONFIG",
+    "surface_id": "playbooks",
+    "action": "manage custom playbook",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Playbooks Manager",
+    "expected_outcome": "Create, edit and delete isolated playbook",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-trader_rules",
+    "tier": "T4_CONFIG",
+    "surface_id": "trader_rules",
+    "action": "save rules",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Trader Rules",
+    "expected_outcome": "Edited rules persist",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-research_docs",
+    "tier": "T4_CONFIG",
+    "surface_id": "research_docs",
+    "action": "upload and inspect",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Research Docs and upload fixture",
+    "expected_outcome": "Document indexed and previewable",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-quant_investigator",
+    "tier": "T4_CONFIG",
+    "surface_id": "quant_investigator",
+    "action": "run investigation",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Quant Investigator",
+    "expected_outcome": "Result and diagnostic evidence render",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-journal",
+    "tier": "T4_CONFIG",
+    "surface_id": "journal",
+    "action": "inspect entries",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "open Journal",
+    "expected_outcome": "Entry and KPIs render",
+    "required_evidence": "ui+api",
+    "implemented": false
+  },
+  {
+    "id": "config-notification_center",
+    "tier": "T4_CONFIG",
+    "surface_id": "notification_center",
+    "action": "filter and preferences",
+    "modes": [
+      "paper"
+    ],
+    "asset_class": null,
+    "selector_or_gesture": "topbar-notifications-btn + category and DND controls",
+    "expected_outcome": "Filter changes items and preferences persist",
+    "required_evidence": "ui+api",
+    "implemented": false
+  }
+]

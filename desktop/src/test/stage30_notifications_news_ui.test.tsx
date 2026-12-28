@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "../components/TopBar";
 import { AutopilotView } from "../components/AutopilotView";
@@ -223,6 +224,44 @@ describe("Stage 30C — TopBar de-bloat & utility menu", () => {
 });
 
 describe("Stage 30C — NotificationCenterDrawer", () => {
+  it.each(["close button", "Escape", "outside pointer"])("dismisses via %s without blocking workspace clicks", (method) => {
+    const selectWorkspace = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <>
+        <button onClick={selectWorkspace}>Workspace</button>
+        <NotificationCenterDrawer open={open} items={[]} unreadCount={0}
+          unreadByCategory={{ execution: 0, bots: 0, alerts: 0, news: 0, system: 0 }}
+          preferences={null} categoryFilter="all" onlyMyTickers={false}
+          onClose={() => setOpen(false)} onChangeCategory={vi.fn()} onToggleOnlyMyTickers={vi.fn()}
+          onMarkAllRead={vi.fn()} onSelectItem={vi.fn()} onToggleDnd={vi.fn()} onUpdateCategoryPref={vi.fn()} />
+      </>;
+    }
+    render(<Harness />);
+    const drawer = screen.getByTestId("notification-center-drawer");
+    const workspace = screen.getByRole("button", { name: "Workspace" });
+    fireEvent.pointerDown(drawer);
+    expect(drawer).toBeInTheDocument();
+    expect(screen.getByTestId("notification-center-backdrop")).toHaveClass("pointer-events-none");
+    const downstream = vi.fn();
+    window.addEventListener("keydown", downstream);
+    try {
+      if (method === "close button") fireEvent.click(screen.getByTestId("notif-drawer-close-btn"));
+      if (method === "Escape") {
+        fireEvent.keyDown(drawer, { key: "Escape" });
+        expect(downstream).not.toHaveBeenCalled();
+      }
+      if (method === "outside pointer") fireEvent.pointerDown(workspace);
+      expect(drawer).not.toBeInTheDocument();
+      fireEvent.click(workspace);
+      expect(selectWorkspace).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(downstream).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", downstream);
+    }
+  });
+
   it("supports mark-all-read, DND toggle, category filter, and item navigation", () => {
     const onMarkAllRead = vi.fn();
     const onToggleDnd = vi.fn();

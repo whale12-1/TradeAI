@@ -476,6 +476,7 @@ export function TopBar({
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="settings-open-btn"
                       onClick={() => {
                         setUtilityOpen(false);
                         onOpenSettings();

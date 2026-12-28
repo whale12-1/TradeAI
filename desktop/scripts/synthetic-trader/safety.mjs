@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parseTiers } from "./coverage.mjs";
 
 export const desktopDir = fileURLToPath(new URL("../../", import.meta.url));
 export const backendDir = resolve(desktopDir, "../backend");
@@ -31,6 +32,7 @@ export function options(args = process.argv.slice(2)) {
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
     mode: { type: "string", default: "paper" },
     cycles: { type: "string", default: "0" },
+    tiers: { type: "string" },
     "duration-min": { type: "string", default: "0" },
     "respect-moex-hours": { type: "boolean" },
     "ignore-hours": { type: "boolean" },
@@ -62,6 +64,7 @@ export function options(args = process.argv.slice(2)) {
   if (values.headed && values.headless) throw new Error("Conflicting browser flags");
   return {
     mode: values.mode, backendPort, vitePort,
+    tiers: parseTiers(values.tiers),
     cycles: integer("cycles", 0, Number.MAX_SAFE_INTEGER),
     durationMin: integer("duration-min", 0, 1440),
     watchdogMs: integer("watchdog-ms", 1, 300_000),

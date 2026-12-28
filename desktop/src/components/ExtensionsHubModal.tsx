@@ -1201,6 +1201,7 @@ export function ExtensionsHubModal({
                               </button>
                               <button
                                 type="button"
+                                data-testid={`sdk-toggle-plugin-${plugin.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void handleTogglePlugin(plugin);

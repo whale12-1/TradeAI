@@ -4,6 +4,7 @@ import { assertReconciled, browserLaunch, createRuntime, redact, requireSandboxT
 import { executionWindow } from "./moex-schedule.mjs";
 import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } from "./oracles.mjs";
 import { flattenSandboxTestTicker, otoTestTicker, personas, prepareScalper } from "./personas.mjs";
+import { CoverageTracker, loadMatrix, ScenarioRegistry } from "./coverage.mjs";
 
 class RecoveryError extends Error {}
 class CleanupError extends Error {}
@@ -28,6 +29,9 @@ async function guarded(task, signal) {
 }
 
 async function supervise(config) {
+  const matrix = loadMatrix();
+  const registry = new ScenarioRegistry(matrix, personas);
+  const coverage = new CoverageTracker(matrix, config.mode);
   const runtime = createRuntime(config);
   const report = recorder(config.reportsDir, runtime);
   const shutdown = new AbortController();
@@ -188,7 +192,7 @@ async function supervise(config) {
           uiRetries = 0;
           const pid = runtime.backendPid();
           if (pid) console.log(`QA cycle ${cycles + 1} ready; backend PID ${pid}`);
-          for (const [name, run] of Object.entries(personas)) {
+          for (const { name, run } of registry.schedule(cycles, config.tiers, config.mode, coverage)) {
             if (name === "scalper" && window.allowExecution) await prepareScalper(runtime, config);
             const current = await guarded(health, signal);
             const positions = async (request) => (await request("/portfolio?fresh=true")).positions;
@@ -278,13 +282,16 @@ async function supervise(config) {
         await report.record("supervisor", error instanceof LiveLockError ? "P1_SESSION" : "P1_CLEANUP", error);
       });
       await report.flush();
+      const coverageSummary = await coverage.write(report.atomic);
       await report.atomic("session_summary.json", JSON.stringify({
         mode: config.mode, cycles, recovered, stopped_by_signal: shutdown.signal.aborted,
         started_utc: new Date(started).toISOString(), ended_utc: new Date().toISOString(),
         incidents: report.incidents.size,
+        coverage: coverageSummary,
       }, null, 2));
       if (report.incidents.size) process.exitCode = 1;
       console.log(`QA ${config.mode}: ${cycles} cycle(s), ${report.incidents.size} incident(s), ${recovered} restart(s).`);
+      console.log(coverageSummary);
     } finally {
       await runtime.stop({ removeData: true });
       process.off("SIGINT", onSignal);

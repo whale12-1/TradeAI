@@ -1504,6 +1504,7 @@ export function CopilotPanel({
                 <button
                   key={item.token}
                   type="button"
+                  data-testid={`copilot-mention-option-${item.token.slice(1)}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     insertMention(item);

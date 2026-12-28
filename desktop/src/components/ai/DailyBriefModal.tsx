@@ -43,7 +43,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
             <BrainCircuit className="h-4 w-4 text-blue-400" />
             Утренний AI-бриф
           </div>
-          <Button variant="ghost" size="xs" aria-label="Закрыть утренний AI-бриф" onClick={onClose}>
+          <Button variant="ghost" size="xs" aria-label="Закрыть утренний AI-бриф" data-testid="daily-brief-close-btn" onClick={onClose}>
             <X className="h-4 w-4" />
           </Button>
         </div>

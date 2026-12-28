@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, BellOff, CheckCheck, ChevronDown, Settings2, X } from "lucide-react";
 import type {
   InboxCategory,
@@ -94,17 +94,29 @@ export function NotificationCenterDrawer({
   onUpdateCategoryPref,
 }: NotificationCenterDrawerProps) {
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const drawer = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
+      if (event.key === "Escape" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const onPointerDown = (event: PointerEvent) => {
+      if (drawer.current && event.composedPath().includes(drawer.current)) return;
+      // The bell owns its toggle; outside pointer events still reach their target.
+      if (event.target instanceof Element && event.target.closest('[data-testid="topbar-notifications-btn"]')) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -114,17 +126,14 @@ export function NotificationCenterDrawer({
   return (
     <div
       data-testid="notification-center-backdrop"
-      className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-[1px] flex justify-end"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="pointer-events-none fixed inset-x-0 bottom-0 top-[72px] z-40 flex justify-end"
     >
       <aside
+        ref={drawer}
         role="dialog"
-        aria-modal="true"
         aria-label="Центр уведомлений"
         data-testid="notification-center-drawer"
-        className="h-full w-[420px] max-w-[94vw] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] shadow-2xl shadow-black/80 flex flex-col overflow-hidden text-[var(--text-primary)]"
+        className="pointer-events-auto h-full w-[420px] max-w-[94vw] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] shadow-2xl shadow-black/80 flex flex-col overflow-hidden text-[var(--text-primary)]"
       >
         {/* Header */}
         <div className="shrink-0 h-11 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
