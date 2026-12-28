@@ -231,7 +231,7 @@ describe("Stage 14B — DOM venue badges, pre-trade veto, news shocks, post-trad
     expect(screen.getByTestId("pre-trade-clearing")).toHaveTextContent("14:00–14:05 МСК");
   });
 
-  it("renders NewsShockBanner toasts and invokes onDismiss", () => {
+  it("keeps news in flow and makes only its dismiss control interactive", () => {
     const onDismiss = vi.fn();
     const events: NewsShockEvent[] = [
       {
@@ -249,11 +249,14 @@ describe("Stage 14B — DOM venue badges, pre-trade veto, news shocks, post-trad
     ];
 
     const { rerender } = render(<NewsShockBanner events={events} onDismiss={onDismiss} />);
-    expect(screen.getByTestId("news-shock-banner")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveClass("static", "shrink-0", "pointer-events-none");
+    expect(screen.getByTestId("news-shock-toast-n-1")).not.toHaveClass("pointer-events-auto");
     expect(screen.getByTestId("news-shock-toast-n-1")).toHaveTextContent("ЦБ повысил ставку");
     expect(screen.getByTestId("news-shock-toast-n-1")).toHaveTextContent("SBER, VTBR");
 
-    fireEvent.click(screen.getByLabelText("Скрыть уведомление"));
+    const dismiss = screen.getByRole("button", { name: "Скрыть уведомление" });
+    expect(dismiss).toHaveClass("pointer-events-auto");
+    fireEvent.click(dismiss);
     expect(onDismiss).toHaveBeenCalledWith("n-1");
 
     rerender(<NewsShockBanner events={[]} onDismiss={onDismiss} />);

@@ -126,38 +126,26 @@ class TicketDomScenario {
     await this.ui("dom-tif-select").selectOption("DAY");
     await this.click("dom-pro-lots-1");
     await this.click("dom-pro-mode-preview");
-    await this.dismissNews();
   }
 
-  async dismissNews() {
-    const dismiss = this.ui("news-shock-banner").getByRole("button");
-    for (let i = 0; i < 10 && await dismiss.isVisible(); i += 1) {
-      await dismiss.click({ timeout: 5_000 });
-    }
-  }
-
-  async domClick(index, executed) {
+  async domClick(index) {
     const price = await this.levelPrice(index);
     // DAY previews and armed clicks both go through dom-click, not orders/diffs.
     const result = await this.post("/orders/dom-click", this.level(index).locator(":scope > button"));
-    expect(result.executed, JSON.stringify({ price, verdict: result.diff?.verdict,
-      checks: result.diff?.checks?.filter(({ severity }) => severity !== "OK").map(({ code }) => code),
-      blocked_reason: result.blocked_reason })).toBe(executed);
     const { diff } = result;
     expect(diff).toMatchObject({ ticker: "SBER", source: "dom_pro", side: "sell", lots: 1,
-      status: executed ? "APPROVED_EXECUTED" : "DRAFT" });
+      status: result.executed ? "APPROVED_EXECUTED" : "DRAFT" });
     expect(decimal(diff.limit_price)).toBe(price);
-    return { diff, price };
+    return { ...result, price };
   }
 
   async preview() {
     const before = await executionState(this.runtime);
-    const { diff } = await this.domClick(0, false);
+    const { diff, executed } = await this.domClick(0);
+    expect(executed).toBe(false);
     expect(diff.execution ?? null).toBeNull();
     const card = this.ui("dom-pro-order-preview").getByTestId(`order-diff-card-${diff.id}`);
     await expect(card).toHaveAttribute("data-diff-status", "DRAFT");
-    // News toasts can cover the preview sidebar; dismiss them as a user would.
-    await this.dismissNews();
     const rejected = await this.post(`/orders/diffs/${diff.id}/reject`, card.getByTestId("diff-reject-btn"));
     expect(rejected).toMatchObject({ id: diff.id, status: "REJECTED" });
     await expect(card).toHaveCount(0);
@@ -222,8 +210,26 @@ class TicketDomScenario {
 
     coverage.start("dom-one-click");
     await flow.click("dom-pro-mode-oneclick");
-    const { diff, price } = await flow.domClick(1, true);
-    const id = diff.execution.order_id;
+    const { diff, price, executed } = await flow.domClick(1);
+    let execution = diff.execution;
+    if (executed === false) {
+      // WARN disables automatic execution, not explicit confirmation of the draft.
+      expect(diff.verdict).toBe("WARN");
+      expect(diff.checks.filter(({ severity }) => severity !== "OK").map(({ code, severity }) =>
+        [code, severity])).toEqual([["OVERNIGHT_GAP_RISK", "WARN"]]);
+      expect(execution ?? null).toBeNull();
+      const card = flow.ui("dom-pro-order-preview").getByTestId(`order-diff-card-${diff.id}`);
+      await expect(card).toHaveAttribute("data-diff-status", "DRAFT");
+      await expect(card.getByTestId("risk-check-badge-OVERNIGHT_GAP_RISK")).toBeVisible();
+      expect(await executionState(runtime)).toEqual(before);
+      const approved = await flow.post(`/orders/diffs/${diff.id}/approve`, card.getByTestId("diff-approve-btn"));
+      expect(approved).toMatchObject({ id: diff.id, status: "APPROVED_EXECUTED" });
+      execution = approved.execution;
+    } else {
+      expect(executed).toBe(true);
+      expect(diff.verdict).toBe("OK");
+    }
+    const id = execution.order_id;
     await flow.active(id, price, "sell");
     await expect(flow.level(1).getByTestId(`dom-cancel-order-${id}`)).toBeVisible();
     await flow.click("dom-pro-mode-preview");
@@ -342,9 +348,19 @@ class CoreExecutionScenario extends TicketDomScenario {
     const lots = async () => (await this.runtime.request("/portfolio?fresh=true")).positions
       .find(({ ticker }) => ticker === "SBER")?.lots ?? 0;
     const baseline = await lots();
-    await this.runtime.paperTick("SBER", prices.sl);
-    await expect.poll(async () => (await this.otoState(order.oto_id))?.status,
-      { timeout: 20_000 }).toBe("TRIGGERED_PROTECTED");
+    // This scenario runs only in isolated paper. The existing simulator lets
+    // closed-market matching consume the fixture without changing the risk clock.
+    const simulator = (enabled) => this.runtime.request("/market/simulator", {
+      method: "POST", body: { enabled },
+    });
+    expect(await simulator(true)).toMatchObject({ simulator_enabled: true });
+    try {
+      await this.runtime.paperTick("SBER", prices.sl);
+      await expect.poll(async () => (await this.otoState(order.oto_id))?.status,
+        { timeout: 20_000 }).toBe("TRIGGERED_PROTECTED");
+    } finally {
+      expect(await simulator(false)).toMatchObject({ simulator_enabled: false });
+    }
     const protectedOrder = await this.otoState(order.oto_id);
     expect(protectedOrder.filled_lots).toBe(1);
     expect(protectedOrder.sl_order_id).toBeTruthy();

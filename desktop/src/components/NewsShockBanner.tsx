@@ -7,8 +7,7 @@ interface NewsShockBannerProps {
 }
 
 /**
- * Compact single-card toast for critical (HIGH shock) news pushed via /ws/market.
- * Displays strictly the latest shock so Watchlist and Orderbook remain unobstructed.
+ * In-flow notification above the status bar, outside the trading workspace.
  */
 export function NewsShockBanner({ events, onDismiss }: NewsShockBannerProps) {
   // Stage 30A hard invariant: RUMOR_OR_OPINION must NEVER trigger NewsShockBanner.
@@ -24,13 +23,13 @@ export function NewsShockBanner({ events, onDismiss }: NewsShockBannerProps) {
   return (
     <div
       data-testid="news-shock-banner"
-      className="fixed bottom-7 right-3 z-40 w-[320px] pointer-events-none"
+      className="static shrink-0 self-end w-full max-w-[420px] pointer-events-none"
       role="alert"
     >
       <div
         key={latest.id}
         data-testid={`news-shock-toast-${latest.id}`}
-        className="pointer-events-auto rounded-lg border border-rose-500/45 bg-[#18181B]/95 backdrop-blur-md px-2.5 py-1.5 shadow-2xl text-[10.5px] text-rose-100"
+        className="rounded-t-lg border border-rose-500/45 bg-[#18181B] px-2.5 py-1.5 text-[10.5px] text-rose-100"
       >
         <div className="flex items-start gap-1.5">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-400" strokeWidth={1.5} />
@@ -58,7 +57,7 @@ export function NewsShockBanner({ events, onDismiss }: NewsShockBannerProps) {
             type="button"
             aria-label="Скрыть уведомление"
             onClick={() => onDismiss(latest.id)}
-            className="h-4 w-4 shrink-0 text-rose-300 hover:text-white cursor-pointer"
+            className="pointer-events-auto h-5 w-5 shrink-0 text-rose-300 hover:text-white cursor-pointer focus-visible:outline focus-visible:outline-rose-300"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>

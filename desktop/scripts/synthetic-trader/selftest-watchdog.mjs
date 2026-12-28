@@ -125,6 +125,7 @@ try {
   assert.doesNotMatch(prompt, /\b(?:[0-9a-f]{64}|Bearer\s+\S+|t\.[\w.-]{10,})\b/i);
   assert.equal(redact(prompt), prompt);
   console.log("OK: killed backend tree; one P0; replacement PID completed the cycle");
+  console.log(summary.coverage);
 
   const dedup = join(root, "dedup");
   const token = randomUUID();

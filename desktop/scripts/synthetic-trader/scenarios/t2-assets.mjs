@@ -186,7 +186,7 @@ class CashAssetInspection {
         coverage.pass(inspect);
         if (calculator && coverage.enabled(calculator)) {
           coverage.start(calculator);
-          await this.calculate(page, panel, record);
+          await this.calculate(page, runtime, panel, record);
           coverage.pass(calculator);
         }
       } else {
@@ -206,21 +206,28 @@ class CashAssetInspection {
     }
   }
 
-  async calculate(page, panel, record) {
+  async calculate(page, runtime, panel, record) {
     const control = (id) => panel.getByTestId(`bond-calc-${id}`);
     const price = decimal(record.price_pct) === "90.125" ? "91.125" : "90.125";
     await control("lots-input").fill("2");
     await control("comm-input").fill("0.05");
-    await control("price-input").fill(price);
-    const [response] = await Promise.all([
-      page.waitForResponse((res) => new URL(res.url()).pathname === "/api/v1/bonds/calculate" &&
-        res.request().method() === "POST" && res.request().postDataJSON()?.secid === this.ticker &&
-        res.request().postDataJSON()?.price_pct === price, { timeout: 10_000 }),
+    const body = { secid: this.ticker, lots: 2, commission_pct: "0.05", price_pct: price };
+    const finished = () => page.waitForEvent("requestfinished", { timeout: 15_000, predicate: (req) => {
+      if (new URL(req.url()).pathname !== "/api/v1/bonds/calculate" || req.method() !== "POST") return false;
+      const payload = req.postDataJSON();
+      return Object.entries(body).every(([key, value]) => payload?.[key] === value);
+    } });
+    // Drain the debounced calculation for these exact inputs before submitting,
+    // so it cannot abort the manual request after headers have arrived.
+    await Promise.all([finished(), control("price-input").fill(price)]);
+    const [request] = await Promise.all([
+      finished(),
       control("submit-btn").click(),
     ]);
-    expect(response.ok()).toBe(true);
-    expect(response.request().postDataJSON()).toMatchObject({ lots: 2, commission_pct: "0.05" });
-    const calc = await response.json();
+    expect((await request.response())?.status()).toBe(200);
+    await expect(control("submit-btn")).toBeEnabled();
+    // Use an independent live API calculation as the oracle; no CDP body read.
+    const calc = await runtime.request("/bonds/calculate", { method: "POST", body, expected: [200] });
     const values = [
       [control("total-debit"), calc.total_debit_rub],
       [control("ytm"), calc.ytm_pct],

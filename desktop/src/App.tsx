@@ -3379,6 +3379,15 @@ export function App() {
         )}
       </main>
 
+      {newsShocks.length > 0 && (
+        <Suspense fallback={null}>
+          <NewsShockBanner
+            events={newsShocks}
+            onDismiss={(id) => setNewsShocks((prev) => prev.filter((item) => item.id !== id))}
+          />
+        </Suspense>
+      )}
+
       <StatusBar
         brokerMode={activeBrokerMode}
         wsConnected={wsConnected}
@@ -3432,15 +3441,6 @@ export function App() {
           </Suspense>
         }
       />
-
-      {newsShocks.length > 0 && (
-        <Suspense fallback={null}>
-          <NewsShockBanner
-            events={newsShocks}
-            onDismiss={(id) => setNewsShocks((prev) => prev.filter((item) => item.id !== id))}
-          />
-        </Suspense>
-      )}
 
       {modalOpen && (
         <Suspense fallback={null}>
