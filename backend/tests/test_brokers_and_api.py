@@ -29,6 +29,7 @@ from src.db.sqlite import (
 )
 from src.domain.models import BrokerMode, Candle, OrderSide, Timeframe
 from src.market_data.moex import MoexIssClient
+from src.options.chain_service import OptionsChainService
 
 FAKE_PROD_TOKEN = "t.PROD_SECRET_TOKEN_1234567890_ABCDEF"
 FAKE_SANDBOX_TOKEN = "t.SANDBOX_SECRET_TOKEN_9876543210_ZYXWV"
@@ -87,8 +88,13 @@ def _make_tinvest_transport(
     prod_ok: bool = True,
     sandbox_ok: bool = True,
     recorded_urls: list[str] | None = None,
+    sandbox_inventory: tuple[str, str, str] | None = None,
+    sandbox_orders: list[dict[str, Any]] | None = None,
 ) -> httpx.MockTransport:
+    inventory = sandbox_inventory
+
     def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal inventory
         url = str(request.url)
         if recorded_urls is not None:
             recorded_urls.append(url)
@@ -140,6 +146,35 @@ def _make_tinvest_transport(
                 },
             )
 
+        if sandbox_inventory is not None and url.endswith("SandboxService/GetSandboxPortfolio"):
+            positions = []
+            if inventory is not None:
+                units, lot_units, lot_nano = inventory
+                positions.append(
+                    {
+                        "ticker": "SBER",
+                        "instrumentType": "share",
+                        "quantity": {"units": units},
+                        "quantityLots": {"units": lot_units, "nano": lot_nano},
+                        "averagePositionPrice": {"units": "280"},
+                        "currentPrice": {"units": "292"},
+                    }
+                )
+            return httpx.Response(
+                200, json={"positions": positions, "totalAmountCurrencies": {"units": "250000"}}
+            )
+        if sandbox_inventory is not None and url.endswith("SandboxService/PostSandboxOrder"):
+            assert sandbox_orders is not None
+            sandbox_orders.append(body)
+            inventory = None
+            return httpx.Response(
+                200,
+                json={
+                    "orderId": "flatten-sber",
+                    "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+                    "executedOrderPrice": {"units": "292"},
+                },
+            )
         if url.endswith("OperationsService/GetPortfolio") or url.endswith(
             "SandboxService/GetSandboxPortfolio"
         ):
@@ -207,12 +242,14 @@ def _make_tinvest_transport(
         if url.endswith("UsersService/GetMarginAttributes"):
             return httpx.Response(400, json={"message": "Margin is not enabled"})
 
-        if url.endswith("OperationsService/GetPositions"):
+        if url.endswith(("OperationsService/GetPositions", "SandboxService/GetSandboxPositions")):
             return httpx.Response(
                 200,
                 json={
                     "money": [{"currency": "rub", "units": "250000", "nano": 500000000}],
                     "blocked": [{"currency": "rub", "units": "1250", "nano": 0}],
+                    # Free balance does not include securities reserved by resting orders.
+                    "securities": [{"figi": "figi-SBER", "balance": "0", "blocked": "10"}],
                 },
             )
 
@@ -222,6 +259,62 @@ def _make_tinvest_transport(
         return httpx.Response(404, json={"message": f"Unhandled mock url: {url}"})
 
     return httpx.MockTransport(_handler)
+
+
+@pytest.mark.parametrize(
+    ("inventory", "shares", "expected_status"),
+    [(("1", "1", "0"), 10, 200), (("10", "1", "0"), 10, 200), (("5", "0", "500000000"), 5, 409)],
+)
+def test_sandbox_sber_portfolio_and_flatten(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inventory: tuple[str, str, str],
+    shares: int,
+    expected_status: int,
+) -> None:
+    # The app's background IV collector otherwise fetches MOEX even in offline tests.
+    monkeypatch.setattr(OptionsChainService, "_fetch_live_payload", lambda self: {})
+    settings = Settings(data_dir=tmp_path, default_broker_mode="tinvest_sandbox")
+    vault = InMemoryVault()
+    vault.set_token(vault_key_for_mode(BrokerMode.TINVEST_SANDBOX), FAKE_SANDBOX_TOKEN)
+    orders: list[dict[str, Any]] = []
+    app = create_app(
+        settings,
+        vault=vault,
+        tinvest_transport=_make_tinvest_transport(
+            sandbox_inventory=inventory, sandbox_orders=orders
+        ),
+        allow_live_moex=False,
+    )
+    with TestClient(app) as client:
+        portfolio = client.get("/api/v1/portfolio")
+        assert portfolio.status_code == 200, portfolio.text
+        assert portfolio.json()["broker_mode"] == "tinvest_sandbox"
+        [position] = portfolio.json()["positions"]
+        assert (
+            position["ticker"],
+            position["quantity"],
+            position["lots"],
+            position["lot_size"],
+        ) == ("SBER", shares, shares // 10, 10)
+        assert Decimal(position["avg_price"]) == Decimal("280")
+        assert Decimal(position["market_value"]) == Decimal("292") * shares
+        assert Decimal(position["unrealized_pnl"]) == Decimal("12") * shares
+        margin = client.get("/api/v1/broker/margin-limits")
+        assert margin.status_code == 200, margin.text
+        assert margin.json()["cash_t0_rub"] == "250000.50"
+
+        response = client.post("/api/v1/orders/flatten/SBER")
+        assert response.status_code == expected_status, response.text
+        if expected_status == 200:
+            assert response.json()["status"] == "APPROVED_EXECUTED"
+            [order] = orders
+            assert order["quantity"] == "1"
+            assert order["direction"] == "ORDER_DIRECTION_SELL"
+            assert client.get("/api/v1/portfolio").json()["positions"] == []
+        else:
+            assert "(5 шт.)" in response.json()["detail"]
+            assert orders == []
 
 
 def test_in_memory_vault_lifecycle() -> None:

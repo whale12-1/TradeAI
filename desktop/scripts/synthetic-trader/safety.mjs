@@ -18,7 +18,11 @@ export function assertLocalLock(mode, env = process.env) {
 export function assertRemoteLock(health, mode) {
   assertLocalLock(mode);
   if (health?.broker_mode !== mode || health?.live_trading_enabled !== false) {
-    throw new LiveLockError("Live Lock: сервер не подтвердил ожидаемый режим и отключённый LIVE.");
+    const brokerMode = ["paper", "tinvest_sandbox", "tinvest_readonly", "tinvest_live"].includes(health?.broker_mode)
+      ? health.broker_mode : health?.broker_mode == null ? String(health?.broker_mode) : "<invalid>";
+    const liveEnabled = typeof health?.live_trading_enabled === "boolean" || health?.live_trading_enabled == null
+      ? String(health?.live_trading_enabled) : "<invalid>";
+    throw new LiveLockError(`Live Lock: сервер не подтвердил ожидаемый режим ${mode} и отключённый LIVE (broker_mode=${brokerMode}, live_trading_enabled=${liveEnabled}).`);
   }
   return health;
 }

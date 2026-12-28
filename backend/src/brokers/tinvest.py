@@ -1090,15 +1090,30 @@ class TInvestAdapter:
                     cash_rub = q2(cur_qty)
                 continue
 
-            qty_dec = parse_quotation(item.get("quantity")) or ZERO
+            meta = DEFAULT_TICKER_META.get(ticker)
+            cached_instrument = self._instrument_cache.get(ticker)
+            lot_size = cached_instrument[1] if cached_instrument else (meta.lot_size if meta else 1)
+            qty_dec = parse_quotation(item.get("quantity"))
+            lots_dec = parse_quotation(item.get("quantityLots"))
+            # Portfolio quantity normally counts units. Sandbox can duplicate the
+            # lot count in both fields. Compare exact quotations so an odd lot
+            # (e.g. 5 units / 0.5 lots) is never rounded into an executable lot.
+            if lots_dec is not None and (
+                qty_dec is None
+                or (
+                    self._mode == BrokerMode.TINVEST_SANDBOX
+                    and lot_size > 1
+                    and qty_dec == lots_dec
+                )
+            ):
+                qty_dec = lots_dec * Decimal(lot_size)
+            if qty_dec is None:
+                continue
             qty = int(qty_dec)
             if qty == 0:
                 continue
 
-            lots_dec = parse_quotation(item.get("quantityLots"))
-            meta = DEFAULT_TICKER_META.get(ticker)
-            lot_size = meta.lot_size if meta else 1
-            lots = int(lots_dec) if lots_dec is not None else (qty // max(lot_size, 1))
+            lots = int(qty_dec / Decimal(lot_size))
             avg_price = parse_quotation(item.get("averagePositionPrice")) or ZERO
             last_price = parse_quotation(item.get("currentPrice"))
             expected_yield = parse_quotation(item.get("expectedYield"))
@@ -1282,6 +1297,8 @@ class TInvestAdapter:
         cash_t0: Decimal | None = None
         blocked_orders: Decimal | None = None
         if positions_data is not None:
+            # Securities balance is unblocked inventory, not total portfolio
+            # quantity. GetPositions is used here for cash/blocked cash only.
             money = positions_data.get("money")
             money_rows = money if isinstance(money, list) else []
             rub_total = ZERO
