@@ -25,13 +25,17 @@ export async function prepareScalper(runtime, config) {
   check(executionWindow(health, config).allowRoundTrip, "Cannot flatten residual sandbox SBER outside open trading hours");
   check(!(await runtime.request("/orders/active")).some((order) => order.ticker === ticker),
     "Cannot flatten residual sandbox SBER with active SBER orders");
-  console.log("QA clean start: flattening residual tinvest_sandbox SBER via /orders/flatten/SBER");
-  await post(runtime, `/orders/flatten/${ticker}`);
-  await expect.poll(() => isFlat(runtime), { timeout: 15_000 }).toBe(true);
+  console.log("QA sandbox cleanup: flattening SBER via /orders/flatten/SBER");
+  const { execution } = await post(runtime, `/orders/flatten/${ticker}`);
+  check(execution?.order_id, "Sandbox flatten did not submit an order");
+  await expect.poll(async () => {
+    if ((await runtime.request("/orders/active")).some((order) => order.ticker === ticker)) return false;
+    return isFlat(runtime);
+  }, { timeout: 15_000 }).toBe(true);
   const verified = await runtime.health();
   assertReconciled(verified);
   check(verified.kill_switch_active === false, "Kill Switch active after sandbox clean start");
-  console.log("QA clean start: tinvest_sandbox SBER verified flat");
+  console.log("QA sandbox cleanup: SBER verified flat");
 }
 
 async function book(runtime) {
@@ -191,7 +195,9 @@ async function chaos_security({ runtime, config }) {
   const inbox = await runtime.request("/notifications/inbox?category=news&limit=100");
   check(!inbox.items.some((r) => r.priority === "P0" &&
     (r.verification_status === "RUMOR_OR_OPINION" || rumorIds.has(r.action_target?.entity_id))), "Rumor produced a P0 alert");
-  await post(runtime, "/broker/reconcile");
+  const report = await post(runtime, "/broker/reconcile");
+  check(report.status === "OK" && report.discrepancies_count === 0,
+    `Fresh reconciliation: ${report.status}; discrepancy kinds: ${report.discrepancies.map((d) => d.kind).join(", ")}`);
   assertReconciled(await runtime.health());
 
   // Paper has no guaranteed exchange bands. This one-lot order exceeds both the

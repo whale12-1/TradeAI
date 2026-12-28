@@ -351,6 +351,30 @@ describe("Stage 23 — Autonomous Modular Dockview Workspace", () => {
     expect(panelsStore.has("chart-main")).toBe(true);
   });
 
+  it("persists layout events under the current workspace after switching tabs", async () => {
+    vi.useFakeTimers();
+    try {
+      const bridgeBase = makeBridgeBase();
+      const { rerender } = render(<ModularWorkspaceHost workspace={makeWorkspace()} bridgeBase={bridgeBase} />);
+      await act(async () => { await Promise.resolve(); });
+      act(() => { vi.advanceTimersByTime(1); });
+      act(() => { layoutListeners.forEach((fn) => fn()); });
+      rerender(<ModularWorkspaceHost workspace={makeWorkspace({ id: "ws_autopilot", view_type: "autopilot" })} bridgeBase={bridgeBase} />);
+      await act(async () => { vi.advanceTimersByTime(800); });
+      expect(saveWorkspaceLayoutMock).not.toHaveBeenCalled();
+      act(() => { layoutListeners.forEach((fn) => fn()); });
+      await act(async () => { vi.advanceTimersByTime(800); });
+      expect(saveWorkspaceLayoutMock).toHaveBeenCalledTimes(1);
+      expect(saveWorkspaceLayoutMock).toHaveBeenCalledWith(
+        "ws_autopilot",
+        expect.objectContaining({ widgets: expect.objectContaining({ "autopilot-main": expect.anything() }) }),
+        expect.any(AbortSignal),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back gracefully to classic preset when stored modular layout grid is corrupted", async () => {
     throwOnFromJSON = true;
     const corrupted: ModularWorkspaceLayoutV1 = {

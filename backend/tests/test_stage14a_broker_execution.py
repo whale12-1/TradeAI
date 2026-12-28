@@ -505,6 +505,50 @@ async def test_reconciliation_detects_drift_without_resubmitting(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_reconciliation_after_sandbox_flatten(tmp_path: Path, confirmed: bool) -> None:
+    cfg = _make_settings(tmp_path)
+    engine = create_sqlite_engine(cfg.resolved_sqlite_path)
+    init_sqlite_db(engine)
+    init_quik_db(engine)
+    sf = make_session_factory(engine)
+    vault = InMemoryVault()
+    vault.set_token(vault_key_for_mode(BrokerMode.TINVEST_SANDBOX), "t.sbx-key")
+    positions = [
+        {
+            "ticker": "SBER",
+            "instrumentType": "share",
+            "quantity": {"units": "10", "nano": 0},
+            "quantityLots": {"units": "1", "nano": 0},
+            "averagePositionPrice": {"units": "290", "nano": 0},
+        }
+    ]
+    hub = MarketHub(
+        settings=cfg,
+        session_factory=sf,
+        market_store=MarketStore(cfg.resolved_market_dir),
+        moex_client=None,  # type: ignore[arg-type]
+        vault=vault,
+        tinvest_transport=_mock_tinvest_transport([], positions=positions),
+        allow_live_moex=False,
+    )
+    hub.switch_mode(BrokerMode.TINVEST_SANDBOX)
+    rec = ReconciliationService(sf, hub)
+    initial = await rec.reconcile()
+    assert initial.status == "OK"
+    assert initial.account_id
+    if confirmed:
+        rec.confirm_sandbox_flatten(
+            account_id=initial.account_id, ticker="SBER", lots=1, avg_price=Decimal("290.00")
+        )
+    positions.clear()
+    report = await rec.reconcile()
+    assert report.status == ("OK" if confirmed else "DRIFT_DETECTED")
+    assert [d.kind for d in report.discrepancies] == ([] if confirmed else ["POSITION_DRIFT"])
+    engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_tinvest_live_wall_blocks_bots_and_non_human_orders(tmp_path: Path) -> None:
     cfg_denied = _make_settings(tmp_path / "denied", allow_live=False)
     e1 = create_sqlite_engine(cfg_denied.resolved_sqlite_path)

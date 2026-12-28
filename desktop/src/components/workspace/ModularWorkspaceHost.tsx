@@ -102,8 +102,9 @@ export function ModularWorkspaceHost({
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
       const currentApi = apiRef.current;
-      if (!currentApi) return;
+      if (!currentApi || workspaceRef.current.id !== workspace.id) return;
       saveAbortRef.current?.abort();
       const controller = new AbortController();
       saveAbortRef.current = controller;
@@ -129,6 +130,10 @@ export function ModularWorkspaceHost({
         });
     }, 800);
   }, [onWorkspaceLayoutSaved, workspace.id]);
+
+  // Dockview registers listeners once, but the host is reused across tabs.
+  const persistRef = useRef(schedulePersist);
+  persistRef.current = schedulePersist;
 
   const hydrateWorkspace = useCallback(
     (api: DockviewApi, target: UserWorkspace) => {
@@ -177,7 +182,7 @@ export function ModularWorkspaceHost({
         currentWs.layout_version === 1 && isModularWorkspaceLayout(currentWs.layout);
       hydrateWorkspace(event.api, currentWs);
       event.api.onDidLayoutChange(() => {
-        schedulePersist();
+        persistRef.current();
       });
       event.api.onDidRemovePanel((panel) => {
         const next = { ...widgetsRef.current };
@@ -185,10 +190,10 @@ export function ModularWorkspaceHost({
           delete next[panel.id];
           syncWidgetState(next);
         }
-        schedulePersist();
+        persistRef.current();
       });
     },
-    [hydrateWorkspace, schedulePersist, syncWidgetState],
+    [hydrateWorkspace, syncWidgetState],
   );
 
   useEffect(() => {

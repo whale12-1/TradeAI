@@ -83,6 +83,16 @@ class ReconciliationService:
         self._last_positions_by_account: dict[str, dict[str, tuple[int, str]]] = {}
         self._load_last_report_from_db()
 
+    def confirm_sandbox_flatten(
+        self, *, account_id: str, ticker: str, lots: int, avg_price: Decimal
+    ) -> None:
+        """Advance the old snapshot only for the exact position confirmed closed."""
+        key = f"{BrokerMode.TINVEST_SANDBOX.value}:{account_id}"
+        baseline = self._last_positions_by_account.get(key, {})
+        prior = baseline.get(ticker)
+        if prior is not None and (prior[0], Decimal(prior[1])) == (lots, avg_price):
+            del baseline[ticker]
+
     def _load_last_report_from_db(self) -> None:
         try:
             with self._session_factory() as session:
@@ -263,6 +273,8 @@ class ReconciliationService:
 
         try:
             portfolio = await broker.get_portfolio()
+            account_id = account_id or getattr(broker, "account_id", None)
+            account_key = f"{mode.value}:{account_id or ''}"
             broker_orders = await broker.get_active_orders()
             broker_stops = []
             get_stops = getattr(broker, "get_stop_orders", None)
@@ -421,7 +433,9 @@ class ReconciliationService:
                     for sym in all_tickers:
                         loc = baseline_pos.get(sym)
                         brk = broker_pos_map.get(sym)
-                        if loc != brk:
+                        local = (loc[0], Decimal(loc[1])) if loc else None
+                        actual = (brk[0], Decimal(brk[1])) if brk else None
+                        if local != actual:
                             loc_desc = f"{loc[0]} л. @ {loc[1]}" if loc else "0 л."
                             brk_desc = f"{brk[0]} л. @ {brk[1]}" if brk else "0 л."
                             discrepancies.append(

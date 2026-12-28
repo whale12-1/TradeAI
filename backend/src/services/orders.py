@@ -77,6 +77,7 @@ from src.domain.risk_engine import (
 )
 from src.domain.universe import DEFAULT_TICKER_META
 from src.services.market_hub import MarketHub
+from src.services.reconciliation import ReconciliationService
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +356,10 @@ class OrderDiffService:
         self._oto_service: Any | None = None
         self._operation_results: dict[str, dict[str, Any]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
+        self._reconciliation: ReconciliationService | None = None
+
+    def set_reconciliation_service(self, service: ReconciliationService) -> None:
+        self._reconciliation = service
 
     def set_conditional_service(self, service: Any) -> None:
         self._conditional_service = service
@@ -2490,7 +2495,23 @@ class OrderDiffService:
             ),
             now_utc=now_utc,
         )
-        return await self.approve_diff(draft.id, now_utc=now_utc)
+        result = await self.approve_diff(draft.id, now_utc=now_utc)
+        if (
+            self._reconciliation is not None
+            and portfolio.broker_mode == result.broker_mode == BrokerMode.TINVEST_SANDBOX
+            and portfolio.account_id
+            and portfolio.account_id == getattr(self._hub.active_broker, "account_id", None)
+            and result.execution is not None
+            and result.execution.status in {"FILLED", "EXECUTION_REPORT_STATUS_FILL"}
+            and result.execution.quantity == abs(pos.quantity)
+        ):
+            self._reconciliation.confirm_sandbox_flatten(
+                account_id=portfolio.account_id,
+                ticker=symbol,
+                lots=pos.lots,
+                avg_price=pos.avg_price,
+            )
+        return result
 
     async def reverse_position(
         self,

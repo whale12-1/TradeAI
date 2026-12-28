@@ -526,6 +526,7 @@ def create_app(
     hub.set_on_broker_recovered(
         lambda: reconciliation_service.reconcile(trigger="broker_recovered")
     )
+    order_service.set_reconciliation_service(reconciliation_service)
 
     def _diagnostic_ml_score_provider(ticker: str, ctx: Any) -> Decimal | None:
         """Read-only ML probability metadata provider (never blocks bot entries)."""
