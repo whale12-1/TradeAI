@@ -222,7 +222,7 @@ describe("Stage 19B: QUIK Pro Ergonomics UI", () => {
     );
 
     fireEvent.click(screen.getByTestId("dom-pro-lots-1r"));
-    fireEvent.click(screen.getByTestId("dom-bid-row-0"));
+    fireEvent.click(screen.getByTestId("dom-bid-row-0").querySelector("button")!);
 
     await waitFor(() => {
       expect(apiMocks.domClickOrder).toHaveBeenCalledWith(

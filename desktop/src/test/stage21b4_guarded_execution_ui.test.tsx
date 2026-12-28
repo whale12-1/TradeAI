@@ -68,7 +68,12 @@ describe("Stage 21B-4 DOM preview drag", () => {
     const order: ActiveOrder = { id: "o1", ticker: "SBER", ticker_name: "Сбер", side: "buy", order_type: "LIMIT", lots: 1, quantity: 10, lot_size: 10, limit_price: "300", reserved_cash_rub: "0", reserved_shares: 0, status: "ACTIVE", created_at: "x", updated_at: "x", filled_at: null, cancelled_at: null, diff_id: null };
     const book: Orderbook = { ticker: "SBER", bids: [{ price: "300", quantity: 10, total_rub: "3000" }, { price: "299", quantity: 10, total_rub: "2990" }], asks: [], spread_abs: null, spread_pct: null, updated_at: "x", source: "test" };
     const onReplaceOrder = vi.fn();
-    render(<DomProPanel ticker="SBER" orderbook={book} tradingHalted={false} activeOrders={[order]} onReplaceOrder={onReplaceOrder} />);
+    const onCancelOrder = vi.fn().mockResolvedValue(undefined);
+    render(<DomProPanel ticker="SBER" orderbook={book} tradingHalted={false} activeOrders={[order]} onReplaceOrder={onReplaceOrder} onCancelOrder={onCancelOrder} />);
+    const cancel = screen.getByTestId("dom-cancel-order-o1");
+    expect(cancel.parentElement?.closest("button")).toBeNull();
+    fireEvent.click(cancel);
+    expect(onCancelOrder).toHaveBeenCalledWith("o1");
     fireEvent.dragStart(screen.getByText("1л"));
     fireEvent.drop(screen.getByTestId("dom-bid-row-1"));
     expect(onReplaceOrder).toHaveBeenCalledWith(order, "299");

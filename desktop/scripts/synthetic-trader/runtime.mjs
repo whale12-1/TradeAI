@@ -174,7 +174,17 @@ export function createRuntime(config) {
       await requireFreePort(backendPort);
       if (vite) await requireFreePort(vitePort);
       dir ??= await mkdtemp(join(tmpdir(), "tradecursor-qa-"));
-      run("backend", python, ["-m", "uvicorn", "src.api.app:app", "--host", "127.0.0.1", "--port", String(backendPort), "--no-access-log"], backendDir, {
+      const serverArgs = mode === "paper"
+        ? ["-c", [
+          "import sys, uvicorn",
+          "from src.api.app import create_app",
+          "app = create_app(allow_live_moex=False)",
+          // Keep price levels stable for resting-order gestures in disposable paper only.
+          "app.state.hub._apply_micro_ticks = lambda quotes, seq: quotes",
+          "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), access_log=False)",
+        ].join("\n"), String(backendPort)]
+        : ["-m", "uvicorn", "src.api.app:app", "--host", "127.0.0.1", "--port", String(backendPort), "--no-access-log"];
+      run("backend", python, serverArgs, backendDir, {
         ...process.env, TRADECURSOR_SESSION_TOKEN: token, TRADECURSOR_DEFAULT_BROKER_MODE: mode,
         TRADECURSOR_BROKER_MODE: mode, TRADECURSOR_ALLOW_LIVE_TRADING: "false",
         TRADECURSOR_DATA_DIR: dir, TRADECURSOR_SQLITE_PATH: join(dir, "qa.db"),
@@ -231,7 +241,16 @@ export function createRuntime(config) {
     }
   }
 
-  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext,
+  async function clearPaperNewsFixture() {
+    if (mode !== "paper" || attachExisting || !dir) return;
+    // Offline paper only: the preceding cycle's demo macro shock must not
+    // spill over into the next cycle's independent execution checks.
+    await health();
+    await exec(python, ["-c", "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute('DELETE FROM news_items'); db.commit()",
+      join(dir, "qa.db")], { cwd: backendDir, windowsHide: true, timeout: 10_000 });
+  }
+
+  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture,
     backendPid: () => children.get("backend")?.child.pid };
 }
 

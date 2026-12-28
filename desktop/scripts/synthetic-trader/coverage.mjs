@@ -51,8 +51,15 @@ export class ScenarioRegistry {
 
   schedule(cycle, tiers, mode, tracker) {
     const rotating = tiers.filter((tier) => tier !== "T1_CORE");
-    const selected = new Set([...(tiers.includes("T1_CORE") ? ["T1_CORE"] : []), rotating[cycle % rotating.length]]);
-    return this.scenarios.flatMap(({ name, ids, run }) => {
+    const selected = new Set(tiers.includes("T1_CORE") ? ["T1_CORE"] : []);
+    // Do not turn asset coverage into a per-cycle sandbox workload just
+    // because T2_ASSETS is the only requested rotating tier.
+    const slots = mode === "tinvest_sandbox" && rotating.length === 1 && rotating[0] === "T2_ASSETS"
+      ? 2 : rotating.length;
+    const rotatingTier = rotating[cycle % slots];
+    if (rotatingTier) selected.add(rotatingTier);
+    return this.scenarios.flatMap((scenario) => {
+      const { name, ids } = scenario;
       const eligible = ids.filter((id) => {
         const entry = this.matrix.get(id);
         const reason = !entry.modes.includes(mode) ? "mode_not_supported"
@@ -67,13 +74,14 @@ export class ScenarioRegistry {
       const finish = (id, status, reason) => {
         if (!ids.includes(id)) throw new Error(`Unbound checkpoint: ${id}`);
         if (!eligible.includes(id)) return;
-        if (!pending.delete(id)) throw new Error(`Duplicate checkpoint: ${id}`);
+        if (!pending.has(id)) throw new Error(`Duplicate checkpoint: ${id}`);
         tracker.record(id, cycle, status, reason);
+        pending.delete(id);
         if (active === id) active = undefined;
       };
       return [{ name, run: async (context) => {
         try {
-          await run({ ...context, coverage: {
+          await scenario.run({ ...context, coverage: {
             start: (id) => { if (eligible.includes(id)) active = id; },
             pass: (id) => finish(id, "PASS"),
             skip: (id, reason) => finish(id, "SKIP", reason),
@@ -110,7 +118,8 @@ export class CoverageTracker {
       // A later successful retry must not hide an earlier failure.
       const status = ["FAIL", "PASS", "SKIP"].find((value) => attempts.some((attempt) => attempt.status === value)) ?? "UNCOVERED";
       counts[status] += 1;
-      return { ...entry, attempts: [...attempts], status, ...(status === "SKIP" ? { skip_reason: attempts.at(-1).skip_reason } : {}) };
+      const skip = status === "SKIP" && ([...attempts].reverse().find(({ skip_reason }) => skip_reason !== "tier_not_scheduled") ?? attempts.at(-1));
+      return { ...entry, attempts: [...attempts], status, ...(skip ? { skip_reason: skip.skip_reason } : {}) };
     });
     const implemented = entries.filter((entry) => entry.implemented).length;
     const summary = `Coverage: ${implemented}/${entries.length} implemented (${counts.PASS} PASS, ${counts.FAIL} FAIL, ${counts.SKIP} SKIP, ${counts.UNCOVERED} UNCOVERED)`;

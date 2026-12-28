@@ -426,14 +426,18 @@ export function DomProPanel({
     const matchedConds = tickerConds.filter((c) => isSamePriceLevel(c.trigger_price, lvlPrice));
     if (matchedLimits.length === 0 && matchedConds.length === 0) return null;
     return (
-      <span className="inline-flex items-center gap-1 ml-1 shrink-0">
+      <span className="relative z-[2] inline-flex items-center gap-1 ml-1 shrink-0">
         {matchedLimits.map((ord) => (
           <span
             key={ord.id}
             draggable={Boolean(onReplaceOrder) && brokerMode !== "tinvest_readonly"}
-            onDragStart={(event) => { event.stopPropagation(); setDragged({ kind: "order", id: ord.id }); }}
+            onDragStart={(event) => {
+              event.stopPropagation();
+              event.dataTransfer?.setData("text/plain", ord.id);
+              setDragged({ kind: "order", id: ord.id });
+            }}
             onDragEnd={() => setDragged(null)}
-            className="inline-flex items-center gap-0.5 px-1 rounded bg-[#3B82F6]/20 text-[#93C5FD] text-[9px] font-num"
+            className="inline-flex select-none items-center gap-0.5 px-1 rounded bg-[#3B82F6]/20 text-[#93C5FD] text-[9px] font-num"
           >
             {ord.lots}л
             {onCancelOrder && brokerMode !== "tinvest_readonly" && (
@@ -834,20 +838,20 @@ export function DomProPanel({
               const isAvg = position ? isSamePriceLevel(position.avg_price, lvl.price) : false;
               const isBusy = busyPrice === `BID-${lvl.price}`;
               return (
-                <button
+                <div
                   key={`b-${idx}-${lvl.price}`}
-                  type="button"
                   data-testid={`dom-bid-row-${idx}`}
-                  disabled={brokerMode === "tinvest_readonly"}
                   onMouseEnter={() => handleHoverLevel("BID", lvl.price)}
                   onDragOver={(event) => { if (dragged) event.preventDefault(); }}
                   onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
-                  onClick={() => void handleClickLevel("BID", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
                   } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}
                 >
+                  <button type="button" className="absolute inset-0 z-[1] disabled:cursor-not-allowed"
+                    aria-label={`Bid ${formatPrice(lvl.price)}`} disabled={brokerMode === "tinvest_readonly"}
+                    onClick={() => void handleClickLevel("BID", lvl.price)} />
                   <span
                     aria-hidden="true"
                     className="absolute right-0 top-0 bottom-0 bg-[#22C55E]/[0.12] pointer-events-none"
@@ -861,7 +865,7 @@ export function DomProPanel({
                     {formatPrice(lvl.price)}
                     {renderOrderBadges(lvl.price)}
                   </span>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -879,20 +883,20 @@ export function DomProPanel({
               const isAvg = position ? isSamePriceLevel(position.avg_price, lvl.price) : false;
               const isBusy = busyPrice === `ASK-${lvl.price}`;
               return (
-                <button
+                <div
                   key={`a-${idx}-${lvl.price}`}
-                  type="button"
                   data-testid={`dom-ask-row-${idx}`}
-                  disabled={brokerMode === "tinvest_readonly"}
                   onMouseEnter={() => handleHoverLevel("ASK", lvl.price)}
                   onDragOver={(event) => { if (dragged) event.preventDefault(); }}
                   onDrop={(event) => { event.preventDefault(); event.stopPropagation(); if (!dragged) return; if (dragged.kind === "order") { const order = tickerOrders.find((item) => item.id === dragged.id); if (order) onReplaceOrder?.(order, lvl.price); } else { const stop = tickerConds.find((item) => item.id === dragged.id); if (stop) onReplaceStop?.(stop, lvl.price); } setDragged(null); }}
-                  onClick={() => void handleClickLevel("ASK", lvl.price)}
                   className={`relative w-full h-[22px] px-2 grid grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] gap-1 items-center text-[11px] font-num cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 transition-colors hover:bg-white/[0.05] ${
                     isAvg ? "shadow-[inset_-2px_0_0_#3B82F6] bg-[#3B82F6]/[0.08]" : ""
                   } ${priceOutsideLimits(lvl.price) ? "bg-[var(--color-warn-tint)]" : ""
                   } ${isBusy ? "opacity-60" : ""}`}
                 >
+                  <button type="button" className="absolute inset-0 z-[1] disabled:cursor-not-allowed"
+                    aria-label={`Ask ${formatPrice(lvl.price)}`} disabled={brokerMode === "tinvest_readonly"}
+                    onClick={() => void handleClickLevel("ASK", lvl.price)} />
                   <span
                     aria-hidden="true"
                     className="absolute left-0 top-0 bottom-0 bg-[#EF4444]/[0.12] pointer-events-none"
@@ -906,7 +910,7 @@ export function DomProPanel({
                   <span className="relative text-right text-[#71717A] truncate">
                     {formatRub(lvl.total_rub, 0)}
                   </span>
-                </button>
+                </div>
               );
             })}
           </div>

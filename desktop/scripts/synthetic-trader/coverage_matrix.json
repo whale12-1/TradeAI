@@ -233,7 +233,7 @@
     "selector_or_gesture": "toggle-order-ticket-btn then confirm ticket",
     "expected_outcome": "Manual ticket creates matching order",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom-preview",
@@ -248,7 +248,7 @@
     "selector_or_gesture": "click DOM price in Preview mode",
     "expected_outcome": "Draft is shown without execution",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom-one-click",
@@ -263,7 +263,7 @@
     "selector_or_gesture": "click DOM price in 1-Click mode",
     "expected_outcome": "Allowed manual order is recorded",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "risk-first-ui",
@@ -278,7 +278,7 @@
     "selector_or_gesture": "preview oversized order in ticket",
     "expected_outcome": "Risk reason shown and approval blocked",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "drag-replace",
@@ -293,7 +293,7 @@
     "selector_or_gesture": "drag resting order to another price",
     "expected_outcome": "Order moves to requested tick",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "drag-cancel",

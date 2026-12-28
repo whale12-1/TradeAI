@@ -5,6 +5,7 @@ import { executionWindow } from "./moex-schedule.mjs";
 import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } from "./oracles.mjs";
 import { flattenSandboxTestTicker, otoTestTicker, personas, prepareScalper } from "./personas.mjs";
 import { CoverageTracker, loadMatrix, ScenarioRegistry } from "./coverage.mjs";
+import { coreUiScenarios } from "./scenarios/t1-core-ui.mjs";
 
 class RecoveryError extends Error {}
 class CleanupError extends Error {}
@@ -30,7 +31,8 @@ async function guarded(task, signal) {
 
 async function supervise(config) {
   const matrix = loadMatrix();
-  const registry = new ScenarioRegistry(matrix, personas);
+  // Armed execution needs a clean fixture before other personas seed news shocks.
+  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...personas]);
   const coverage = new CoverageTracker(matrix, config.mode);
   const runtime = createRuntime(config);
   const report = recorder(config.reportsDir, runtime);
@@ -159,6 +161,7 @@ async function supervise(config) {
           assertAccounting(snapshot);
           if (snapshot.kill_switch_active !== false) throw new Error("Kill Switch is already active; refusing to trade");
           if (sampleMemory(snapshot)) await report.record("supervisor", "P1_MEMORY", "Backend RSS threshold exceeded");
+          await runtime.clearPaperNewsFixture();
           const noise = [];
           context = await runtime.browserContext(browser);
           context.on("page", (tab) => tab.on("crash", () => epoch.abort(new RecoveryError("Browser page crashed"))));

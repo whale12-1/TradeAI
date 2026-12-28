@@ -2,27 +2,29 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CoverageTracker, loadMatrix, parseTiers, ScenarioRegistry, validateMatrix } from "./coverage.mjs";
 import { personas } from "./personas.mjs";
+import { coreUiScenarios } from "./scenarios/t1-core-ui.mjs";
 
 const matrix = loadMatrix();
+const scenarios = [...coreUiScenarios, ...personas];
 
 test("inventory validates and every implemented entry has exactly one binding", () => {
-  assert.doesNotThrow(() => new ScenarioRegistry(matrix, personas));
+  assert.doesNotThrow(() => new ScenarioRegistry(matrix, scenarios));
   for (const invalid of [
     [...matrix, matrix[0]], [{ ...matrix[0], extra: true }], [{ ...matrix[0], asset_class: undefined }],
     [{ ...matrix[0], modes: ["tinvest_live"] }], [{ ...matrix[0], tier: "T5" }],
     [{ ...matrix[0], implemented: "false" }], [{ ...matrix[0], required_evidence: "sandbox_fill_confirmed" }],
   ]) assert.throws(() => validateMatrix(invalid), /Invalid coverage entry/);
   assert.throws(() => new ScenarioRegistry(matrix, []), /Unbound check/);
-  assert.throws(() => new ScenarioRegistry(matrix, [...personas, personas[0]]), /Invalid scenario binding/);
+  assert.throws(() => new ScenarioRegistry(matrix, [...scenarios, scenarios[0]]), /Invalid scenario binding/);
 });
 
 test("default rotation, explicit tier filter, and mode skips", () => {
-  const registry = new ScenarioRegistry(matrix, personas);
+  const registry = new ScenarioRegistry(matrix, scenarios);
   const tracker = new CoverageTracker(matrix, "paper");
   const names = (cycle, tiers) => registry.schedule(cycle, parseTiers(tiers), "paper", tracker).map(({ name }) => name);
-  const core = ["scalper", "swing_risk", "chaos_security"];
+  const core = ["core_ui_preview", "core_ui_ticket_dom", "scalper", "swing_risk", "chaos_security"];
   assert.deepEqual(names(0), core);
-  assert.deepEqual(names(1), ["scalper", "swing_risk", "analyst_multiwindow", "chaos_security"]);
+  assert.deepEqual(names(1), [...core.slice(0, -1), "analyst_multiwindow", "chaos_security"]);
   assert.deepEqual(names(2), core);
   assert.deepEqual(names(3), core);
   assert.deepEqual(names(4, "T3_SURFACES"), ["analyst_multiwindow"]);
@@ -54,4 +56,36 @@ test("failures survive retries; later checks are skipped; report is serialized",
   assert.deepEqual(written.entries.map(({ status }) => status), ["PASS", "FAIL", "SKIP", "UNCOVERED"]);
   assert.equal(written.entries[2].skip_reason, "scenario_interrupted");
   assert.equal(written.entries[1].attempts.length, 2);
+});
+
+test("explicit asset tier rotates in sandbox and preserves a scenario's concrete skip", async () => {
+  const core = { ...matrix[0], id: "core", tier: "T1_CORE", implemented: true };
+  const asset = { ...core, id: "asset", tier: "T2_ASSETS" };
+  const entries = [core, asset];
+  class AssetScenario {
+    name = "asset";
+    ids = ["asset"];
+    async run({ coverage }) {
+      coverage.start(this.ids[0]);
+      coverage.skip(this.ids[0], "RFUD: FORTS clearing");
+    }
+  }
+  const registry = new ScenarioRegistry(entries, [
+    { name: "core", ids: ["core"], run: async ({ coverage }) => coverage.pass("core") },
+    new AssetScenario(),
+  ]);
+  const tiers = parseTiers("T1_CORE,T2_ASSETS");
+  const sandbox = new CoverageTracker(entries, "tinvest_sandbox");
+  const paper = new CoverageTracker(entries, "paper");
+  assert.deepEqual(registry.schedule(1, tiers, "paper", paper).map(({ name }) => name), ["core", "asset"]);
+  const first = registry.schedule(0, tiers, "tinvest_sandbox", sandbox);
+  assert.deepEqual(first.map(({ name }) => name), ["core", "asset"]);
+  for (const scenario of first) await scenario.run({});
+  assert.deepEqual(registry.schedule(1, tiers, "tinvest_sandbox", sandbox).map(({ name }) => name), ["core"]);
+  assert.deepEqual(sandbox.report().entries[1].attempts, [
+    { cycle: 1, status: "SKIP", skip_reason: "RFUD: FORTS clearing" },
+    { cycle: 2, status: "SKIP", skip_reason: "tier_not_scheduled" },
+  ]);
+  assert.equal(sandbox.report().entries[1].skip_reason, "RFUD: FORTS clearing");
+  assert.deepEqual(sandbox.report().counts, { PASS: 1, FAIL: 0, SKIP: 1, UNCOVERED: 0 });
 });
