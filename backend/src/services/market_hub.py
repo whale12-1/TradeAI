@@ -1512,9 +1512,15 @@ class MarketHub:
             limit=clamped_limit,
         )
 
-    async def get_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
+    async def get_orderbook(
+        self, ticker: str, depth: int = 10, *, fresh: bool = False
+    ) -> Orderbook:
         symbol = ticker.upper().strip()
         broker = self.active_broker
+        if fresh and broker.mode != BrokerMode.PAPER:
+            if not isinstance(broker, TInvestAdapter):
+                raise BrokerError("Fresh T-Invest order book unavailable")
+            return await broker.get_orderbook(symbol, depth=depth, fresh=True)
         if broker.mode != BrokerMode.PAPER:
             try:
                 if isinstance(broker, TInvestAdapter):

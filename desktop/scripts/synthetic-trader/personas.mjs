@@ -2,47 +2,68 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import { assertReconciled } from "./runtime.mjs";
 import { executionWindow } from "./moex-schedule.mjs";
+import { assertRemoteLock } from "./safety.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
 const ticker = "SBER";
+export const otoTestTicker = ticker;
 const post = (runtime, path, body, extra) => runtime.request(path, { method: "POST", body, ...extra });
 const draft = (runtime, order_type, limit_price, side = "buy") => post(runtime, "/orders/diffs", {
   ticker, side, order_type, limit_price, lots: 1, source: "manual_ticket",
 });
 const approve = (runtime, diff, extra) => post(runtime, `/orders/diffs/${diff.id}/approve`, undefined, extra);
-const positions = async (runtime) => (await runtime.request("/portfolio")).positions;
+const positions = async (runtime) => (await runtime.request("/portfolio?fresh=true")).positions;
 const lots = async (runtime) => (await positions(runtime)).find((p) => p.ticker === ticker)?.lots ?? 0;
-const isFlat = async (runtime) => !(await positions(runtime)).some((p) => p.ticker === ticker && p.quantity !== 0);
+const isFlat = async (runtime, symbol = ticker) => !(await positions(runtime)).some((p) => p.ticker === symbol && p.quantity !== 0);
 
-export async function prepareScalper(runtime, config) {
-  if (config.mode !== "tinvest_sandbox" || await isFlat(runtime)) return;
-  const health = await runtime.health(); // Verifies local and remote Live Lock.
+export async function flattenSandboxTestTicker(runtime, config, symbol) {
+  if (config.mode !== "tinvest_sandbox") return;
+  const health = assertRemoteLock(await runtime.health(), "tinvest_sandbox");
+  if (await isFlat(runtime, symbol)) return;
   assertReconciled(health);
   check(health.kill_switch_active === false, "Kill Switch active; refusing sandbox clean start");
-  check(executionWindow(health, config).allowRoundTrip, "Cannot flatten residual sandbox SBER outside open trading hours");
-  check(!(await runtime.request("/orders/active")).some((order) => order.ticker === ticker),
-    "Cannot flatten residual sandbox SBER with active SBER orders");
-  console.log("QA sandbox cleanup: flattening SBER via /orders/flatten/SBER");
-  const { execution } = await post(runtime, `/orders/flatten/${ticker}`);
+  check(executionWindow(health, config).allowRoundTrip, "Cannot flatten residual sandbox position outside open trading hours");
+  check(!(await runtime.request("/orders/active")).some((order) => order.ticker === symbol),
+    "Cannot flatten residual sandbox position with active orders on the test ticker");
+  const current = assertRemoteLock(await runtime.health(), "tinvest_sandbox");
+  assertReconciled(current);
+  check(current.kill_switch_active === false && executionWindow(current, config).allowRoundTrip,
+    "Sandbox flatten no longer permitted");
+  console.log(`QA sandbox cleanup: flattening ${symbol}`);
+  const { execution } = await post(runtime, `/orders/flatten/${encodeURIComponent(symbol)}`);
   check(execution?.order_id, "Sandbox flatten did not submit an order");
   await expect.poll(async () => {
-    if ((await runtime.request("/orders/active")).some((order) => order.ticker === ticker)) return false;
-    return isFlat(runtime);
+    if ((await runtime.request("/orders/active")).some((order) => order.ticker === symbol)) return false;
+    return isFlat(runtime, symbol);
   }, { timeout: 15_000 }).toBe(true);
   const verified = await runtime.health();
   assertReconciled(verified);
   check(verified.kill_switch_active === false, "Kill Switch active after sandbox clean start");
-  console.log("QA sandbox cleanup: SBER verified flat");
+  console.log(`QA sandbox cleanup: ${symbol} verified flat`);
 }
 
-async function book(runtime) {
-  const { bids, asks } = await runtime.request(`/market/${ticker}/orderbook?depth=10`);
-  const entry = bids[1]?.price ?? bids[0]?.price;
-  check(entry && asks[0]?.price && entry !== asks[0].price, "No passive LIMIT reference");
-  return { entry, sl: bids.at(-1)?.price, tp: asks[0].price };
+export async function prepareScalper(runtime, config) {
+  await flattenSandboxTestTicker(runtime, config, ticker);
+}
+
+const book = (runtime) => runtime.request(`/market/${ticker}/soak-passive-buy`);
+
+export async function cancelPassive(runtime, id) {
+  const active = () => runtime.request("/orders/active");
+  const resting = (order) => order.id === id && order.lots === 1 && order.order_type === "LIMIT";
+  const observed = (await active()).some(resting);
+  let vanished = false;
+  try {
+    await post(runtime, `/orders/${id}/cancel`);
+  } catch (error) {
+    if (error.status !== 404 || (await active()).some((order) => order.id === id)) throw error;
+    vanished = true;
+  }
+  await expect.poll(async () => (await active()).some((order) => order.id === id)).toBe(false);
+  return observed && !vanished;
 }
 
 async function scalper({ page, runtime, config, window }) {
@@ -59,13 +80,8 @@ async function scalper({ page, runtime, config, window }) {
     const limit = await approve(runtime, await draft(runtime, "LIMIT", entry));
     const id = limit.execution?.order_id;
     check(id, "Passive LIMIT missing execution id");
-    const active = () => runtime.request("/orders/active");
-    try {
-      await expect.poll(async () => (await active()).some((o) => o.id === id && o.lots === 1 && o.order_type === "LIMIT")).toBe(true);
-    } finally {
-      await post(runtime, `/orders/${id}/cancel`);
-    }
-    await expect.poll(async () => (await active()).some((o) => o.id === id)).toBe(false);
+    const exercised = await cancelPassive(runtime, id);
+    if (await lots(runtime) !== baseline || !exercised) return;
     if (!executionWindow(await runtime.health(), config).allowRoundTrip) return;
     const market = await draft(runtime, "MARKET");
     if (!executionWindow(await runtime.health(), config).allowRoundTrip) {
@@ -84,25 +100,27 @@ async function scalper({ page, runtime, config, window }) {
   }
 }
 
-async function swing_risk({ page, runtime, window }) {
+async function swing_risk({ page, runtime, config, window }) {
   if (!window.allowExecution) return;
-  const { entry, sl, tp } = await book(runtime);
   const baseline = await lots(runtime);
-  check(sl && sl !== entry, "No distinct SL reference");
+  check(config.mode !== "tinvest_sandbox" || await isFlat(runtime, otoTestTicker), "Expected flat sandbox OTO test ticker");
   const test = (id) => page.getByTestId(id);
   if (!(await test("manual-order-ticket").isVisible())) await test("toggle-order-ticket-btn").click();
   await test("ticket-type-limit").click();
+  const { entry, sl, tp } = await book(runtime);
   await test("ticket-limit-price-input").fill(entry);
   await test("ticket-lots-input").fill("1");
   await test("ticket-sl-input").fill(sl);
   await test("ticket-tp-input").fill(tp);
   await test("ticket-oto-toggle").click();
   await expect(test("oto-venue-badge")).toHaveText(/Терминал.*Сервер брокера/);
-  const armed = await post(runtime, "/orders/oto", {
-    ticker, entry_side: "buy", entry_lots: 1, entry_price: entry, sl_price: sl, tp_price: tp,
-    protective_spread_pct: "0.20", idempotency_key: randomUUID(), source: "manual", confirm: true,
-  });
   try {
+    const prices = await book(runtime);
+    const armed = await post(runtime, "/orders/oto", {
+      ticker: otoTestTicker, entry_side: "buy", entry_lots: 1,
+      entry_price: prices.entry, sl_price: prices.sl, tp_price: prices.tp,
+      protective_spread_pct: "0.20", idempotency_key: randomUUID(), source: "manual", confirm: true,
+    });
     check(armed.status === "ARMED_WAITING_FILL", "OTO not waiting for fill");
     const prior = await runtime.request("/notifications/inbox?category=execution&limit=100");
     const priorIds = new Set(prior.items.map((row) => row.notif_id));
@@ -125,7 +143,9 @@ async function swing_risk({ page, runtime, window }) {
     await runtime.health();
     await post(runtime, "/orders/cancel-all");
     await post(runtime, "/risk/kill-switch", { active: false, reason: "31B swing risk complete" });
-    check(await lots(runtime) === baseline, "OTO unexpectedly changed position");
+    const changed = await lots(runtime) !== baseline;
+    if (config.mode === "tinvest_sandbox") await flattenSandboxTestTicker(runtime, config, otoTestTicker);
+    check(!changed, "OTO unexpectedly changed position");
   }
 }
 

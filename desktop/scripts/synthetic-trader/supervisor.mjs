@@ -3,7 +3,7 @@ import { LiveLockError, options } from "./safety.mjs";
 import { assertReconciled, browserLaunch, createRuntime, redact, requireSandboxToken } from "./runtime.mjs";
 import { executionWindow } from "./moex-schedule.mjs";
 import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } from "./oracles.mjs";
-import { personas, prepareScalper } from "./personas.mjs";
+import { flattenSandboxTestTicker, otoTestTicker, personas, prepareScalper } from "./personas.mjs";
 
 class RecoveryError extends Error {}
 class CleanupError extends Error {}
@@ -45,6 +45,7 @@ async function supervise(config) {
   let page;
   let recovered = 0;
   let authenticated = false;
+  let cleanupTicker;
 
   async function cleanupRequest(path, { signal, ...options } = {}) {
     for (let attempt = 0; ; attempt += 1) {
@@ -67,6 +68,12 @@ async function supervise(config) {
   async function cancelOutstanding(signal) {
     if (!authenticated) return;
     await cleanupRequest("/orders/cancel-all", { method: "POST", signal });
+    if (cleanupTicker) {
+      await flattenSandboxTestTicker({
+        health: () => runtime.health(config.watchdogMs, signal),
+        request: (path, options) => runtime.request(path, { ...options, signal }),
+      }, config, cleanupTicker);
+    }
   }
 
   async function verifyCleanup(task, signal) {
@@ -184,9 +191,16 @@ async function supervise(config) {
           for (const [name, run] of Object.entries(personas)) {
             if (name === "scalper" && window.allowExecution) await prepareScalper(runtime, config);
             const current = await guarded(health, signal);
-            const exposure = async (request) => JSON.stringify((await request("/portfolio")).positions
+            const positions = async (request) => (await request("/portfolio?fresh=true")).positions;
+            const exposure = (rows) => JSON.stringify(rows.filter(({ quantity }) => quantity !== 0)
               .map(({ ticker, quantity }) => [ticker, quantity]).sort());
-            const before = await exposure(runtime.request);
+            const baseline = await positions(runtime.request);
+            const before = exposure(baseline);
+            const testTicker = name === "scalper" ? "SBER" : name === "swing_risk" ? otoTestTicker : undefined;
+            if (config.mode === "tinvest_sandbox" && executionWindow(current, config).allowExecution &&
+                testTicker && !baseline.some((p) => p.ticker === testTicker && p.quantity !== 0)) {
+              cleanupTicker = testTicker;
+            }
             try {
               await guarded(() => run({ page, runtime, config, window: executionWindow(current, config) }), signal);
               await guarded(() => assertPage(page, noise), signal);
@@ -199,7 +213,7 @@ async function supervise(config) {
               await verifyCleanup(async () => {
                 await cancelOutstanding(signal);
                 if (name === "scalper" || name === "swing_risk") {
-                  if (await exposure((path) => cleanupRequest(path, { signal })) !== before || (await health()).kill_switch_active) {
+                  if (exposure(await positions((path) => cleanupRequest(path, { signal }))) !== before || (await health()).kill_switch_active) {
                     throw new Error("Execution state not clean after persona failure; stopping");
                   }
                 }
@@ -208,6 +222,7 @@ async function supervise(config) {
               await guarded(() => page.reload({ waitUntil: "domcontentloaded" }), signal);
               if (name === "scalper") await guarded(() => openTerminal(page), signal);
             }
+            cleanupTicker = undefined;
           }
           await context.close();
           context = undefined;

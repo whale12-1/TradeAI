@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { moexSession } from "./moex-schedule.mjs";
 import { fingerprint, recorder } from "./oracles.mjs";
+import { cancelPassive, flattenSandboxTestTicker } from "./personas.mjs";
 import { redact } from "./runtime.mjs";
 import { assertRemoteLock, LiveLockError } from "./safety.mjs";
 
@@ -55,6 +56,25 @@ async function run(args, reportsDir, childEnv, timeout, onLine = () => {}) {
 }
 
 try {
+  const cancelRace = (stillActive) => {
+    let cancelAttempted = false;
+    return { request: async (path) => {
+      if (path === "/orders/active") {
+        return !cancelAttempted || stillActive ? [{ id: "race", lots: 1, order_type: "LIMIT" }] : [];
+      }
+      assert.equal(path, "/orders/race/cancel");
+      cancelAttempted = true;
+      throw Object.assign(new Error("Order not found"), { status: 404 });
+    } };
+  };
+  assert.equal(await cancelPassive(cancelRace(false), "race"), false);
+  await assert.rejects(cancelPassive(cancelRace(true), "race"), { status: 404 });
+  await assert.rejects(flattenSandboxTestTicker({
+    health: async () => ({ broker_mode: "paper", live_trading_enabled: false }),
+    request: async () => assert.fail("Cleanup must not proceed after a failed Live Lock check"),
+  }, { mode: "tinvest_sandbox" }, "SBER"), LiveLockError);
+  console.log("OK: passive cancel race and sandbox cleanup Live Lock");
+
   for (const [args, childEnv] of [
     [["--mode=tinvest_live"], env],
     [["--mode=paper"], { ...env, TRADECURSOR_ALLOW_LIVE_TRADING: "true" }],

@@ -1353,9 +1353,9 @@ def create_app(
         return await hub.reset_paper_account()
 
     @application.get("/api/v1/portfolio", response_model=PortfolioSummary)
-    async def portfolio() -> PortfolioSummary:
+    async def portfolio(fresh: bool = False) -> PortfolioSummary:
         try:
-            return await hub.get_portfolio()
+            return await hub.get_portfolio(fresh=fresh)
         except BrokerAuthError as exc:
             raise HTTPException(status_code=401, detail=redact_secrets(str(exc))) from None
         except BrokerError as exc:
@@ -1371,6 +1371,24 @@ def create_app(
         depth: Annotated[int, Query(ge=1, le=20)] = 10,
     ) -> Orderbook:
         return await hub.get_orderbook(ticker, depth=depth)
+
+    @application.get("/api/v1/market/{ticker}/soak-passive-buy")
+    async def soak_passive_buy(ticker: str) -> dict[str, str]:
+        from src.domain.instruments import get_instrument_spec
+        from src.services.soak_passive import passive_buy_prices
+
+        mode = hub.active_mode
+        if mode not in (BrokerMode.PAPER, BrokerMode.TINVEST_SANDBOX):
+            raise HTTPException(status_code=403, detail="Passive QA pricing is paper/sandbox only")
+        try:
+            book = await hub.get_orderbook(ticker, depth=1, fresh=True)
+            return passive_buy_prices(
+                book,
+                get_instrument_spec(ticker).price_step,
+                sandbox=mode == BrokerMode.TINVEST_SANDBOX,
+            )
+        except BrokerError as exc:
+            raise HTTPException(status_code=409, detail=redact_secrets(str(exc))) from None
 
     @application.get("/api/v1/risk/status")
     async def risk_status() -> dict[str, Any]:

@@ -494,6 +494,12 @@ def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
         return float("inf") if header.isdecimal() else delay
 
 
+class TInvestHTTPError(BrokerError):
+    def __init__(self, status_code: int, message: str) -> None:
+        self.status_code = status_code
+        super().__init__(f"Ошибка API Т-Инвестиций ({status_code}): {message}")
+
+
 class TInvestAdapter:
     """T-Investments REST adapter (``tinvest_sandbox``, ``tinvest_readonly``, ``tinvest_live``)."""
 
@@ -755,7 +761,7 @@ class TInvestAdapter:
             raise BrokerAuthError(f"Токен Т-Инвестиций отклонён: {msg}")
         if response.status_code >= 400:
             msg = _extract_error_message(response)
-            raise BrokerError(f"Ошибка API Т-Инвестиций ({response.status_code}): {msg}")
+            raise TInvestHTTPError(response.status_code, msg)
         try:
             data: Any = response.json()
         except ValueError:
@@ -1475,13 +1481,16 @@ class TInvestAdapter:
             data_issues=list(dict.fromkeys(issues)),
         )
 
-    async def get_orderbook(self, ticker: str, depth: int = 10) -> Orderbook:
+    async def get_orderbook(
+        self, ticker: str, depth: int = 10, *, fresh: bool = False
+    ) -> Orderbook:
         symbol = ticker.upper().strip()
         instrument_id, lot_size = await self.find_instrument(symbol)
         clamped_depth = min(max(depth, 1), 50)
         data = await self._post_json(
             "MarketDataService/GetOrderBook",
             {"instrumentId": instrument_id, "depth": clamped_depth},
+            fresh=fresh,
         )
 
         def _parse_levels(raw: Any) -> list[OrderbookLevel]:
@@ -1997,11 +2006,20 @@ class TInvestAdapter:
             if self._mode == BrokerMode.TINVEST_SANDBOX
             else "OrdersService/CancelOrder"
         )
-        await self._post_json(
-            endpoint,
-            {"accountId": account_id, "orderId": clean_id},
-            mutating=True,
-        )
+        try:
+            await self._post_json(
+                endpoint,
+                {"accountId": account_id, "orderId": clean_id},
+                mutating=True,
+            )
+        except TInvestHTTPError as exc:
+            if exc.status_code != 404 or self._mode != BrokerMode.TINVEST_SANDBOX:
+                raise
+            # A fill can race cancellation. Absence from the fresh active list
+            # proves only that it is not resting, not that it was cancelled.
+            if any(order.id == clean_id for order in await self.get_active_orders(fresh=True)):
+                raise
+            return None
         now = datetime.now(tz=UTC)
         return ActiveOrder(
             id=clean_id,
@@ -2267,11 +2285,6 @@ class TInvestAdapter:
             if self._mode == BrokerMode.TINVEST_SANDBOX
             else "OrdersService/GetOrders"
         )
-        cancel_endpoint = (
-            "SandboxService/CancelSandboxOrder"
-            if self._mode == BrokerMode.TINVEST_SANDBOX
-            else "OrdersService/CancelOrder"
-        )
         data = await self._request_json(list_endpoint, {"accountId": account_id}, base_url=None)
         self._invalidate_account_reads()
         raw_orders = data.get("orders")
@@ -2283,12 +2296,8 @@ class TInvestAdapter:
             order_id = str(order.get("orderId") or "")
             if not order_id:
                 continue
-            await self._post_json(
-                cancel_endpoint,
-                {"accountId": account_id, "orderId": order_id},
-                mutating=True,
-            )
-            cancelled += 1
+            if await self.cancel_order(order_id) is not None:
+                cancelled += 1
         return cancelled
 
     async def cancel_all_orders(self) -> int:
