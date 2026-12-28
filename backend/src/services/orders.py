@@ -27,6 +27,7 @@ from src.brokers.base import (
     StopOrderRequest,
 )
 from src.brokers.paper import FALLBACK_PRICES
+from src.brokers.tinvest import TInvestAdapter
 from src.core.logging import redact_secrets
 from src.db.sqlite import OrderDiffRecord, PaperTrade, RiskAuditEvent, RiskSetting, utc_now
 from src.domain.correlation import average_true_range, candle_correlation
@@ -357,6 +358,7 @@ class OrderDiffService:
         self._operation_results: dict[str, dict[str, Any]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._reconciliation: ReconciliationService | None = None
+        self._price_bounds: dict[tuple[BrokerMode, str, str], tuple[datetime, Decimal]] = {}
 
     def set_reconciliation_service(self, service: ReconciliationService) -> None:
         self._reconciliation = service
@@ -527,15 +529,68 @@ class OrderDiffService:
         wide = get_instrument(evaluation.ticker) if callable(get_instrument) else None
         exchange = build_exchange_spec(evaluation.ticker, wide)
         updated = list(checks)
-        upper = None if exchange.market_data_stale else exchange.price_limit_up
-        lower = None if exchange.market_data_stale else exchange.price_limit_down
-        if orderbook is not None and orderbook.price_limits_as_of is not None:
-            age = utc_now() - _ensure_utc(orderbook.price_limits_as_of)
-            if 0 <= age.total_seconds() <= 120:
-                if upper is None:
-                    upper = orderbook.price_limit_up
-                if lower is None:
-                    lower = orderbook.price_limit_down
+        now = utc_now()
+        session = classify_moex_session(now).session
+
+        def fresh(stamp: datetime) -> bool:
+            return (
+                timedelta(0) <= now - stamp <= timedelta(minutes=2)
+                and stamp.astimezone(MSK_TZ).date() == now.astimezone(MSK_TZ).date()
+                and classify_moex_session(stamp).session == session
+                # The broad MAIN classification includes the intraday clearing break.
+                and (stamp.astimezone(MSK_TZ).hour >= 14) == (now.astimezone(MSK_TZ).hour >= 14)
+                and (stamp.astimezone(MSK_TZ).strftime("%H:%M") >= "14:05")
+                == (now.astimezone(MSK_TZ).strftime("%H:%M") >= "14:05")
+            )
+
+        def bounds(
+            source: str, stamp: datetime | None, upper: Decimal | None, lower: Decimal | None
+        ) -> tuple[Decimal | None, Decimal | None]:
+            if upper is not None and (not upper.is_finite() or upper <= ZERO):
+                upper = None
+            if lower is not None and (not lower.is_finite() or lower <= ZERO):
+                lower = None
+            if upper is not None and lower is not None and lower > upper:
+                upper = lower = None
+            normalized = _ensure_utc(stamp) if stamp is not None else None
+            result: list[Decimal | None] = []
+            for side, value in (("upper", upper), ("lower", lower)):
+                key = (
+                    getattr(self._hub, "active_mode", BrokerMode.PAPER),
+                    evaluation.ticker,
+                    f"{source}:{side}",
+                )
+                cached = self._price_bounds.get(key)
+                if cached is not None and not fresh(cached[0]):
+                    self._price_bounds.pop(key)
+                    cached = None
+                if (
+                    value is not None
+                    and normalized is not None
+                    and fresh(normalized)
+                    and (cached is None or normalized >= cached[0])
+                ):
+                    if key not in self._price_bounds and len(self._price_bounds) >= 2048:
+                        del self._price_bounds[next(iter(self._price_bounds))]
+                    cached = self._price_bounds[key] = (normalized, value)
+                result.append(cached[1] if cached is not None else None)
+            return result[0], result[1]
+
+        # ISS retains precedence. Never substitute stale prices or orderbook depth.
+        iss_up, iss_down = bounds(
+            "iss",
+            exchange.market_data_updated_at,
+            exchange.price_limit_up,
+            exchange.price_limit_down,
+        )
+        book_up, book_down = bounds(
+            "broker",
+            orderbook.price_limits_as_of if orderbook is not None else None,
+            orderbook.price_limit_up if orderbook is not None else None,
+            orderbook.price_limit_down if orderbook is not None else None,
+        )
+        upper = iss_up if iss_up is not None else book_up
+        lower = iss_down if iss_down is not None else book_down
         if (upper is not None and evaluation.entry_price > upper) or (
             lower is not None and evaluation.entry_price < lower
         ):
@@ -1311,7 +1366,11 @@ class OrderDiffService:
                 release_session.commit()
 
         try:
-            portfolio = await self._hub.get_portfolio()
+            portfolio = (
+                await self._hub.get_portfolio(fresh=True)
+                if isinstance(getattr(self._hub, "active_broker", None), TInvestAdapter)
+                else await self._hub.get_portfolio()
+            )
             limits = self.get_risk_settings()
             portfolio.trading_halted = limits.trading_halted
             active_mode = self._hub.active_mode

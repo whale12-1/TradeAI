@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import importlib.util
+import json
 import logging
+import random
 import ssl
 import time
 import uuid
@@ -13,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, cast
 
 import httpx
@@ -452,6 +456,44 @@ class PendingExitRetryQueue:
         return outcomes
 
 
+_ACCOUNT_READS = frozenset(
+    {
+        "OperationsService/GetPortfolio",
+        "OperationsService/GetPositions",
+        "OrdersService/GetOrders",
+        "SandboxService/GetSandboxPortfolio",
+        "SandboxService/GetSandboxPositions",
+        "SandboxService/GetSandboxOrders",
+        "StopOrdersService/GetStopOrders",
+    }
+)
+_READ_TTLS = dict.fromkeys(_ACCOUNT_READS, 0.65) | {
+    "MarketDataService/GetOrderBook": 0.25,
+    "InstrumentsService/FindInstrument": 1.0,
+}
+_RETRYABLE = _READ_TTLS.keys() | {
+    "OrdersService/CancelOrder",
+    "SandboxService/CancelSandboxOrder",
+    "StopOrdersService/CancelStopOrder",
+}
+_TRANSIENT_STATUS = {429, 502, 503, 504}
+
+
+def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
+    delay: float = random.uniform(0.2, 0.4) * (1 << attempt)
+    if response is None or response.status_code != 429:
+        return delay
+    header = response.headers.get("Retry-After", "").strip()
+    if header.isascii() and header.isdecimal() and len(header) <= 10:
+        return max(delay, float(header))
+    try:
+        retry_at = parsedate_to_datetime(header)
+        return max(delay, (_ensure_utc_dt(retry_at) - datetime.now(UTC)).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        # An oversized numeric delay is beyond our retry budget, not permission to retry early.
+        return float("inf") if header.isdecimal() else delay
+
+
 class TInvestAdapter:
     """T-Investments REST adapter (``tinvest_sandbox``, ``tinvest_readonly``, ``tinvest_live``)."""
 
@@ -510,6 +552,17 @@ class TInvestAdapter:
         self._max_lots_cache: dict[str, tuple[float, MaxLotsView]] = {}
         self._max_cache_size: int = 256
         self._exit_retry_queue = PendingExitRetryQueue()
+        self._read_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._read_locks = tuple(asyncio.Lock() for _ in range(32))
+        self._account_epoch = 0
+        self._mutations_in_flight = 0
+
+    def _invalidate_account_reads(self) -> None:
+        self._account_epoch += 1
+        # The cache is bounded; keep market-data entries independent of order traffic.
+        for key in tuple(self._read_cache):
+            if key.split("\n", 1)[0] in _ACCOUNT_READS:
+                del self._read_cache[key]
 
     def _bounded_cache_put(self, cache: dict[str, Any], key: str, value: Any) -> None:
         if key in cache:
@@ -656,13 +709,42 @@ class TInvestAdapter:
         *,
         base_url: str | None = None,
         mutating: bool = False,
+        fresh: bool = False,
     ) -> dict[str, Any]:
         if mutating:
             self._assert_writable()
+            self._invalidate_account_reads()
+            self._mutations_in_flight += 1
+            try:
+                return await self._request_json(endpoint, payload, base_url=base_url)
+            finally:
+                self._mutations_in_flight -= 1
+                self._invalidate_account_reads()
+        ttl = _READ_TTLS.get(endpoint)
+        if ttl is None or fresh:
+            return await self._request_json(endpoint, payload, base_url=base_url)
+        account_read = endpoint in _ACCOUNT_READS
+        key = f"{endpoint}\n{base_url or self.base_url}\n{json.dumps(payload, sort_keys=True)}"
+        async with self._read_locks[hash(key) % len(self._read_locks)]:
+            epoch = self._account_epoch
+            can_cache = not account_read or not self._mutations_in_flight
+            cached = self._read_cache.get(key) if can_cache else None
+            if cached is not None and cached[0] > time.monotonic():
+                return copy.deepcopy(cached[1])
+            data = await self._request_json(endpoint, payload, base_url=base_url)
+            if can_cache and (not account_read or epoch == self._account_epoch):
+                self._bounded_cache_put(
+                    self._read_cache, key, (time.monotonic() + ttl, copy.deepcopy(data))
+                )
+            return data
+
+    async def _request_json(
+        self, endpoint: str, payload: dict[str, Any], *, base_url: str | None
+    ) -> dict[str, Any]:
         url = f"{(base_url or self.base_url).rstrip('/')}/{_SVC_PREFIX}{endpoint}"
         try:
             async with self._make_client() as client:
-                response = await client.post(url, json=payload)
+                response = await self._post_with_retry(client, url, endpoint, payload)
         except httpx.HTTPError as exc:
             detail = redact_secrets(str(exc))
             logger.warning("T-Invest transport error on %s: %s", endpoint, detail)
@@ -681,6 +763,39 @@ class TInvestAdapter:
         if not isinstance(data, dict):
             raise BrokerError("Неожиданный формат ответа от API Т-Инвестиций.")
         return data
+
+    @staticmethod
+    async def _post_with_retry(
+        client: httpx.AsyncClient, url: str, endpoint: str, payload: dict[str, Any]
+    ) -> httpx.Response:
+        # Bound additional latency, even when Retry-After is longer than the API budget.
+        deadline = time.monotonic() + 4.0
+        for attempt in range(3):
+            try:
+                response = await client.post(url, json=payload)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                delay = _retry_delay(attempt, None)
+                if (
+                    endpoint not in _RETRYABLE
+                    or attempt == 2
+                    or time.monotonic() + delay >= deadline
+                ):
+                    raise
+            else:
+                if (
+                    endpoint not in _RETRYABLE
+                    or response.status_code not in _TRANSIENT_STATUS
+                    or attempt == 2
+                ):
+                    return response
+                delay = _retry_delay(attempt, response)
+                if time.monotonic() + delay >= deadline:
+                    return response
+            logger.info(
+                "Retrying T-Invest %s after transient failure (attempt %d)", endpoint, attempt + 2
+            )
+            await asyncio.sleep(delay)
+        raise AssertionError("T-Invest retry budget exhausted without a result")
 
     @classmethod
     async def verify_and_detect(
@@ -1064,14 +1179,15 @@ class TInvestAdapter:
                 data_status="unavailable",
             )
 
-    async def get_portfolio(self) -> PortfolioSummary:
+    async def get_portfolio(self, *, fresh: bool = False) -> PortfolioSummary:
         account_id, account_name = await self._ensure_account()
         endpoint = (
             "SandboxService/GetSandboxPortfolio"
             if self._mode == BrokerMode.TINVEST_SANDBOX
             else "OperationsService/GetPortfolio"
         )
-        data = await self._post_json(endpoint, {"accountId": account_id, "currency": "RUB"})
+        payload = {"accountId": account_id, "currency": "RUB"}
+        data = await self._post_json(endpoint, payload, fresh=fresh)
         now = datetime.now(tz=UTC)
 
         cash_rub = parse_quotation(data.get("totalAmountCurrencies")) or ZERO
@@ -1633,7 +1749,7 @@ class TInvestAdapter:
         prints.sort(key=lambda p: p.ts, reverse=True)
         return prints[: min(max(limit, 1), 100)]
 
-    async def get_active_orders(self) -> list[ActiveOrder]:
+    async def get_active_orders(self, *, fresh: bool = False) -> list[ActiveOrder]:
         """Fetch active resting orders from SandboxService or OrdersService."""
         account_id, _ = await self._ensure_account()
         endpoint = (
@@ -1641,7 +1757,7 @@ class TInvestAdapter:
             if self._mode == BrokerMode.TINVEST_SANDBOX
             else "OrdersService/GetOrders"
         )
-        data = await self._post_json(endpoint, {"accountId": account_id})
+        data = await self._post_json(endpoint, {"accountId": account_id}, fresh=fresh)
         raw_orders = data.get("orders")
         entries = raw_orders if isinstance(raw_orders, list) else []
         now = datetime.now(tz=UTC)
@@ -2134,6 +2250,7 @@ class TInvestAdapter:
     async def cancel_all_stop_orders(self) -> int:
         """Cancel all active server-side stop orders on the broker account."""
         self._assert_writable()
+        self._invalidate_account_reads()
         stops = await self.get_stop_orders()
         cancelled = 0
         for stop in stops:
@@ -2155,7 +2272,8 @@ class TInvestAdapter:
             if self._mode == BrokerMode.TINVEST_SANDBOX
             else "OrdersService/CancelOrder"
         )
-        data = await self._post_json(list_endpoint, {"accountId": account_id})
+        data = await self._request_json(list_endpoint, {"accountId": account_id}, base_url=None)
+        self._invalidate_account_reads()
         raw_orders = data.get("orders")
         orders = raw_orders if isinstance(raw_orders, list) else []
         cancelled = 0

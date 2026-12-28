@@ -132,20 +132,21 @@ export function createRuntime(config) {
     for (const [name, state] of children) if (state.exited) throw new Error(`${name} process exited`);
   }
 
-  async function request(path, { method = "GET", body, headers, expected = [], binary = false, timeout = 10_000 } = {}) {
+  async function request(path, { method = "GET", body, headers, expected = [], binary = false, timeout = 10_000, signal } = {}) {
+    const timeoutSignal = AbortSignal.timeout(timeout);
     const response = await fetch(`${apiUrl}/api/v1${path}`, {
-      method, redirect: "error", signal: AbortSignal.timeout(timeout),
+      method, redirect: "error", signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
       headers: { "Content-Type": "application/json", ...headers, "X-Session-Token": token },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (expected.length ? !expected.includes(response.status) : !response.ok) {
       const detail = response.status === 409 ? (await response.json().catch(() => null))?.detail : undefined;
       if (!response.bodyUsed) await response.body?.cancel();
-      throw new Error(`${method} ${path.split("?")[0]}: HTTP ${response.status}${typeof detail === "string" ? ` — ${scrub(detail).slice(0, 300)}` : ""}`);
+      throw Object.assign(new Error(`${method} ${path.split("?")[0]}: HTTP ${response.status}${typeof detail === "string" ? ` — ${scrub(detail).slice(0, 300)}` : ""}`), { status: response.status });
     }
     return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
-  const health = async (timeout) => assertRemoteLock(await request("/diagnostics/soak-health", { timeout }), mode);
+  const health = async (timeout, signal) => assertRemoteLock(await request("/diagnostics/soak-health", { timeout, signal }), mode);
 
   async function browserContext(browser) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });

@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.brokers.base import BrokerAuthError, BrokerError
+from src.brokers.tinvest import TInvestAdapter
 from src.core.logging import redact_secrets
 from src.db.quik_store import ConditionalOrderRecord, ReconciliationReportRecord
 from src.db.sqlite import OrderDiffRecord, RiskAuditEvent, utc_now
@@ -272,10 +273,18 @@ class ReconciliationService:
         status: ReconciliationStatusValue = "OK"
 
         try:
-            portfolio = await broker.get_portfolio()
+            portfolio = (
+                await broker.get_portfolio(fresh=True)
+                if isinstance(broker, TInvestAdapter)
+                else await broker.get_portfolio()
+            )
             account_id = account_id or getattr(broker, "account_id", None)
             account_key = f"{mode.value}:{account_id or ''}"
-            broker_orders = await broker.get_active_orders()
+            broker_orders = (
+                await broker.get_active_orders(fresh=True)
+                if isinstance(broker, TInvestAdapter)
+                else await broker.get_active_orders()
+            )
             broker_stops = []
             get_stops = getattr(broker, "get_stop_orders", None)
             if callable(get_stops) and mode != BrokerMode.PAPER:

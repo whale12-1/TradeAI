@@ -6,6 +6,7 @@ import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } fro
 import { personas, prepareScalper } from "./personas.mjs";
 
 class RecoveryError extends Error {}
+class CleanupError extends Error {}
 
 async function openTerminal(page) {
   await page.getByTestId("workspace-tab-ws_trading").click({ timeout: 30_000 });
@@ -45,10 +46,37 @@ async function supervise(config) {
   let recovered = 0;
   let authenticated = false;
 
-  async function cancelOutstanding() {
+  async function cleanupRequest(path, { signal, ...options } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+      signal?.throwIfAborted();
+      try {
+        await runtime.health(config.watchdogMs, signal);
+        return await runtime.request(path, { ...options, signal });
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof LiveLockError) {
+          authenticated = false;
+          throw error;
+        }
+        if (![502, 503, 504].includes(error.status) || attempt >= 2) throw error;
+        await sleep(400 * 2 ** attempt, undefined, { signal });
+      }
+    }
+  }
+
+  async function cancelOutstanding(signal) {
     if (!authenticated) return;
-    await runtime.health();
-    await runtime.request("/orders/cancel-all", { method: "POST" });
+    await cleanupRequest("/orders/cancel-all", { method: "POST", signal });
+  }
+
+  async function verifyCleanup(task, signal) {
+    try { await task(); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof LiveLockError) throw error;
+      await report.record("supervisor", "P1_CLEANUP", error, page);
+      throw new CleanupError("Could not confirm a clean execution state", { cause: error });
+    }
   }
 
   async function closeBrowser() {
@@ -136,13 +164,15 @@ async function supervise(config) {
             context = page = undefined;
             // No persona has run in this cycle. Verify the prior cycle's state
             // before replacing the browser context; do not resume if uncertain.
-            await cancelOutstanding();
-            await runtime.request("/broker/reconcile", { method: "POST" });
-            const clean = await runtime.health();
-            assertReconciled(clean);
-            if (clean.kill_switch_active !== false || (await runtime.request("/orders/active")).length) {
-              throw new Error("Execution state not clean after UI timeout; stopping");
-            }
+            await verifyCleanup(async () => {
+              await cancelOutstanding(signal);
+              await cleanupRequest("/broker/reconcile", { method: "POST", signal });
+              const clean = await runtime.health(config.watchdogMs, signal);
+              assertReconciled(clean);
+              if (clean.kill_switch_active !== false || (await cleanupRequest("/orders/active", { signal })).length) {
+                throw new Error("Execution state not clean after UI timeout; stopping");
+              }
+            }, signal);
             if (++uiRetries > 5) throw new Error("Consecutive UI retry budget exhausted (5)");
             recovered += 1;
             await sleep(2000, undefined, { signal });
@@ -154,9 +184,9 @@ async function supervise(config) {
           for (const [name, run] of Object.entries(personas)) {
             if (name === "scalper" && window.allowExecution) await prepareScalper(runtime, config);
             const current = await guarded(health, signal);
-            const exposure = async () => JSON.stringify((await runtime.request("/portfolio")).positions
+            const exposure = async (request) => JSON.stringify((await request("/portfolio")).positions
               .map(({ ticker, quantity }) => [ticker, quantity]).sort());
-            const before = await exposure();
+            const before = await exposure(runtime.request);
             try {
               await guarded(() => run({ page, runtime, config, window: executionWindow(current, config) }), signal);
               await guarded(() => assertPage(page, noise), signal);
@@ -166,12 +196,14 @@ async function supervise(config) {
               try { runtime.ensureChildren(); } catch { throw new RecoveryError("Backend or Vite process exited"); }
               await guarded(health, signal);
               await report.record(name, "P1_PERSONA", error, page);
-              await cancelOutstanding();
-              if (name === "scalper" || name === "swing_risk") {
-                if (await exposure() !== before || (await health()).kill_switch_active) {
-                  throw new Error("Execution state not clean after persona failure; stopping");
+              await verifyCleanup(async () => {
+                await cancelOutstanding(signal);
+                if (name === "scalper" || name === "swing_risk") {
+                  if (await exposure((path) => cleanupRequest(path, { signal })) !== before || (await health()).kill_switch_active) {
+                    throw new Error("Execution state not clean after persona failure; stopping");
+                  }
                 }
-              }
+              }, signal);
               // Reset UI before the next persona, which must not inherit a half-open modal.
               await guarded(() => page.reload({ waitUntil: "domcontentloaded" }), signal);
               if (name === "scalper") await guarded(() => openTerminal(page), signal);
@@ -181,6 +213,9 @@ async function supervise(config) {
           context = undefined;
           page = undefined;
           cycles += 1;
+          if (config.cyclePauseMs && cycles < cap && Date.now() < deadline) {
+            await sleep(Math.min(config.cyclePauseMs, Math.max(0, deadline - Date.now())), undefined, { signal });
+          }
         }
       } catch (error) {
         if (shutdown.signal.aborted) break;
@@ -189,10 +224,16 @@ async function supervise(config) {
           authenticated = false;
           throw cause;
         }
+        if (error instanceof CleanupError) throw error;
         const recovery = cause instanceof RecoveryError || /startup timeout|fetch failed|exited/i.test(cause.message);
         if (!recovery) throw cause;
         await report.record("supervisor", "P0_CRASH_RECOVERY", cause, page);
-        await cancelOutstanding().catch(() => {});
+        await cancelOutstanding(shutdown.signal).catch((error) => {
+          if (error instanceof LiveLockError || config.attachExisting) throw error;
+          // An owned crashed backend cannot always answer; restart into the
+          // existing reconciliation gate rather than assuming state is clean.
+          if (!["TimeoutError", "TypeError"].includes(error.name)) throw error;
+        });
         await closeBrowser();
         await runtime.stop();
         while (restarts.length && Date.now() - restarts[0] >= 3_600_000) restarts.shift();
@@ -218,8 +259,8 @@ async function supervise(config) {
   } finally {
     try {
       await closeBrowser().catch(() => {});
-      await cancelOutstanding().catch(async () => {
-        await report.record("supervisor", "P1_CLEANUP", "Could not confirm cancellation of outstanding orders");
+      await cancelOutstanding().catch(async (error) => {
+        await report.record("supervisor", error instanceof LiveLockError ? "P1_SESSION" : "P1_CLEANUP", error);
       });
       await report.flush();
       await report.atomic("session_summary.json", JSON.stringify({

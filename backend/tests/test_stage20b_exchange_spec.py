@@ -155,11 +155,17 @@ def test_exchange_risk_blocks_only_fresh_confirmed_limit_breach() -> None:
     )
     service = object.__new__(OrderDiffService)
     service._hub = cast(MarketHub, Hub())
+    service._price_bounds = {}
     checks, verdict, _meta = service._apply_exchange_checks(evaluation, [])
     assert verdict == "BLOCK"
     assert {item.code for item in checks} == {"PRICE_LIMIT_BREACH", "DISCRETE_AUCTION"}
 
     Feed.item = fresh.model_copy(update={"updated_at": now - timedelta(minutes=10)})
+    checks, verdict, _meta = service._apply_exchange_checks(evaluation, [])
+    assert verdict == "BLOCK"
+    assert {item.code for item in checks} == {"PRICE_LIMIT_BREACH"}
+
+    service._price_bounds.clear()
     checks, verdict, _meta = service._apply_exchange_checks(evaluation, [])
     assert verdict == "OK"
     assert checks == []

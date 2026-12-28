@@ -38,6 +38,7 @@ export function options(args = process.argv.slice(2)) {
     "vite-port": { type: "string", default: "1431" },
     "attach-existing": { type: "boolean" },
     "watchdog-ms": { type: "string", default: "15000" },
+    "cycle-pause-sec": { type: "string" },
     "reports-dir": { type: "string", default: resolve(desktopDir, "../qa_reports") },
     headless: { type: "boolean" },
     headed: { type: "boolean" },
@@ -64,6 +65,8 @@ export function options(args = process.argv.slice(2)) {
     cycles: integer("cycles", 0, Number.MAX_SAFE_INTEGER),
     durationMin: integer("duration-min", 0, 1440),
     watchdogMs: integer("watchdog-ms", 1, 300_000),
+    cyclePauseMs: 1000 * (values["cycle-pause-sec"] === undefined
+      ? (values.mode === "tinvest_sandbox" ? 30 : 0) : integer("cycle-pause-sec", 0, 3600)),
     respectHours: values["respect-moex-hours"] || (!values["ignore-hours"] && values.mode === "tinvest_sandbox"),
     attachExisting: Boolean(values["attach-existing"]),
     reportsDir: resolve(values["reports-dir"]),

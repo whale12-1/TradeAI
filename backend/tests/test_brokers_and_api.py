@@ -347,10 +347,18 @@ def test_sandbox_draft_uses_broker_price_limits_without_moex_iss(
     monkeypatch.setattr(OptionsChainService, "_fetch_live_payload", lambda self: {})
     vault = InMemoryVault()
     vault.set_token(vault_key_for_mode(BrokerMode.TINVEST_SANDBOX), FAKE_SANDBOX_TOKEN)
+    transport = _make_tinvest_transport()
+    fail_book = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if fail_book and request.url.path.endswith("/GetOrderBook"):
+            return httpx.Response(503)
+        return transport.handle_request(request)
+
     app = create_app(
         Settings(data_dir=tmp_path, default_broker_mode="tinvest_sandbox"),
         vault=vault,
-        tinvest_transport=_make_tinvest_transport(),
+        tinvest_transport=httpx.MockTransport(handler),
         allow_live_moex=False,
     )
     with TestClient(app) as client:
@@ -371,6 +379,11 @@ def test_sandbox_draft_uses_broker_price_limits_without_moex_iss(
         assert ("PRICE_LIMIT_BREACH" in codes) is breach
         if breach:
             assert view["verdict"] == "BLOCK"
+            fail_book = True
+            # Outlast the short book cache so the approval really sees the outage.
+            import time
+
+            time.sleep(0.3)
             response = client.post(f"/api/v1/orders/diffs/{view['id']}/approve")
             assert response.status_code == 409, response.text
             blocked = response.json()["diff"]

@@ -1571,10 +1571,14 @@ class MarketHub:
         tape = await self.get_tape(symbol, limit=_TAPE_MAX_LEN)
         return analyze_microstructure(orderbook, tape, wall_multiple=wall_multiple)
 
-    async def get_portfolio(self) -> PortfolioSummary:
+    async def get_portfolio(self, *, fresh: bool = False) -> PortfolioSummary:
         halted = self.is_trading_halted()
         broker = self.active_broker
-        summary = await broker.get_portfolio()
+        summary = (
+            await broker.get_portfolio(fresh=True)
+            if fresh and isinstance(broker, TInvestAdapter)
+            else await broker.get_portfolio()
+        )
         summary.trading_halted = halted
         if broker is self.active_broker:
             self._soak_portfolio = summary
