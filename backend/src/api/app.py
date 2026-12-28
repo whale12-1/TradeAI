@@ -413,6 +413,7 @@ def create_app(
         cfg.resolved_market_dir,
         moex_base_url=cfg.moex_base_url,
     )
+    hub.set_paper_bond_lookup(bonds_service.get_bond)
     bonds_analytics_service = BondsAnalyticsService(
         bonds_service,
         moex_base_url=cfg.moex_base_url,

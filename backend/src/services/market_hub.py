@@ -40,6 +40,7 @@ from src.core.logging import mask_token, redact_secrets
 from src.core.vault import TokenVault, vault_key_for_mode
 from src.db.market_store import MarketStore
 from src.db.sqlite import BrokerProfile, RiskAuditEvent, RiskSetting, utc_now
+from src.domain.bonds import BondSnapshot
 from src.domain.instruments import get_instrument_spec
 from src.domain.margin_limits import MarginLimitsView
 from src.domain.microstructure import (
@@ -66,7 +67,7 @@ from src.domain.models import (
     q2,
 )
 from src.domain.risk_engine import MoexSessionStatus, classify_moex_session
-from src.domain.universe import ALL_UNIVERSE_TICKERS, DEFAULT_TICKER_META
+from src.domain.universe import ALL_UNIVERSE_TICKERS, DEFAULT_TICKER_META, get_ticker_meta
 from src.market_data.moex import MoexIssClient
 
 logger = logging.getLogger(__name__)
@@ -492,6 +493,10 @@ class MarketHub:
     def set_wide_feed(self, wide_feed: Any | None) -> None:
         """Register Stage 9 WideMarketFeed for full MOEX quote/lot resolution."""
         self._wide_feed = wide_feed
+
+    def set_paper_bond_lookup(self, lookup: Callable[[str], BondSnapshot | None]) -> None:
+        self._paper.set_bond_lookup(lookup)
+        self._paper_bond_lookup = lookup
 
     def set_conditional_evaluator(self, evaluator: Callable[[str, Decimal], Any] | None) -> None:
         """Register Stage 8 callback invoked on ticks to evaluate conditional orders."""
@@ -1414,12 +1419,25 @@ class MarketHub:
             }
         )
 
+    _paper_bond_lookup: Callable[[str], BondSnapshot | None] | None = None
+
+    def _quote_symbols(self) -> tuple[str, ...]:
+        if self.active_mode == BrokerMode.PAPER and not self._allow_live_moex:
+            return (*ALL_UNIVERSE_TICKERS, "LQDT", "SU26238RMFS4", "RU000A107D58")
+        return ALL_UNIVERSE_TICKERS
+
     def _build_fallback_quotes(self) -> dict[str, Quote]:
         now = datetime.now(tz=UTC)
         quotes: dict[str, Quote] = {}
-        for sym in ALL_UNIVERSE_TICKERS:
-            meta = DEFAULT_TICKER_META[sym]
+        for sym in self._quote_symbols():
+            meta = get_ticker_meta(sym)
+            assert meta is not None
             price = FALLBACK_PRICES.get(sym, Decimal("100.00"))
+            if meta.asset_class == "bond":
+                bond = self._paper_bond_lookup(sym) if self._paper_bond_lookup else None
+                if bond is None:
+                    continue
+                price = bond.price_pct
             change_abs, change_pct = compute_change(price, price)
             quotes[sym] = Quote(
                 ticker=sym,
@@ -1446,7 +1464,7 @@ class MarketHub:
         session = self.get_session_status()
         if not self._quote_cache:
             store_quotes = self._market_store.get_latest_quotes_from_store(
-                list(ALL_UNIVERSE_TICKERS)
+                list(self._quote_symbols())
             )
             if store_quotes:
                 merged = self._build_fallback_quotes()
@@ -1491,7 +1509,7 @@ class MarketHub:
 
         effective_source = self._effective_paper_source(session)
         ordered = [
-            self._quote_cache[sym] for sym in ALL_UNIVERSE_TICKERS if sym in self._quote_cache
+            self._quote_cache[sym] for sym in self._quote_symbols() if sym in self._quote_cache
         ]
         return ordered, effective_source
 

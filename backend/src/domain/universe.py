@@ -328,6 +328,9 @@ def _money_market_etf(ticker: str, name: str) -> TickerMeta:
 
 
 LIQUID_BONDS_META: dict[str, TickerMeta] = {
+    "RU000A107D58": _ofz_bond("RU000A107D58", "Сбербанк 001P-SBER46").model_copy(
+        update={"board": "TQCB", "sector": "Корпоративные облигации"}
+    ),
     "SU26238RMFS4": _ofz_bond("SU26238RMFS4", "ОФЗ 26238 (2041, 7.1%)"),
     "SU26243RMFS4": _ofz_bond("SU26243RMFS4", "ОФЗ 26243 (2038, 9.8%)"),
     "SU26244RMFS2": _ofz_bond("SU26244RMFS2", "ОФЗ 26244 (2034, 11.25%)"),

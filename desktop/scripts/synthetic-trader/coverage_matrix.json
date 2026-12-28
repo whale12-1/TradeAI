@@ -382,7 +382,7 @@
     "selector_or_gesture": "select TQBR instrument or board view",
     "expected_outcome": "SBER lot and price tick",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqbr-paper-order",
@@ -396,7 +396,7 @@
     "selector_or_gesture": "submit TQBR from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqob-inspect",
@@ -411,7 +411,7 @@
     "selector_or_gesture": "select TQOB instrument or board view",
     "expected_outcome": "OFZ quote and accrued interest",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqob-paper-order",
@@ -425,7 +425,7 @@
     "selector_or_gesture": "submit TQOB from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqcb-inspect",
@@ -440,7 +440,7 @@
     "selector_or_gesture": "select TQCB instrument or board view",
     "expected_outcome": "corporate bond quote and accrued interest",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqcb-paper-order",
@@ -454,7 +454,7 @@
     "selector_or_gesture": "submit TQCB from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqtf-inspect",
@@ -469,7 +469,7 @@
     "selector_or_gesture": "select TQTF instrument or board view",
     "expected_outcome": "ETF quote and lot",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqtf-paper-order",
@@ -483,7 +483,7 @@
     "selector_or_gesture": "submit TQTF from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rfud-inspect",
@@ -586,7 +586,7 @@
     "selector_or_gesture": "enter price in OFZ calculator",
     "expected_outcome": "NKD and YTM shown and match API",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rfud-cnyrubf",

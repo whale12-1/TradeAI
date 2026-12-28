@@ -22,7 +22,7 @@ from src.domain.models import (
     compute_commission,
     q2,
 )
-from src.domain.universe import DEFAULT_TICKER_META
+from src.domain.universe import DEFAULT_TICKER_META, LIQUID_BONDS_META
 
 RiskCheckSeverity = Literal["OK", "WARN", "BLOCK"]
 OrderDiffStatus = Literal["DRAFT", "EXECUTING", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
@@ -720,6 +720,8 @@ def evaluate_order_diff(
     checks: list[RiskCheckItem] = []
     symbol = request.ticker.upper().strip()
     meta = DEFAULT_TICKER_META.get(symbol)
+    if meta is None and portfolio.broker_mode == BrokerMode.PAPER:
+        meta = LIQUID_BONDS_META.get(symbol)
     spec = get_instrument_spec(symbol)
     point_value = spec.point_value
     ticker_name = meta.name if meta is not None else symbol

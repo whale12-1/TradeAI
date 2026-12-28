@@ -6,6 +6,7 @@ import { assertAccounting, assertPage, memoryOracle, monitorPage, recorder } fro
 import { flattenSandboxTestTicker, otoTestTicker, personas, prepareScalper } from "./personas.mjs";
 import { CoverageTracker, loadMatrix, ScenarioRegistry } from "./coverage.mjs";
 import { coreUiScenarios } from "./scenarios/t1-core-ui.mjs";
+import { cashAssetScenarios, flattenCashAssetFixture } from "./scenarios/t2-assets.mjs";
 
 class RecoveryError extends Error {}
 class CleanupError extends Error {}
@@ -32,7 +33,7 @@ async function guarded(task, signal) {
 async function supervise(config) {
   const matrix = loadMatrix();
   // Armed execution needs a clean fixture before other personas seed news shocks.
-  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...personas]);
+  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...cashAssetScenarios, ...personas]);
   const coverage = new CoverageTracker(matrix, config.mode);
   const runtime = createRuntime(config);
   const report = recorder(config.reportsDir, runtime);
@@ -230,6 +231,9 @@ async function supervise(config) {
               if (name === "scalper") await guarded(() => openTerminal(page), signal);
             }
             cleanupTicker = undefined;
+          }
+          if (cycles + 1 === cap && config.tiers?.includes("T2_ASSETS")) {
+            await guarded(() => flattenCashAssetFixture({ page, runtime, config }), signal);
           }
           await context.close();
           context = undefined;

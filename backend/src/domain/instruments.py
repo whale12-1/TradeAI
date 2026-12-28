@@ -1274,6 +1274,7 @@ def _money_market_spec(ticker: str) -> InstrumentSpec:
 
 
 LIQUID_BOND_INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
+    "RU000A107D58": _ofz_spec("RU000A107D58", "13.85").model_copy(update={"board": "TQCB"}),
     "SU26238RMFS4": _ofz_spec("SU26238RMFS4", "7.10"),
     "SU26243RMFS4": _ofz_spec("SU26243RMFS4", "9.80"),
     "SU26244RMFS2": _ofz_spec("SU26244RMFS2", "11.25"),

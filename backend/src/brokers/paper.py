@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Literal, cast
@@ -30,6 +31,7 @@ from src.db.sqlite import (
     RiskSetting,
     utc_now,
 )
+from src.domain.bonds import BondSnapshot, compute_clean_price_rub
 from src.domain.instruments import InstrumentSpec, get_instrument_spec
 from src.domain.margin_limits import MarginLimitsView
 from src.domain.models import (
@@ -50,7 +52,8 @@ from src.domain.models import (
     compute_spread,
     q2,
 )
-from src.domain.universe import DEFAULT_TICKER_META
+from src.domain.universe import DEFAULT_TICKER_META, get_ticker_meta
+from src.market_data.bonds import build_fallback_bonds_catalog
 
 if TYPE_CHECKING:
     from src.db.market_store import MarketStore
@@ -77,6 +80,7 @@ FUTURES_COMMISSION_RATE_PCT = Decimal("0.01")
 
 # Used solely when DuckDB/Parquet candle store has not been seeded yet.
 FALLBACK_PRICES: dict[str, Decimal] = {
+    "LQDT": Decimal("2.1683"),
     "SBER": Decimal("285.40"),
     "T": Decimal("2940.00"),
     "LKOH": Decimal("7050.00"),
@@ -292,7 +296,7 @@ class PaperBrokerAdapter:
         symbol = ticker.upper().strip()
         if account_id is not None and account_id != self._account_id:
             return MaxLotsView(ticker=symbol, account_id=account_id, data_status="unavailable")
-        meta = DEFAULT_TICKER_META.get(symbol)
+        meta = get_ticker_meta(symbol)
         if meta is None or meta.is_index:
             return MaxLotsView(
                 ticker=symbol, account_id=self._account_id, data_status="unavailable"
@@ -324,7 +328,11 @@ class PaperBrokerAdapter:
                 - self._reserved_sell_shares(session, symbol),
             )
             max_sell = available_shares // max(spec.lot_size, 1)
-            lot_notional = effective_price * Decimal(spec.lot_size) * spec.point_value
+            lot_notional = (
+                self._settlement_notional(spec, effective_price, spec.lot_size)
+                if spec.is_bond
+                else effective_price * Decimal(spec.lot_size) * spec.point_value
+            )
             if lot_notional <= ZERO:
                 max_buy = 0
             else:
@@ -397,6 +405,8 @@ class PaperBrokerAdapter:
         target = tickers if tickers is not None else list(FALLBACK_PRICES.keys())
         for raw_sym in target:
             sym = raw_sym.upper()
+            if sym not in last_prices and get_instrument_spec(sym).is_bond:
+                last_prices[sym] = self._bond_snapshot(sym).price_pct
             if sym not in last_prices and sym in FALLBACK_PRICES:
                 last_prices[sym] = FALLBACK_PRICES[sym]
             if sym not in prev_closes and sym in last_prices:
@@ -524,6 +534,29 @@ class PaperBrokerAdapter:
                 .all()
             )
             return [q2(v) for v in rows if v is not None]
+
+    _bond_lookup: Callable[[str], BondSnapshot | None] | None = None
+
+    def set_bond_lookup(self, lookup: Callable[[str], BondSnapshot | None]) -> None:
+        self._bond_lookup = lookup
+
+    def _bond_snapshot(self, ticker: str) -> BondSnapshot:
+        bond = (
+            self._bond_lookup(ticker)
+            if self._bond_lookup is not None
+            else next((b for b in build_fallback_bonds_catalog() if b.secid == ticker), None)
+        )
+        if bond is None:
+            raise BrokerError(f"Missing paper bond settlement data for {ticker}")
+        return bond
+
+    def _settlement_notional(self, spec: InstrumentSpec, price: Decimal, quantity: int) -> Decimal:
+        if spec.is_bond:
+            bond = self._bond_snapshot(spec.ticker)
+            return q2(compute_clean_price_rub(price, bond.face_value_rub) * quantity) + q2(
+                bond.accrued_interest_rub * quantity
+            )
+        return q2(price * Decimal(quantity) * spec.point_value)
 
     def _compute_leg_commission(
         self,
@@ -657,7 +690,11 @@ class PaperBrokerAdapter:
                     )
                 close_qty = min(quantity, current_qty)
                 open_short_qty = quantity - close_qty
-                close_proceeds = q2(Decimal(close_qty) * fill_price * point_value)
+                close_proceeds = (
+                    notional
+                    if close_qty == quantity
+                    else q2(Decimal(close_qty) * fill_price * point_value)
+                )
                 open_short_collateral = (
                     q2(Decimal(open_short_qty) * fill_price * point_value)
                     if open_short_qty > 0
@@ -1030,8 +1067,14 @@ class PaperBrokerAdapter:
                 account = session.get(PaperAccount, self._account_id)
                 if account is None:
                     raise BrokerError("Виртуальный счёт Paper не найден.")
-                new_notional = q2(snapped * Decimal(row.quantity) * spec.point_value)
-                new_comm = spec.leg_commission_rub(new_notional, row.lots)
+                new_notional = self._settlement_notional(spec, snapped, row.quantity)
+                new_comm = (
+                    self._compute_leg_commission(
+                        session, spec, new_notional, row.lots, account.commission_rate_pct
+                    )
+                    if spec.is_bond
+                    else spec.leg_commission_rub(new_notional, row.lots)
+                )
                 new_reserved = q2(new_notional + new_comm)
                 delta = q2(new_reserved - row.reserved_cash_rub)
                 if delta > account.cash_rub:
@@ -1084,8 +1127,15 @@ class PaperBrokerAdapter:
             if account is None:
                 raise BrokerError("Виртуальный счёт Paper не найден.")
             if row.side == OrderSide.BUY.value:
-                new_notional = q2(snapped * Decimal(new_quantity) * spec.point_value)
-                new_reserved = q2(new_notional + spec.leg_commission_rub(new_notional, new_lots))
+                new_notional = self._settlement_notional(spec, snapped, new_quantity)
+                fee = (
+                    self._compute_leg_commission(
+                        session, spec, new_notional, new_lots, account.commission_rate_pct
+                    )
+                    if spec.is_bond
+                    else spec.leg_commission_rub(new_notional, new_lots)
+                )
+                new_reserved = q2(new_notional + fee)
                 delta = q2(new_reserved - row.reserved_cash_rub)
                 if delta > account.cash_rub:
                     raise BrokerError("Недостаточно свободных средств для изменения заявки.")
@@ -1341,7 +1391,7 @@ class PaperBrokerAdapter:
                     continue
 
                 fill_price = limit_px
-                notional = q2(fill_price * Decimal(row.quantity) * spec.point_value)
+                notional = self._settlement_notional(spec, fill_price, row.quantity)
                 commission = self._compute_leg_commission(
                     session, spec, notional, row.lots, account.commission_rate_pct
                 )
@@ -1520,7 +1570,7 @@ class PaperBrokerAdapter:
         now_utc: datetime | None = None,
     ) -> OrderResult:
         symbol = order.ticker.upper().strip()
-        meta = DEFAULT_TICKER_META.get(symbol)
+        meta = get_ticker_meta(symbol)
         if meta is None or meta.is_index:
             raise BrokerError(f"Инструмент {symbol} недоступен для бумажных заявок.")
         if order.lots <= 0:
@@ -1572,7 +1622,7 @@ class PaperBrokerAdapter:
                 )
 
             if not is_crossing:
-                notional = q2(limit_px * Decimal(quantity) * spec.point_value)
+                notional = self._settlement_notional(spec, limit_px, quantity)
                 with self._session_factory() as session:
                     if idempotency_key is not None:
                         existing_lmt = session.execute(
@@ -1693,7 +1743,7 @@ class PaperBrokerAdapter:
                 raise BrokerError(f"Не удалось определить цену для {symbol}.")
             exec_price = _quantize_price(raw_exec, step)
 
-        notional = q2(exec_price * Decimal(quantity) * spec.point_value)
+        notional = self._settlement_notional(spec, exec_price, quantity)
 
         with self._session_factory() as session:
             if self._is_trading_halted(session):
