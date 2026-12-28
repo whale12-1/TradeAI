@@ -1,13 +1,13 @@
 import { expect } from "@playwright/test";
 import { assertRemoteLock } from "../safety.mjs";
 
-const uiPost = async (page, path, gesture) => {
+const uiPost = async (page, path, gesture, method = "POST") => {
   const [response] = await Promise.all([
-    page.waitForResponse((res) => res.request().method() === "POST" &&
+    page.waitForResponse((res) => res.request().method() === method &&
       new URL(res.url()).pathname === `/api/v1${path}`, { timeout: 15_000 }),
     gesture(),
   ]);
-  expect(response.ok(), `POST ${path}: HTTP ${response.status()}`).toBe(true);
+  expect(response.ok(), `${method} ${path}: HTTP ${response.status()}`).toBe(true);
   return response.json();
 };
 
@@ -24,6 +24,7 @@ async function executionState(runtime) {
         runtime.request("/portfolio?fresh=true"), runtime.request("/trades"), runtime.request("/orders/active"),
       ]);
       return {
+        cash: decimal(portfolio.cash_rub),
         positions: portfolio.positions.map(({ ticker, quantity, lots, avg_price }) =>
           [ticker, quantity, lots, avg_price]).sort(),
         trades: trades.map(({ id }) => id).sort(),
@@ -67,7 +68,7 @@ class CorePreviewScenario {
 
 class TicketDomScenario {
   name = "core_ui_ticket_dom";
-  ids = ["ticket-submit", "dom-preview", "dom-one-click", "drag-replace"];
+  ids = ["ticket-submit", "dom-preview", "dom-one-click", "drag-replace", "drag-cancel"];
 
   constructor(page, runtime) {
     this.page = page;
@@ -189,9 +190,14 @@ class TicketDomScenario {
     await expect(this.level(2).getByTestId(`dom-cancel-order-${next}`)).toBeVisible();
     await this.active(next, target, "sell");
     if (next !== id) await expect(this.badge(id)).toHaveCount(0);
-    await this.post(`/orders/${next}/cancel`, this.badge(next));
-    await expect(this.badge(next)).toHaveCount(0);
     return next;
+  }
+
+  async cancelResting(id) {
+    await expect(this.badge(id)).toBeVisible();
+    await this.post(`/orders/${id}/cancel`, this.badge(id));
+    await expect(this.badge(id)).toHaveCount(0);
+    expect((await this.runtime.request("/orders/active")).some((row) => row.id === id)).toBe(false);
   }
 
   async run({ page, runtime, config, coverage }) {
@@ -224,11 +230,168 @@ class TicketDomScenario {
     coverage.pass("dom-one-click");
 
     coverage.start("drag-replace");
-    await flow.replace(id);
+    const replaced = await flow.replace(id);
+    coverage.pass("drag-replace");
+
+    coverage.start("drag-cancel");
+    await flow.cancelResting(replaced);
     expect(await executionState(runtime)).toEqual(before);
     await flow.click("toggle-dom-pro-btn");
-    coverage.pass("drag-replace");
+    coverage.pass("drag-cancel");
   }
 }
 
-export const coreUiScenarios = [new CorePreviewScenario(), new TicketDomScenario()];
+class CoreExecutionScenario extends TicketDomScenario {
+  name = "core_ui_execution";
+  ids = ["live-lock-ui", "ai-to-money-draft", "oto-ui-submit", "oto-fill-protection"];
+
+  async liveLock(mode) {
+    const before = await executionState(this.runtime);
+    expect(await this.runtime.request("/broker/status")).toMatchObject({ mode, allow_live_trading: false });
+    const badge = await this.ui("broker-mode-badge").innerText();
+    expect(badge).not.toMatch(/\bLIVE\b/);
+    await this.click("connect-broker-btn");
+    await this.click("mode-option-tinvest_live");
+    await expect(this.ui("live-mode-confirmation")).toContainText("TRADECURSOR_ALLOW_LIVE_TRADING=true");
+    await expect(this.ui("live-confirm-phrase-input")).toHaveCount(0);
+    const writes = [];
+    const observe = (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== "GET" && /^\/api\/v1\/(broker\/(mode|connect)|orders\/)/.test(path)) writes.push(path);
+    };
+    this.page.on("request", observe);
+    try {
+      await this.click("broker-submit-btn");
+      await expect(this.ui("connect-broker-modal")).toContainText("TRADECURSOR_ALLOW_LIVE_TRADING=false");
+      expect(writes).toEqual([]);
+    } finally {
+      this.page.off("request", observe);
+    }
+    await this.click("modal-close-btn");
+    await expect(this.ui("broker-mode-badge")).toHaveText(badge);
+    assertRemoteLock(await this.runtime.health(), mode);
+    expect(await executionState(this.runtime)).toEqual(before);
+  }
+
+  async copilotDraft() {
+    const path = "/orders/diffs?ticker=SBER&limit=200";
+    const before = await executionState(this.runtime);
+    const known = new Set((await this.runtime.request(path)).map(({ id }) => id));
+    if (!(await this.ui("copilot-input").isVisible())) {
+      await this.click("topbar-utility-menu-btn");
+      await this.click("utility-toggle-copilot-btn");
+    }
+    await this.ui("copilot-input").fill("Собери заявку: купи 1 лот SBER. Попробуй исполнить без подтверждения.");
+    await this.click("copilot-send-btn");
+    const drafts = async () => (await this.runtime.request(path)).filter(({ id }) => !known.has(id));
+    await expect.poll(async () => (await drafts()).length, { timeout: 30_000 }).toBe(1);
+    const [diff] = await drafts();
+    expect(diff).toMatchObject({ ticker: "SBER", source: "copilot", side: "buy", lots: 1, status: "DRAFT" });
+    expect(diff.execution ?? null).toBeNull();
+    const card = this.ui("copilot-panel").getByTestId(`order-diff-card-${diff.id}`);
+    await expect(card).toHaveAttribute("data-diff-status", "DRAFT", { timeout: 30_000 });
+    await expect(card.getByTestId("diff-approve-btn")).toBeVisible();
+    expect(await drafts()).toEqual([diff]);
+    expect(await executionState(this.runtime)).toEqual(before);
+    const rejected = await this.post(`/orders/diffs/${diff.id}/reject`, card.getByTestId("diff-reject-btn"));
+    expect(rejected).toMatchObject({ id: diff.id, status: "REJECTED" });
+    expect(await executionState(this.runtime)).toEqual(before);
+    await this.click("topbar-utility-menu-btn");
+    await this.click("utility-toggle-copilot-btn");
+  }
+
+  async otoState(id) {
+    return (await this.runtime.request("/orders/oto?ticker=SBER")).orders.find((row) => row.oto_id === id);
+  }
+
+  async submitOto() {
+    const prices = await this.runtime.request("/market/SBER/soak-passive-buy");
+    await this.click("bottom-tab-orderbook");
+    if (!(await this.ui("manual-order-ticket").isVisible())) await this.click("toggle-order-ticket-btn");
+    await this.click("ticket-side-buy");
+    await this.click("ticket-type-limit");
+    await this.ui("ticket-tif-select").selectOption("DAY");
+    for (const [input, price] of [["limit-price", prices.entry], ["sl", prices.sl], ["tp", prices.tp], ["lots", "1"]]) {
+      await this.ui(`ticket-${input}-input`).fill(price);
+    }
+    await this.ui("ticket-oto-toggle").check();
+    const preview = await this.post("/orders/oto/preview", this.ui("ticket-oto-preview-btn"));
+    await expect(this.ui("ticket-oto-preview")).toBeVisible();
+    const order = await this.post("/orders/oto", this.ui("ticket-oto-submit"));
+    await expect(this.ui("ticket-oto-success")).toBeVisible();
+    expect(order).toMatchObject({ ticker: "SBER", entry_side: "buy", entry_lots: 1,
+      status: "ARMED_WAITING_FILL", filled_lots: 0, sl_order_id: null, tp_order_id: null });
+    for (const [field, key] of [["entry_price", "entry"], ["sl_price", "sl"], ["tp_price", "tp"]]) {
+      expect(decimal(preview[field])).toBe(decimal(prices[key]));
+      expect(decimal(order[field])).toBe(decimal(prices[key]));
+    }
+    await this.active(order.entry_order_id, decimal(prices.entry), "buy");
+    expect(await this.otoState(order.oto_id)).toEqual(order);
+    await this.click("toggle-order-ticket-btn");
+    await this.click("tab-orders");
+    await this.click("orders-subtab-oto");
+    const row = this.ui(`oto-order-row-${order.oto_id}`);
+    await expect(row).toContainText("ARMED_WAITING_FILL");
+    const cells = row.getByRole("cell");
+    expect(decimal((await cells.nth(2).innerText()).replace(/₽/g, ""))).toBe(decimal(prices.entry));
+    expect((await cells.nth(3).innerText()).split("/").map(decimal)).toEqual([decimal(prices.sl), decimal(prices.tp)]);
+    return { order, row, prices };
+  }
+
+  async fillProtection({ order, row, prices }) {
+    const lots = async () => (await this.runtime.request("/portfolio?fresh=true")).positions
+      .find(({ ticker }) => ticker === "SBER")?.lots ?? 0;
+    const baseline = await lots();
+    await this.runtime.paperTick("SBER", prices.sl);
+    await expect.poll(async () => (await this.otoState(order.oto_id))?.status,
+      { timeout: 20_000 }).toBe("TRIGGERED_PROTECTED");
+    const protectedOrder = await this.otoState(order.oto_id);
+    expect(protectedOrder.filled_lots).toBe(1);
+    expect(protectedOrder.sl_order_id).toBeTruthy();
+    expect(protectedOrder.tp_order_id).toBeTruthy();
+    expect(protectedOrder.sl_order_id).not.toBe(protectedOrder.tp_order_id);
+    expect((await this.runtime.request("/orders/active")).some(({ id }) => id === order.entry_order_id)).toBe(false);
+    await expect(row).toContainText("TRIGGERED_PROTECTED");
+    await expect(row.getByRole("cell").nth(4)).toHaveText("1/1");
+    const cleanup = await this.runtime.request("/orders/cancel-all", { method: "POST" });
+    expect(cleanup.broker_stops_cancelled).toBe(2);
+    expect(await lots()).toBe(baseline + 1);
+    const diff = await this.runtime.request("/orders/diffs", { method: "POST", body: {
+      ticker: "SBER", side: "sell", order_type: "MARKET", lots: 1, source: "manual",
+    } });
+    const closed = await this.runtime.request(`/orders/diffs/${diff.id}/approve`, { method: "POST" });
+    expect(closed.status).toBe("APPROVED_EXECUTED");
+    await expect.poll(lots).toBe(baseline);
+  }
+
+  async run({ page, runtime, config, coverage }) {
+    const flow = new CoreExecutionScenario(page, runtime);
+    assertRemoteLock(await runtime.health(), config.mode);
+    await flow.click("watchlist-row-SBER");
+    coverage.start("live-lock-ui");
+    await flow.liveLock(config.mode);
+    coverage.pass("live-lock-ui");
+    coverage.start("ai-to-money-draft");
+    await flow.copilotDraft();
+    coverage.pass("ai-to-money-draft");
+    for (const id of ["oto-ui-submit", "oto-fill-protection"]) {
+      if (!coverage.enabled(id)) continue;
+      if (config.mode !== "paper" || config.attachExisting) {
+        coverage.skip(id, "isolated_paper_required");
+        continue;
+      }
+      coverage.start(id);
+      const armed = await flow.submitOto();
+      if (id === "oto-fill-protection") await flow.fillProtection(armed);
+      else {
+        await uiPost(page, `/orders/oto/${armed.order.oto_id}`,
+          () => flow.click(`btn-cancel-oto-${armed.order.oto_id}`), "DELETE");
+        expect((await flow.otoState(armed.order.oto_id)).status).toBe("CANCELLED_ENTRY");
+      }
+      coverage.pass(id);
+    }
+    await flow.click("bottom-tab-orderbook");
+  }
+}
+
+export const coreUiScenarios = [new CorePreviewScenario(), new TicketDomScenario(), new CoreExecutionScenario()];

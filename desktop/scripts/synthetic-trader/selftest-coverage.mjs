@@ -22,7 +22,7 @@ test("default rotation, explicit tier filter, and mode skips", () => {
   const registry = new ScenarioRegistry(matrix, scenarios);
   const tracker = new CoverageTracker(matrix, "paper");
   const names = (cycle, tiers) => registry.schedule(cycle, parseTiers(tiers), "paper", tracker).map(({ name }) => name);
-  const core = ["core_ui_preview", "core_ui_ticket_dom", "scalper", "swing_risk", "chaos_security"];
+  const core = ["core_ui_preview", "core_ui_ticket_dom", "core_ui_execution", "scalper", "swing_risk", "chaos_security"];
   assert.deepEqual(names(0), core);
   assert.deepEqual(names(1), [...core.slice(0, -1), "analyst_multiwindow", "chaos_security"]);
   assert.deepEqual(names(2), core);

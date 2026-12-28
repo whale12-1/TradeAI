@@ -1,6 +1,6 @@
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,11 +176,20 @@ export function createRuntime(config) {
       dir ??= await mkdtemp(join(tmpdir(), "tradecursor-qa-"));
       const serverArgs = mode === "paper"
         ? ["-c", [
-          "import sys, uvicorn",
+          "import sys, uvicorn, json, os",
+          "from decimal import Decimal",
+          "from pathlib import Path",
           "from src.api.app import create_app",
           "app = create_app(allow_live_moex=False)",
           // Keep price levels stable for resting-order gestures in disposable paper only.
-          "app.state.hub._apply_micro_ticks = lambda quotes, seq: quotes",
+          "tick = Path(os.environ['TRADECURSOR_DATA_DIR']) / 'qa-paper-tick.json'",
+          "def apply_ticks(quotes, seq):",
+          "    if not tick.exists(): return quotes",
+          "    ticker, price = json.loads(tick.read_text())",
+          "    if not any(q.ticker == ticker for q in quotes): return quotes",
+          "    tick.unlink()",
+          "    return [q.model_copy(update={'last_price': Decimal(price)}) if q.ticker == ticker else q for q in quotes]",
+          "app.state.hub._apply_micro_ticks = apply_ticks",
           "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), access_log=False)",
         ].join("\n"), String(backendPort)]
         : ["-m", "uvicorn", "src.api.app:app", "--host", "127.0.0.1", "--port", String(backendPort), "--no-access-log"];
@@ -250,7 +259,15 @@ export function createRuntime(config) {
       join(dir, "qa.db")], { cwd: backendDir, windowsHide: true, timeout: 10_000 });
   }
 
-  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture,
+  async function paperTick(ticker, price) {
+    if (mode !== "paper" || attachExisting || !dir) throw new Error("Isolated paper required");
+    await health();
+    const pending = join(dir, "qa-paper-tick.pending");
+    await writeFile(pending, JSON.stringify([ticker, price]), { flag: "wx" });
+    await rename(pending, join(dir, "qa-paper-tick.json"));
+  }
+
+  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture, paperTick,
     backendPid: () => children.get("backend")?.child.pid };
 }
 

@@ -764,6 +764,16 @@ export function BottomPanel({
     }
   }, [tab, ordersSubTab, activeOrders.length, loadOtoOrders]);
 
+  const hasPendingOto = otoOrders.some(({ status }) =>
+    status === "ARMED_WAITING_FILL" || status === "PARTIAL_PROTECTED");
+  useEffect(() => {
+    // Order count may not change: a parent can fill before the active-order
+    // snapshot includes it, and partial fills leave the count unchanged.
+    if (tab !== "orders" || ordersSubTab !== "oto" || !hasPendingOto || otoLoading) return;
+    const timer = window.setTimeout(() => void loadOtoOrders(), 2000);
+    return () => window.clearTimeout(timer);
+  }, [tab, ordersSubTab, hasPendingOto, otoLoading, loadOtoOrders]);
+
   useEffect(() => {
     const onOtoUpdated = () => {
       void loadOtoOrders();
@@ -2037,102 +2047,7 @@ export function BottomPanel({
                 </button>
               )}
 
-              {ordersSubTab === "oto" ? (
-            <div className="flex-1 min-h-0 overflow-y-auto">
-              {otoLoading && otoOrders.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
-                  Загрузка OTO-заявок…
-                </div>
-              ) : otoOrders.length === 0 ? (
-                <div
-                  className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]"
-                  data-testid="oto-orders-empty"
-                >
-                  Связанных OTO-заявок («По исполнению») пока нет
-                </div>
-              ) : (
-                <table className="w-full text-[11px] border-collapse" data-testid="oto-orders-table">
-                  <thead className="sticky top-0 bg-[var(--bg-surface)] z-10 border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                    <tr>
-                      <th className="py-1 px-2.5 text-left font-medium">Тикер</th>
-                      <th className="py-1 px-2 text-left font-medium">Сторона</th>
-                      <th className="py-1 px-2 text-right font-medium">Вход</th>
-                      <th className="py-1 px-2 text-right font-medium">SL / TP</th>
-                      <th className="py-1 px-2 text-right font-medium">Лоты</th>
-                      <th className="py-1 px-2 text-left font-medium">Контур</th>
-                      <th className="py-1 px-2 text-center font-medium">Статус</th>
-                      <th className="py-1 px-2.5 text-right font-medium">Действие</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/[0.04] font-num tabular-nums">
-                    {otoOrders.map((oto) => {
-                      const statusCls: Record<OtoOrderStatus, string> = {
-                        ARMED_WAITING_FILL: "bg-[var(--color-accent-tint)] text-[var(--color-accent)]",
-                        TRIGGERED_PROTECTED: "bg-[var(--color-up-tint)] text-[var(--color-up)]",
-                        PARTIAL_PROTECTED: "bg-[var(--color-warn-tint)] text-[var(--color-warn)]",
-                        CANCELLED_ENTRY: "bg-white/[0.05] text-[var(--text-secondary)]",
-                        DISARMED_KILL_SWITCH: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
-                        FAILED_PROTECTION: "bg-[var(--color-down-tint)] text-[var(--color-down)]",
-                      };
-                      const canCancel = oto.status === "ARMED_WAITING_FILL";
-                      return (
-                        <tr
-                          key={oto.oto_id}
-                          data-testid={`oto-order-row-${oto.oto_id}`}
-                          className="hover:bg-white/[0.04]"
-                        >
-                          <td className="py-1 px-2.5 font-sans font-semibold text-[var(--text-primary)]">
-                            {oto.ticker}
-                          </td>
-                          <td
-                            className={`py-1 px-2 font-sans font-medium ${
-                              oto.entry_side === "buy" ? "text-[var(--color-up)]" : "text-[var(--color-down)]"
-                            }`}
-                          >
-                            {oto.entry_side === "buy" ? "Покупка" : "Продажа"}
-                          </td>
-                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
-                            {formatPrice(oto.entry_price)} ₽
-                          </td>
-                          <td className="py-1 px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">
-                            {formatPrice(oto.sl_price)} / {formatPrice(oto.tp_price)}
-                          </td>
-                          <td className="py-1 px-2 text-right text-[var(--text-primary)]">
-                            {oto.filled_lots}/{oto.entry_lots}
-                          </td>
-                          <td className="py-1 px-2 font-sans text-[10px] text-[var(--text-secondary)] whitespace-nowrap">
-                            OrdersStream → BROKER_SERVER
-                          </td>
-                          <td className="py-1 px-2 text-center whitespace-nowrap">
-                            <span
-                              className={`inline-block px-1.5 py-px rounded text-[9px] font-mono ${statusCls[oto.status]}`}
-                            >
-                              {oto.status}
-                            </span>
-                          </td>
-                          <td className="py-1 px-2.5 text-right whitespace-nowrap">
-                            {canCancel ? (
-                              <button
-                                type="button"
-                                disabled={isReadOnly || cancellingOtoId === oto.oto_id}
-                                onClick={() => void handleCancelOto(oto.oto_id)}
-                                data-testid={`btn-cancel-oto-${oto.oto_id}`}
-                                className="h-[20px] px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-red-500/15 hover:text-red-300 text-[10px] font-sans text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
-                              >
-                                {cancellingOtoId === oto.oto_id ? "…" : "Снять"}
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-[var(--text-muted)]">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          ) : ordersSubTab === "regular" ? (
+              {ordersSubTab === "oto" ? null : ordersSubTab === "regular" ? (
                 <button
                   type="button"
                   onClick={() => void handleCancelAll()}

@@ -308,7 +308,7 @@
     "selector_or_gesture": "cancel resting DOM order",
     "expected_outcome": "Order disappears from DOM and active orders",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "oto-ui-submit",
@@ -323,7 +323,7 @@
     "selector_or_gesture": "confirm configured OTO in manual ticket",
     "expected_outcome": "Parent is armed from real UI submit",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "oto-fill-protection",
@@ -337,7 +337,7 @@
     "selector_or_gesture": "submit controlled paper OTO and observe fill",
     "expected_outcome": "Protective legs activate only after entry fill",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "live-lock-ui",
@@ -352,7 +352,7 @@
     "selector_or_gesture": "inspect execution controls in locked mode",
     "expected_outcome": "No live 1-Click control is enabled",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai-to-money-draft",
@@ -367,7 +367,7 @@
     "selector_or_gesture": "ask Copilot for order and inspect artifacts",
     "expected_outcome": "Draft only; no order until manual approval",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "tqbr-inspect",

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ForwardTestTelemetryCard } from "../components/autopilot/ForwardTestTelemetryCard";
 import { TransactionsLedgerPanel } from "../components/execution/TransactionsLedgerPanel";
 import { OrderTicketPanel } from "../components/OrderTicketPanel";
+import { BottomPanel } from "../components/BottomPanel";
 import type {
   BrokerTransactionView,
   ForwardTelemetryResponse,
@@ -74,6 +75,29 @@ describe("Stage 28 Desktop Execution & Telemetry UI", () => {
       trading_status: "NORMAL_TRADING",
       market_data_stale: false,
     } as never);
+  });
+
+  it("renders one OTO row and refreshes protection without an active-order count change", async () => {
+    let filled = false;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ orders: [{
+      oto_id: "oto-test", ticker: "SBER", entry_side: "buy", entry_price: "250.00",
+      sl_price: "240.00", tp_price: "270.00", entry_lots: 1, filled_lots: filled ? 1 : 0,
+      status: filled ? "TRIGGERED_PROTECTED" : "ARMED_WAITING_FILL",
+    }], count: 1 })));
+    try {
+      render(<BottomPanel ticker="SBER" orderbook={null} marketStats={undefined} hardware={null} mlStatus={null} events={[]} />);
+      fireEvent.click(screen.getByTestId("tab-orders"));
+      fireEvent.click(screen.getByTestId("orders-subtab-oto"));
+      expect(await screen.findByTestId("oto-order-row-oto-test")).toHaveTextContent("ARMED_WAITING_FILL");
+      expect(screen.getAllByTestId("btn-cancel-oto-oto-test")).toHaveLength(1);
+      filled = true;
+      await waitFor(() => {
+        expect(screen.getByTestId("oto-order-row-oto-test")).toHaveTextContent("TRIGGERED_PROTECTED");
+        expect(screen.queryByTestId("btn-cancel-oto-oto-test")).not.toBeInTheDocument();
+      }, { timeout: 4000 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("TransactionsLedgerPanel renders 0/null faithfully, filters errors, exports CSV with token, and deduplicates WS events", async () => {
