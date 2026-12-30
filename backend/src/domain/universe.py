@@ -405,6 +405,8 @@ GLOBAL_FUTURES_META: dict[str, TickerMeta] = {
 def get_ticker_meta(ticker: str) -> TickerMeta | None:
     """Return metadata for any stock, pref, FORTS, global/commodity, neo-asset, ETF, or bond."""
     symbol = ticker.upper().strip()
+    if symbol == "CRH7":
+        return _forts_perp(symbol, "CNY/RUB · Mar 2027")
     return (
         DEFAULT_TICKER_META.get(symbol)
         or PREF_EQUITY_META.get(symbol)

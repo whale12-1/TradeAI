@@ -498,7 +498,7 @@
     "selector_or_gesture": "select RFUD instrument or board view",
     "expected_outcome": "perpetual and front-month quotes",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rfud-paper-order",
@@ -512,7 +512,7 @@
     "selector_or_gesture": "submit RFUD from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "spbdmfut-inspect",
@@ -556,7 +556,7 @@
     "selector_or_gesture": "select ROPD instrument or board view",
     "expected_outcome": "read-only chain, IV, Greeks and payoff with no execution controls",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sndx-inspect",
@@ -601,7 +601,7 @@
     "selector_or_gesture": "select CNYRUBF; open contract spec",
     "expected_outcome": "GO, price step and step value match spec",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ws_trading-open",

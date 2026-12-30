@@ -126,6 +126,13 @@ try {
   assert.equal(redact(prompt), prompt);
   console.log("OK: killed backend tree; one P0; replacement PID completed the cycle");
   console.log(summary.coverage);
+  const { entries } = JSON.parse(await read(reports, "coverage_report.json"));
+  const applicable = entries.filter((entry) => entry.implemented && entry.modes.includes("paper") &&
+    ["T1_CORE", "T2_ASSETS"].includes(entry.tier));
+  for (const entry of applicable) assert.equal(entry.attempts.at(-1)?.status, "PASS", entry.id);
+  const interrupted = applicable.filter((entry) => entry.status === "FAIL").map((entry) => entry.id);
+  assert(interrupted.length <= 1, `Unexpected failures: ${interrupted.join(", ")}`);
+  console.log(`Recovered coverage: ${applicable.length} PASS; interrupted checkpoint: ${interrupted.join(", ") || "none"}`);
 
   const dedup = join(root, "dedup");
   const token = randomUUID();

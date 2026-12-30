@@ -42,6 +42,28 @@ print(format(expected_fee, 'f'))
   expect(decimal(fill.commission_rub)).toBe(decimal(fee));
 }
 
+async function checkFutures(spec, quote, before, after, fill) {
+  const { stdout } = await promisify(execFile)(python, ["-c", `
+import json, sys
+from decimal import Decimal as D, ROUND_HALF_UP
+s, quote, before, after, fill = json.loads(sys.argv[1])
+step, value, go, point = (D(s[k]) for k in ('price_step', 'step_price', 'initial_margin_rub', 'point_value'))
+assert min(step, value, go) > 0 and value / step == point
+assert D(quote) > 0 and D(quote) % step == 0
+if fill:
+    price = D(fill['price'])
+    assert price == D(quote) and price % step == 0, (price, quote)
+    assert D(fill['commission_rub']) == D('2.00')
+    buy = fill['side'] == 'buy'
+    q2 = lambda n: n.quantize(D('.01'), rounding=ROUND_HALF_UP)
+    cash = D(before['cash_rub']) + (1 if not buy else -1) * q2(price * fill['quantity'] * point) - D('2.00')
+    assert D(after['cash_rub']) == cash, (after['cash_rub'], cash)
+    margin = D(before['starting_margin_rub']) + (1 if buy else -1) * go * fill['lots']
+    assert D(after['starting_margin_rub']) == margin
+`, JSON.stringify([spec, quote, before, after, fill])]);
+  expect(stdout).toBe("");
+}
+
 class CashAssetOrder {
   constructor(board, ticker) {
     this.board = board;
@@ -74,6 +96,9 @@ class CashAssetOrder {
     const exposure = (state) => state.positions.map((row) => [row.ticker, row.quantity]).sort();
     const spec = await runtime.request(`/market/${ticker}/exchange-spec`);
     expect(spec).toMatchObject({ ticker, board });
+    const futureQuote = board === "RFUD"
+      ? (await runtime.request("/market/tickers")).find((row) => row.ticker === ticker) : null;
+    if (board === "RFUD") expect(futureQuote).toMatchObject({ board, lot_size: spec.lot_size });
     const bond = ["TQOB", "TQCB"].includes(board)
       ? (await runtime.request(`/bonds?search=${ticker}`)).bonds.find((row) => row.secid === ticker)
       : null;
@@ -107,15 +132,77 @@ class CashAssetOrder {
       const buy = await submit("buy");
       const opened = await portfolio();
       expect(position(opened)).toBe(position(initial) + spec.lot_size);
-      await checkCash(initial.cash_rub, opened.cash_rub, buy, initial.commission_rate_pct, bond);
+      if (futureQuote) {
+        expect(initial.positions.some((row) => row.ticker === ticker)).toBe(false);
+        expect(decimal(opened.positions.find((row) => row.ticker === ticker).avg_price)).toBe(decimal(buy.price));
+        await checkFutures(spec, futureQuote.last_price, initial, opened, buy);
+      } else await checkCash(initial.cash_rub, opened.cash_rub, buy, initial.commission_rate_pct, bond);
       const sell = await submit("sell");
       const closed = await portfolio();
-      await checkCash(opened.cash_rub, closed.cash_rub, sell, initial.commission_rate_pct, bond);
+      if (futureQuote) await checkFutures(spec, futureQuote.last_price, opened, closed, sell);
+      else await checkCash(opened.cash_rub, closed.cash_rub, sell, initial.commission_rate_pct, bond);
       expect(exposure(closed)).toEqual(exposure(initial));
       expect(await orders()).toEqual([]);
     } finally {
       if (position(await portfolio()) === position(initial) + spec.lot_size) await submit("sell");
       if (await ticket.isVisible()) await ui("toggle-order-ticket-btn").click();
+      await ui("watchlist-row-SBER").click();
+    }
+    coverage.pass(id);
+  }
+}
+
+class FuturesInspection {
+  constructor(id, tickers) {
+    this.ids = [id];
+    this.name = id;
+    this.tickers = tickers;
+  }
+
+  async run({ page, runtime, config, coverage }) {
+    const [id] = this.ids;
+    coverage.start(id);
+    assertRemoteLock(await runtime.health(), config.mode);
+    if (config.mode !== "paper" || config.attachExisting) {
+      return coverage.skip(id, "requires isolated RFUD quotes and reference GO; not verified against sandbox market data");
+    }
+    const quotes = await runtime.request("/market/tickers");
+    const ui = (key) => page.getByTestId(key);
+    const ticket = ui("manual-order-ticket");
+    await ui("workspace-tab-ws_trading").click();
+    await ui("tab-watchlist").click();
+    const wasVisible = await ticket.isVisible();
+    try {
+      for (const ticker of this.tickers) {
+        const spec = await runtime.request(`/market/${ticker}/exchange-spec`);
+        const quote = quotes.find((row) => row.ticker === ticker);
+        expect(spec).toMatchObject({ ticker, board: "RFUD", asset_class: "forts_futures", lot_size: 1 });
+        expect(quote).toMatchObject({ board: spec.board, lot_size: spec.lot_size });
+        expect(decimal(quote.last_price)).toBe(ticker === "CNYRUBF" ? "13.2" : "13.275");
+        await checkFutures(spec, quote.last_price);
+        const row = ui(`watchlist-row-${ticker}`);
+        await row.click();
+        await expect(ui("chart-ticker").first()).toHaveText(ticker);
+        await expect(row.getByTestId(`forts-badge-${ticker}`)).toBeVisible();
+        expect(decimal(await row.locator("div.tabular-nums").first().innerText())).toBe(decimal(quote.last_price));
+        if (id === "rfud-cnyrubf") {
+          expect(decimal(spec.price_step)).toBe("0.001");
+          expect(decimal(spec.step_price)).toBe("1");
+          expect(decimal(spec.initial_margin_rub)).toBe("995.35");
+          if (!wasVisible) await ui("toggle-order-ticket-btn").click();
+          const details = ticket.getByTestId("forts-contract-spec");
+          if ((await details.getAttribute("open")) === null) await details.locator("summary").click();
+          for (const [field, value] of [["lot", String(spec.lot_size)], ["price-step", spec.price_step],
+            ["step-value", spec.step_price], ["go", spec.initial_margin_rub]]) {
+            const item = details.getByTestId(`forts-${field}`);
+            await expect(item).toBeVisible();
+            expect(decimal(await item.innerText())).toBe(decimal(value));
+          }
+          await details.locator("summary").click();
+        }
+      }
+    } finally {
+      if (!wasVisible && await ticket.isVisible()) await ui("toggle-order-ticket-btn").click();
       await ui("watchlist-row-SBER").click();
     }
     coverage.pass(id);
@@ -240,6 +327,69 @@ class CashAssetInspection {
   }
 }
 
+class OptionsInspection {
+  name = "assets_ropd";
+  ids = ["ropd-inspect"];
+
+  async run({ page, runtime, config, coverage }) {
+    const [id] = this.ids;
+    coverage.start(id);
+    assertRemoteLock(await runtime.health(), config.mode);
+    const chain = await runtime.request("/options/chain?underlying=Si");
+    if (config.mode !== "paper" && !chain.rows.length) {
+      return coverage.skip(id, `ROPD/Si chain unavailable (${chain.source_status})`);
+    }
+    expect(chain.smile.length).toBeGreaterThan(0);
+    const row = chain.rows.find((item) => item.call?.delta && item.call?.iv_pct);
+    expect(row).toBeDefined();
+    const portfolio = () => runtime.request("/portfolio?fresh=true");
+    const orders = () => runtime.request("/orders/active");
+    const before = await portfolio();
+    expect(await orders()).toEqual([]);
+    const mutations = [];
+    const observe = (request) => {
+      if (request.method() !== "GET" && /\/api\/v1\/(orders|positions)(\/|$)/.test(new URL(request.url()).pathname)) {
+        mutations.push(request.method() + " " + new URL(request.url()).pathname);
+      }
+    };
+    const ui = (key) => page.getByTestId(key);
+    page.on("request", observe);
+    try {
+      await ui("workspace-tab-ws_options").click();
+      const view = ui("options-view");
+      await expect(view).toBeVisible();
+      await view.getByTestId("underlying-tab-Si").click();
+      await expect(view.getByText(/ATM IV:/).locator("..")).toContainText(/\d[\d.,]*%/);
+      await expect(view.getByTestId(`chain-row-${row.strike}`)).toBeVisible();
+      await view.getByTestId(`add-call-buy-${row.strike}`).click();
+      await expect(view.getByTestId("payoff-profile-svg")).toBeVisible();
+      const builder = view.getByTestId("option-strategy-builder");
+      for (const greek of ["Δ", "Γ", "ν", "Θ"]) {
+        await expect(builder.getByText(greek, { exact: true }).locator("..")).toContainText(/\d/);
+      }
+      const [response] = await Promise.all([
+        page.waitForResponse((res) => new URL(res.url()).pathname === "/api/v1/options/strategy/preview-risk" && res.request().method() === "POST"),
+        view.getByTestId("strategy-preview-risk-btn").click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject({ execution_blocked: true });
+      await expect(view.getByTestId("manual-order-ticket")).toHaveCount(0);
+      await expect(view.getByTestId("strategy-clear-btn")).toBeEnabled();
+      await view.getByTestId("strategy-clear-btn").click();
+      expect(await orders()).toEqual([]);
+      const after = await portfolio();
+      expect(after.positions.map(({ ticker, quantity }) => [ticker, quantity])).toEqual(
+        before.positions.map(({ ticker, quantity }) => [ticker, quantity]));
+      expect(after.cash_rub).toBe(before.cash_rub);
+      expect(mutations).toEqual([]);
+    } finally {
+      page.off("request", observe);
+      await ui("workspace-tab-ws_trading").click();
+    }
+    coverage.pass(id);
+  }
+}
+
 export const cashAssetScenarios = [
   new CashAssetInspection("TQBR", "SBER", 10, "0.01"),
   new CashAssetInspection("TQOB", "SU26238RMFS4", 1, "0.001"),
@@ -249,4 +399,8 @@ export const cashAssetScenarios = [
   new CashAssetOrder("TQOB", "SU26238RMFS4"),
   new CashAssetOrder("TQCB", "RU000A107D58"),
   new CashAssetOrder("TQTF", "LQDT"),
+  new OptionsInspection(),
+  new FuturesInspection("rfud-inspect", ["CNYRUBF", "CRH7"]),
+  new CashAssetOrder("RFUD", "CNYRUBF"),
+  new FuturesInspection("rfud-cnyrubf", ["CNYRUBF"]),
 ];

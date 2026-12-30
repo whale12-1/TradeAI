@@ -104,6 +104,7 @@ FALLBACK_PRICES: dict[str, Decimal] = {
     "IMOEX": Decimal("2850.00"),
     "IMOEXF": Decimal("2850.00"),
     "CNYRUBF": Decimal("13.20"),
+    "CRH7": Decimal("13.275"),
     "USDRUBF": Decimal("96.50"),
     "GLDRUBF": Decimal("2680.00"),
 }

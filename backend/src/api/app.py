@@ -697,7 +697,7 @@ def create_app(
         q = hub._quote_cache.get(sym)
         return q.model_dump(mode="json") if q is not None else None
 
-    options_chain_service = OptionsChainService()
+    options_chain_service = OptionsChainService(allow_live_fetch=allow_live_moex)
     options_iv_collector = OptionsIvCollector(
         session_factory=session_factory,
         chain_service=options_chain_service,

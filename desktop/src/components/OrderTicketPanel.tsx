@@ -425,6 +425,17 @@ export function OrderTicketPanel({
         )}
       </div>
 
+      {exchangeSpec?.ticker === ticker && exchangeSpec.board === "RFUD" && (
+        <details data-testid="forts-contract-spec" className="text-xs tabular-nums text-[var(--text-secondary)]">
+          <summary className="cursor-pointer">Спецификация контракта · RFUD</summary>
+          <dl className="flex flex-wrap gap-3">
+            <div><dt>Лот</dt><dd data-testid="forts-lot">{exchangeSpec.lot_size}</dd></div>
+            <div><dt>Шаг цены</dt><dd data-testid="forts-price-step">{exchangeSpec.price_step}</dd></div>
+            <div><dt>Стоимость шага, ₽</dt><dd data-testid="forts-step-value">{exchangeSpec.step_price}</dd></div>
+            <div><dt>ГО, ₽</dt><dd data-testid="forts-go">{exchangeSpec.initial_margin_rub ?? "—"}</dd></div>
+          </dl>
+        </details>
+      )}
       <div className="flex items-end gap-2 flex-wrap">
         {/* Side */}
         <div className="flex items-center rounded-md border border-white/[0.08] bg-[#09090B] p-0.5">

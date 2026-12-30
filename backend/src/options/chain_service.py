@@ -8,7 +8,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -355,11 +355,13 @@ class OptionsChainService:
         raw_payload_fetcher: Callable[[], dict[str, Any]] | None = None,
         clock: Callable[[], datetime] | None = None,
         timeout_sec: float = 20.0,
+        allow_live_fetch: bool = True,
     ) -> None:
         self._ttl_sec = max(5.0, float(ttl_sec))
         self._risk_free_rate = risk_free_rate
         self._raw_payload_fetcher = raw_payload_fetcher
         self._clock = clock or (lambda: datetime.now(tz=UTC))
+        self._allow_live_fetch = allow_live_fetch
         self._timeout_sec = max(5.0, float(timeout_sec))
         self._lock = threading.Lock()
         self._fetch_lock = threading.Lock()
@@ -436,6 +438,46 @@ class OptionsChainService:
 
     def _ensure_index(self) -> tuple[dict[tuple[str, str], list[_ParsedContract]], str, str | None]:
         """Return ``(indexed_contracts, source_status, error_ru)`` with singleflight fallback."""
+        if not self._allow_live_fetch:
+            today = self._clock().date()
+            expiry = (today + timedelta(days=30)).isoformat()
+            columns = _ROPD_SEC_COLS.split(",")
+            rows = []
+            for strike, call, put in (
+                (95000, 7500, 3000),
+                (100000, 4000, 4000),
+                (105000, 3000, 7500),
+            ):
+                for side, premium in (("C", call), ("P", put)):
+                    rows.append(
+                        [
+                            f"PAPER-SI-{strike}-{side}",
+                            "ROPD",
+                            "Paper Si",
+                            "Si",
+                            side,
+                            strike,
+                            100000,
+                            expiry,
+                            1,
+                            1,
+                            premium,
+                            premium,
+                            100,
+                            "Si",
+                            "F",
+                            100000,
+                            None,
+                            None,
+                        ]
+                    )
+            return (
+                _parse_ropd_payload(
+                    {"securities": {"columns": columns, "data": rows}}, as_of_date=today
+                ),
+                "stale_cache",
+                "Учебные данные Paper; не рыночные котировки.",
+            )
         now_mono = time.monotonic()
         with self._lock:
             if self._cached_index is not None and (now_mono - self._cached_at_mono) < self._ttl_sec:

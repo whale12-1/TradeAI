@@ -1305,6 +1305,10 @@ def get_instrument_spec(
     symbol = ticker.upper().strip()
     if symbol in FORTS_INSTRUMENT_SPECS:
         base = FORTS_INSTRUMENT_SPECS[symbol]
+    elif symbol == FORTS_INSTRUMENT_SPECS["CR_CONT"].active_front_contract:
+        base = FORTS_INSTRUMENT_SPECS["CR_CONT"].model_copy(
+            update={"ticker": symbol, "is_continuous_future": False}
+        )
     elif symbol in NEO_PERP_INSTRUMENT_SPECS:
         base = NEO_PERP_INSTRUMENT_SPECS[symbol]
     elif symbol in LIQUID_BOND_INSTRUMENT_SPECS:
