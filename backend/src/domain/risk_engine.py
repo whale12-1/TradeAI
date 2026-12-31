@@ -22,7 +22,7 @@ from src.domain.models import (
     compute_commission,
     q2,
 )
-from src.domain.universe import DEFAULT_TICKER_META, LIQUID_BONDS_META
+from src.domain.universe import DEFAULT_TICKER_META, LIQUID_BONDS_META, NEO_PERP_META
 
 RiskCheckSeverity = Literal["OK", "WARN", "BLOCK"]
 OrderDiffStatus = Literal["DRAFT", "EXECUTING", "APPROVED_EXECUTED", "REJECTED", "EXPIRED"]
@@ -490,7 +490,8 @@ def _position_market_value(pos: Position) -> Decimal:
 
 
 def _ticker_sector(ticker: str) -> str:
-    meta = DEFAULT_TICKER_META.get(ticker.upper())
+    symbol = ticker.upper()
+    meta = DEFAULT_TICKER_META.get(symbol) or NEO_PERP_META.get(symbol)
     return meta.sector if meta is not None else "MOEX"
 
 
@@ -719,7 +720,7 @@ def evaluate_order_diff(
 
     checks: list[RiskCheckItem] = []
     symbol = request.ticker.upper().strip()
-    meta = DEFAULT_TICKER_META.get(symbol)
+    meta = DEFAULT_TICKER_META.get(symbol) or NEO_PERP_META.get(symbol)
     if meta is None and portfolio.broker_mode == BrokerMode.PAPER:
         meta = LIQUID_BONDS_META.get(symbol)
     spec = get_instrument_spec(symbol)
@@ -727,7 +728,7 @@ def evaluate_order_diff(
     ticker_name = meta.name if meta is not None else symbol
     sector = meta.sector if meta is not None else "MOEX"
     lot_size = spec.lot_size
-    is_tradeable = meta is not None and not meta.is_index
+    is_tradeable = meta is not None and not meta.is_index and meta.board not in {"ROPD", "SNDX"}
     asset_class = meta.asset_class if meta is not None else "stock"
     effective_short_allowed = (
         short_allowed if short_allowed is not None else (meta.short_allowed if meta else False)
@@ -747,6 +748,8 @@ def evaluate_order_diff(
     cash = q2(portfolio.cash_rub)
     if commission_rate_pct is not None:
         comm_rate = commission_rate_pct
+    elif spec.asset_class == "neo_perp":
+        comm_rate = spec.commission_pct
     elif asset_class == "futures":
         comm_rate = limits.futures_commission_pct
     else:

@@ -29,6 +29,7 @@ from src.db.sqlite import (
     make_session_factory,
 )
 from src.domain.conditional_orders import ConditionalOrderStatus, ConditionalOrderType
+from src.domain.instruments import get_instrument_spec
 from src.domain.models import (
     ZERO,
     BrokerMode,
@@ -50,6 +51,76 @@ def _make_session_factory(tmp_path: Path, name: str = "stage12a.db") -> sessionm
     engine = create_sqlite_engine(tmp_path / name)
     init_sqlite_db(engine)
     return make_session_factory(engine)
+
+
+@pytest.mark.asyncio
+async def test_spbdmfut_risk_and_paper_round_trip(tmp_path: Path) -> None:
+    paper = PaperBrokerAdapter(_make_session_factory(tmp_path))
+    ticker = "TSLAPERPA"
+    price = Decimal("425.25")
+    spec = get_instrument_spec(ticker)
+    assert (spec.board, spec.lot_size) == ("SPBDMFUT", 1)
+    assert spec.price_step == Decimal("0.01")
+    assert spec.step_price == Decimal("0.8317")
+    assert spec.point_value == Decimal("83.17")
+    assert spec.initial_margin_rub is None
+
+    before = paper.build_portfolio_summary(now_utc=FIXED_MAIN_SESSION_UTC)
+    for side, fill_price, gross in (
+        (OrderSide.BUY, price, Decimal("35368.04")),
+        (OrderSide.SELL, Decimal("425.26"), Decimal("35368.87")),
+    ):
+        request = OrderDiffRequest(ticker=ticker, side=side, entry_price=fill_price, lots=1)
+        portfolio = paper.build_portfolio_summary(now_utc=FIXED_MAIN_SESSION_UTC)
+        result = evaluate_order_diff(
+            request, portfolio, RiskLimits(), now_utc=FIXED_MAIN_SESSION_UTC
+        )
+        assert result.verdict != "BLOCK", result.checks
+        assert result.notional_rub == gross
+        assert result.commission_rub == Decimal("0.00")
+        fill = await paper.place_order(
+            OrderRequest(ticker=ticker, side=side, lots=1, price=fill_price)
+        )
+        assert (fill.status, fill.quantity, fill.price) == ("FILLED", 1, fill_price)
+        assert fill.commission_rub == Decimal("0.00")
+        after = paper.build_portfolio_summary(
+            price_overrides={ticker: fill_price}, now_utc=FIXED_MAIN_SESSION_UTC
+        )
+        if side == OrderSide.BUY:
+            assert after.cash_rub == before.cash_rub - gross
+            assert after.starting_margin_rub == before.starting_margin_rub + Decimal("5305.21")
+        else:
+            assert after.cash_rub == before.cash_rub + Decimal("0.83")
+            assert after.starting_margin_rub == before.starting_margin_rub
+            assert after.positions == before.positions
+            assert await paper.get_active_orders() == []
+
+
+@pytest.mark.parametrize(
+    ("ticker", "lots", "code"),
+    [
+        ("UNKNOWNPERPA", 1, "SIZING_INVALID"),
+        ("Si84.5CA7", 1, "SIZING_INVALID"),  # ROPD option
+        ("IMOEX", 1, "SIZING_INVALID"),  # SNDX index
+        ("TSLAPERPA", 100, "MAX_POSITION_WEIGHT"),
+        ("TSLAPERPA", 100, "INSUFFICIENT_CASH"),
+    ],
+)
+def test_spbdmfut_universe_preserves_risk_blocks(
+    tmp_path: Path, ticker: str, lots: int, code: str
+) -> None:
+    paper = PaperBrokerAdapter(_make_session_factory(tmp_path))
+    portfolio = paper.build_portfolio_summary(now_utc=FIXED_MAIN_SESSION_UTC)
+    result = evaluate_order_diff(
+        OrderDiffRequest(
+            ticker=ticker, side=OrderSide.BUY, entry_price=Decimal("425.25"), lots=lots
+        ),
+        portfolio,
+        RiskLimits(),
+        now_utc=FIXED_MAIN_SESSION_UTC,
+    )
+    assert result.verdict == "BLOCK"
+    assert any(check.code == code and check.severity == "BLOCK" for check in result.checks)
 
 
 @pytest.mark.asyncio

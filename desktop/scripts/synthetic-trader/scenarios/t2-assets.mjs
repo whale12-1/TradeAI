@@ -48,19 +48,24 @@ import json, sys
 from decimal import Decimal as D, ROUND_HALF_UP
 s, quote, before, after, fill = json.loads(sys.argv[1])
 step, value, point = (D(s[k]) for k in ('price_step', 'step_price', 'point_value'))
-go = D(s['initial_margin_rub']) if fill or s['initial_margin_rub'] else None
+go = D(s['initial_margin_rub']) if s['initial_margin_rub'] else None
 assert min(step, value) > 0 and value / step == point
 assert go is None or go > 0
 assert D(quote) > 0 and D(quote) % step == 0
 if fill:
     price = D(fill['price'])
     assert price == D(quote) and price % step == 0, (price, quote)
-    assert D(fill['commission_rub']) == D('2.00')
+    neo = s['board'] == 'SPBDMFUT'
+    fee = D('0.00') if neo else D('2.00')
+    assert D(fill['commission_rub']) == fee
     buy = fill['side'] == 'buy'
     q2 = lambda n: n.quantize(D('.01'), rounding=ROUND_HALF_UP)
-    cash = D(before['cash_rub']) + (1 if not buy else -1) * q2(price * fill['quantity'] * point) - D('2.00')
+    gross = q2(price / step * value * fill['quantity'])
+    cash = D(before['cash_rub']) + (1 if not buy else -1) * gross - fee
     assert D(after['cash_rub']) == cash, (after['cash_rub'], cash)
-    margin = D(before['starting_margin_rub']) + (1 if buy else -1) * go * fill['lots']
+    # No reference GO for SPBDMFUT: paper reports its existing futures estimate.
+    reserved = q2(gross * D('0.15')) if neo and go is None else go * fill['lots']
+    margin = D(before['starting_margin_rub']) + (1 if buy else -1) * reserved
     assert D(after['starting_margin_rub']) == margin
 `, JSON.stringify([spec, quote, before, after, fill])]);
   expect(stdout).toBe("");
@@ -98,9 +103,12 @@ class CashAssetOrder {
     const exposure = (state) => state.positions.map((row) => [row.ticker, row.quantity]).sort();
     const spec = await runtime.request(`/market/${ticker}/exchange-spec`);
     expect(spec).toMatchObject({ ticker, board });
-    const futureQuote = board === "RFUD"
+    const isFuture = ["RFUD", "SPBDMFUT"].includes(board);
+    const futureQuote = isFuture
       ? (await runtime.request("/market/tickers")).find((row) => row.ticker === ticker) : null;
-    if (board === "RFUD") expect(futureQuote).toMatchObject({ board, lot_size: spec.lot_size });
+    if (isFuture) expect(futureQuote).toMatchObject({ board, lot_size: spec.lot_size });
+    if (board === "SPBDMFUT") expect(spec).toMatchObject({ lot_size: 1, price_step: "0.01",
+      step_price: "0.8317", point_value: "83.17", initial_margin_rub: null });
     const bond = ["TQOB", "TQCB"].includes(board)
       ? (await runtime.request(`/bonds?search=${ticker}`)).bonds.find((row) => row.secid === ticker)
       : null;
@@ -405,6 +413,7 @@ export const cashAssetScenarios = [
   new FuturesInspection("rfud-inspect", ["CNYRUBF", "CRH7"]),
   new CashAssetOrder("RFUD", "CNYRUBF"),
   new FuturesInspection("rfud-cnyrubf", ["CNYRUBF"]),
+  new CashAssetOrder("SPBDMFUT", "TSLAPERPA"),
   {
     name: "assets_spbdmfut_inspect", ids: ["spbdmfut-inspect"],
     async run({ page, runtime, config, coverage }) {

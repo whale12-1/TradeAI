@@ -568,7 +568,7 @@ class PaperBrokerAdapter:
         lots: int,
         account_rate: Decimal,
     ) -> Decimal:
-        if spec.fee_model == "fixed_rub_per_contract":
+        if spec.fee_model == "fixed_rub_per_contract" or spec.asset_class == "neo_perp":
             return spec.leg_commission_rub(notional, lots)
         comm_rate = self._commission_rate_for_ticker(session, spec.ticker, account_rate)
         return compute_commission(notional, comm_rate)
@@ -838,7 +838,7 @@ class PaperBrokerAdapter:
                         Decimal(abs(row.quantity)) * row.avg_price * spec.point_value
                     )
                     positions_equity_total += locked_collateral + (unrl_pnl or ZERO)
-            if spec.asset_class == "forts_futures":
+            if spec.asset_class in {"forts_futures", "neo_perp"}:
                 abs_lots = max(abs(lots), 1 if row.quantity != 0 else 0)
                 if spec.initial_margin_rub and spec.initial_margin_rub > ZERO:
                     starting_margin_rub += spec.initial_margin_rub * Decimal(abs_lots)

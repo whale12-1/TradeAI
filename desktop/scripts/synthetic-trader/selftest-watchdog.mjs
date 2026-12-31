@@ -129,6 +129,7 @@ try {
   const { entries } = JSON.parse(await read(reports, "coverage_report.json"));
   const applicable = entries.filter((entry) => entry.implemented && entry.modes.includes("paper") &&
     ["T1_CORE", "T2_ASSETS"].includes(entry.tier));
+  assert.equal(applicable.length, 39);
   for (const entry of applicable) assert.equal(entry.attempts.at(-1)?.status, "PASS", entry.id);
   const interrupted = applicable.filter((entry) => entry.status === "FAIL").map((entry) => entry.id);
   assert(interrupted.length <= 1, `Unexpected failures: ${interrupted.join(", ")}`);

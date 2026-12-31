@@ -541,7 +541,7 @@
     "selector_or_gesture": "submit SPBDMFUT from manual ticket",
     "expected_outcome": "Paper order matches board, lot and step",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ropd-inspect",
