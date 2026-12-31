@@ -3125,7 +3125,7 @@
     "selector_or_gesture": "open Playbooks Manager",
     "expected_outcome": "Create, edit and delete isolated playbook",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-trader_rules",
@@ -3139,7 +3139,7 @@
     "selector_or_gesture": "open Trader Rules",
     "expected_outcome": "Edited rules persist",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-research_docs",
@@ -3153,7 +3153,7 @@
     "selector_or_gesture": "open Research Docs and upload fixture",
     "expected_outcome": "Document indexed and previewable",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-quant_investigator",
@@ -3167,7 +3167,7 @@
     "selector_or_gesture": "open Quant Investigator",
     "expected_outcome": "Result and diagnostic evidence render",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-journal",

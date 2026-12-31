@@ -49,7 +49,7 @@ export class ScenarioRegistry {
     for (const entry of matrix) if (entry.implemented && !bound.has(entry.id)) throw new Error(`Unbound check: ${entry.id}`);
   }
 
-  schedule(cycle, tiers, mode, tracker) {
+  schedule(cycle, tiers, mode, tracker, { fullPaperMatrix = false } = {}) {
     const rotating = tiers.filter((tier) => tier !== "T1_CORE");
     const selected = new Set(tiers.includes("T1_CORE") ? ["T1_CORE"] : []);
     // Do not turn asset coverage into a per-cycle sandbox workload just
@@ -58,6 +58,7 @@ export class ScenarioRegistry {
       ? 2 : rotating.length;
     const rotatingTier = rotating[cycle % slots];
     if (rotatingTier) selected.add(rotatingTier);
+    if (fullPaperMatrix && mode === "paper") for (const tier of tiers) selected.add(tier);
     return this.scenarios.flatMap((scenario) => {
       const { name, ids } = scenario;
       const eligible = ids.filter((id) => {

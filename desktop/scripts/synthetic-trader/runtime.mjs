@@ -281,7 +281,28 @@ export function createRuntime(config) {
     await rename(pending, join(dir, "qa-paper-tick.json"));
   }
 
-  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture, paperTick,
+  async function snapshotPaperTraderRules() {
+    if (mode !== "paper" || attachExisting || !dir) throw new Error("Isolated paper required");
+    await health();
+    const db = join(dir, "qa.db");
+    const code = [
+      "import json, sqlite3, sys",
+      "with sqlite3.connect(sys.argv[1]) as db:",
+      "    if len(sys.argv) == 2:",
+      "        print(json.dumps(db.execute('SELECT id, content_markdown, updated_at FROM trader_rules WHERE id=1').fetchone()))",
+      "    else:",
+      "        row = json.loads(sys.argv[2])",
+      "        db.execute('DELETE FROM trader_rules WHERE id=1')",
+      "        if row is not None:",
+      "            db.execute('INSERT INTO trader_rules (id, content_markdown, updated_at) VALUES (?, ?, ?)', row)",
+    ].join("\n");
+    const invoke = (...args) => exec(python, ["-c", code, db, ...args], { cwd: backendDir, windowsHide: true, timeout: 10_000 });
+    const { stdout } = await invoke();
+    // PUT cannot restore the original revision timestamp or an absent singleton.
+    return async () => { await invoke(stdout.trim()); };
+  }
+
+  return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture, paperTick, snapshotPaperTraderRules,
     isolatedPaper: mode === "paper" && !attachExisting,
     backendPid: () => children.get("backend")?.child.pid };
 }

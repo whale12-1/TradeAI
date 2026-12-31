@@ -12,6 +12,7 @@ import { copilotUiScenario } from "./scenarios/t3-copilot-ui.mjs";
 import { settingsDialogsScenario } from "./scenarios/t4-settings-dialogs.mjs";
 import { modulesProfilesScenario } from "./scenarios/t4-modules-profiles.mjs";
 import { sdkExtensionsScenario } from "./scenarios/t4-sdk-extensions.mjs";
+import { knowledgeConfigScenario } from "./scenarios/t4-knowledge-config.mjs";
 import { chartDrawingsScenario } from "./scenarios/t3-chart-drawings.mjs";
 import { chartControlsScenario } from "./scenarios/t3-chart-controls.mjs";
 import { tearOffRedockScenario } from "./scenarios/t3-tearoff-redock.mjs";
@@ -41,7 +42,7 @@ async function guarded(task, signal) {
 async function supervise(config) {
   const matrix = loadMatrix();
   // Armed execution needs a clean fixture before other personas seed news shocks.
-  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario, modulesProfilesScenario, sdkExtensionsScenario]);
+  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario, modulesProfilesScenario, sdkExtensionsScenario, knowledgeConfigScenario]);
   const coverage = new CoverageTracker(matrix, config.mode);
   const runtime = createRuntime(config);
   const report = recorder(config.reportsDir, runtime);
@@ -205,7 +206,7 @@ async function supervise(config) {
           uiRetries = 0;
           const pid = runtime.backendPid();
           if (pid) console.log(`QA cycle ${cycles + 1} ready; backend PID ${pid}`);
-          for (const { name, run } of registry.schedule(cycles, config.tiers, config.mode, coverage)) {
+          for (const { name, run } of registry.schedule(cycles, config.tiers, config.mode, coverage, config)) {
             if (name === "scalper" && window.allowExecution) await prepareScalper(runtime, config);
             const current = await guarded(health, signal);
             const positions = async (request) => (await request("/portfolio?fresh=true")).positions;

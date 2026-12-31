@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parseTiers } from "./coverage.mjs";
+import { parseTiers, TIERS } from "./coverage.mjs";
 
 export const desktopDir = fileURLToPath(new URL("../../", import.meta.url));
 export const backendDir = resolve(desktopDir, "../backend");
@@ -62,9 +62,11 @@ export function options(args = process.argv.slice(2)) {
   }
   if (values["respect-moex-hours"] && values["ignore-hours"]) throw new Error("Conflicting schedule flags");
   if (values.headed && values.headless) throw new Error("Conflicting browser flags");
+  const tiers = parseTiers(values.tiers);
   return {
     mode: values.mode, backendPort, vitePort,
-    tiers: parseTiers(values.tiers),
+    tiers,
+    fullPaperMatrix: values.mode === "paper" && values.tiers !== undefined && tiers.length === TIERS.length,
     cycles: integer("cycles", 0, Number.MAX_SAFE_INTEGER),
     durationMin: integer("duration-min", 0, 1440),
     watchdogMs: integer("watchdog-ms", 1, 300_000),
