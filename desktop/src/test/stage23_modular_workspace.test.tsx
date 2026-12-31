@@ -396,6 +396,25 @@ describe("Stage 23 — Autonomous Modular Dockview Workspace", () => {
     }
   });
 
+  it("does not mount a provisional dock before the initial saved workspace arrives", async () => {
+    const bridgeBase = makeBridgeBase();
+    const workspace = makeWorkspace({ layout_version: 0 });
+    const { rerender } = render(
+      <ModularWorkspaceHost workspace={workspace} bridgeBase={bridgeBase} initialWorkspaceLoaded={false} />,
+    );
+    expect(screen.getByTestId("modular-workspace-toolbar")).toBeVisible();
+    expect(screen.queryByTestId("mock-dockview-root")).toBeNull();
+    expect(mockApi.addPanel).not.toHaveBeenCalled();
+
+    const grid = mockApi.toJSON();
+    rerender(<ModularWorkspaceHost workspace={{ ...workspace, layout_version: 1,
+      layout: { schema_version: 1, widgets: {}, grid } }} bridgeBase={bridgeBase} initialWorkspaceLoaded />);
+
+    await waitFor(() => expect(mockApi.fromJSON).toHaveBeenCalledWith(grid));
+    expect(mockApi.fromJSON).toHaveBeenCalledTimes(1);
+    expect(mockApi.addPanel).not.toHaveBeenCalled();
+  });
+
   it("falls back gracefully to classic preset when stored modular layout grid is corrupted", async () => {
     throwOnFromJSON = true;
     const corrupted: ModularWorkspaceLayoutV1 = {

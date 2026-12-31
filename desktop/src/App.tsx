@@ -545,6 +545,7 @@ export function App() {
   // Stage 8 state — Modular Architecture, Profiles, Workspaces, Conditional Orders & Python SDK
   const [modulesStatus, setModulesStatus] = useState<ModulesStatusResponse | null>(null);
   const [workspaces, setWorkspaces] = useState<UserWorkspace[]>(DEFAULT_WORKSPACES);
+  const [initialWorkspaceLoaded, setInitialWorkspaceLoaded] = useState(false);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState("ws_trading");
   const [autopilotFallbackOpen, setAutopilotFallbackOpen] = useState(false);
   const [autopilotStatus, setAutopilotStatus] = useState<AutopilotStatus | null>(null);
@@ -998,7 +999,9 @@ export function App() {
       }
     }
 
-    void bootstrap();
+    void bootstrap().finally(() => {
+      if (!cancelled) setInitialWorkspaceLoaded(true);
+    });
     return () => {
       cancelled = true;
     };
@@ -3372,6 +3375,7 @@ export function App() {
         ) : (
           <ModularWorkspaceHost
             workspace={activeWorkspace}
+            initialWorkspaceLoaded={initialWorkspaceLoaded}
             bridgeBase={workspaceBridgeBase}
             onWorkspaceLayoutSaved={handleWorkspaceLayoutSaved}
             onJournalEvent={pushEvent}

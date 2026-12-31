@@ -48,6 +48,7 @@ function layoutShape(layout: SerializedDockview) {
 
 export interface ModularWorkspaceHostProps {
   workspace: UserWorkspace;
+  initialWorkspaceLoaded?: boolean;
   bridgeBase: Omit<
     WorkspaceBridgeValue,
     | "getWidgetConfig"
@@ -63,6 +64,7 @@ export interface ModularWorkspaceHostProps {
 
 export function ModularWorkspaceHost({
   workspace,
+  initialWorkspaceLoaded = true,
   bridgeBase,
   onWorkspaceLayoutSaved,
   onJournalEvent,
@@ -740,12 +742,14 @@ export function ModularWorkspaceHost({
         </div>
 
         <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
-          <DockviewReact
+          {/* A provisional grid would be destroyed by fromJSON once bootstrap
+              supplies the saved layout, including any open manual order form. */}
+          {initialWorkspaceLoaded && <DockviewReact
             className="dockview-theme-obsidian h-full w-full"
             components={DOCKVIEW_COMPONENTS as unknown as Record<string, FunctionComponent<IDockviewPanelProps>>}
             tabComponents={TAB_COMPONENTS}
             onReady={onReady}
-          />
+          />}
         </div>
 
         <WidgetCatalogDrawer

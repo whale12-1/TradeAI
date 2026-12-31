@@ -116,33 +116,33 @@ class KnowledgeConfig {
   async documents() {
     const workspaceName = `QA Research ${randomUUID()}`;
     const workspace = this.page.locator('[data-testid^="workspace-tab-"]').filter({ hasText: workspaceName });
-    const toggleCopilot = async () => {
-      await this.ui("topbar-utility-menu-btn").click();
-      await this.ui("utility-toggle-copilot-btn").click();
-    };
-    let openedCopilot = false;
     try {
       await this.ui("workspace-add-btn").click();
       await this.ui("workspace-name-input").fill(workspaceName);
       await this.ui("workspace-create-submit").click();
       await expect(workspace).toHaveAttribute("aria-current", "page");
       await expect(this.ui("chart-ticker")).toBeVisible();
-      if (!await this.ui("copilot-attach-docs-btn").isVisible()) {
-        await toggleCopilot();
-        openedCopilot = true;
+      // An existing Dockview tab can precede its lazy-loaded Copilot content.
+      const copilotTab = this.ui("widget-tab-copilot-main");
+      if (!(await copilotTab.count())) {
+        await this.ui("topbar-utility-menu-btn").click();
+        await this.ui("utility-toggle-copilot-btn").click();
       }
+      await copilotTab.click();
+      await expect(this.ui("copilot-attach-docs-btn")).toBeVisible();
       await this.documentFlow();
     } finally {
-      if (openedCopilot) {
-        await toggleCopilot();
-        await expect(this.ui("copilot-input")).toHaveCount(0);
-      }
+      // The temporary workspace owns the Copilot widget. Delete the whole
+      // workspace rather than toggling a singleton in whichever dock is active.
       if (await workspace.count()) {
         const id = (await workspace.getAttribute("data-testid")).slice("workspace-tab-".length);
         await this.ui(`workspace-delete-${id}`).click();
         await expect(workspace).toHaveCount(0);
       }
-      await this.ui("workspace-tab-ws_trading").click();
+      const trading = this.ui("workspace-tab-ws_trading");
+      await trading.click();
+      await expect(trading).toHaveAttribute("aria-current", "page");
+      await expect(this.ui("watchlist-row-SBER")).toBeVisible();
     }
   }
 

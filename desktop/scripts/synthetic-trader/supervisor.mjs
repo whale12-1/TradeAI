@@ -54,6 +54,11 @@ async function supervise(config) {
   const deadline = config.durationMin ? started + config.durationMin * 60_000 : Infinity;
   const cap = config.cycles || (config.durationMin ? Infinity : 1);
   const restarts = [];
+  const cycle_metrics = [];
+  const rssSample = (backend) => ({
+    backend: backend ?? null,
+    runner: Math.round(process.memoryUsage.rss() / 1024 ** 2 * 100) / 100,
+  });
   let uiRetries = 0;
   let cycles = 0;
   let browser;
@@ -172,6 +177,8 @@ async function supervise(config) {
           assertAccounting(snapshot);
           if (snapshot.kill_switch_active !== false) throw new Error("Kill Switch is already active; refusing to trade");
           if (sampleMemory(snapshot)) await report.record("supervisor", "P1_MEMORY", "Backend RSS threshold exceeded");
+          const cycleStarted = performance.now();
+          const startRss = rssSample(snapshot.process_rss_mb);
           await runtime.clearPaperNewsFixture();
           const noise = [];
           context = await runtime.browserContext(browser);
@@ -248,6 +255,14 @@ async function supervise(config) {
           await context.close();
           context = undefined;
           page = undefined;
+          const duration_ms = Math.round(performance.now() - cycleStarted);
+          // Best-effort diagnostic only: supervision and safety checks above
+          // retain their existing failure and recovery semantics.
+          const endSnapshot = await runtime.request("/diagnostics/soak-health", {
+            signal, timeout: config.watchdogMs,
+          }).catch(() => null);
+          cycle_metrics.push({ cycle: cycles + 1, duration_ms,
+            rss_mb: { start: startRss, end: rssSample(endSnapshot?.process_rss_mb) } });
           cycles += 1;
           if (config.cyclePauseMs && cycles < cap && Date.now() < deadline) {
             await sleep(Math.min(config.cyclePauseMs, Math.max(0, deadline - Date.now())), undefined, { signal });
@@ -304,6 +319,7 @@ async function supervise(config) {
         mode: config.mode, cycles, recovered, stopped_by_signal: shutdown.signal.aborted,
         started_utc: new Date(started).toISOString(), ended_utc: new Date().toISOString(),
         incidents: report.incidents.size,
+         cycle_metrics,
         coverage: coverageSummary,
       }, null, 2));
       if (report.incidents.size) process.exitCode = 1;
