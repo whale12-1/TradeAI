@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from src.core.logging import redact_secrets
 from src.plugins.manager import PluginManager, PluginNotFoundError, PluginValidationError
@@ -111,6 +112,15 @@ def create_plugins_router(plugin_manager: PluginManager) -> APIRouter:
     async def get_plugin_source(plugin_id: str) -> dict[str, Any]:
         try:
             return plugin_manager.get_source(plugin_id)
+        except PluginNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_secrets(str(exc))) from None
+
+    @router.delete("/plugins/{plugin_id}", status_code=204)
+    async def delete_plugin(plugin_id: str) -> None:
+        try:
+            await run_in_threadpool(plugin_manager.delete_plugin, plugin_id)
         except PluginNotFoundError as exc:
             raise HTTPException(status_code=404, detail=redact_secrets(str(exc))) from None
         except ValueError as exc:

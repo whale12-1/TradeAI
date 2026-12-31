@@ -2911,7 +2911,7 @@
     "selector_or_gesture": "sdk-create-plugin-btn",
     "expected_outcome": "Plugin appears in list",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sdk-edit",
@@ -2925,7 +2925,7 @@
     "selector_or_gesture": "save-plugin-source-btn",
     "expected_outcome": "Validated source persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sdk-enable",
@@ -2939,7 +2939,7 @@
     "selector_or_gesture": "sdk-toggle-plugin-*",
     "expected_outcome": "Plugin becomes enabled",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sdk-run",
@@ -2953,7 +2953,7 @@
     "selector_or_gesture": "run-plugin-*",
     "expected_outcome": "Result appears in SDK console",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sdk-disable",
@@ -2967,7 +2967,7 @@
     "selector_or_gesture": "sdk-toggle-plugin-*",
     "expected_outcome": "Plugin becomes disabled",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "extensions-storage",
@@ -2982,7 +2982,7 @@
     "selector_or_gesture": "ext-tab-storage",
     "expected_outcome": "storage content renders",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "extensions-proxy",
@@ -2997,7 +2997,7 @@
     "selector_or_gesture": "ext-tab-proxy",
     "expected_outcome": "proxy content renders",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "extensions-diagnostics",
@@ -3012,7 +3012,7 @@
     "selector_or_gesture": "ext-tab-diagnostics",
     "expected_outcome": "diagnostics content renders",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "extensions-mcp",
@@ -3027,7 +3027,7 @@
     "selector_or_gesture": "ext-tab-mcp",
     "expected_outcome": "mcp content renders",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-model_hub",

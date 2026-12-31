@@ -905,6 +905,21 @@ class PluginManager:
                 "plugin": summary,
             }
 
+    def delete_plugin(self, plugin_id: str) -> None:
+        """Remove a plugin's source and its persisted enablement and cached outputs."""
+        resolved_id, path = self._resolve_plugin_path(plugin_id)
+        with self._worker_lock, self._lock:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                raise PluginNotFoundError(resolved_id) from None
+            self._enabled.pop(resolved_id, None)
+            self._meta_cache.pop(resolved_id, None)
+            self._last_results.pop(resolved_id, None)
+            self._overlays_by_plugin.pop(resolved_id, None)
+            self._badges_by_plugin.pop(resolved_id, None)
+            self._save_state()
+
     def update_source(self, plugin_id: str, source: str) -> dict[str, Any]:
         """Validate AST and overwrite an existing plugin file atomically."""
         resolved_id, path = self._resolve_plugin_path(plugin_id)

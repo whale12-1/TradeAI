@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -296,6 +297,28 @@ def test_blocked_plugin_cannot_execute(tmp_path: Path) -> None:
 
     with pytest.raises(PluginValidationError):
         manager.update_source("evil_injected", "import os\nos.system('id')\n")
+
+
+def test_delete_plugin_removes_source_and_persisted_state(tmp_path: Path) -> None:
+    manager = PluginManager(plugins_dir=tmp_path / "plugins", data_dir=tmp_path / "data")
+    app = FastAPI()
+    app.include_router(create_plugins_router(manager))
+    client = TestClient(app)
+    path = "/api/v1/plugins/temporary"
+    source = 'def run(ctx, ticker="SBER"):\n    ctx.log("read only")\n'
+    for plugin_id in ("temporary", "keep"):
+        assert client.post(
+            "/api/v1/plugins/create", json={"id": plugin_id, "source": source}
+        ).is_success
+    assert client.post(f"{path}/toggle", json={"enabled": False}).is_success
+
+    assert client.delete(path).status_code == 204
+    assert not (manager.plugins_dir / "temporary.py").exists()
+    state = json.loads((tmp_path / "data" / "plugins_state.json").read_text(encoding="utf-8"))
+    assert state["enabled"] == {"keep": True}
+    assert [p["id"] for p in client.get("/api/v1/plugins").json()["plugins"]] == ["keep"]
+    assert client.get(f"{path}/source").status_code == 404
+    assert client.delete(path).status_code == 404
 
 
 def test_plugins_fastapi_router(tmp_path: Path) -> None:

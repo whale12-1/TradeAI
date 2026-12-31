@@ -11,6 +11,7 @@ import { workspaceDockviewScenario } from "./scenarios/t3-workspaces-dockview.mj
 import { copilotUiScenario } from "./scenarios/t3-copilot-ui.mjs";
 import { settingsDialogsScenario } from "./scenarios/t4-settings-dialogs.mjs";
 import { modulesProfilesScenario } from "./scenarios/t4-modules-profiles.mjs";
+import { sdkExtensionsScenario } from "./scenarios/t4-sdk-extensions.mjs";
 import { chartDrawingsScenario } from "./scenarios/t3-chart-drawings.mjs";
 import { chartControlsScenario } from "./scenarios/t3-chart-controls.mjs";
 import { tearOffRedockScenario } from "./scenarios/t3-tearoff-redock.mjs";
@@ -40,7 +41,7 @@ async function guarded(task, signal) {
 async function supervise(config) {
   const matrix = loadMatrix();
   // Armed execution needs a clean fixture before other personas seed news shocks.
-  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario, modulesProfilesScenario]);
+  const registry = new ScenarioRegistry(matrix, [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario, modulesProfilesScenario, sdkExtensionsScenario]);
   const coverage = new CoverageTracker(matrix, config.mode);
   const runtime = createRuntime(config);
   const report = recorder(config.reportsDir, runtime);
