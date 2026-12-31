@@ -249,7 +249,7 @@ describe("Stage 29B — Full 15-module multi-window pop-out", () => {
     const redocked: Array<{ widget: WidgetType; ticker: string }> = [];
     const unsub = subscribeRedockModule((msg) => redocked.push(msg));
     await act(async () => {
-      render(<DetachedWindow params={{ widget: "chart", ticker: "SBER", link: "blue" }} />);
+      render(<DetachedWindow params={{ widget: "chart", ticker: "SBER", link: "blue", transfer: "test-transfer" }} />);
       await Promise.resolve();
     });
 
@@ -261,7 +261,7 @@ describe("Stage 29B — Full 15-module multi-window pop-out", () => {
 
     fireEvent.click(screen.getByTestId("detached-redock-btn"));
     await waitFor(() => {
-      expect(redocked).toEqual([{ widget: "chart", ticker: "LKOH", link: "blue" }]);
+      expect(redocked).toEqual([{ widget: "chart", ticker: "LKOH", link: "blue", transfer: "test-transfer" }]);
     });
     expect(window.close).toHaveBeenCalledTimes(1);
     unsub();

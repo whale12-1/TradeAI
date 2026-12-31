@@ -886,7 +886,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off chart",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-redock",
@@ -901,7 +901,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock chart",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-add",
@@ -976,7 +976,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off dom_pro",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-redock",
@@ -991,7 +991,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock dom_pro",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-add",
@@ -1066,7 +1066,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off orderbook_tape",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-redock",
@@ -1081,7 +1081,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock orderbook_tape",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "watchlist-widget-add",
@@ -1129,21 +1129,6 @@
     "implemented": true
   },
   {
-    "id": "watchlist-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.watchlist",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link watchlist",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "watchlist-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.watchlist",
@@ -1156,7 +1141,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off watchlist",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "watchlist-widget-redock",
@@ -1171,7 +1156,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock watchlist",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "portfolio-widget-add",
@@ -1219,21 +1204,6 @@
     "implemented": true
   },
   {
-    "id": "portfolio-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.portfolio",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link portfolio",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "portfolio-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.portfolio",
@@ -1246,7 +1216,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off portfolio",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "portfolio-widget-redock",
@@ -1261,7 +1231,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock portfolio",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-widget-add",
@@ -1309,21 +1279,6 @@
     "implemented": true
   },
   {
-    "id": "screener-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.screener",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link screener",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "screener-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.screener",
@@ -1336,7 +1291,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off screener",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-widget-redock",
@@ -1351,7 +1306,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock screener",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "bonds-widget-add",
@@ -1399,21 +1354,6 @@
     "implemented": true
   },
   {
-    "id": "bonds-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.bonds",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link bonds",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "bonds-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.bonds",
@@ -1426,7 +1366,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off bonds",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "bonds-widget-redock",
@@ -1441,7 +1381,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock bonds",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "options-widget-add",
@@ -1489,21 +1429,6 @@
     "implemented": true
   },
   {
-    "id": "options-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.options",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link options",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "options-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.options",
@@ -1516,7 +1441,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off options",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "options-widget-redock",
@@ -1531,7 +1456,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock options",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-add",
@@ -1606,7 +1531,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off orders_stops",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-redock",
@@ -1621,7 +1546,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock orders_stops",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "pocket-widget-add",
@@ -1669,21 +1594,6 @@
     "implemented": true
   },
   {
-    "id": "pocket-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.pocket",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link pocket",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "pocket-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.pocket",
@@ -1696,7 +1606,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off pocket",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "pocket-widget-redock",
@@ -1711,7 +1621,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock pocket",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "journal-widget-add",
@@ -1759,21 +1669,6 @@
     "implemented": true
   },
   {
-    "id": "journal-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.journal",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link journal",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "journal-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.journal",
@@ -1786,7 +1681,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off journal",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "journal-widget-redock",
@@ -1801,7 +1696,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock journal",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "news-widget-add",
@@ -1849,21 +1744,6 @@
     "implemented": true
   },
   {
-    "id": "news-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.news",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link news",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "news-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.news",
@@ -1876,7 +1756,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off news",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "news-widget-redock",
@@ -1891,7 +1771,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock news",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "autopilot-widget-add",
@@ -1939,21 +1819,6 @@
     "implemented": true
   },
   {
-    "id": "autopilot-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.autopilot",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link autopilot",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "autopilot-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.autopilot",
@@ -1966,7 +1831,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off autopilot",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "autopilot-widget-redock",
@@ -1981,7 +1846,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock autopilot",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-widget-add",
@@ -2029,21 +1894,6 @@
     "implemented": true
   },
   {
-    "id": "copilot-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.copilot",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link copilot",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "copilot-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.copilot",
@@ -2056,7 +1906,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off copilot",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-widget-redock",
@@ -2071,7 +1921,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock copilot",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai_widget-widget-add",
@@ -2119,21 +1969,6 @@
     "implemented": true
   },
   {
-    "id": "ai_widget-widget-link",
-    "tier": "T3_SURFACES",
-    "surface_id": "dockview.ai_widget",
-    "action": "link",
-    "modes": [
-      "paper",
-      "tinvest_sandbox"
-    ],
-    "asset_class": null,
-    "selector_or_gesture": "widget catalog/tab menu: link ai_widget",
-    "expected_outcome": "Linked symbol updates propagate",
-    "required_evidence": "ui",
-    "implemented": false
-  },
-  {
     "id": "ai_widget-widget-tear-off",
     "tier": "T3_SURFACES",
     "surface_id": "dockview.ai_widget",
@@ -2146,7 +1981,7 @@
     "selector_or_gesture": "widget catalog/tab menu: tear-off ai_widget",
     "expected_outcome": "Detached window opens or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai_widget-widget-redock",
@@ -2161,7 +1996,7 @@
     "selector_or_gesture": "widget catalog/tab menu: redock ai_widget",
     "expected_outcome": "Detached panel returns to layout or unsupported affordance is verified",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-timeframe",

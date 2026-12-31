@@ -191,6 +191,7 @@ export interface WorkspaceBridgeValue {
     patch: Partial<Pick<WidgetInstanceConfig, "title" | "link_group" | "ticker" | "params">>,
   ) => void;
   closeWidget: (instanceId: string) => void;
+  tearOffWidget?: (params: import("../../lib/tearoff").DetachedModuleParams) => void;
   // Stage 24B AI workspace bridge
   attachedAiWidgets?: import("../../types/aiWorkspace").AttachedWidgetContext[];
   onToggleAttachWidgetToAi?: (ctx: import("../../types/aiWorkspace").AttachedWidgetContext) => void;

@@ -13,7 +13,7 @@ import {
   type WidgetType,
 } from "../../lib/workspaceLayoutApi";
 import { createAiWidget } from "../../lib/aiWorkspaceApi";
-import { openDetachedModuleWindow, subscribeRedockModule } from "../../lib/tearoff";
+import { openDetachedModuleWindow, subscribeRedockModule, type DetachedModuleParams } from "../../lib/tearoff";
 import type { AiWidgetSpecV1, SecondaryWidgetContext } from "../../types/aiWorkspace";
 import type { UserWorkspace } from "../../types/api";
 import { Button } from "../ui";
@@ -58,6 +58,11 @@ export function ModularWorkspaceHost({
   onSecondaryWidgetsChange,
 }: ModularWorkspaceHostProps) {
   const apiRef = useRef<DockviewApi | null>(null);
+  const transfers = useRef(new Map<string, {
+    workspaceId: string;
+    config: WidgetInstanceConfig;
+    groupId: string;
+  }>());
   const widgetsRef = useRef<Record<string, WidgetInstanceConfig>>({});
   const [widgetMap, setWidgetMap] = useState<Record<string, WidgetInstanceConfig>>({});
   const [catalogOpen, setCatalogOpen] = useState(false);
@@ -573,12 +578,56 @@ export function ModularWorkspaceHost({
   }, [onFocusOrOpenWidget, onPinAiWidget]);
 
   // Listen for "Вернуть в главное окно" re-dock messages from detached module windows.
+  const tearOffWidget = useCallback(async (params: DetachedModuleParams) => {
+    const api = apiRef.current;
+    const id = params.instance;
+    const panel = id && api?.getPanel(id);
+    const config = id && widgetsRef.current[id];
+    if (!api || !panel || !config) return;
+    const workspaceId = workspaceRef.current.id;
+    const transfer = crypto.randomUUID();
+    const result = await openDetachedModuleWindow({ ...params, transfer });
+    if (result === "noop" || workspaceRef.current.id !== workspaceId || api.getPanel(panel.id) !== panel) return;
+    transfers.current.set(transfer, { workspaceId, config, groupId: panel.group.id });
+    api.removePanel(panel);
+  }, []);
+
   useEffect(() => {
     return subscribeRedockModule((msg) => {
+      if (msg.transfer) {
+        const pending = transfers.current.get(msg.transfer);
+        const api = apiRef.current;
+        if (!api || !pending || pending.workspaceId !== workspaceRef.current.id) return;
+        const { config, groupId } = pending;
+        if (config.widget_type !== msg.widget || api.getPanel(config.instance_id)) return;
+        const meta = DEFAULT_WIDGET_CATALOG.find((item) => item.widget_type === msg.widget);
+        const restored = {
+          ...config,
+          ticker: meta?.supports_ticker ? msg.ticker : config.ticker,
+          link_group: meta?.supports_link_group ? msg.link : config.link_group,
+        };
+        const group = api.getGroup(groupId) ?? api.activeGroup;
+        api.addPanel({
+          id: restored.instance_id,
+          component: restored.widget_type,
+          tabComponent: "tc_tab",
+          title: restored.title ?? undefined,
+          params: {
+            instanceId: restored.instance_id, widgetType: restored.widget_type,
+            title: restored.title, ticker: restored.ticker, linkGroup: restored.link_group,
+            params: restored.params,
+          },
+          ...(group ? { position: { referenceGroup: group.id, direction: "within" } } : {}),
+        });
+        transfers.current.delete(msg.transfer);
+        syncWidgetState({ ...widgetsRef.current, [restored.instance_id]: restored });
+        schedulePersist();
+        return;
+      }
       onFocusOrOpenWidget(msg.widget, msg.ticker);
       onJournalEvent?.("info", `Модуль «${msg.widget}» возвращён в главное окно.`);
     });
-  }, [onFocusOrOpenWidget, onJournalEvent]);
+  }, [onFocusOrOpenWidget, onJournalEvent, schedulePersist, syncWidgetState]);
 
   const bridgeValue = useMemo<WorkspaceBridgeValue>(
     () => ({
@@ -586,6 +635,7 @@ export function ModularWorkspaceHost({
       getWidgetConfig,
       updateWidgetConfig,
       closeWidget,
+      tearOffWidget,
       onFocusOrOpenWidget,
       onPinAiWidget,
     }),
@@ -596,6 +646,7 @@ export function ModularWorkspaceHost({
       onFocusOrOpenWidget,
       onPinAiWidget,
       updateWidgetConfig,
+      tearOffWidget,
     ],
   );
 

@@ -303,6 +303,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
   const handleRedock = useCallback(() => {
     publishRedockModule({
       widget: params.widget,
+      transfer: params.transfer,
       ticker,
       link: linkGroup,
       ...(params.aiWidgetId ? { aiWidgetId: params.aiWidgetId } : {}),
@@ -312,7 +313,7 @@ export function DetachedWindow({ params }: DetachedWindowProps) {
     } else if (typeof window !== "undefined") {
       window.close();
     }
-  }, [isTauri, linkGroup, params.aiWidgetId, params.widget, ticker]);
+  }, [isTauri, linkGroup, params.aiWidgetId, params.transfer, params.widget, ticker]);
 
   const handleSendCopilot = useCallback(
     async (text: string, mentions: string[]) => {

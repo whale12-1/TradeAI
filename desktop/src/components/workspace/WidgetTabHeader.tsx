@@ -36,7 +36,8 @@ export function WidgetTabHeader({ api, containerApi, params }: IDockviewPanelHea
     const aiWidgetId = typeof rawAiWidgetId === "string" && rawAiWidgetId ? rawAiWidgetId : undefined;
     const rawTf = cfg?.params?.timeframe;
     const tf = typeof rawTf === "string" ? (rawTf as Timeframe) : bridge.activeTimeframe;
-    void openDetachedModuleWindow({
+    const detach = bridge.tearOffWidget ?? openDetachedModuleWindow;
+    void detach({
       widget: widgetType,
       instance: params.instanceId,
       ticker: ticker || bridge.activeTicker,

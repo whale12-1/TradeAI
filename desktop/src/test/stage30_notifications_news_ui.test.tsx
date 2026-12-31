@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "../components/TopBar";
@@ -377,7 +377,9 @@ describe("Stage 30C — AutopilotView preset de-bloat", () => {
   });
 
   it("moves legacy preset buttons into the single Presets dropdown", async () => {
-    render(<AutopilotView brokerMode="paper" killSwitchActive={false} />);
+    await act(async () => {
+      render(<AutopilotView brokerMode="paper" killSwitchActive={false} />);
+    });
     await screen.findByTestId("autopilot-presets-dropdown-btn");
 
     // Not rendered standalone before opening dropdown

@@ -31,6 +31,7 @@ export const DETACHABLE_WIDGET_TYPES: readonly WidgetType[] = [
 export interface DetachedModuleParams {
   widget: WidgetType;
   instance?: string;
+  transfer?: string;
   ticker: string;
   tf?: Timeframe;
   link: LinkGroup;
@@ -114,6 +115,7 @@ export function buildDetachedModuleQuery(params: DetachedModuleParams): string {
   if (params.instance && SAFE_ID_RE.test(params.instance)) {
     qs.set("instance", params.instance);
   }
+  if (params.transfer && SAFE_ID_RE.test(params.transfer)) qs.set("transfer", params.transfer);
   if (params.tf && isTimeframe(params.tf)) {
     qs.set("tf", params.tf);
   }
@@ -147,6 +149,8 @@ export function parseDetachedModuleParams(search: string): DetachedModuleParams 
     const tf = isTimeframe(rawTf) ? rawTf : undefined;
     const rawInst = params.get("instance");
     const instance = rawInst && SAFE_ID_RE.test(rawInst) ? rawInst : undefined;
+    const rawTransfer = params.get("transfer");
+    const transfer = rawTransfer && SAFE_ID_RE.test(rawTransfer) ? rawTransfer : undefined;
     const rawAiWidgetId = params.get("aiWidgetId");
     const aiWidgetId = rawAiWidgetId && SAFE_ID_RE.test(rawAiWidgetId) ? rawAiWidgetId : undefined;
     return {
@@ -154,6 +158,7 @@ export function parseDetachedModuleParams(search: string): DetachedModuleParams 
       ticker,
       link,
       ...(instance ? { instance } : {}),
+      ...(transfer ? { transfer } : {}),
       ...(tf ? { tf } : {}),
       ...(aiWidgetId ? { aiWidgetId } : {}),
     };
@@ -258,6 +263,7 @@ const REDOCK_STORAGE = "tradecursor_window_redock";
 
 interface RedockMessage {
   id: string;
+  transfer?: string;
   widget: WidgetType;
   ticker: string;
   link: LinkGroup;
@@ -274,6 +280,7 @@ function isValidRedockMessage(raw: unknown): raw is RedockMessage {
   const candidate = raw as Record<string, unknown>;
   return (
     typeof candidate.id === "string" &&
+    (candidate.transfer === undefined || typeof candidate.transfer === "string") &&
     isDetachableWidgetType(candidate.widget) &&
     typeof candidate.ticker === "string" &&
     typeof candidate.link === "string" &&
@@ -312,6 +319,7 @@ export function publishRedockModule(params: DetachedModuleParams): void {
     widget: params.widget,
     ticker: params.ticker.toUpperCase(),
     link: params.link,
+    ...(params.transfer ? { transfer: params.transfer } : {}),
     ...(params.aiWidgetId ? { aiWidgetId: params.aiWidgetId } : {}),
   };
   deliverRedock(message);
@@ -330,6 +338,7 @@ export function subscribeRedockModule(handler: (msg: Omit<RedockMessage, "id">) 
       widget: msg.widget,
       ticker: msg.ticker,
       link: msg.link,
+      ...(msg.transfer ? { transfer: msg.transfer } : {}),
       ...(msg.aiWidgetId ? { aiWidgetId: msg.aiWidgetId } : {}),
     });
   };
