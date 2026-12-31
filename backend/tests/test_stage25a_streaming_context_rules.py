@@ -64,6 +64,28 @@ def test_builtin_slash_streams_read_only_playbook(tmp_path: Path, slug: str) -> 
         )
 
 
+def test_builtin_playbook_history_supports_message_feedback(tmp_path: Path) -> None:
+    with TestClient(_make_app(tmp_path)) as client:
+        response = client.post("/api/v1/ai/stream", json={"message": "/утро"})
+        _, done = _parse_sse_events(response.text)[-1]
+        assert done["status"] == "ok", done
+        message = done["assistant_message"]
+        history = client.get("/api/v1/copilot/history").json()
+        assert {row["role"] for row in history} == {"user", "assistant"}
+        persisted = next(row for row in history if row["role"] == "assistant")
+        for key in ("id", "content", "active_skill", "citations", "pinnable_widget", "order_diff"):
+            assert persisted[key] == message[key]
+        feedback = client.post(
+            f"/api/v1/copilot/messages/{message['id']}/feedback",
+            json={"rating": "bad", "corrected_answer": "Include the snapshot timestamp."},
+        )
+        assert feedback.status_code == 200, feedback.text
+        assert feedback.json()["message_id"] == message["id"]
+        assert feedback.json()["corrected_answer"] == "Include the snapshot timestamp."
+        assert client.delete("/api/v1/copilot/history").is_success
+        assert client.get("/api/v1/copilot/history").json() == []
+
+
 def test_sse_stream_ordering_dynamic_skill_and_3tier_context(tmp_path: Path) -> None:
     app = _make_app(tmp_path)
     with TestClient(app) as client:

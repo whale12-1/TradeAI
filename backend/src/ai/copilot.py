@@ -1781,29 +1781,37 @@ class CopilotService:
                     timeframe=req.timeframe,
                     attached_widgets=sanitize_attached_widgets(req.merged_primary_widgets()),
                 )
-                return CopilotChatResponse(
-                    user_message=CopilotMessageView(
+                created_at = datetime.fromisoformat(result.as_of_utc)
+                with self._session_factory() as session:
+                    user_row = CopilotMessage(
                         id=f"pb-user-{uuid.uuid4().hex}",
                         role="user",
                         content=f"/{slug}",
-                        created_at=result.as_of_utc,
-                    ),
-                    assistant_message=CopilotMessageView(
+                        created_at=created_at,
+                    )
+                    assistant_row = CopilotMessage(
                         id=f"pb-asst-{uuid.uuid4().hex}",
                         role="assistant",
                         content=result.markdown,
                         provider=result.provider,
-                        active_skill=slug,
-                        artifacts=[art.model_dump(mode="json") for art in result.artifacts],
-                        citations=[cit.model_dump(mode="json") for cit in result.citations],
-                        pinnable_widget=(
-                            result.pinnable_widget.model_dump(mode="json")
-                            if result.pinnable_widget is not None
-                            else None
+                        attachment_meta_json=json.dumps(
+                            {
+                                "active_skill": slug,
+                                **result.model_dump(
+                                    mode="json",
+                                    include={"artifacts", "citations", "pinnable_widget"},
+                                ),
+                            },
+                            ensure_ascii=False,
                         ),
-                        created_at=result.as_of_utc,
-                    ),
-                )
+                        created_at=created_at,
+                    )
+                    session.add_all([user_row, assistant_row])
+                    session.commit()
+                    return CopilotChatResponse(
+                        user_message=_row_to_view(user_row, self._order_service),
+                        assistant_message=_row_to_view(assistant_row, self._order_service),
+                    )
         parsed = parse_mentions(req.message, req.mentions)
         has_screenshot = bool(req.screenshot_base64 and req.screenshot_base64.strip())
         meta = req.attachment_meta

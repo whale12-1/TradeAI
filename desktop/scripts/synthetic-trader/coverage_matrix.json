@@ -2536,7 +2536,7 @@
     "selector_or_gesture": "type /<slug> and send",
     "expected_outcome": "Custom playbook result renders",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-mentions",
@@ -2551,7 +2551,7 @@
     "selector_or_gesture": "copilot-mention-option-*",
     "expected_outcome": "Token inserted and linked context submitted",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-visibility",
@@ -2566,7 +2566,7 @@
     "selector_or_gesture": "toggle ai_visible=false then send",
     "expected_outcome": "Hidden widget excluded from request context",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-citations",
@@ -2581,7 +2581,7 @@
     "selector_or_gesture": "click citation chip",
     "expected_outcome": "Evidence preview renders",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-pin",
@@ -2596,7 +2596,7 @@
     "selector_or_gesture": "click artifact pin",
     "expected_outcome": "Pinned artifact opens as widget",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-feedback",
@@ -2611,7 +2611,7 @@
     "selector_or_gesture": "click feedback controls",
     "expected_outcome": "Feedback is persisted",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-morning",
