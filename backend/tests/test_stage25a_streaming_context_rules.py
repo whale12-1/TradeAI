@@ -42,6 +42,28 @@ def _parse_sse_events(raw_text: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
+@pytest.mark.parametrize("slug", ["утро", "разбор-дня", "скринер", "квант", "тактика", "альфа"])
+def test_builtin_slash_streams_read_only_playbook(tmp_path: Path, slug: str) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/ai/stream", json={"message": f"/{slug}"})
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = _parse_sse_events(response.text)
+        event, done = events[-1]
+        assert event == "done"
+        assert done["status"] == "ok", done
+        message = done["assistant_message"]
+        assert message["active_skill"] == slug
+        assert message["provider"] == "deterministic"
+        assert message["order_diff"] is None
+        assert "AI-to-Money" in message["content"]
+        assert (
+            "".join(data["delta"] for name, data in events if name == "message_chunk")
+            == (message["content"])
+        )
+
+
 def test_sse_stream_ordering_dynamic_skill_and_3tier_context(tmp_path: Path) -> None:
     app = _make_app(tmp_path)
     with TestClient(app) as client:

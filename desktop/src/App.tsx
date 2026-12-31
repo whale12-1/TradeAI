@@ -1961,6 +1961,7 @@ export function App() {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        if (done.status === "error") throw new Error(done.error || "Copilot stream failed");
         const response =
           done.user_message && done.assistant_message
             ? { user_message: done.user_message, assistant_message: done.assistant_message }
@@ -3076,7 +3077,12 @@ export function App() {
             );
           }}
           playbooks={playbooksList}
-          onRunPlaybook={handleRunPlaybook}
+          onRunPlaybook={(slug) =>
+            playbooksList.some((pb) => pb.slug === slug && pb.is_builtin) ||
+            ["утро", "разбор-дня", "скринер", "квант", "тактика", "альфа"].includes(slug)
+              ? handleSendCopilotMessage(`/${slug}`, [])
+              : handleRunPlaybook(slug)
+          }
           onOpenPlaybooksManager={() => setPlaybooksOpen(true)}
           streamingSteps={streamingSteps}
           streamingText={streamingText}

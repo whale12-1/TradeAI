@@ -182,8 +182,11 @@ export function createRuntime(config) {
           "from datetime import UTC, datetime, timedelta",
           "from pathlib import Path",
           "from src.api.app import create_app",
+          "from src.core.config import Settings",
+          "from src.core.vault import InMemoryVault",
           "from src.domain.models import Candle, Timeframe",
-          "app = create_app(allow_live_moex=False)",
+          "app = create_app(settings=Settings(_env_file=None), vault=InMemoryVault(), allow_live_moex=False)",
+          "app.state.model_hub.get_inference_target = lambda: None",
           // These bars are synthetic chart evidence, never live market history.
           "anchor = datetime(2026, 12, 1, tzinfo=UTC)",
           "closes = [Decimal('2840.00') + i for i in range(11)]",
@@ -279,6 +282,7 @@ export function createRuntime(config) {
   }
 
   return { request, health, start, stop, appUrl, apiUrl, scrub, stderr, ensureChildren, browserContext, clearPaperNewsFixture, paperTick,
+    isolatedPaper: mode === "paper" && !attachExisting,
     backendPid: () => children.get("backend")?.child.pid };
 }
 

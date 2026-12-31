@@ -80,6 +80,8 @@ const DEFAULT_SLASH_PLAYBOOKS: Array<{ slug: string; title: string; description:
   { slug: "разбор-дня", title: "Разбор дня", description: "KPI журнала, manual vs autopilot" },
   { slug: "скринер", title: "Скан скринера", description: "Топ по обороту + формульный фильтр" },
   { slug: "квант", title: "Квант-сводка", description: "Боты, Drift Guard и Walk-Forward" },
+  { slug: "тактика", title: "Тактика", description: "Режим рынка и тактические SHADOW-боты" },
+  { slug: "альфа", title: "Структурная альфа", description: "Структурные рукава и граница капитала" },
 ];
 
 export interface CopilotPendingAttachment {
@@ -1097,7 +1099,7 @@ export function CopilotPanel({
           }
 
           return (
-            <div key={msg.id} className="space-y-1.5">
+            <div key={msg.id} data-testid={`copilot-assistant-${msg.id}`} className="space-y-1.5">
               <div className="rounded-lg bg-white/[0.025] px-3 py-2.5 space-y-2">
                 {msg.reasoning_steps && msg.reasoning_steps.length > 0 && (
                   <ReasoningStepsTimeline
@@ -1477,7 +1479,11 @@ export function CopilotPanel({
                   onMouseDown={(e) => {
                     e.preventDefault();
                     setPrompt("");
-                    void onRunPlaybook(pb.slug);
+                    setSendError(null);
+                    void Promise.resolve(onRunPlaybook(pb.slug)).catch((err: unknown) => {
+                      setPrompt(`/${pb.slug}`);
+                      setSendError(err instanceof Error ? err.message : `Не удалось запустить /${pb.slug}`);
+                    });
                   }}
                   className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] hover:bg-white/[0.07] cursor-pointer"
                 >

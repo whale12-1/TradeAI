@@ -101,6 +101,8 @@ describe("Stage 24B — Citations, Attached Widgets, AiWidgetPanel & Playbooks",
     const input = screen.getByTestId("copilot-input");
     fireEvent.change(input, { target: { value: "/" } });
     expect(screen.getByTestId("playbook-autocomplete")).toBeTruthy();
+    expect(screen.getByTestId("playbook-option-тактика")).toBeTruthy();
+    expect(screen.getByTestId("playbook-option-альфа")).toBeTruthy();
     fireEvent.mouseDown(screen.getByTestId("playbook-option-утро"));
     await waitFor(() => {
       expect(onRunPlaybook).toHaveBeenCalledWith("утро");

@@ -1760,6 +1760,50 @@ class CopilotService:
 
     async def chat(self, req: CopilotChatRequest) -> CopilotChatResponse:
         active_ticker = req.active_ticker.upper().strip() or "SBER"
+        words = req.message.split(maxsplit=1)
+        command = words[0].lower() if words else ""
+        if command.startswith("/") and self._playbooks_service is not None:
+            slug = command[1:]
+            playbook = next(
+                (
+                    pb
+                    for pb in self._playbooks_service.list_playbooks()
+                    if pb.is_builtin and pb.slug == slug
+                ),
+                None,
+            )
+            if playbook is not None:
+                from src.domain.ai_widgets import sanitize_attached_widgets
+
+                result = await self._playbooks_service.run_playbook(
+                    slug,
+                    active_ticker=active_ticker,
+                    timeframe=req.timeframe,
+                    attached_widgets=sanitize_attached_widgets(req.merged_primary_widgets()),
+                )
+                return CopilotChatResponse(
+                    user_message=CopilotMessageView(
+                        id=f"pb-user-{uuid.uuid4().hex}",
+                        role="user",
+                        content=f"/{slug}",
+                        created_at=result.as_of_utc,
+                    ),
+                    assistant_message=CopilotMessageView(
+                        id=f"pb-asst-{uuid.uuid4().hex}",
+                        role="assistant",
+                        content=result.markdown,
+                        provider=result.provider,
+                        active_skill=slug,
+                        artifacts=[art.model_dump(mode="json") for art in result.artifacts],
+                        citations=[cit.model_dump(mode="json") for cit in result.citations],
+                        pinnable_widget=(
+                            result.pinnable_widget.model_dump(mode="json")
+                            if result.pinnable_widget is not None
+                            else None
+                        ),
+                        created_at=result.as_of_utc,
+                    ),
+                )
         parsed = parse_mentions(req.message, req.mentions)
         has_screenshot = bool(req.screenshot_base64 and req.screenshot_base64.strip())
         meta = req.attachment_meta

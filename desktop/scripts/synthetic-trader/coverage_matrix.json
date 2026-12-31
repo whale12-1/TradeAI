@@ -2521,7 +2521,7 @@
     "selector_or_gesture": "copilot-input then composer send",
     "expected_outcome": "Assistant response renders from stream",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-custom-slash",
@@ -2626,7 +2626,7 @@
     "selector_or_gesture": "type /утро in copilot-input then send",
     "expected_outcome": "Playbook утро runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-review",
@@ -2641,7 +2641,7 @@
     "selector_or_gesture": "type /разбор-дня in copilot-input then send",
     "expected_outcome": "Playbook разбор-дня runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-screener",
@@ -2656,7 +2656,7 @@
     "selector_or_gesture": "type /скринер in copilot-input then send",
     "expected_outcome": "Playbook скринер runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-quant",
@@ -2671,7 +2671,7 @@
     "selector_or_gesture": "type /квант in copilot-input then send",
     "expected_outcome": "Playbook квант runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-tactical",
@@ -2686,7 +2686,7 @@
     "selector_or_gesture": "type /тактика in copilot-input then send",
     "expected_outcome": "Playbook тактика runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-slash-alpha",
@@ -2701,7 +2701,7 @@
     "selector_or_gesture": "type /альфа in copilot-input then send",
     "expected_outcome": "Playbook альфа runs and renders result",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-intraday_micro",
