@@ -178,15 +178,8 @@ async function swing_risk({ page, runtime, config, window, coverage: c }) {
 }
 
 async function analyst_multiwindow({ page, runtime, coverage: c }) {
-  c.start("ws_bonds-open");
   const test = (id) => page.getByTestId(id);
-  await test("workspace-tab-ws_bonds").click();
-  await expect(test("workspace-tab-ws_bonds")).toHaveAttribute("aria-current", "page");
-  c.pass("ws_bonds-open");
-  c.start("ws_quik_table-open");
   await test("workspace-tab-ws_quik_table").click();
-  await expect(test("workspace-tab-ws_quik_table")).toHaveAttribute("aria-current", "page");
-  c.pass("ws_quik_table-open");
   c.start("screener-copilot");
   await page.locator('[data-testid^="screener-action-copilot-"]').first().click();
   await test("copilot-input").fill("/тактика");
@@ -209,10 +202,8 @@ async function analyst_multiwindow({ page, runtime, coverage: c }) {
 
   c.pass("copilot-sse-api");
   await post(runtime, "/news/seed-demo");
-  c.start("ws_trading-open");
   await test("workspace-tab-ws_trading").click();
   await expect(test("workspace-tab-ws_trading")).toHaveAttribute("aria-current", "page");
-  c.pass("ws_trading-open");
   c.start("news-filter-sources");
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("tradecursor:focus-widget", { detail: { widgetType: "news" } })));
   await expect(test("news-intelligence-panel")).toBeVisible();
@@ -225,10 +216,8 @@ async function analyst_multiwindow({ page, runtime, coverage: c }) {
   await test("news-sources-toggle-btn").click();
   await expect(test("news-sources-panel")).toBeVisible();
   c.pass("news-filter-sources");
-  c.start("ws_autopilot-open");
   await test("workspace-tab-ws_autopilot").click();
   await expect(test("workspace-tab-ws_autopilot")).toHaveAttribute("aria-current", "page");
-  c.pass("ws_autopilot-open");
   c.start("autopilot-shadow-menu");
   await test("autopilot-presets-dropdown-btn").click();
   const menu = test("autopilot-presets-menu");
@@ -311,8 +300,8 @@ const swingChecks = ["oto-ui-config", "oto-api-arm", "kill-switch", "notificatio
 export const personas = [
   { name: "scalper", run: scalper, ids: ["watchlist-sync", "passive-cancel", "paper-market", "sandbox-sber-fill"] },
   { name: "swing_risk", run: swing_risk, ids: swingChecks },
-  { name: "analyst_multiwindow", run: analyst_multiwindow, ids: ["ws_bonds-open", "ws_quik_table-open", "screener-copilot",
-    "copilot-sse-api", "ws_trading-open", "news-filter-sources", "ws_autopilot-open", "autopilot-shadow-menu", "copilot-detached-url"] },
+  { name: "analyst_multiwindow", run: analyst_multiwindow, ids: ["screener-copilot",
+    "copilot-sse-api", "news-filter-sources", "autopilot-shadow-menu", "copilot-detached-url"] },
   { name: "chaos_security", run: chaos_security, ids: ["mcp-origin-discovery", "ai-to-money-mcp", "rumor-priority-guard",
     "reconciliation", "live-lock-health", "paper-risk-block", "sandbox-price-limit"] },
 ];

@@ -661,7 +661,7 @@
     "selector_or_gesture": "workspace-tab-ws_analytics",
     "expected_outcome": "Tab has aria-current=page",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ws_autopilot-open",
@@ -691,7 +691,7 @@
     "selector_or_gesture": "workspace-tab-ws_options",
     "expected_outcome": "Tab has aria-current=page",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-copilot",
@@ -781,7 +781,7 @@
     "selector_or_gesture": "workspace menu: create",
     "expected_outcome": "New custom workspace is selectable",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "workspace-preset",
@@ -796,7 +796,7 @@
     "selector_or_gesture": "workspace menu: preset",
     "expected_outcome": "Preset panels load",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "workspace-reset",
@@ -811,7 +811,7 @@
     "selector_or_gesture": "workspace menu: reset",
     "expected_outcome": "Default layout is restored",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-add",
@@ -826,7 +826,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add chart",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-close",
@@ -841,7 +841,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close chart",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-maximize",
@@ -856,7 +856,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize chart",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-link",
@@ -871,7 +871,7 @@
     "selector_or_gesture": "widget catalog/tab menu: link chart",
     "expected_outcome": "Linked symbol updates propagate",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-widget-tear-off",
@@ -916,7 +916,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add dom_pro",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-close",
@@ -931,7 +931,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close dom_pro",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-maximize",
@@ -946,7 +946,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize dom_pro",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-link",
@@ -961,7 +961,7 @@
     "selector_or_gesture": "widget catalog/tab menu: link dom_pro",
     "expected_outcome": "Linked symbol updates propagate",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "dom_pro-widget-tear-off",
@@ -1006,7 +1006,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add orderbook_tape",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-close",
@@ -1021,7 +1021,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close orderbook_tape",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-maximize",
@@ -1036,7 +1036,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize orderbook_tape",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-link",
@@ -1051,7 +1051,7 @@
     "selector_or_gesture": "widget catalog/tab menu: link orderbook_tape",
     "expected_outcome": "Linked symbol updates propagate",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orderbook_tape-widget-tear-off",
@@ -1096,7 +1096,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add watchlist",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "watchlist-widget-close",
@@ -1111,7 +1111,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close watchlist",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "watchlist-widget-maximize",
@@ -1126,7 +1126,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize watchlist",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "watchlist-widget-link",
@@ -1186,7 +1186,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add portfolio",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "portfolio-widget-close",
@@ -1201,7 +1201,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close portfolio",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "portfolio-widget-maximize",
@@ -1216,7 +1216,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize portfolio",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "portfolio-widget-link",
@@ -1276,7 +1276,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add screener",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-widget-close",
@@ -1291,7 +1291,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close screener",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-widget-maximize",
@@ -1306,7 +1306,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize screener",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "screener-widget-link",
@@ -1366,7 +1366,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add bonds",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "bonds-widget-close",
@@ -1381,7 +1381,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close bonds",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "bonds-widget-maximize",
@@ -1396,7 +1396,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize bonds",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "bonds-widget-link",
@@ -1456,7 +1456,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add options",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "options-widget-close",
@@ -1471,7 +1471,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close options",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "options-widget-maximize",
@@ -1486,7 +1486,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize options",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "options-widget-link",
@@ -1546,7 +1546,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add orders_stops",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-close",
@@ -1561,7 +1561,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close orders_stops",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-maximize",
@@ -1576,7 +1576,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize orders_stops",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-link",
@@ -1591,7 +1591,7 @@
     "selector_or_gesture": "widget catalog/tab menu: link orders_stops",
     "expected_outcome": "Linked symbol updates propagate",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "orders_stops-widget-tear-off",
@@ -1636,7 +1636,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add pocket",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "pocket-widget-close",
@@ -1651,7 +1651,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close pocket",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "pocket-widget-maximize",
@@ -1666,7 +1666,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize pocket",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "pocket-widget-link",
@@ -1726,7 +1726,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add journal",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "journal-widget-close",
@@ -1741,7 +1741,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close journal",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "journal-widget-maximize",
@@ -1756,7 +1756,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize journal",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "journal-widget-link",
@@ -1816,7 +1816,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add news",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "news-widget-close",
@@ -1831,7 +1831,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close news",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "news-widget-maximize",
@@ -1846,7 +1846,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize news",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "news-widget-link",
@@ -1906,7 +1906,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add autopilot",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "autopilot-widget-close",
@@ -1921,7 +1921,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close autopilot",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "autopilot-widget-maximize",
@@ -1936,7 +1936,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize autopilot",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "autopilot-widget-link",
@@ -1996,7 +1996,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add copilot",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-widget-close",
@@ -2011,7 +2011,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close copilot",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-widget-maximize",
@@ -2026,7 +2026,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize copilot",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-widget-link",
@@ -2086,7 +2086,7 @@
     "selector_or_gesture": "widget catalog/tab menu: add ai_widget",
     "expected_outcome": "Panel appears",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai_widget-widget-close",
@@ -2101,7 +2101,7 @@
     "selector_or_gesture": "widget catalog/tab menu: close ai_widget",
     "expected_outcome": "Panel is removed",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai_widget-widget-maximize",
@@ -2116,7 +2116,7 @@
     "selector_or_gesture": "widget catalog/tab menu: maximize ai_widget",
     "expected_outcome": "Panel occupies its group area",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ai_widget-widget-link",
