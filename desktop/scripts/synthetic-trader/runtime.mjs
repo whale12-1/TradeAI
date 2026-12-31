@@ -144,6 +144,7 @@ export function createRuntime(config) {
       if (!response.bodyUsed) await response.body?.cancel();
       throw Object.assign(new Error(`${method} ${path.split("?")[0]}: HTTP ${response.status}${typeof detail === "string" ? ` — ${scrub(detail).slice(0, 300)}` : ""}`), { status: response.status });
     }
+    if (response.status === 204) return;
     return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
   const health = async (timeout, signal) => assertRemoteLock(await request("/diagnostics/soak-health", { timeout, signal }), mode);
@@ -187,6 +188,10 @@ export function createRuntime(config) {
           "anchor = datetime(2026, 12, 1, tzinfo=UTC)",
           "closes = [Decimal('2840.00') + i for i in range(11)]",
           "app.state.market_store.upsert_candles(Timeframe.D1, [Candle(ticker='IMOEX', timeframe=Timeframe.D1, ts=anchor+timedelta(days=i), open=p, high=p, low=p, close=p, volume=Decimal('0')) for i, p in enumerate(closes)])",
+          // Offline candles for chart navigation, replay and companion panes.
+          "chart_anchor = (anchor + timedelta(days=10)) - timedelta(hours=120)",
+          "for symbol in ('SBER', 'IMOEXF', 'CNY'):",
+          "    app.state.market_store.upsert_candles(Timeframe.H1, [Candle(ticker=symbol, timeframe=Timeframe.H1, ts=chart_anchor+timedelta(hours=i), open=p, high=p+1, low=p-1, close=p, volume=Decimal('100')) for i in range(120) for p in [Decimal('280')+Decimal(i)/100]])",
           // Keep price levels stable for resting-order gestures in disposable paper only.
           "tick = Path(os.environ['TRADECURSOR_DATA_DIR']) / 'qa-paper-tick.json'",
           "def apply_ticks(quotes, seq):",

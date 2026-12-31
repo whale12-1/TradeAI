@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ColorType, createChart, type IChartApi, type UTCTimestamp } from "lightweight-charts";
 import { computeIndicators, downloadCandlesCsv, fetchChartCompare, fetchVpvr, type CompareMode, type IndicatorKind, type IndicatorsResponse, type VpvrResponse, type CompareResponse } from "../../lib/chartAnalyticsApi";
-import { createChartAnnotation, createIndicatorPreset, deleteChartAnnotation, deleteIndicatorPreset, listChartAnnotations, listIndicatorMetadata, listIndicatorPresets, patchChartAnnotation, type ChartAnnotationView, type IndicatorMetadata, type IndicatorPresetView, type IndicatorSpec } from "../../lib/chartApi";
+import { createChartAnnotation, createIndicatorPreset, deleteChartAnnotation, deleteIndicatorPreset, listChartAnnotations, listIndicatorMetadata, listIndicatorPresets, patchChartAnnotation, patchIndicatorPreset, type ChartAnnotationView, type IndicatorMetadata, type IndicatorPresetView, type IndicatorSpec } from "../../lib/chartApi";
 import type { Timeframe } from "../../types/market";
 import { toChartNumber } from "../../lib/format";
 import { Button, Input, Select } from "../ui";
@@ -50,12 +50,41 @@ export function ChartToolsLayer({ ticker, timeframe, controlsOpen = true, annota
     onAnnotations(next);
   }, [onAnnotations]);
   const [presets, setPresets] = useState<IndicatorPresetView[]>([]); const [metadata, setMetadata] = useState<IndicatorMetadata[]>([]); const [selected, setSelected] = useState<IndicatorSpec[]>([]); const [price, setPrice] = useState(""); const [label, setLabel] = useState(""); const [global, setGlobal] = useState(false); const [error, setError] = useState<string | null>(null); const [analytics, setAnalytics] = useState<ChartAnalyticsState>({ indicators: null, vpvr: null, compare: null });
+  const [presetId, setPresetId] = useState("");
+  const [presetName, setPresetName] = useState("");
+  const [presetBusy, setPresetBusy] = useState(false);
+  const customPreset = presets.find((preset) => preset.id === presetId && !preset.is_default);
+  const mutatePreset = async (action: "create" | "update" | "delete") => {
+    setPresetBusy(true);
+    setError(null);
+    try {
+      if (action === "create") {
+        const preset = await createIndicatorPreset({ name: presetName.trim() || `Мой ${ticker}`, indicators: selected });
+        if (!mountedRef.current) return;
+        setPresets((items) => [...items, preset]);
+        setPresetId(preset.id);
+        setPresetName("");
+      } else if (customPreset && action === "update") {
+        const preset = await patchIndicatorPreset(customPreset.id, { indicators: selected });
+        if (mountedRef.current) setPresets((items) => items.map((item) => item.id === preset.id ? preset : item));
+      } else if (customPreset) {
+        await deleteIndicatorPreset(customPreset.id);
+        if (!mountedRef.current) return;
+        setPresets((items) => items.filter((item) => item.id !== customPreset.id));
+        setPresetId("");
+      }
+    } catch (e) {
+      if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка изменения пресета");
+    } finally {
+      if (mountedRef.current) setPresetBusy(false);
+    }
+  };
   const [vpvrEnabled, setVpvrEnabled] = useState(false); const [compareEnabled, setCompareEnabled] = useState(false); const [benchmark, setBenchmark] = useState("IMOEX"); const [manualBenchmark, setManualBenchmark] = useState(""); const [compareMode, setCompareMode] = useState<CompareMode>("normalized_pct"); const loadController = useRef<AbortController | null>(null); const runController = useRef<AbortController | null>(null); const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; loadController.current?.abort(); runController.current?.abort(); }; }, []);
   const publish = useCallback((next: ChartAnalyticsState) => { setAnalytics(next); onAnalytics?.(next); }, [onAnalytics]);
   const load = useCallback(async () => { loadController.current?.abort(); const c = new AbortController(); loadController.current = c; try { const [a, p, m] = await Promise.all([listChartAnnotations(ticker, timeframe, c.signal), listIndicatorPresets(c.signal), listIndicatorMetadata(c.signal)]); if (c.signal.aborted || !mountedRef.current) return; setAnnotations(a); setPresets(p); setMetadata(m); } catch (e) { if (!c.signal.aborted && mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка загрузки"); } }, [setAnnotations, ticker, timeframe]);
   useEffect(() => { void load(); return () => loadController.current?.abort(); }, [load]);
-  useEffect(() => { publish({ indicators: null, vpvr: null, compare: null }); setVpvrEnabled(false); setCompareEnabled(false); }, [ticker, timeframe, publish]);
+  useEffect(() => { publish({ indicators: null, vpvr: null, compare: null }); setVpvrEnabled(false); setCompareEnabled(false); return () => runController.current?.abort(); }, [ticker, timeframe, publish]);
   const run = async (work: (signal: AbortSignal) => Promise<ChartAnalyticsState>) => { runController.current?.abort(); const c = new AbortController(); runController.current = c; setError(null); try { const next = await work(c.signal); if (!c.signal.aborted && mountedRef.current) publish(next); } catch (e) { if (!c.signal.aborted && mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка аналитики"); } };
   const add = async () => { try { const item = await createChartAnnotation({ ticker, timeframe: global ? null : timeframe, type: "horizontal_level", price, price_end: null, ts_start: null, ts_end: null, label: label || null, style: "solid", color: "accent", locked: false }); if (!mountedRef.current) return; setAnnotations([...annotations, item]); setPrice(""); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка создания уровня"); } };
   const remove = async (id: string) => { try { await deleteChartAnnotation(id); if (!mountedRef.current) return; setAnnotations(annotations.filter((a) => a.id !== id)); } catch (e) { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка удаления уровня"); } };
@@ -99,11 +128,17 @@ export function ChartToolsLayer({ ticker, timeframe, controlsOpen = true, annota
       <div className="grid grid-cols-[1fr_1fr_auto] gap-1"><Input aria-label="Цена уровня" value={price} onChange={(e) => setPrice(e.target.value.replace(",", "."))} placeholder="Цена" className="font-num"/><Input aria-label="Подпись уровня" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Подпись уровня"/><Button data-testid="annotation-create" size="xs" onClick={() => void add()} disabled={!price}>+</Button></div>
       <label className="mt-1 flex gap-2 text-[10px] text-[var(--text-muted)]"><input type="checkbox" checked={global} onChange={(e) => setGlobal(e.target.checked)}/>Глобальный уровень</label>
       <div className="my-2 max-h-24 overflow-auto">{annotations.map((a) => <div key={a.id} className="flex items-center gap-1 border-t border-[var(--border-subtle)] py-1 text-[10px]"><button className="flex-1 text-left" onClick={() => void toggleLock(a)}>{a.label || a.type} · {a.price} {a.locked ? "🔒" : ""}</button><Button data-testid={`annotation-delete-${a.id}`} size="xs" variant="danger" onClick={() => void remove(a.id)}>×</Button></div>)}</div>
-      <Select aria-label="Пресет индикаторов" defaultValue="" onChange={(e) => applyPreset(e.target.value)}><option value="">Пресет индикаторов</option>{presets.map((p) => <option key={p.id} value={p.id}>{p.name}{p.is_default ? " · системный" : ""}</option>)}</Select>
-      <div className="mt-2 flex max-h-24 flex-wrap gap-1 overflow-auto" data-testid="indicator-selector">{metadata.map((item) => <Button key={item.kind} size="xs" variant={selected.some((spec) => spec.kind === item.kind) ? "primary" : "ghost"} onClick={() => toggleIndicator(item)} title={`${item.pane}: ${item.outputs.join(", ")}`}>{item.kind}</Button>)}</div>
+      <Select aria-label="Пресет индикаторов" data-testid="chart-indicator-preset-select" value={presetId} disabled={presetBusy} onChange={(e) => { setPresetId(e.target.value); if (e.target.value) applyPreset(e.target.value); }}><option value="">Пресет индикаторов</option>{presets.map((p) => <option key={p.id} value={p.id}>{p.name}{p.is_default ? " · системный" : ""}</option>)}</Select>
+      <div className="mt-2 flex max-h-24 flex-wrap gap-1 overflow-auto" data-testid="indicator-selector">{metadata.map((item) => <Button key={item.kind} size="xs" aria-pressed={selected.some((spec) => spec.kind === item.kind)} variant={selected.some((spec) => spec.kind === item.kind) ? "primary" : "ghost"} onClick={() => toggleIndicator(item)} title={`${item.pane}: ${item.outputs.join(", ")}`}>{item.kind}</Button>)}</div>
       <div className="mt-2 flex items-center gap-2 text-[10px]"><Button data-testid="vpvr-toggle" size="xs" variant={vpvrEnabled ? "primary" : "secondary"} onClick={toggleVpvr}>VPVR</Button><span>{analytics.vpvr?.data_issues.some((x) => x.code === "NO_VOLUME") ? "Нет объёма" : analytics.vpvr ? `POC ${analytics.vpvr.poc_price ?? "—"}` : "Профиль объёма"}</span></div>
       <div className="mt-2 grid grid-cols-[100px_1fr_70px_auto] gap-1"><Select aria-label="Бенчмарк" value={benchmark} onChange={(e) => setBenchmark(e.target.value)}><option>IMOEX</option><option>USDRUBF</option><option>SBER</option><option value="MANUAL">Другой</option></Select>{benchmark === "MANUAL" ? <Input aria-label="Тикер сравнения" value={manualBenchmark} onChange={(e) => setManualBenchmark(e.target.value)} /> : <span />}<Select aria-label="Режим сравнения" value={compareMode} onChange={(e) => setCompareMode(e.target.value as CompareMode)}><option value="normalized_pct">%</option><option value="ratio">ratio</option></Select><Button data-testid="compare-toggle" size="xs" onClick={compareEnabled ? () => { setCompareEnabled(false); publish({ ...analytics, compare: null }); } : loadCompare}>{compareEnabled ? "Скрыть" : "Сравнить"}</Button></div>
-      <div className="mt-2 flex gap-1"><Button size="xs" data-testid="chart-indicator-preset-save-btn" disabled={!selected.length} onClick={() => void createIndicatorPreset({ name: `Мой ${ticker}`, indicators: selected }).then((p) => { if (mountedRef.current) setPresets((v) => [...v, p]); }).catch((e) => { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка сохранения пресета"); })}>Сохранить текущий</Button><Button size="xs" variant="ghost" data-testid="chart-export-csv" onClick={() => void downloadCandlesCsv({ ticker, timeframe, indicators: selected.map((spec) => ({ ...spec, kind: spec.kind as IndicatorKind })) }).catch((e) => { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка CSV"); })}>CSV</Button>{presets.some((p) => !p.is_default) && <Button size="xs" variant="danger" onClick={() => { const p = presets.find((x) => !x.is_default); if (p) void deleteIndicatorPreset(p.id).then(() => { if (mountedRef.current) setPresets((v) => v.filter((x) => x.id !== p.id)); }).catch((e) => { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка удаления пресета"); }); }}>Удалить пользовательский</Button>}</div>
+      <Input data-testid="chart-indicator-preset-name" aria-label="Имя нового пресета" value={presetName} maxLength={80} onChange={(e) => setPresetName(e.target.value)} />
+      <div className="mt-2 flex flex-wrap gap-1">
+        <Button size="xs" data-testid="chart-indicator-preset-save-btn" disabled={presetBusy || !selected.length} onClick={() => void mutatePreset("create")}>Сохранить текущий</Button>
+        <Button size="xs" data-testid="chart-indicator-preset-update-btn" disabled={presetBusy || !customPreset || !selected.length} onClick={() => void mutatePreset("update")}>Обновить выбранный</Button>
+        <Button size="xs" variant="danger" data-testid="chart-indicator-preset-delete-btn" disabled={presetBusy || !customPreset} onClick={() => void mutatePreset("delete")}>Удалить выбранный</Button>
+        <Button size="xs" variant="ghost" data-testid="chart-export-csv" onClick={() => void downloadCandlesCsv({ ticker, timeframe, indicators: selected.map((spec) => ({ ...spec, kind: spec.kind as IndicatorKind })) }).catch((e) => { if (mountedRef.current) setError(e instanceof Error ? e.message : "Ошибка CSV"); })}>CSV</Button>
+      </div>
     </div>}
   </>;
 }

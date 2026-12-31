@@ -1,12 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const analytics = vi.hoisted(() => ({ compute: vi.fn(), vpvr: vi.fn(), compare: vi.fn() }));
-const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
+const chart = vi.hoisted(() => ({ list: vi.fn(), presets: vi.fn(), metadata: vi.fn(), updatePreset: vi.fn(), create: vi.fn(), remove: vi.fn(), patch: vi.fn(), createPreset: vi.fn(), deletePreset: vi.fn() }));
 const positions = vi.hoisted(() => ({ close: vi.fn(), reverse: vi.fn(), bracket: vi.fn() }));
 const market = vi.hoisted(() => ({ clusters: vi.fn(), prints: vi.fn() }));
 vi.mock("../lib/chartAnalyticsApi", () => ({ computeIndicators: analytics.compute, fetchVpvr: analytics.vpvr, fetchChartCompare: analytics.compare }));
-vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, listIndicatorMetadata: vi.fn().mockResolvedValue([]), createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, deleteIndicatorPreset: chart.deletePreset }));
+vi.mock("../lib/chartApi", () => ({ listChartAnnotations: chart.list, listIndicatorPresets: chart.presets, listIndicatorMetadata: chart.metadata, createChartAnnotation: chart.create, deleteChartAnnotation: chart.remove, patchChartAnnotation: chart.patch, createIndicatorPreset: chart.createPreset, patchIndicatorPreset: chart.updatePreset, deleteIndicatorPreset: chart.deletePreset }));
 vi.mock("lightweight-charts", () => ({ ColorType: { Solid: "solid" }, createChart: () => ({ addLineSeries: () => ({ setData: vi.fn() }), addHistogramSeries: () => ({ setData: vi.fn() }), timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn() }) }));
 vi.mock("../lib/positionActionsApi", () => ({ closePosition: positions.close, reversePositionAction: positions.reverse, bracketPosition: positions.bracket }));
 vi.mock("../lib/marketClustersApi", () => ({ fetchMarketClusters: market.clusters, fetchLargePrints: market.prints }));
@@ -19,7 +19,7 @@ import { DomClustersPrintsPanel } from "../components/dom/DomClustersPrintsPanel
 
 describe("Stage 21A chart analytics", () => {
   beforeEach(() => {
-    vi.clearAllMocks(); chart.list.mockResolvedValue([]); chart.presets.mockResolvedValue([{ id: "default-bb-rsi", name: "BB + RSI", indicators: [{ kind: "BB", params: {} }, { kind: "RSI", params: {} }], is_default: true }]);
+    vi.clearAllMocks(); chart.metadata.mockResolvedValue([]); chart.list.mockResolvedValue([]); chart.presets.mockResolvedValue([{ id: "default-bb-rsi", name: "BB + RSI", indicators: [{ kind: "BB", params: {} }, { kind: "RSI", params: {} }], is_default: true }]);
   });
   it("renders server panes, data issues, VPVR and compare empty state", async () => {
     analytics.compute.mockResolvedValue({ ticker: "SBER", timeframe: "4h", series: [{ id: "rsi", kind: "RSI", pane: "rsi", points: [{ ts: "2026-12-23T12:00:00Z", values: { value: "0" } }] }], data_issues: [{ code: "CVD_UNAVAILABLE" }, { code: "OI_UNAVAILABLE" }] });
@@ -31,6 +31,46 @@ describe("Stage 21A chart analytics", () => {
     expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("CVD_UNAVAILABLE");
     fireEvent.click(screen.getByTestId("vpvr-toggle")); await waitFor(() => expect(screen.getByText("Нет объёма")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("compare-toggle")); await waitFor(() => expect(screen.getByTestId("chart-data-issues")).toHaveTextContent("NO_COMMON_BARS"));
+  });
+  it("updates and deletes only the selected custom preset", async () => {
+    const first = { id: "first", name: "First", indicators: [{ kind: "EMA", params: {} }], is_default: false };
+    const second = { ...first, id: "second", name: "Second" };
+    const sma = { kind: "SMA", params: {} };
+    chart.presets.mockResolvedValue([first, second]);
+    chart.metadata.mockResolvedValue([{ kind: "SMA", parameters: [], pane: "overlay", outputs: ["value"] }]);
+    chart.updatePreset.mockResolvedValue({ ...second, indicators: [...second.indicators, sma] });
+    chart.deletePreset.mockResolvedValue(undefined);
+    analytics.compute.mockResolvedValue({ series: [], data_issues: [] });
+    render(<ChartToolsLayer ticker="SBER" timeframe="1h" controlsOpen onClose={vi.fn()} onAnnotations={vi.fn()} />);
+    const select = screen.getByTestId("chart-indicator-preset-select");
+    expect(await screen.findByRole("option", { name: "Second" })).toBeInTheDocument();
+    expect(screen.getByTestId("chart-indicator-preset-delete-btn")).toBeDisabled();
+    await act(async () => { fireEvent.change(select, { target: { value: "second" } }); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "SMA" })); });
+    const update = screen.getByTestId("chart-indicator-preset-update-btn");
+    await act(async () => { fireEvent.click(update); });
+    expect(chart.updatePreset).toHaveBeenCalledTimes(1);
+    expect(chart.updatePreset).toHaveBeenCalledWith("second", { indicators: [...second.indicators, sma] });
+    await act(async () => { fireEvent.click(screen.getByTestId("chart-indicator-preset-delete-btn")); });
+    expect(chart.deletePreset).toHaveBeenCalledTimes(1);
+    expect(chart.deletePreset).toHaveBeenCalledWith("second");
+    expect(screen.queryByRole("option", { name: "Second" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "First" })).toBeInTheDocument();
+  });
+
+  it("aborts stale indicator results on timeframe change", async () => {
+    const onAnalytics = vi.fn();
+    let complete!: (value: unknown) => void;
+    analytics.compute.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    const props = { ticker: "SBER", controlsOpen: true, onClose: vi.fn(), onAnnotations: vi.fn(), onAnalytics };
+    const { rerender } = render(<ChartToolsLayer {...props} timeframe="1h" />);
+    await screen.findByRole("option", { name: /BB \+ RSI/ });
+    fireEvent.change(screen.getByTestId("chart-indicator-preset-select"), { target: { value: "default-bb-rsi" } });
+    const signal = analytics.compute.mock.calls[0]?.[1] as AbortSignal | undefined;
+    await act(async () => { rerender(<ChartToolsLayer {...props} timeframe="1d" />); });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { complete({ series: [], data_issues: [] }); });
+    expect(onAnalytics).toHaveBeenLastCalledWith({ indicators: null, vpvr: null, compare: null });
   });
 });
 

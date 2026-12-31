@@ -2011,7 +2011,7 @@
     "selector_or_gesture": "chart timeframe control or canvas gesture",
     "expected_outcome": "Series switches timeframe",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-pan",
@@ -2026,7 +2026,7 @@
     "selector_or_gesture": "chart pan control or canvas gesture",
     "expected_outcome": "Visible range shifts",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-zoom",
@@ -2041,7 +2041,7 @@
     "selector_or_gesture": "chart zoom control or canvas gesture",
     "expected_outcome": "Visible range scales",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-replay",
@@ -2056,7 +2056,7 @@
     "selector_or_gesture": "chart replay control or canvas gesture",
     "expected_outcome": "Replay advances historical cursor",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "chart-multi-chart",
@@ -2071,7 +2071,7 @@
     "selector_or_gesture": "chart multi-chart control or canvas gesture",
     "expected_outcome": "Additional charts render and synchronize",
     "required_evidence": "ui",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "horizontal_level-create",
@@ -2461,7 +2461,7 @@
     "selector_or_gesture": "chart-indicator-preset-save-btn",
     "expected_outcome": "Preset appears in selector",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "indicator-preset-read",
@@ -2476,7 +2476,7 @@
     "selector_or_gesture": "select saved indicator preset",
     "expected_outcome": "Saved indicators render",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "indicator-preset-update",
@@ -2491,7 +2491,7 @@
     "selector_or_gesture": "edit the saved indicator preset",
     "expected_outcome": "Changes persist",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "indicator-preset-delete",
@@ -2506,7 +2506,7 @@
     "selector_or_gesture": "delete user indicator preset",
     "expected_outcome": "Preset is removed",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "copilot-send",

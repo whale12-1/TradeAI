@@ -65,4 +65,5 @@ export const deleteChartAnnotation = (id: string, signal?: AbortSignal) => reque
 export const listIndicatorPresets = (signal?: AbortSignal) => request<IndicatorPresetView[]>("/api/v1/chart/indicator-presets", { signal });
 export const listIndicatorMetadata = (signal?: AbortSignal) => request<IndicatorMetadata[]>("/api/v1/chart/indicators/metadata", { signal });
 export const createIndicatorPreset = (body: { name: string; indicators: IndicatorSpec[] }, signal?: AbortSignal) => request<IndicatorPresetView>("/api/v1/chart/indicator-presets", { method: "POST", body: JSON.stringify(body), signal });
+export const patchIndicatorPreset = (id: string, body: { indicators: IndicatorSpec[] }, signal?: AbortSignal) => request<IndicatorPresetView>(`/api/v1/chart/indicator-presets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body), signal });
 export const deleteIndicatorPreset = (id: string, signal?: AbortSignal) => request<void>(`/api/v1/chart/indicator-presets/${encodeURIComponent(id)}`, { method: "DELETE", signal });

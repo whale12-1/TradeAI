@@ -436,6 +436,17 @@ function toChartTimestamp(ts: string, timeframe: Timeframe): UTCTimestamp | null
   return Math.floor(ms / 1000) as UTCTimestamp;
 }
 
+// Daily normalization can collapse multiple timestamps onto one chart slot.
+function chartLinePoints<T extends { ts: string }>(points: readonly T[], timeframe: Timeframe, valueOf: (point: T) => number | undefined) {
+  const slots = new Map<UTCTimestamp, number>();
+  for (const point of points) {
+    const time = toChartTimestamp(point.ts, timeframe);
+    const value = valueOf(point);
+    if (time !== null && value !== undefined) slots.set(time, value);
+  }
+  return [...slots].sort(([a], [b]) => a - b).map(([time, value]) => ({ time, value }));
+}
+
 interface IndexedCandle {
   time: UTCTimestamp;
   candle: Candle;
@@ -1252,6 +1263,14 @@ export function CandleChart({
         return;
       }
       try {
+        const range = ts.getVisibleLogicalRange?.();
+        if (range) {
+          el.dataset.visibleFrom = String(range.from);
+          el.dataset.visibleTo = String(range.to);
+        } else {
+          delete el.dataset.visibleFrom;
+          delete el.dataset.visibleTo;
+        }
         computeOverlayRect.current();
         setDrawingSyncVersion((v) => v + 1);
       } catch {
@@ -1991,13 +2010,13 @@ export function CandleChart({
       const keys = item.kind === "BB" ? ["upper", "middle", "lower"] : ["value"];
       for (const key of keys) {
         const series = chart.addLineSeries({ color: colors[colorIndex++ % colors.length], lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
-        series.setData(item.points.flatMap((point) => { const value = toChartNumber(point.values[key]); const time = toChartTimestamp(point.ts, timeframe); return value === undefined || time === null ? [] : [{ time, value }]; }));
+        series.setData(chartLinePoints(item.points, timeframe, (point) => toChartNumber(point.values[key])));
         serverIndicatorSeriesRef.current.push(series);
       }
     }
     if (chartAnalytics.compare) {
       const series = chart.addLineSeries({ color: "#E879F9", lineWidth: 2, priceScaleId: "compare", priceLineVisible: false, lastValueVisible: true, title: chartAnalytics.compare.benchmark });
-      series.setData(chartAnalytics.compare.points.flatMap((point) => { const value = toChartNumber(point.value); const time = toChartTimestamp(point.ts, timeframe); return value === undefined || time === null ? [] : [{ time, value }]; }));
+      series.setData(chartLinePoints(chartAnalytics.compare.points, timeframe, (point) => toChartNumber(point.value)));
       serverIndicatorSeriesRef.current.push(series);
     }
     const vpvr = chartAnalytics.vpvr;
@@ -2719,6 +2738,7 @@ export function CandleChart({
                     type="button"
                     onClick={() => onChangeTimeframe(tf)}
                     data-testid={`tf-${tf}`}
+                    aria-pressed={active}
                     className={`h-6 px-1.5 rounded-md text-[11px] font-medium font-num transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"

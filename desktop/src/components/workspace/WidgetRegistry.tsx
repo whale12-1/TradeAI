@@ -7,11 +7,14 @@ import { decimalSign, formatPrice, formatRub } from "../../lib/format";
 import type { WidgetType } from "../../lib/workspaceLayoutApi";
 import type { Candle, Orderbook, TapePrint, Timeframe } from "../../types/api";
 import { BottomPanel } from "../BottomPanel";
+import { Button } from "../ui";
 import { CandleChart } from "../CandleChart";
 import { DomProPanel } from "../dom/DomProPanel";
 import { LeftSidebar } from "../LeftSidebar";
 import { AiWidgetPanel } from "./AiWidgetPanel";
 import { useWorkspaceBridge, type DockableWidgetPanelParams } from "./WorkspaceBridgeContext";
+
+const MultiChartView = lazy(() => import("../MultiChartView").then((m) => ({ default: m.MultiChartView })));
 
 const TransactionPocketPanel = lazy(() =>
   import("../pocket/TransactionPocketPanel").then((m) => ({
@@ -169,9 +172,8 @@ function ChartWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPara
   const intradayEnabled =
     bridge.enabledModules === null || bridge.enabledModules.includes("intraday_micro");
 
-  return (
-    <div className="h-full w-full flex flex-col min-h-0 min-w-0 bg-[var(--bg-canvas)]">
-      {isPrimary && bridge.renderBarReplay ? bridge.renderBarReplay() : null}
+  const [multiChart, setMultiChart] = useState(false);
+  const chart = (
       <CandleChart
         ticker={ticker}
         quote={quote}
@@ -228,6 +230,18 @@ function ChartWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPara
         brokerMode={bridge.brokerMode}
         onDropTicker={setWidgetTicker}
       />
+  );
+  return (
+    <div className="h-full w-full flex flex-col min-h-0 min-w-0 bg-[var(--bg-canvas)]">
+      <div className="flex shrink-0 justify-end">
+        <Button size="xs" data-testid="chart-multichart-toggle" aria-pressed={multiChart} onClick={() => setMultiChart((value) => !value)}>Мультиграфик</Button>
+      </div>
+      {isPrimary && bridge.renderBarReplay ? bridge.renderBarReplay() : null}
+      {multiChart ? (
+        <Suspense fallback={chart}>
+          <MultiChartView ticker={ticker} timeframe={tf} mainChart={chart} onSelectTicker={setWidgetTicker} />
+        </Suspense>
+      ) : chart}
     </div>
   );
 }
