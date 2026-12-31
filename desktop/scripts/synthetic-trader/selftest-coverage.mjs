@@ -5,11 +5,12 @@ import { personas } from "./personas.mjs";
 import { coreUiScenarios } from "./scenarios/t1-core-ui.mjs";
 import { cashAssetScenarios } from "./scenarios/t2-assets.mjs";
 import { workspaceDockviewScenario } from "./scenarios/t3-workspaces-dockview.mjs";
+import { chartDrawingsScenario } from "./scenarios/t3-chart-drawings.mjs";
 import { chartControlsScenario } from "./scenarios/t3-chart-controls.mjs";
 import { tearOffRedockScenario } from "./scenarios/t3-tearoff-redock.mjs";
 
 const matrix = loadMatrix();
-const scenarios = [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario];
+const scenarios = [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario];
 
 test("inventory validates and every implemented entry has exactly one binding", () => {
   assert.doesNotThrow(() => new ScenarioRegistry(matrix, scenarios));
@@ -29,10 +30,10 @@ test("default rotation, explicit tier filter, and mode skips", () => {
   const core = ["core_ui_preview", "core_ui_ticket_dom", "core_ui_execution", "scalper", "swing_risk", "chaos_security"];
   const withAssets = [...core.slice(0, 3), ...cashAssetScenarios.map(({ name }) => name), ...core.slice(3)];
   assert.deepEqual(names(0), withAssets);
-  assert.deepEqual(names(1), [...core.slice(0, -1), "analyst_multiwindow", "chaos_security", "workspaces_dockview", "tearoff_redock", "chart_controls"]);
+  assert.deepEqual(names(1), [...core.slice(0, -1), "analyst_multiwindow", "chaos_security", "workspaces_dockview", "tearoff_redock", "chart_controls", "chart_drawings"]);
   assert.deepEqual(names(2), core);
   assert.deepEqual(names(3), withAssets);
-  assert.deepEqual(names(4, "T3_SURFACES"), ["analyst_multiwindow", "workspaces_dockview", "tearoff_redock", "chart_controls"]);
+  assert.deepEqual(names(4, "T3_SURFACES"), ["analyst_multiwindow", "workspaces_dockview", "tearoff_redock", "chart_controls", "chart_drawings"]);
   assert.deepEqual(names(5, "T1_CORE"), core);
   assert.throws(() => parseTiers("T1_CORE,T1_CORE"), /Invalid --tiers/);
   assert.throws(() => parseTiers(""), /Invalid --tiers/);

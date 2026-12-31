@@ -3368,7 +3368,7 @@ export function CandleChart({
           const price = lineDrag?.kind === "annotation" && lineDrag.id === item.id ? lineDrag.price : item.price;
           const coordinate = candleSeriesRef.current?.priceToCoordinate(toChartNumber(price) ?? 0);
           if (coordinate === null || coordinate === undefined) return null;
-          return <button key={`annotation-drag-${item.id}`} type="button" data-testid={`annotation-drag-${item.id}`} aria-label={`Перетащить уровень ${item.id}`} style={{ top: Math.max(0, Number(coordinate) - 7) }} className="absolute left-2 z-20 h-4 w-5 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px]" onPointerDown={(e) => startLineDrag("annotation", item.id, item.price, e)} onPointerMove={(e) => moveLineDrag(item.price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>↕</button>;
+          return <button key={`annotation-drag-${item.id}`} type="button" data-testid={`annotation-drag-${item.id}`} data-annotation-id={item.id} data-annotation-anchors={JSON.stringify(item)} aria-label={`Перетащить уровень ${item.id}`} style={{ top: Math.max(0, Number(coordinate) - 7) }} className="absolute left-2 z-20 h-4 w-5 cursor-ns-resize rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[9px]" onPointerDown={(e) => startLineDrag("annotation", item.id, item.price, e)} onPointerMove={(e) => moveLineDrag(item.price, e)} onPointerUp={(e) => void finishLineDrag(e)} onPointerCancel={() => setLineDrag(null)}>↕</button>;
         })}
 
         <ChartDrawingOverlay

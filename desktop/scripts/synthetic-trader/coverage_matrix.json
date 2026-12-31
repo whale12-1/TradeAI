@@ -2086,7 +2086,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: create horizontal_level",
     "expected_outcome": "Drawing rendered and saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "horizontal_level-read",
@@ -2101,7 +2101,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: read horizontal_level",
     "expected_outcome": "Saved drawing renders with expected coordinates",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "horizontal_level-update",
@@ -2116,7 +2116,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: update horizontal_level",
     "expected_outcome": "Edited coordinates are saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "horizontal_level-delete",
@@ -2131,7 +2131,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: delete horizontal_level",
     "expected_outcome": "Drawing removed from chart and storage",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "horizontal_level-reload",
@@ -2146,7 +2146,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: reload horizontal_level",
     "expected_outcome": "Drawing survives page reload",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "trendline-create",
@@ -2161,7 +2161,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: create trendline",
     "expected_outcome": "Drawing rendered and saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "trendline-read",
@@ -2176,7 +2176,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: read trendline",
     "expected_outcome": "Saved drawing renders with expected coordinates",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "trendline-update",
@@ -2191,7 +2191,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: update trendline",
     "expected_outcome": "Edited coordinates are saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "trendline-delete",
@@ -2206,7 +2206,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: delete trendline",
     "expected_outcome": "Drawing removed from chart and storage",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "trendline-reload",
@@ -2221,7 +2221,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: reload trendline",
     "expected_outcome": "Drawing survives page reload",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "parallel_channel-create",
@@ -2236,7 +2236,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: create parallel_channel",
     "expected_outcome": "Drawing rendered and saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "parallel_channel-read",
@@ -2251,7 +2251,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: read parallel_channel",
     "expected_outcome": "Saved drawing renders with expected coordinates",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "parallel_channel-update",
@@ -2266,7 +2266,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: update parallel_channel",
     "expected_outcome": "Edited coordinates are saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "parallel_channel-delete",
@@ -2281,7 +2281,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: delete parallel_channel",
     "expected_outcome": "Drawing removed from chart and storage",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "parallel_channel-reload",
@@ -2296,7 +2296,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: reload parallel_channel",
     "expected_outcome": "Drawing survives page reload",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rectangle-create",
@@ -2311,7 +2311,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: create rectangle",
     "expected_outcome": "Drawing rendered and saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rectangle-read",
@@ -2326,7 +2326,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: read rectangle",
     "expected_outcome": "Saved drawing renders with expected coordinates",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rectangle-update",
@@ -2341,7 +2341,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: update rectangle",
     "expected_outcome": "Edited coordinates are saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rectangle-delete",
@@ -2356,7 +2356,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: delete rectangle",
     "expected_outcome": "Drawing removed from chart and storage",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "rectangle-reload",
@@ -2371,7 +2371,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: reload rectangle",
     "expected_outcome": "Drawing survives page reload",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "fib_retracement-create",
@@ -2386,7 +2386,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: create fib_retracement",
     "expected_outcome": "Drawing rendered and saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "fib_retracement-read",
@@ -2401,7 +2401,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: read fib_retracement",
     "expected_outcome": "Saved drawing renders with expected coordinates",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "fib_retracement-update",
@@ -2416,7 +2416,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: update fib_retracement",
     "expected_outcome": "Edited coordinates are saved",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "fib_retracement-delete",
@@ -2431,7 +2431,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: delete fib_retracement",
     "expected_outcome": "Drawing removed from chart and storage",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "fib_retracement-reload",
@@ -2446,7 +2446,7 @@
     "selector_or_gesture": "chart drawing toolbar/canvas: reload fib_retracement",
     "expected_outcome": "Drawing survives page reload",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "indicator-preset-create",

@@ -393,7 +393,7 @@ export function ChartDrawingOverlay({
               lineY2 = y1 + slope * (targetX - x1);
             }
             return (
-              <g key={item.id} data-testid={`drawing-shape-${item.id}`} data-shape-type={item.type}>
+              <g key={item.id} data-testid={`drawing-shape-${item.id}`} data-annotation-id={item.id} data-annotation-anchors={JSON.stringify(item)} data-shape-type={item.type}>
                 <line
                   x1={x1}
                   y1={y1}
@@ -453,7 +453,7 @@ export function ChartDrawingOverlay({
             const width = Math.max(2, Math.abs(x2 - x1));
             const height = Math.max(2, Math.abs(y2 - y1));
             return (
-              <g key={item.id} data-testid={`drawing-shape-${item.id}`} data-shape-type="rectangle">
+              <g key={item.id} data-testid={`drawing-shape-${item.id}`} data-annotation-id={item.id} data-annotation-anchors={JSON.stringify(item)} data-shape-type="rectangle">
                 <rect
                   x={left}
                   y={top}
@@ -514,7 +514,7 @@ export function ChartDrawingOverlay({
             return (
               <g
                 key={item.id}
-                data-testid={`drawing-shape-${item.id}`}
+                data-testid={`drawing-shape-${item.id}`} data-annotation-id={item.id} data-annotation-anchors={JSON.stringify(item)}
                 data-shape-type="parallel_channel"
               >
                 <polygon
@@ -596,7 +596,7 @@ export function ChartDrawingOverlay({
             return (
               <g
                 key={item.id}
-                data-testid={`drawing-shape-${item.id}`}
+                data-testid={`drawing-shape-${item.id}`} data-annotation-id={item.id} data-annotation-anchors={JSON.stringify(item)}
                 data-shape-type="fib_retracement"
               >
                 <line
