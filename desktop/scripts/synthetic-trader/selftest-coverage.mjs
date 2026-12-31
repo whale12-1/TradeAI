@@ -7,12 +7,13 @@ import { cashAssetScenarios } from "./scenarios/t2-assets.mjs";
 import { workspaceDockviewScenario } from "./scenarios/t3-workspaces-dockview.mjs";
 import { copilotUiScenario } from "./scenarios/t3-copilot-ui.mjs";
 import { settingsDialogsScenario } from "./scenarios/t4-settings-dialogs.mjs";
+import { modulesProfilesScenario } from "./scenarios/t4-modules-profiles.mjs";
 import { chartDrawingsScenario } from "./scenarios/t3-chart-drawings.mjs";
 import { chartControlsScenario } from "./scenarios/t3-chart-controls.mjs";
 import { tearOffRedockScenario } from "./scenarios/t3-tearoff-redock.mjs";
 
 const matrix = loadMatrix();
-const scenarios = [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario];
+const scenarios = [...coreUiScenarios, ...cashAssetScenarios, ...personas, workspaceDockviewScenario, tearOffRedockScenario, chartControlsScenario, chartDrawingsScenario, copilotUiScenario, settingsDialogsScenario, modulesProfilesScenario];
 
 test("inventory validates and every implemented entry has exactly one binding", () => {
   assert.doesNotThrow(() => new ScenarioRegistry(matrix, scenarios));
@@ -33,7 +34,7 @@ test("default rotation, explicit tier filter, and mode skips", () => {
   const withAssets = [...core.slice(0, 3), ...cashAssetScenarios.map(({ name }) => name), ...core.slice(3)];
   assert.deepEqual(names(0), withAssets);
   assert.deepEqual(names(1), [...core.slice(0, -1), "analyst_multiwindow", "chaos_security", "workspaces_dockview", "tearoff_redock", "chart_controls", "chart_drawings", "copilot_ui"]);
-  assert.deepEqual(names(2), [...core, "settings_dialogs"]);
+  assert.deepEqual(names(2), [...core, "settings_dialogs", "modules_profiles"]);
   assert.deepEqual(names(3), withAssets);
   assert.deepEqual(names(4, "T3_SURFACES"), ["analyst_multiwindow", "workspaces_dockview", "tearoff_redock", "chart_controls", "chart_drawings", "copilot_ui"]);
   assert.deepEqual(names(5, "T1_CORE"), core);

@@ -2715,7 +2715,7 @@
     "selector_or_gesture": "toggle-module-intraday_micro",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-market_table",
@@ -2729,7 +2729,7 @@
     "selector_or_gesture": "toggle-module-market_table",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-bonds_yield",
@@ -2743,7 +2743,7 @@
     "selector_or_gesture": "toggle-module-bonds_yield",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-conditional_orders",
@@ -2757,7 +2757,7 @@
     "selector_or_gesture": "toggle-module-conditional_orders",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-news_blackbox",
@@ -2771,7 +2771,7 @@
     "selector_or_gesture": "toggle-module-news_blackbox",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-ml_xray",
@@ -2785,7 +2785,7 @@
     "selector_or_gesture": "toggle-module-ml_xray",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-python_sdk",
@@ -2799,7 +2799,7 @@
     "selector_or_gesture": "toggle-module-python_sdk",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-bot_runner",
@@ -2813,7 +2813,7 @@
     "selector_or_gesture": "toggle-module-bot_runner",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-execution_pro",
@@ -2827,7 +2827,7 @@
     "selector_or_gesture": "toggle-module-execution_pro",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "module-multi_chart",
@@ -2841,7 +2841,7 @@
     "selector_or_gesture": "toggle-module-multi_chart",
     "expected_outcome": "Enabled state changes and persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "profile-intraday",
@@ -2855,7 +2855,7 @@
     "selector_or_gesture": "apply-profile-intraday",
     "expected_outcome": "Expected module set is active",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "profile-swing",
@@ -2869,7 +2869,7 @@
     "selector_or_gesture": "apply-profile-swing",
     "expected_outcome": "Expected module set is active",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "profile-bonds_investor",
@@ -2883,7 +2883,7 @@
     "selector_or_gesture": "apply-profile-bonds_investor",
     "expected_outcome": "Expected module set is active",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "profile-quik_pro",
@@ -2897,7 +2897,7 @@
     "selector_or_gesture": "apply-profile-quik_pro",
     "expected_outcome": "Expected module set is active",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "sdk-create",

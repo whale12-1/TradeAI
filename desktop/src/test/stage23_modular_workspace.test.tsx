@@ -362,7 +362,7 @@ describe("Stage 23 — Autonomous Modular Dockview Workspace", () => {
       rerender(<ModularWorkspaceHost workspace={makeWorkspace({ id: "ws_autopilot", view_type: "autopilot" })} bridgeBase={bridgeBase} />);
       await act(async () => { vi.advanceTimersByTime(800); });
       expect(saveWorkspaceLayoutMock).not.toHaveBeenCalled();
-      act(() => { layoutListeners.forEach((fn) => fn()); });
+      act(() => { mockApi.addPanel({ id: "new-chart", component: "chart" }); });
       await act(async () => { vi.advanceTimersByTime(800); });
       expect(saveWorkspaceLayoutMock).toHaveBeenCalledTimes(1);
       expect(saveWorkspaceLayoutMock).toHaveBeenCalledWith(
@@ -370,6 +370,27 @@ describe("Stage 23 — Autonomous Modular Dockview Workspace", () => {
         expect.objectContaining({ widgets: expect.objectContaining({ "autopilot-main": expect.anything() }) }),
         expect.any(AbortSignal),
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not persist container resize or group focus but still saves a structural edit", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<ModularWorkspaceHost workspace={makeWorkspace()} bridgeBase={makeBridgeBase()} />);
+      await act(async () => { await Promise.resolve(); });
+      act(() => { vi.advanceTimersByTime(1); });
+      const baseline = mockApi.toJSON();
+      mockApi.toJSON.mockReturnValueOnce({ ...baseline, activeGroup: "chart" } as typeof baseline);
+      act(() => { layoutListeners.forEach((fn) => fn()); });
+      mockApi.toJSON.mockReturnValueOnce({ ...baseline, grid: { ...baseline.grid, height: 750 } });
+      act(() => { layoutListeners.forEach((fn) => fn()); });
+      await act(async () => { vi.advanceTimersByTime(800); });
+      expect(saveWorkspaceLayoutMock).not.toHaveBeenCalled();
+      act(() => { mockApi.addPanel({ id: "new-chart", component: "chart" }); });
+      await act(async () => { vi.advanceTimersByTime(800); });
+      expect(saveWorkspaceLayoutMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

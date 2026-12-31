@@ -173,6 +173,11 @@ function ChartWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPara
     bridge.enabledModules === null || bridge.enabledModules.includes("intraday_micro");
 
   const [multiChart, setMultiChart] = useState(false);
+  const multiChartEnabled =
+    bridge.enabledModules === null || bridge.enabledModules.includes("multi_chart");
+  useEffect(() => {
+    if (!multiChartEnabled) setMultiChart(false);
+  }, [multiChartEnabled]);
   const chart = (
       <CandleChart
         ticker={ticker}
@@ -233,11 +238,13 @@ function ChartWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPanelPara
   );
   return (
     <div className="h-full w-full flex flex-col min-h-0 min-w-0 bg-[var(--bg-canvas)]">
-      <div className="flex shrink-0 justify-end">
-        <Button size="xs" data-testid="chart-multichart-toggle" aria-pressed={multiChart} onClick={() => setMultiChart((value) => !value)}>Мультиграфик</Button>
-      </div>
+      {multiChartEnabled && (
+        <div className="flex shrink-0 justify-end">
+          <Button size="xs" data-testid="chart-multichart-toggle" aria-pressed={multiChart} onClick={() => setMultiChart((value) => !value)}>Мультиграфик</Button>
+        </div>
+      )}
       {isPrimary && bridge.renderBarReplay ? bridge.renderBarReplay() : null}
-      {multiChart ? (
+      {multiChartEnabled && multiChart ? (
         <Suspense fallback={chart}>
           <MultiChartView ticker={ticker} timeframe={tf} mainChart={chart} onSelectTicker={setWidgetTicker} />
         </Suspense>

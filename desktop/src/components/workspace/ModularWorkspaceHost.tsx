@@ -35,6 +35,17 @@ import {
 
 const TAB_COMPONENTS = { tc_tab: WidgetTabHeader };
 
+// Dockview also emits layout changes for focus and for a container resize.
+// Neither should overwrite the saved layout when shell controls reflow.
+function layoutShape(layout: SerializedDockview) {
+  const withoutSize = (key: string, value: unknown) => key === "size" ? undefined : value;
+  return JSON.stringify({
+    ...layout,
+    activeGroup: undefined,
+    grid: { ...layout.grid, width: undefined, height: undefined },
+  }, withoutSize);
+}
+
 export interface ModularWorkspaceHostProps {
   workspace: UserWorkspace;
   bridgeBase: Omit<
@@ -75,6 +86,7 @@ export function ModularWorkspaceHost({
   const hydratedWsIdRef = useRef<string | null>(null);
   const hydratedHadModularRef = useRef(false);
   const suppressSaveRef = useRef(false);
+  const observedGrid = useRef<SerializedDockview | null>(null);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -170,6 +182,7 @@ export function ModularWorkspaceHost({
         }
         syncWidgetState(nextWidgets);
       } finally {
+        observedGrid.current = api.toJSON();
         window.setTimeout(() => {
           suppressSaveRef.current = false;
         }, 0);
@@ -187,6 +200,14 @@ export function ModularWorkspaceHost({
         currentWs.layout_version === 1 && isModularWorkspaceLayout(currentWs.layout);
       hydrateWorkspace(event.api, currentWs);
       event.api.onDidLayoutChange(() => {
+        if (suppressSaveRef.current) return;
+        const previous = observedGrid.current;
+        const next = event.api.toJSON();
+        observedGrid.current = next;
+        if (previous && layoutShape(previous) === layoutShape(next)) {
+          const resized = previous.grid.width !== next.grid.width || previous.grid.height !== next.grid.height;
+          if (resized || JSON.stringify(previous.grid.root) === JSON.stringify(next.grid.root)) return;
+        }
         persistRef.current();
       });
       event.api.onDidRemovePanel((panel) => {
