@@ -426,6 +426,7 @@ function OrdersStopsWidgetPane({ params }: IDockviewPanelProps<DockableWidgetPan
       <BottomPanel
         fillContainer
         ticker={ticker}
+        isIndex={activeQuote?.is_index}
         orderbook={orderbook}
         microstructure={microstructure}
         tape={tape}

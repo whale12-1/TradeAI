@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountMarginModal } from "../components/broker/AccountMarginModal";
 import { TopBar } from "../components/TopBar";
+import { BottomPanel } from "../components/BottomPanel";
+import { OrderTicketPanel } from "../components/OrderTicketPanel";
 import { StatusBar } from "../components/StatusBar";
 import { DomProPanel } from "../components/dom/DomProPanel";
 import { MarketScreenerView } from "../components/MarketScreenerView";
@@ -61,6 +63,28 @@ describe("Stage 20B exchange UI", () => {
       { ticker: "SiH7", name: "Si", asset_class: "futures", board: "RFUD", last_price: "100", change_pct: "1", turnover_rub: "1", spread_bps: "1", rvol: "1", vwap_dist_pct: "1", regime: null, active_news_shock: false, ytm_pct: null, open_interest: 10, open_interest_delta: -2, is_discrete_auction: true, plugin_signals: {} },
       { ticker: "BRH7", name: "BR", asset_class: "futures", board: "RFUD", last_price: "100", change_pct: "1", turnover_rub: "1", spread_bps: "1", rvol: "1", vwap_dist_pct: "1", regime: null, active_news_shock: false, ytm_pct: null, open_interest: 20, open_interest_delta: 4, is_discrete_auction: false, plugin_signals: {} },
     ], count: 2, total_count: 2, universe_counts: { stocks: 0, futures: 2, bonds: 0 }, asset_class: "all", preset: "all", sort_by: "turnover_rub", sort_dir: "desc" });
+  });
+
+  it("keeps index order entry hidden even when the previous ticker had its ticket open", async () => {
+    const props = { orderbook: null, marketStats: undefined, hardware: null, mlStatus: null, events: [], onApproveOrderDiff: vi.fn(), onRejectOrderDiff: vi.fn() };
+    const { rerender } = render(<BottomPanel {...props} ticker="SBER" />);
+    fireEvent.click(screen.getByTestId("toggle-order-ticket-btn"));
+    expect(screen.getByTestId("manual-order-ticket")).toBeVisible();
+    rerender(<BottomPanel {...props} ticker="IMOEX" isIndex />);
+    expect(screen.getByTestId("index-execution-blocked")).toBeVisible();
+    expect(screen.queryByTestId("manual-order-ticket")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("toggle-order-ticket-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("toggle-dom-pro-btn")).toBeDisabled();
+  });
+
+  it("displays exact SPBDMFUT step value and both funding rates", async () => {
+    exchangeMocks.fetchExchangeSpec.mockResolvedValueOnce({ ticker: "TSLAPERPA", board: "SPBDMFUT", lot_size: 1, price_step: "0.01", step_price: "0.8317", default_long_funding_bps_per_day: "6.50", default_short_funding_bps_per_day: "6.50" });
+    render(<OrderTicketPanel ticker="TSLAPERPA" referencePrice="425.25" tradingHalted={false} onApproveDiff={vi.fn()} onRejectDiff={vi.fn()} />);
+    const details = await screen.findByTestId("forts-contract-spec");
+    expect(details).toHaveTextContent("SPBDMFUT");
+    expect(screen.getByTestId("forts-step-value")).toHaveTextContent(/^0\.8317$/);
+    expect(screen.getByTestId("contract-funding-long")).toHaveTextContent(/^6\.50$/);
+    expect(screen.getByTestId("contract-funding-short")).toHaveTextContent(/^6\.50$/);
   });
 
   it("shows MARGIN_CALL, preserves zero, renders null as dash and switches a confirmed LIVE account", async () => {

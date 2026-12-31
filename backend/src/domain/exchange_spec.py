@@ -19,6 +19,9 @@ class ExchangeSpecView(DecimalModel):
     step_price: Decimal
     point_value: Decimal
     initial_margin_rub: Decimal | None = None
+    default_long_funding_bps_per_day: Decimal | None = None
+    default_short_funding_bps_per_day: Decimal | None = None
+    execution_blocked: bool = False
     clearing_windows_msk: tuple[tuple[str, str], ...] = ()
     price_limit_up: Decimal | None = None
     price_limit_down: Decimal | None = None
@@ -42,7 +45,11 @@ def build_exchange_spec(ticker: str, wide_instrument: object | None) -> Exchange
         normalized = updated if updated.tzinfo is not None else updated.replace(tzinfo=UTC)
         stale = (datetime.now(tz=UTC) - normalized.astimezone(UTC)).total_seconds() > 120
     supported_tif: tuple[TimeInForce, ...] = (
-        ("DAY", "IOC") if spec.board in ("RFUD", "SPBFUT", "SPBDMFUT") else ("DAY", "IOC", "FOK")
+        ()
+        if spec.asset_class == "moex_index"
+        else ("DAY", "IOC")
+        if spec.board in ("RFUD", "SPBFUT", "SPBDMFUT")
+        else ("DAY", "IOC", "FOK")
     )
     return ExchangeSpecView(
         ticker=symbol,
@@ -53,6 +60,9 @@ def build_exchange_spec(ticker: str, wide_instrument: object | None) -> Exchange
         step_price=spec.step_price,
         point_value=spec.point_value,
         initial_margin_rub=spec.initial_margin_rub,
+        default_long_funding_bps_per_day=spec.default_long_funding_bps_per_day,
+        default_short_funding_bps_per_day=spec.default_short_funding_bps_per_day,
+        execution_blocked=spec.asset_class == "moex_index",
         clearing_windows_msk=spec.clearing_windows_msk,
         price_limit_up=getattr(wide_instrument, "price_limit_up", None),
         price_limit_down=getattr(wide_instrument, "price_limit_down", None),

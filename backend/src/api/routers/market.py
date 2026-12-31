@@ -82,7 +82,7 @@ def create_market_router(
         broker = getattr(market_hub, "active_broker", None)
         mode = getattr(market_hub, "active_mode", None)
         supported = list(result.supported_time_in_force)
-        if str(getattr(mode, "value", mode)) == "paper":
+        if not result.execution_blocked and str(getattr(mode, "value", mode)) == "paper":
             supported.append("POST_ONLY")
         get_max_lots = getattr(broker, "get_max_lots", None)
         if callable(get_max_lots):

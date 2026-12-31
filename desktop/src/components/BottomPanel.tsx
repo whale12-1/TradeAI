@@ -88,6 +88,7 @@ export interface SessionEvent {
 
 export interface BottomPanelProps {
   ticker: string;
+  isIndex?: boolean;
   orderbook: Orderbook | null;
   microstructure?: MicrostructureSnapshot | null;
   tape?: TapePrint[];
@@ -338,6 +339,7 @@ function imbalanceBarWidths(ratio: string | null | undefined): {
 
 export function BottomPanel({
   ticker,
+  isIndex = false,
   orderbook,
   microstructure = null,
   tape = [],
@@ -461,7 +463,7 @@ export function BottomPanel({
   const botRunnerEnabled = allModulesEnabled || enabledModules.includes("bot_runner");
   const executionProEnabled =
     allModulesEnabled || enabledModules.includes("execution_pro");
-  const isReadOnly = brokerMode === "tinvest_readonly";
+  const isReadOnly = brokerMode === "tinvest_readonly" || isIndex;
   const orderbookClickable = executionProEnabled && Boolean(onOrderbookPriceClick) && !isReadOnly;
 
   const visibleTabs = useMemo(() => {
@@ -1386,6 +1388,7 @@ export function BottomPanel({
                 variant={domProOpen ? "secondary" : "ghost"}
                 size="xs"
                 data-testid="toggle-dom-pro-btn"
+                disabled={isIndex}
                 onClick={() => {
                   const next = !domProOpen;
                   setDomProOpen(next);
@@ -1400,7 +1403,7 @@ export function BottomPanel({
                 <span>{domProOpen ? "Классика" : "DOM Pro"}</span>
               </Button>
 
-              <Button
+              {isIndex ? <span data-testid="index-execution-blocked">Индекс · только рыночные данные</span> : <Button
                 variant={ticketOpen ? "secondary" : "success"}
                 size="xs"
                 data-testid="toggle-order-ticket-btn"
@@ -1409,7 +1412,7 @@ export function BottomPanel({
               >
                 <Plus className="h-3 w-3 shrink-0" strokeWidth={1.5} />
                 <span>{ticketOpen ? "Скрыть" : `Заявка ${ticker}`}</span>
-              </Button>
+              </Button>}
 
               {isNarrowBar ? (
                 <div className="relative shrink-0" ref={actionsOverflowRef}>
@@ -1600,7 +1603,7 @@ export function BottomPanel({
             </div>
           </div>
 
-          {ticketOpen && onApproveOrderDiff && onRejectOrderDiff && (
+          {!isIndex && ticketOpen && onApproveOrderDiff && onRejectOrderDiff && (
             <OrderTicketPanel
               ticker={ticker}
               referencePrice={orderbook?.asks[0]?.price ?? orderbook?.bids[0]?.price ?? null}
@@ -1615,7 +1618,7 @@ export function BottomPanel({
             />
           )}
 
-          {domProOpen ? (
+          {domProOpen && !isIndex ? (
             <div className="flex-1 min-h-0 flex overflow-hidden">
               <DomProPanel
                 ticker={ticker}

@@ -527,7 +527,7 @@
     "selector_or_gesture": "select SPBDMFUT instrument or board view",
     "expected_outcome": "neo-asset contract metadata",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "spbdmfut-paper-order",
@@ -571,7 +571,7 @@
     "selector_or_gesture": "select SNDX instrument or board view",
     "expected_outcome": "market data only with no execution controls",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "ofz-calculator",

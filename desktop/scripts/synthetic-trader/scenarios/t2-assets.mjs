@@ -47,8 +47,10 @@ async function checkFutures(spec, quote, before, after, fill) {
 import json, sys
 from decimal import Decimal as D, ROUND_HALF_UP
 s, quote, before, after, fill = json.loads(sys.argv[1])
-step, value, go, point = (D(s[k]) for k in ('price_step', 'step_price', 'initial_margin_rub', 'point_value'))
-assert min(step, value, go) > 0 and value / step == point
+step, value, point = (D(s[k]) for k in ('price_step', 'step_price', 'point_value'))
+go = D(s['initial_margin_rub']) if fill or s['initial_margin_rub'] else None
+assert min(step, value) > 0 and value / step == point
+assert go is None or go > 0
 assert D(quote) > 0 and D(quote) % step == 0
 if fill:
     price = D(fill['price'])
@@ -403,4 +405,109 @@ export const cashAssetScenarios = [
   new FuturesInspection("rfud-inspect", ["CNYRUBF", "CRH7"]),
   new CashAssetOrder("RFUD", "CNYRUBF"),
   new FuturesInspection("rfud-cnyrubf", ["CNYRUBF"]),
+  {
+    name: "assets_spbdmfut_inspect", ids: ["spbdmfut-inspect"],
+    async run({ page, runtime, config, coverage }) {
+      const id = "spbdmfut-inspect";
+      coverage.start(id);
+      assertRemoteLock(await runtime.health(), config.mode);
+      if (config.mode !== "paper" || config.attachExisting) {
+        return coverage.skip(id, "deterministic SPBDMFUT quote and reference spec require isolated paper");
+      }
+      const ticker = "TSLAPERPA";
+      const spec = await runtime.request(`/market/${ticker}/exchange-spec`);
+      const quote = (await runtime.request("/market/tickers")).find((row) => row.ticker === ticker);
+      expect(spec).toMatchObject({ ticker, board: "SPBDMFUT", asset_class: "neo_perp", lot_size: 1,
+        price_step: "0.01", step_price: "0.8317", point_value: "83.17",
+        default_long_funding_bps_per_day: "6.50", default_short_funding_bps_per_day: "6.50" });
+      expect(quote).toMatchObject({ board: spec.board, lot_size: spec.lot_size, last_price: "425.25" });
+      await checkFutures(spec, quote.last_price);
+      const ui = (key) => page.getByTestId(key);
+      await ui("workspace-tab-ws_trading").click();
+      await ui("tab-watchlist").click();
+      await ui("bottom-tab-orderbook").click();
+      const row = ui(`watchlist-row-${ticker}`);
+      const ticket = ui("manual-order-ticket");
+      const wasVisible = await ticket.isVisible();
+      try {
+        await row.click();
+        await expect(ui("chart-ticker").first()).toHaveText(ticker);
+        expect(decimal(await row.locator("div.tabular-nums").first().innerText())).toBe(decimal(quote.last_price));
+        if (!wasVisible) await ui("toggle-order-ticket-btn").click();
+        const details = ticket.getByTestId("forts-contract-spec");
+        if ((await details.getAttribute("open")) === null) await details.locator("summary").click();
+        for (const [key, value] of [["contract-board", spec.board], ["forts-lot", String(spec.lot_size)],
+          ["forts-price-step", spec.price_step], ["forts-step-value", spec.step_price],
+          ["contract-funding-long", spec.default_long_funding_bps_per_day],
+          ["contract-funding-short", spec.default_short_funding_bps_per_day]]) {
+          await expect(details.getByTestId(key)).toHaveText(value);
+        }
+      } finally {
+        if (!wasVisible && await ticket.isVisible()) await ui("toggle-order-ticket-btn").click();
+        await ui("watchlist-row-SBER").click();
+      }
+      coverage.pass(id);
+    },
+  },
+  {
+    name: "assets_sndx_inspect", ids: ["sndx-inspect"],
+    async run({ page, runtime, config, coverage }) {
+      const id = "sndx-inspect";
+      coverage.start(id);
+      assertRemoteLock(await runtime.health(), config.mode);
+      if (config.mode !== "paper" || config.attachExisting) {
+        return coverage.skip(id, "stable SNDX quote and account snapshots require isolated paper");
+      }
+      const ticker = "IMOEX";
+      const quote = (await runtime.request("/market/tickers")).find((row) => row.ticker === ticker);
+      expect(quote).toMatchObject({ board: "SNDX", is_index: true, last_price: "2850.00" });
+      expect(await runtime.request(`/market/${ticker}/exchange-spec`)).toMatchObject({
+        board: "SNDX", asset_class: "moex_index", execution_blocked: true, supported_time_in_force: [],
+      });
+      const portfolio = () => runtime.request("/portfolio?fresh=true");
+      const orders = () => runtime.request("/orders/active");
+      const before = await portfolio();
+      expect(await orders()).toEqual([]);
+      const mutations = [];
+      const observe = (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && /^\/api\/v1\/(orders|positions|conditional-orders|pocket)(\/|$)/.test(path)) {
+          mutations.push(`${request.method()} ${path}`);
+        }
+      };
+      const ui = (key) => page.getByTestId(key);
+      page.on("request", observe);
+      try {
+        await ui("workspace-tab-ws_trading").click();
+        await ui("tab-watchlist").click();
+        await ui("bottom-tab-orderbook").click();
+        const row = ui(`watchlist-row-${ticker}`);
+        const [candles] = await Promise.all([
+          page.waitForResponse((res) => {
+            const url = new URL(res.url());
+            return url.pathname === `/api/v1/market/${ticker}/candles` && url.searchParams.get("timeframe") === "1d";
+          }),
+          row.click(),
+        ]);
+        expect(candles.ok()).toBe(true);
+        expect((await candles.json()).length).toBeGreaterThan(0);
+        await expect(ui("chart-ticker").first()).toHaveText(ticker);
+        await expect(ui("candle-chart-canvas").first().locator("canvas").first()).toBeVisible();
+        expect(decimal(await row.locator("div.tabular-nums").first().innerText())).toBe(decimal(quote.last_price));
+        await expect(ui("index-execution-blocked")).toBeVisible();
+        await expect(ui("toggle-order-ticket-btn")).toHaveCount(0);
+        await expect(ui("manual-order-ticket")).toHaveCount(0);
+        await expect(ui("toggle-dom-pro-btn")).toBeDisabled();
+        expect(await orders()).toEqual([]);
+        const after = await portfolio();
+        expect(after.cash_rub).toBe(before.cash_rub);
+        expect(after.positions).toEqual(before.positions);
+        expect(mutations).toEqual([]);
+      } finally {
+        page.off("request", observe);
+        await ui("watchlist-row-SBER").click();
+      }
+      coverage.pass(id);
+    },
+  },
 ];

@@ -50,6 +50,25 @@ def _make_test_app(
     return TestClient(app)
 
 
+def test_offline_spbdmfut_and_sndx_quotes_and_specs(tmp_path: Path) -> None:
+    with _make_test_app(tmp_path) as client:
+        headers = {"X-Session-Token": "test-stage4-token"}
+        response = client.get("/api/v1/market/tickers", headers=headers)
+        assert response.status_code == 200
+        quotes = {q["ticker"]: q for q in response.json()}
+        assert quotes["TSLAPERPA"]["board"] == "SPBDMFUT"
+        assert quotes["TSLAPERPA"]["last_price"] == "425.25"
+        assert quotes["IMOEX"]["board"] == "SNDX"
+        assert quotes["IMOEX"]["last_price"] == "2850.00"
+        neo = client.get("/api/v1/market/TSLAPERPA/exchange-spec", headers=headers).json()
+        assert neo["step_price"] == "0.8317"
+        assert neo["default_long_funding_bps_per_day"] == "6.50"
+        assert neo["default_short_funding_bps_per_day"] == "6.50"
+        index = client.get("/api/v1/market/IMOEX/exchange-spec", headers=headers).json()
+        assert index["execution_blocked"] is True
+        assert index["supported_time_in_force"] == []
+
+
 def test_risk_engine_limit_order_validation(tmp_path: Path) -> None:
     adapter = _make_paper_adapter(tmp_path)
     portfolio = adapter.build_portfolio_summary()

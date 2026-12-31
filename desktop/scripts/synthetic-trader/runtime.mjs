@@ -178,9 +178,15 @@ export function createRuntime(config) {
         ? ["-c", [
           "import sys, uvicorn, json, os",
           "from decimal import Decimal",
+          "from datetime import UTC, datetime, timedelta",
           "from pathlib import Path",
           "from src.api.app import create_app",
+          "from src.domain.models import Candle, Timeframe",
           "app = create_app(allow_live_moex=False)",
+          // These bars are synthetic chart evidence, never live market history.
+          "anchor = datetime(2026, 12, 1, tzinfo=UTC)",
+          "closes = [Decimal('2840.00') + i for i in range(11)]",
+          "app.state.market_store.upsert_candles(Timeframe.D1, [Candle(ticker='IMOEX', timeframe=Timeframe.D1, ts=anchor+timedelta(days=i), open=p, high=p, low=p, close=p, volume=Decimal('0')) for i, p in enumerate(closes)])",
           // Keep price levels stable for resting-order gestures in disposable paper only.
           "tick = Path(os.environ['TRADECURSOR_DATA_DIR']) / 'qa-paper-tick.json'",
           "def apply_ticks(quotes, seq):",

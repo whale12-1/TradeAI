@@ -28,6 +28,9 @@ export interface ExchangeSpecView {
   step_price: string;
   point_value: string;
   initial_margin_rub: string | null;
+  default_long_funding_bps_per_day?: string | null;
+  default_short_funding_bps_per_day?: string | null;
+  execution_blocked?: boolean;
   clearing_windows_msk: Array<[string, string]>;
   price_limit_up: string | null;
   price_limit_down: string | null;

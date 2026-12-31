@@ -425,7 +425,7 @@ export function OrderTicketPanel({
         )}
       </div>
 
-      {exchangeSpec?.ticker === ticker && exchangeSpec.board === "RFUD" && (
+      {exchangeSpec?.ticker === ticker && ["RFUD", "SPBDMFUT"].includes(exchangeSpec.board) && (
         <details data-testid="forts-contract-spec" className="text-xs tabular-nums text-[var(--text-secondary)]">
           <summary className="cursor-pointer">Спецификация контракта · RFUD</summary>
           <dl className="flex flex-wrap gap-3">
@@ -433,6 +433,11 @@ export function OrderTicketPanel({
             <div><dt>Шаг цены</dt><dd data-testid="forts-price-step">{exchangeSpec.price_step}</dd></div>
             <div><dt>Стоимость шага, ₽</dt><dd data-testid="forts-step-value">{exchangeSpec.step_price}</dd></div>
             <div><dt>ГО, ₽</dt><dd data-testid="forts-go">{exchangeSpec.initial_margin_rub ?? "—"}</dd></div>
+            {exchangeSpec.board === "SPBDMFUT" && <>
+              <div><dt>Площадка</dt><dd data-testid="contract-board">{exchangeSpec.board}</dd></div>
+              <div><dt>Фандинг Long, б.п./день</dt><dd data-testid="contract-funding-long">{exchangeSpec.default_long_funding_bps_per_day ?? "—"}</dd></div>
+              <div><dt>Фандинг Short, б.п./день</dt><dd data-testid="contract-funding-short">{exchangeSpec.default_short_funding_bps_per_day ?? "—"}</dd></div>
+            </>}
           </dl>
         </details>
       )}

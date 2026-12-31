@@ -1423,7 +1423,14 @@ class MarketHub:
 
     def _quote_symbols(self) -> tuple[str, ...]:
         if self.active_mode == BrokerMode.PAPER and not self._allow_live_moex:
-            return (*ALL_UNIVERSE_TICKERS, "LQDT", "SU26238RMFS4", "RU000A107D58", "CRH7")
+            return (
+                *ALL_UNIVERSE_TICKERS,
+                "LQDT",
+                "SU26238RMFS4",
+                "RU000A107D58",
+                "CRH7",
+                "TSLAPERPA",
+            )
         return ALL_UNIVERSE_TICKERS
 
     def _build_fallback_quotes(self) -> dict[str, Quote]:
