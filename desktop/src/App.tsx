@@ -89,6 +89,7 @@ import { StatusBar } from "./components/StatusBar";
 import { type AnyChartAnnotation } from "./components/CandleChart";
 import { type SessionEvent } from "./components/BottomPanel";
 import { NewsIntelligencePanel } from "./components/news/NewsIntelligencePanel";
+import { useInboxRequest } from "./components/notifications/useInboxRequest";
 import { TradeJournalView } from "./components/TradeJournalView";
 import { ModularWorkspaceHost } from "./components/workspace/ModularWorkspaceHost";
 import type { WorkspaceBridgeValue } from "./components/workspace/WorkspaceBridgeContext";
@@ -1507,8 +1508,8 @@ export function App() {
 
   const loadInbox = useCallback(
     async (
-      cat: InboxCategory | "all" = inboxCategory,
-      onlyMine: boolean = inboxOnlyMyTickers,
+      cat: InboxCategory | "all",
+      onlyMine: boolean,
       signal?: AbortSignal,
     ) => {
       setInboxLoading(true);
@@ -1531,7 +1532,7 @@ export function App() {
         if (!signal?.aborted) setInboxLoading(false);
       }
     },
-    [inboxCategory, inboxOnlyMyTickers],
+    [],
   );
 
   useEffect(() => {
@@ -1549,16 +1550,10 @@ export function App() {
       setHotkeyBindings(hotkeys.bindings);
       setInboxPrefs(prefs);
     }).catch(() => undefined);
-    void loadInbox("all", false, controller.signal);
     return () => controller.abort();
-  }, [loadInbox]);
+  }, []);
 
-  useEffect(() => {
-    if (!notifDrawerOpen) return;
-    const controller = new AbortController();
-    void loadInbox(inboxCategory, inboxOnlyMyTickers, controller.signal);
-    return () => controller.abort();
-  }, [notifDrawerOpen, inboxCategory, inboxOnlyMyTickers, loadInbox]);
+  useInboxRequest(notifDrawerOpen, inboxCategory, inboxOnlyMyTickers, loadInbox);
 
   const handleMarkAllInboxRead = useCallback(() => {
     void markInboxRead({ mark_all: true })

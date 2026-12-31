@@ -3041,7 +3041,7 @@
     "selector_or_gesture": "open Model Hub",
     "expected_outcome": "Configured providers/models render",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-settings",
@@ -3055,7 +3055,7 @@
     "selector_or_gesture": "settings-open-btn + settings-save-btn + settings-close-btn",
     "expected_outcome": "Settings persist and dialog closes",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-hotkeys",
@@ -3069,7 +3069,7 @@
     "selector_or_gesture": "topbar-hotkeys-btn + hotkeys-edit-btn",
     "expected_outcome": "Editor opens and custom binding persists",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-margin",
@@ -3083,7 +3083,7 @@
     "selector_or_gesture": "topbar-account-margin + account-margin-close-btn",
     "expected_outcome": "Account constraints render and dialog closes",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-calendar",
@@ -3097,7 +3097,7 @@
     "selector_or_gesture": "open-calendar-btn + calendar-refresh-btn",
     "expected_outcome": "Event list or explicit data issue renders",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-daily_brief",
@@ -3111,7 +3111,7 @@
     "selector_or_gesture": "command-item-action-daily-brief + daily-brief-close-btn",
     "expected_outcome": "Brief or explicit empty state renders and closes",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-playbooks",
@@ -3181,7 +3181,7 @@
     "selector_or_gesture": "open Journal",
     "expected_outcome": "Entry and KPIs render",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "config-notification_center",
@@ -3195,6 +3195,6 @@
     "selector_or_gesture": "topbar-notifications-btn + category and DND controls",
     "expected_outcome": "Filter changes items and preferences persist",
     "required_evidence": "ui+api",
-    "implemented": false
+    "implemented": true
   }
 ]
